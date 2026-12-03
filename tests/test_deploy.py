@@ -61,10 +61,10 @@ class DeploymentTests(unittest.TestCase):
 		path.chmod(0o600)
 
 	def test_explicit_route_and_no_downgrades(self):
-		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33'])
+		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34'])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
-		for value in ('2.34', '2.20', 'unknown'):
+		for value in ('2.35', '2.20', 'unknown'):
 			with self.assertRaises(ValueError):
 				DEPLOY.upgrade_route(MANIFEST, value)
 
@@ -91,11 +91,10 @@ class DeploymentTests(unittest.TestCase):
 		with self.assertRaisesRegex(ValueError, 'drift'):
 			self.plan()
 
-	def test_latest_adoption_uses_refresh(self):
+	def test_latest_adoption_requires_an_explicit_refresh(self):
 		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
-		plan = self.plan()
-		self.assertTrue(plan['refresh'])
-		self.assertEqual(plan['route'][0]['script'], MANIFEST['refresh'])
+		with self.assertRaisesRegex(ValueError, 'No supported refresh route'):
+			self.plan()
 
 	def test_older_runtime_changes_require_new_upgrade(self):
 		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
@@ -106,14 +105,15 @@ class DeploymentTests(unittest.TestCase):
 		with self.assertRaisesRegex(ValueError, 'new upgrade version'):
 			self.plan()
 
-	def test_same_commit_is_noop_and_ui_change_refreshes(self):
+	def test_same_commit_is_noop_and_ui_change_requires_upgrade(self):
 		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
 		self.ledger(self.plan()['commit'])
 		self.assertFalse(self.plan()['pending'])
 		(self.repo / 'ui').mkdir()
 		(self.repo / 'ui' / 'index.html').write_text('<html></html>', encoding='utf-8')
 		self.commit()
-		self.assertTrue(self.plan()['refresh'])
+		with self.assertRaisesRegex(ValueError, 'new upgrade version'):
+			self.plan()
 
 	def test_config_rejects_placeholders_shell_strings_and_remote_health(self):
 		path = self.base / 'config.json'
