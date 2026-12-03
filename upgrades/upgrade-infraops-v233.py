@@ -10,6 +10,7 @@ Patches installed V2.32 app and executor to add:
 """
 
 import argparse
+import ast
 import os
 import sys
 import json
@@ -161,9 +162,8 @@ def patch_agent(source_content):
 			self.wfile.write(json.dumps(stats).encode(encoding='utf-8'))
 		return
 	elif path == '/resolver':\\n"""
-	# This is a bit tricky due to string replacement; let's do it more carefully in the actual upgrade script
-
-	return source_content
+	# Embed the extended UI in the app's HTML constant. The Docker image only copies app.py.
+	return embed_v233_html(source_content)
 
 def patch_executor(source_content):
 	"""Patch executor to support multi-strategy Alloy repairs."""
@@ -171,8 +171,8 @@ def patch_executor(source_content):
 	# The upgrade script can extend executor support as needed
 	return source_content
 
-def embed_html(html_content):
-	"""Extend UI with V2.33 controls."""
+def extend_html(html_content):
+	"""Extend the V2.32 UI document with V2.33 controls."""
 	from ui.v233_extensions import RESOLVER_SETTINGS_EXTENSION_HTML, RESOLVER_INCIDENTS_EXTENSION_HTML, CHAT_EXTENSIONS_HTML, RESOLVER_UI_JAVASCRIPT
 
 	# Find resolver settings section and add autonomy controls
@@ -199,6 +199,26 @@ def embed_html(html_content):
 		html_content = html_content[:pos] + RESOLVER_UI_JAVASCRIPT + html_content[pos:]
 
 	return html_content
+
+
+def embed_v233_html(source):
+	"""Replace the app's literal HTML with the extended V2.33 UI."""
+	tree = ast.parse(source)
+	nodes = [node for node in tree.body
+			 if isinstance(node, ast.Assign)
+			 and any(isinstance(target, ast.Name) and target.id == 'HTML' for target in node.targets)]
+	if len(nodes) != 1 or not isinstance(nodes[0].value, ast.Constant) or not isinstance(nodes[0].value.value, str):
+		raise ValueError('Expected exactly one literal HTML assignment')
+	html_path = ROOT / 'ui' / 'index.html'
+	html = extend_html(html_path.read_text(encoding='utf-8'))
+	if 'id="resolver-settings-v233"' not in html or 'id="resolver-decision-v233"' not in html:
+		raise ValueError('V2.33 UI extension anchors were not inserted')
+	lines = source.splitlines(keepends=True)
+	node = nodes[0]
+	lines[node.lineno - 1:node.end_lineno] = ['HTML = ' + repr(html) + '\\n']
+	result = ''.join(lines)
+	compile(result, 'app.py', 'exec')
+	return result
 
 def exact_replace(source, old, new, anchor_before="", anchor_after=""):
 	"""Replace text with optional anchors for uniqueness."""
@@ -250,12 +270,6 @@ def main():
 		path.touch(mode=0o600, exist_ok=False)
 		path.write_text(text, encoding='utf-8')
 
-	ui_path = Path(__file__).resolve().parents[1] / 'ui' / 'index.html'
-	if ui_path.is_file():
-		html = embed_html(ui_path.read_text(encoding='utf-8'))
-		path = args.output / 'index.html'
-		path.touch(mode=0o600, exist_ok=False)
-		path.write_text(html, encoding='utf-8')
 
 	print(f'[V2.33] Staged outputs in {args.output}')
 	print('Next: Review outputs, run tests, and deploy with scripts/deploy.py')
