@@ -47,10 +47,7 @@ def patch_agent(source_content):
 	runtime_v233_code = Path("resolver/runtime_v233.py").read_text(encoding="utf-8")
 
 	# Add indentation for embedding
-	kernel_code = '\n'.join('\t' + line if line.strip() else line for line in kernel_code.split('\n'))
-	adapters_code = '\n'.join('\t' + line if line.strip() else line for line in adapters_code.split('\n'))
-	bridge_code = '\n'.join('\t' + line if line.strip() else line for line in bridge_code.split('\n'))
-	chat_ext_code = '\n'.join('\t' + line if line.strip() else line for line in chat_ext_code.split('\n'))
+	# These are top-level module fragments inserted at top level; preserve their indentation.
 
 	embedded_v233 = f"""
 # BEGIN V2.33 KERNEL
