@@ -82,14 +82,14 @@ def patch_agent(source_content):
 
 	# Wrap the resolver call using the indentation style of the installed app.
 	report_anchor = "report = resolver_ai(c, stage, prompt, c['session'])"
-	report_pattern = re.compile(r"(?m)^(?P<indent>[ \\t]*)" + re.escape(report_anchor) + r"[ \\t]*$")
-	report_matches = list(report_pattern.finditer(source_content))
+	report_lines = source_content.splitlines()
+	report_matches = [i for i, line in enumerate(report_lines) if line.lstrip() == report_anchor]
 	if len(report_matches) != 1:
 		raise ValueError('Expected exactly one resolver_ai call')
-	match = report_matches[0]
-	indent = match.group('indent')
-	unit = '\\t' if '\\t' in indent else '    '
-	block = [
+	match_index = report_matches[0]
+	indent = report_lines[match_index][:len(report_lines[match_index]) - len(report_lines[match_index].lstrip())]
+	unit = chr(9) if chr(9) in indent else '    '
+	inserted_lines = [
 		indent + "if resolver_stage in ('analysis', 'resolution', 'verification'):",
 		indent + unit + "prompt = wrap_artifact_request(prompt, resolver_stage)",
 		indent + report_anchor,
@@ -99,9 +99,10 @@ def patch_agent(source_content):
 		indent + unit * 2 + "try:",
 		indent + unit * 3 + "emit_artifact_to_resolver(artifact_dict, c['session'], resolver_stage, c['id'])",
 		indent + unit * 2 + "except Exception as e:",
-		indent + unit * 3 + "report += f'\\\\n[Artifact routing failed: {e}]'",
+		indent + unit * 3 + "report += f'{chr(10)}[Artifact routing failed: {e}]'",
 	]
-	source_content = source_content[:match.start()] + "\\n".join(block) + source_content[match.end():]
+	trailing_newline = chr(10) if source_content.endswith(chr(10)) else ''
+	source_content = chr(10).join(report_lines[:match_index] + inserted_lines + report_lines[match_index + 1:]) + trailing_newline
 	# 6. Update /resolver endpoint to handle new routes
 	old_resolver_route = "if path == '/resolver':"
 	new_resolver_routes = """if path == '/resolver':
