@@ -1,4 +1,4 @@
-"""Optional Jira Cloud read-only history lookup. Jira content is never execution authority."""
+"""Optional Jira Cloud synchronization. Jira content is never execution authority."""
 import base64
 import hashlib
 import json
@@ -75,3 +75,41 @@ class JiraHistory:
         if outcome not in ("resolved","escalated","superseded") or type(attempts) is not int:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
+
+    def _read(self, path):
+        request=urllib.request.Request(self.origin+path,headers={"Authorization":self.authorization,"Accept":"application/json"},method="GET")
+        with self.opener.open(request,timeout=10) as response:
+            raw=response.read(1048577)
+        if len(raw)>1048576:
+            raise ValueError("Jira response too large")
+        return json.loads(raw)
+
+    @staticmethod
+    def text_from_document(doc, limit=4000):
+        chunks=[]
+        stack=[doc]
+        remaining=limit
+        visited=0
+        while stack and remaining>0 and visited<2000:
+            node=stack.pop()
+            visited+=1
+            if not isinstance(node,dict):
+                continue
+            if node.get("type")=="text" and isinstance(node.get("text"),str):
+                text=node["text"][:remaining]
+                chunks.append(text)
+                remaining-=len(text)+1
+            children=node.get("content")
+            if isinstance(children,list):
+                stack.extend(reversed(children[:200]))
+        return " ".join(chunks)[:limit]
+
+    def read_resolution(self,key):
+        key=self._validate_key(key)
+        data=self._read("/rest/api/3/issue/"+key+"?fields=description,status,resolution")
+        fields=data.get("fields") or {}
+        if ((fields.get("status") or {}).get("statusCategory") or {}).get("key")!="done":
+            return None
+        comments=self._read("/rest/api/3/issue/"+key+"/comment?maxResults=10&orderBy=-created")
+        return {"key":key,"description":self.text_from_document(fields.get("description")),
+                "comments":[self.text_from_document(c.get("body"),1000) for c in comments.get("comments",[])[:5] if isinstance(c,dict)]}

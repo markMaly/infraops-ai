@@ -280,8 +280,19 @@ def resolver_jira_history(case):
 	try:
 		client = JiraHistory(os.environ['INFRAOPS_JIRA_URL'], os.environ['INFRAOPS_JIRA_PROJECT'], os.environ['INFRAOPS_JIRA_EMAIL'], os.environ['INFRAOPS_JIRA_TOKEN'])
 		rows = client.search(case['fingerprint'])
+		# Historical free text is opt-in and stays local; it is untrusted evidence.
+		if os.environ.get('INFRAOPS_JIRA_READ_DETAILS') == '1':
+			for row in [r for r in rows if r['done']][:2]:
+				try:
+					detail=client.read_resolution(row['key'])
+					if detail:
+						with resolver_database.connect(DB) as db:
+							resolver_log(db,case['id'],'jira_resolution_reference',{'key':row['key'],'available':True})
+						row['historical_reference']=detail
+				except Exception:
+					continue
 		with resolver_database.connect(DB) as db:
-			resolver_log(db, case['id'], 'jira_history', {'matches': rows})
+			resolver_log(db, case['id'], 'jira_history', {'matches': [{'key': r['key'], 'done': r['done']} for r in rows]})
 		return rows
 	except Exception as exc:
 		with resolver_database.connect(DB) as db:
@@ -323,6 +334,7 @@ def resolver_tick():
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
 	if phase == 'diagnosing':
+		# Fetch references for audit only; external free text never reaches model prompts.
 		resolver_jira_history(c)
 	# Previously verified repairs can skip model inference, never the live safety gates.
 	if supported and phase == 'diagnosing' and c['grafana'] == 'firing':
