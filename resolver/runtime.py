@@ -888,6 +888,25 @@ def resolver_docker_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
 
 
+def resolver_wan_context(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_WAN_RECOVERY_ENABLED')!='1' or os.environ.get('INFRAOPS_WAN_HEALTH_ENABLED')!='1':
+			return None
+		if labels.get('alertname')!='InfraOps WAN connectivity degraded':
+			return None
+		binding=wan_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_WAN_RECOVERY_ENROLLMENT','[]'))).get(labels.get('instance'))
+		if not binding:
+			return None
+		paths=wan_enrollment(json.loads(os.environ.get('INFRAOPS_WAN_ENROLLMENT','[]')))
+		if not all(k in paths for k in (binding['primary'],binding['backup'])):
+			return None
+		lan=application_health(binding['lan_probe'],time.time()-120)
+		return wan_recovery_diagnose(binding,wan_snapshot(DB),lan)
+	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+		return None
+
+
 def resolver_troubleshoot(c,labels,service_target,docker_target):
 	import os
 	if os.environ.get('INFRAOPS_TROUBLESHOOT_ENABLED')!='1':
@@ -1053,6 +1072,12 @@ def resolver_tick():
 						context['troubleshooting']=troubleshooting
 				except (ValueError,TypeError,KeyError,sqlite3.Error):
 					pass
+			if stage=='analysis' and 'wan_recovery_diagnose' in globals():
+				wan=resolver_wan_context(labels)
+				if wan:
+					context['wan_recovery']=wan
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'wan_recovery_evidence',{'generation':generation,**wan})
 			if stage=='analysis':
 				network=resolver_network_context(labels)
 				if network:

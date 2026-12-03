@@ -79,7 +79,7 @@ def classify_wan(spec,samples,now):
         status="dns_evidence_missing"
     else:
         status="healthy"
-    return {**base,"status":status,"reachable_probes":sum(v==1 for v in values),"fresh_probes":sum(v is not None for v in values),"dns_success":dns}
+    return {**base,"status":status,"sample_times":{p:samples[p][1] for p in [*spec["probes"],spec["dns_probe"]] if fresh(p) is not None},"reachable_probes":sum(v==1 for v in values),"fresh_probes":sum(v is not None for v in values),"dns_success":dns}
 
 def wan_collect(database,enrollment,reader=wan_probe_sample,now=None):
     now=time.time() if now is None else now
@@ -102,7 +102,15 @@ def wan_collect(database,enrollment,reader=wan_probe_sample,now=None):
                 continue
             consecutive=1
             if previous and now-previous[0]<=180 and json.loads(previous[1])["status"]==result["status"]:
-                consecutive=previous[2]+1
+                old=json.loads(previous[1]).get("sample_times",{})
+                new=result.get("sample_times",{})
+                required=spec["probes"]+([spec["dns_probe"]] if result["status"]=="dns_failure_suspected" else [])
+                if all(p in old and p in new and new[p]>old[p] for p in required):
+                    consecutive=previous[2]+1
+                elif all(p in old and p in new and new[p]>=old[p] for p in required):
+                    consecutive=previous[2]
+                    # Preserve the last counted sample vector until every probe advances.
+                    result["sample_times"]=old
             result["consecutive_observations"]=consecutive
             result["persistent_warning"]=result["status"] in ("path_unreachable","partial_connectivity","dns_failure_suspected") and consecutive>=3
             db.execute("INSERT OR REPLACE INTO wan_health VALUES (?,?,?,?)",(ident,now,json.dumps(result),consecutive))
@@ -117,7 +125,14 @@ def wan_snapshot(database,now=None):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wan_health'").fetchone():
             return []
         rows=db.execute("SELECT id,observed,result FROM wan_health ORDER BY id LIMIT 8").fetchall()
-    return [{"id":ident,"observed":stamp,**(json.loads(raw) if -5<=now-stamp<=180 else {"status":"stale","authority":"none","automatic_failover":False})} for ident,stamp,raw in rows]
+    result=[]
+    for ident,stamp,raw in rows:
+        value=json.loads(raw)
+        times=value.get("sample_times",{})
+        if not -5<=now-stamp<=180 or (value.get("status") not in ("intentionally_inactive","unknown") and (not times or any(type(t) not in (int,float) or not -5<=now-t<=120 for t in times.values()))):
+            value={"status":"stale","authority":"none","automatic_failover":False}
+        result.append({"id":ident,"observed":stamp,**value})
+    return result
 
 def wan_health_worker():
     import os
