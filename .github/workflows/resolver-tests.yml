@@ -14,4 +14,14 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
-      - run: python -m unittest discover -s tests -p 'test_*.py'
+      - run: pip install coverage
+      - run: coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+      - if: always()
+        run: coverage report -m
+      - if: always()
+        run: coverage xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolver-coverage
+          path: coverage.xml
