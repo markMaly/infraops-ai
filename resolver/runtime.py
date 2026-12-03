@@ -309,10 +309,20 @@ def resolver_tick():
 	except Exception:
 		resolver_move(ident, generation, 'escalated', 'Executor response unknown; inspect executor audit, no automatic replay.')
 		return
+	# Persist an allowlisted audit projection, not arbitrary executor output.
+	with resolver_database.connect(DB) as db:
+		resolver_log(db, ident, 'operation_audit', {
+			'generation': generation, 'attempt': attempt, 'dispatch_id': aid,
+			'operation_id': result.get('id'), 'runbook': 'alloy_start',
+			'target_identity': state.get('id'), 'action': 'start_alloy',
+			'previous_status': state.get('status'), 'previous_running': state.get('running'),
+			'previous_sample': sample, 'status': result.get('status'),
+			'verification': 'pending', 'rollback': 'not_enrolled'
+		})
 	status = result.get('status')
 	next_phase = 'awaiting_approval' if status == 'pending' else 'verifying' if status == 'executed' else 'escalated'
 	with resolver_database.connect(DB) as db:
-		resolver_log(db, ident, 'executor_result', result)
+		resolver_log(db, ident, 'executor_result', {'id': result.get('id'), 'status': status})
 		db.execute('UPDATE incidents SET proposal=? WHERE id=?', (json.dumps(result), ident))
 	resolver_move(ident, generation, next_phase, 'Executor result: ' + str(status), operation=result.get('id'), next_at=time.time() + 15)
 
