@@ -252,6 +252,20 @@ class ResolverTests(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			self.env['resolver_config']({**body,'local_model':'bad model\nname'})
 
+	def test_worker_heartbeat_staleness_and_error_recovery(self):
+		heartbeat=self.env['resolver_worker_heartbeat']
+		health=self.env['resolver_worker_health']
+		self.assertEqual(health()['incident']['status'],'not_observed')
+		heartbeat('incident','error')
+		heartbeat('incident','running')
+		heartbeat('incident','error')
+		self.assertEqual(health()['incident']['consecutive_errors'],2)
+		heartbeat('incident','ok')
+		self.assertEqual(health()['incident']['consecutive_errors'],0)
+		with connect(self.db) as db:
+			db.execute('UPDATE resolver_heartbeat SET updated=0')
+		self.assertEqual(health()['incident']['status'],'stale')
+
 	def test_no_repair_after_grafana_recovered(self):
 		stamp = time.time() - 10
 		self.event(received=stamp)

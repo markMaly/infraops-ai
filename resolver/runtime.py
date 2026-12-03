@@ -35,6 +35,29 @@ def resolver_init():
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
 
 
+def resolver_worker_heartbeat(worker,status):
+	if worker not in ('incident','ingestion','jira') or status not in ('running','ok','error'):
+		raise ValueError('Invalid heartbeat')
+	with resolver_database.connect(DB) as db:
+		db.execute('CREATE TABLE IF NOT EXISTS resolver_heartbeat (worker TEXT PRIMARY KEY,status TEXT NOT NULL,updated REAL NOT NULL,errors INTEGER NOT NULL)')
+		db.execute("INSERT INTO resolver_heartbeat VALUES (?,?,?,?) ON CONFLICT(worker) DO UPDATE SET status=excluded.status,updated=excluded.updated,errors=CASE WHEN excluded.status='error' THEN errors+1 WHEN excluded.status='ok' THEN 0 ELSE errors END",(worker,status,time.time(),int(status=='error')))
+
+
+def resolver_worker_health():
+	with resolver_database.connect(DB) as db:
+		db.execute('CREATE TABLE IF NOT EXISTS resolver_heartbeat (worker TEXT PRIMARY KEY,status TEXT NOT NULL,updated REAL NOT NULL,errors INTEGER NOT NULL)')
+		rows={row[0]:row[1:] for row in db.execute('SELECT worker,status,updated,errors FROM resolver_heartbeat')}
+	result={}
+	for worker,limit in (('incident',300),('ingestion',60),('jira',300)):
+		if worker not in rows:
+			result[worker]={'status':'not_observed'}
+			continue
+		status,stamp,errors=rows[worker]
+		age=max(0,round(time.time()-stamp))
+		result[worker]={'status':'stale' if age>limit else status,'age_seconds':age,'consecutive_errors':errors}
+	return result
+
+
 def resolver_settings():
 	with resolver_database.connect(DB) as db:
 		row = db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
@@ -77,7 +100,7 @@ def resolver_config(body=None):
 		with resolver_database.connect(DB) as db:
 			db.execute('INSERT OR REPLACE INTO resolver_settings VALUES (1,?)', (json.dumps(body),))
 	return {'settings': resolver_settings(), 'models': list(RESOLVER_MODELS),
-			'local_backend': resolver_local_backend_status(),
+			'local_backend': resolver_local_backend_status(), 'workers': resolver_worker_health(),
 			'runbook': 'alloy_start', 'note': 'Limits apply to Alloy only; other repairs require an operator.'}
 
 
@@ -325,8 +348,12 @@ def resolver_jira_publish():
 def resolver_jira_worker():
 	while True:
 		try:
+			resolver_worker_heartbeat('jira','running')
 			resolver_jira_publish()
+			resolver_worker_heartbeat('jira','ok')
 		except Exception as exc:
+			try: resolver_worker_heartbeat('jira','error')
+			except Exception: pass
 			print('Jira worker error:',type(exc).__name__,flush=True)
 		time.sleep(60)
 
@@ -573,9 +600,13 @@ def incident_worker():
 	# One consumer owns AI and repair stages; inbox ingestion remains independently responsive.
 	while True:
 		try:
+			resolver_worker_heartbeat('incident','running')
 			ingest()
 			resolver_tick()
+			resolver_worker_heartbeat('incident','ok')
 		except Exception as exc:
+			try: resolver_worker_heartbeat('incident','error')
+			except Exception: pass
 			print('Resolver error:', type(exc).__name__, flush=True)
 		time.sleep(3)
 
@@ -584,8 +615,12 @@ def healing_worker():
 	# Replace the legacy competing repair loop with ingestion only.
 	while True:
 		try:
+			resolver_worker_heartbeat('ingestion','running')
 			ingest()
+			resolver_worker_heartbeat('ingestion','ok')
 		except Exception as exc:
+			try: resolver_worker_heartbeat('ingestion','error')
+			except Exception: pass
 			print('Resolver ingestion error:', type(exc).__name__, flush=True)
 		time.sleep(3)
 
