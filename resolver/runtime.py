@@ -3,7 +3,7 @@
 RESOLVER_MODELS = ('gpt-4.1-mini', 'gpt-5.4-mini')
 RESOLVER_DEFAULTS = {'analysis_model': 'gpt-5.4-mini', 'resolution_model': 'gpt-5.4-mini',
 					 'verification_model': 'gpt-4.1-mini', 'max_attempts': 3,
-					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False}
+					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False, 'ai_mode': 'local_first'}
 
 
 class ResolverConnection(sqlite3.Connection):
@@ -41,9 +41,11 @@ def resolver_settings():
 
 def resolver_config(body=None):
 	if body is not None:
-		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop'}).issubset(body):
+		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode'}).issubset(body):
 			raise ValueError('Invalid resolver settings fields')
 		body = {**resolver_settings(), **body}
+		if body['ai_mode'] not in ('local_first','local_only','cloud_first','hybrid'):
+			raise ValueError('Invalid AI routing mode')
 		if body['auto_mode'] not in ('safe', 'full') or type(body['emergency_stop']) is not bool:
 			raise ValueError('Invalid automatic repair policy')
 		for name in ('analysis_model', 'resolution_model', 'verification_model'):
@@ -150,15 +152,17 @@ def resolver_case(ident):
 	return dict(row) if row else None
 
 
+RESOLVER_BACKEND_FAILURES = {}
+
 def resolver_ai(case, stage, prompt, session):
 	# Model output is advice only. It never selects an executable command or authorizes closure.
 	import os
 	import urllib.request
 	import urllib.parse
-	mode = os.environ.get('INFRAOPS_AI_MODE', 'local_first')
+	mode = resolver_settings().get('ai_mode', 'local_first')
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
 	model = os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
-	if mode not in ('local_first', 'local_only', 'cloud_first'):
+	if mode not in ('local_first', 'local_only', 'cloud_first', 'hybrid'):
 		raise ValueError('Invalid AI routing mode')
 	def record(backend, outcome):
 		with resolver_database.connect(DB) as db:
@@ -182,11 +186,16 @@ def resolver_ai(case, stage, prompt, session):
 		return report
 	backends = [('local', local)] if mode == 'local_only' else [('cloud', cloud), ('local', local)] if mode == 'cloud_first' else [('local', local), ('cloud', cloud)]
 	for name, backend in backends:
+		if RESOLVER_BACKEND_FAILURES.get(name, 0) > time.monotonic():
+			record(name, 'circuit_open')
+			continue
 		try:
 			report = backend()
 		except Exception as exc:
+			RESOLVER_BACKEND_FAILURES[name] = time.monotonic() + 60
 			record(name, type(exc).__name__)
 			continue
+		RESOLVER_BACKEND_FAILURES.pop(name, None)
 		record(name, 'success')
 		return report
 	raise RuntimeError('Configured AI backends unavailable')
