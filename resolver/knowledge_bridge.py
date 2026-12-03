@@ -271,54 +271,58 @@ class KnowledgeBridge:
 		}
 
 	def get_strategy_prediction_for_fingerprint(self, incident_fingerprint: str) -> Dict[str, Any]:
-		"""
-		Analyze history to predict which strategy is most likely to succeed.
-		Returns: {best_strategy_index: int, confidence_per_strategy: {1: 0.8, 2: 0.5, ...}, recommendation: str}
-		"""
+		"""Rank repair strategies using decayed confidence and user feedback."""
+		cache_key = f"strategy_pred_{incident_fingerprint}"
+		cached = self.query_cache.get(cache_key)
+		if cached and time.time() - cached[1] < 60:
+			return cached[0]
 		repair_ids = self.fingerprint_index.get(incident_fingerprint, [])
 		strategy_stats: Dict[int, List[float]] = {1: [], 2: [], 3: []}
-
 		now = time.time()
 		for rid in repair_ids:
 			entry = self.memory.get(rid)
 			if entry and not entry.is_expired(now):
-				conf = entry.update_confidence_decayed(now)
-				# Boost confidence if user approved
+				confidence = entry.update_confidence_decayed(now)
 				if entry.chat_feedback == 'approved':
-					conf = min(1.0, conf + 0.2)
-				# Penalties for rejections are already in recommendation ranking
-				strategy_stats[entry.strategy_index].append(conf)
+					confidence = min(1.0, confidence + 0.2)
+				elif entry.chat_feedback == 'rejected':
+					confidence = max(0.0, confidence - 0.3)
+				strategy_stats[entry.strategy_index].append(confidence)
 
-		# Calculate average confidence per strategy
-		strategy_scores = {}
-		for strategy_idx in [1, 2, 3]:
-			confidences = strategy_stats[strategy_idx]
-			if confidences:
-				strategy_scores[strategy_idx] = {
-					'avg_confidence': sum(confidences) / len(confidences),
-					'success_count': len(confidences),
-					'approval_rate': len([c for c in confidences if c > 0.7]) / len(confidences)
-				}
-
+		strategy_scores = {
+			index: {
+				'avg_confidence': sum(values) / len(values),
+				'success_count': len(values),
+				'approval_rate': sum(value > 0.7 for value in values) / len(values)
+			}
+			for index, values in strategy_stats.items() if values
+		}
 		if not strategy_scores:
-			return {
-				'best_strategy_index': 1,  # Default to first strategy
+			result = {
+				'best_strategy_index': 1,
 				'confidence_per_strategy': {1: 0.5, 2: 0.5, 3: 0.5},
 				'recommendation': 'No history for this fingerprint; try strategy 1 (most reliable)'
 			}
-
-		best_idx = max(strategy_scores.keys(), key=lambda k: strategy_scores[k]['avg_confidence'])
-
-		# PERFORMANCE: Cache this result (frequent lookups for same fingerprint)
-		cache_key = f"strategy_pred_{incident_fingerprint}"
-		result = {
-			'best_strategy_index': best_idx,
-			'confidence_per_strategy': {k: v['avg_confidence'] for k, v in strategy_scores.items()},
-			'recommendation': f'Strategy {best_idx} succeeded {strategy_scores[best_idx]["success_count"]} times (avg confidence {strategy_scores[best_idx]["avg_confidence"]:.2f})'
-		}
+		else:
+			best_idx = max(strategy_scores, key=lambda index: strategy_scores[index]['avg_confidence'])
+			best_score = strategy_scores[best_idx]['avg_confidence']
+			if best_score >= 0.85:
+				recommendation = f'Strategy {best_idx} highly recommended ({best_score:.1%} confidence)'
+			elif best_score >= 0.7:
+				recommendation = f'Strategy {best_idx} recommended ({best_score:.1%} confidence)'
+			else:
+				recommendation = f'Strategy {best_idx} tested but low confidence; consider alternatives'
+			result = {
+				'best_strategy_index': best_idx,
+				'confidence_per_strategy': {
+					index: round(strategy_scores[index]['avg_confidence'], 2) if index in strategy_scores else 0.5
+					for index in (1, 2, 3)
+				},
+				'recommendation': recommendation,
+				'strategy_stats': strategy_scores
+			}
 		self.query_cache[cache_key] = (result, time.time())
 		return result
-
 	def batch_get_recommendations(self, fingerprints: List[str], max_count: int = 5) -> Dict[str, List[Tuple[str, float]]]:
 		"""
 		PERFORMANCE: Batch lookup of recommendations for multiple fingerprints.
@@ -366,33 +370,10 @@ class KnowledgeBridge:
 		return results
 
 	def _invalidate_cache_for_fingerprint(self, fingerprint: str):
-		"""Invalidate cache when knowledge updates (e.g., new repair recorded)."""
-		keys_to_remove = [k for k in self.query_cache.keys() if fingerprint in k]
-		for k in keys_to_remove:
-			del self.query_cache[k]
-		best_score = strategy_scores[best_idx]['avg_confidence']
-
-		confidence_map = {}
-		for idx in [1, 2, 3]:
-			if idx in strategy_scores:
-				confidence_map[idx] = round(strategy_scores[idx]['avg_confidence'], 2)
-			else:
-				confidence_map[idx] = 0.5  # Neutral default for untested strategies
-
-		if best_score >= 0.85:
-			recommendation = f"Strategy {best_idx} highly recommended ({best_score:.1%} success rate)"
-		elif best_score >= 0.7:
-			recommendation = f"Strategy {best_idx} recommended ({best_score:.1%} success rate)"
-		else:
-			recommendation = f"Strategy {best_idx} tested but low success; consider alternatives"
-
-		return {
-			'best_strategy_index': best_idx,
-			'confidence_per_strategy': confidence_map,
-			'recommendation': recommendation,
-			'strategy_stats': strategy_scores
-		}
-
+		"""Invalidate cached recommendations and predictions for a fingerprint."""
+		keys_to_remove = [key for key in self.query_cache if fingerprint in key]
+		for key in keys_to_remove:
+			del self.query_cache[key]
 	def cleanup_expired(self) -> int:
 		"""
 		Remove expired entries from memory.
