@@ -1525,39 +1525,53 @@ def valid_session(s):
     return isinstance(s,str) and (s=="legacy" or re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",s) is not None)
 INTEGRATION_CHECKS = None
 INTEGRATION_CHECKS_LOCK = threading.Lock()
+def integration_context():
+    from resolver.integration_service import IntegrationService
+    from resolver.integration_registry import build_connection_checks
+    global INTEGRATION_CHECKS
+    key = os.environ.get('INFRAOPS_CREDENTIAL_KEY')
+    if not key:
+        raise RuntimeError('Credential encryption key not configured')
+    with INTEGRATION_CHECKS_LOCK:
+        if INTEGRATION_CHECKS is None:
+            service = IntegrationService(DB, key.encode('ascii'))
+            enrollment = json.loads(os.environ.get('INFRAOPS_INTEGRATION_ENROLLMENT', '[]'))
+            INTEGRATION_CHECKS = build_connection_checks(service, enrollment)
+        return INTEGRATION_CHECKS.service, INTEGRATION_CHECKS
+
+def integration_worker():
+    while True:
+        try:
+            if os.environ.get('INFRAOPS_INTEGRATION_PERIODIC') == '1':
+                _, checks = integration_context()
+                checks.check_all()
+        except Exception:
+            pass
+        time.sleep(300)
+
 
 class Handler(BaseHTTPRequestHandler):
     def respond(self,status,data,ctype='application/json'):
         self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())
     def valid(self): return self.headers.get('Host') in ('localhost:8090','127.0.0.1:8090')
     def integration_settings(self, body=None):
-        # Use the same authenticated administrative boundary as other settings.
-        # Fail closed when the separately provisioned encryption key is unavailable.
+        import hmac
+        admin = os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN', '')
+        supplied = self.headers.get('Authorization', '')
+        if len(admin) < 32 or not hmac.compare_digest(supplied.encode(), ('Bearer ' + admin).encode()):
+            return self.respond(403, '{"error":"Integration administrator authorization required"}')
         try:
-            from resolver.integration_service import IntegrationService
-            key = os.environ.get('INFRAOPS_CREDENTIAL_KEY')
-            if not key:
-                return self.respond(503, '{"error":"Credential encryption key not configured"}')
-            service = IntegrationService(DB, key.encode('ascii'))
-            if body is not None and isinstance(body, dict) and body.get('action') == 'test':
-                if set(body) != {'action', 'integration', 'device'}:
+            service, checks = integration_context()
+            if isinstance(body, dict) and body.get('action') == 'test':
+                if set(body) != {'action','integration','device'}:
                     raise ValueError('Invalid test request')
-                from resolver.integration_registry import build_connection_checks
-                global INTEGRATION_CHECKS
-                with INTEGRATION_CHECKS_LOCK:
-                    if INTEGRATION_CHECKS is None:
-                        enrollment = json.loads(os.environ.get('INFRAOPS_INTEGRATION_ENROLLMENT', '[]'))
-                        INTEGRATION_CHECKS = build_connection_checks(service, enrollment)
-                    checks = INTEGRATION_CHECKS
                 result = checks.check(body['integration'], body['device'])
             else:
                 result = service.settings() if body is None else service.change(body)
-                with INTEGRATION_CHECKS_LOCK:
-                    if INTEGRATION_CHECKS is not None and body is not None:
-                        INTEGRATION_CHECKS.invalidate(body['integration'], body['device'])
-                    if INTEGRATION_CHECKS is not None:
-                        for profile in result['profiles']:
-                            profile['connection'] = INTEGRATION_CHECKS.status(profile['integration'], profile['device'])
+                if body is not None:
+                    checks.invalidate(body['integration'], body['device'])
+                for profile in result['profiles']:
+                    profile['connection'] = checks.status(profile['integration'], profile['device'])
             return self.respond(200, json.dumps(result))
         except ValueError:
             return self.respond(400, '{"error":"Invalid integration configuration"}')

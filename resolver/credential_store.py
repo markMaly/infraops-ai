@@ -2,10 +2,10 @@
 import json
 import sqlite3
 from contextlib import closing
-from cryptography.fernet import Fernet
 
 class CredentialStore:
     def __init__(self, database, key):
+        from cryptography.fernet import Fernet
         self.database = database
         self.cipher = Fernet(key)
         with closing(sqlite3.connect(database)) as db, db:
