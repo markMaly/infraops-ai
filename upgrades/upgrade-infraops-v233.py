@@ -221,50 +221,40 @@ def compile_python(source):
 			os.unlink(f.name)
 
 def main():
-	if len(sys.argv) < 2:
-		print("Usage: python upgrade-infraops-v233.py <output_directory> [v231_app_path] [v230_executor_path]")
-		sys.exit(1)
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument('agent', type=Path, help='Installed V2.32 app.py')
+	parser.add_argument('executor', type=Path, help='Installed V2.32 executor.py')
+	parser.add_argument('output', type=Path, help='New output directory')
+	args = parser.parse_args()
 
-	output_dir = Path(sys.argv[1])
-	output_dir.mkdir(exist_ok=True, parents=True)
+	if not args.agent.is_file():
+		parser.error(f'Installed app not found: {args.agent}')
+	if not args.executor.is_file():
+		parser.error(f'Installed executor not found: {args.executor}')
 
-	# Default paths to installed sources
-	v231_app_path = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("output/app.py")
-	v230_executor_path = Path(sys.argv[3]) if len(sys.argv) > 3 else Path("output/executor.py")
+	outputs = {
+		'app.py': patch_agent(args.agent.read_text(encoding='utf-8')),
+		'executor.py': patch_executor(args.executor.read_text(encoding='utf-8')),
+	}
+	for name, text in outputs.items():
+		compile(text, name, 'exec')
 
-	if not v231_app_path.exists():
-		print(f"V2.31 app not found at {v231_app_path}")
-		sys.exit(1)
-	if not v230_executor_path.exists():
-		print(f"V2.30+ executor not found at {v230_executor_path}")
-		sys.exit(1)
+	args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+	for name, text in outputs.items():
+		path = args.output / name
+		path.touch(mode=0o600, exist_ok=False)
+		path.write_text(text, encoding='utf-8')
 
-	print(f"[V2.33] Staging from {v231_app_path}")
+	ui_path = Path(__file__).resolve().parents[1] / 'ui' / 'index.html'
+	if ui_path.is_file():
+		html = embed_html(ui_path.read_text(encoding='utf-8'))
+		path = args.output / 'index.html'
+		path.touch(mode=0o600, exist_ok=False)
+		path.write_text(html, encoding='utf-8')
 
-	# Patch app
-	app_content = v231_app_path.read_text(encoding="utf-8")
-	app_content = patch_agent(app_content)
-	compile_python(app_content)
-	(output_dir / "app.py").write_text(app_content, encoding="utf-8")
-	print("[V2.33] app.py patched")
+	print(f'[V2.33] Staged outputs in {args.output}')
+	print('Next: Review outputs, run tests, and deploy with scripts/deploy.py')
 
-	# Patch executor
-	executor_content = v230_executor_path.read_text(encoding="utf-8")
-	executor_content = patch_executor(executor_content)
-	compile_python(executor_content)
-	(output_dir / "executor.py").write_text(executor_content, encoding="utf-8")
-	print("[V2.33] executor.py patched")
 
-	# Patch UI
-	ui_path = Path("ui/index.html")
-	if ui_path.exists():
-		html_content = ui_path.read_text(encoding="utf-8")
-		html_content = embed_html(html_content)
-		(output_dir / "index.html").write_text(html_content, encoding="utf-8")
-		print("[V2.33] index.html enhanced")
-
-	print(f"[V2.33] Staged outputs in {output_dir}")
-	print("Next: Review outputs, run tests, and deploy with scripts/deploy.py")
-
-if __name__ == "__main__":
+if __name__ == '__main__':
 	main()
