@@ -536,6 +536,10 @@ def resolver_training_export():
 			'requires_human_curation': True
 		}, ensure_ascii=True)
 
+	if 'learning_curated_outcomes' in globals():
+		for curated in learning_curated_outcomes(DB):
+			yield json.dumps(curated,ensure_ascii=True)
+
 	if 'rca_training_rows' in globals():
 		for reviewed in rca_training_rows(DB):
 			yield json.dumps(reviewed,ensure_ascii=True)
@@ -1255,13 +1259,21 @@ def resolver_tick():
 		jira_matches=resolver_jira_history(c)
 		jira_references=[item['historical_reference'] for item in jira_matches if item.get('done') and item.get('historical_reference')][:2]
 	strategy=None
+	quality=None
+	if phase=='diagnosing' and 'learning_quality' in globals():
+		try:
+			quality=learning_quality(DB,c['fingerprint'])
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,ident,'learning_quality',{'generation':generation,**quality})
+		except (ValueError,TypeError,sqlite3.Error,KeyError):
+			quality={'allow_fast_path':False}
 	if phase=='diagnosing' and (service_target is not None or docker_target is not None) and 'recovery_strategy' in globals():
 		target=service_target if service_target is not None else {'kind':'docker','device':docker_target['service']}
 		try:
 			strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
 			with resolver_database.connect(DB) as db:
 				resolver_log(db,ident,'recovery_strategy',{'generation':generation,**strategy})
-			if recovery_strategy_fast_path(strategy,c,settings,correlations):
+			if (quality is None or quality.get('allow_fast_path') is True) and recovery_strategy_fast_path(strategy,c,settings,correlations):
 				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())
 				return
 		except (ValueError,TypeError,sqlite3.Error,KeyError):
@@ -1274,7 +1286,7 @@ def resolver_tick():
 			performance={'eligible_fast_path':False}
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'runbook_evaluation',performance)
-		if performance['eligible_fast_path']:
+		if performance['eligible_fast_path'] and (quality is None or quality.get('allow_fast_path') is True) and settings.get('auto_mode')=='full' and settings.get('emergency_stop') is False and not correlations and not c['attempts'] and not c['operation']:
 			resolver_move(ident,generation,'resolving','Previously verified runbook; independent live prerequisites still required.',next_at=time.time())
 			return
 	if phase in ('diagnosing', 'planning', 'verification_review'):
