@@ -32,6 +32,8 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('def resolver_test_local_backend()',staged)
             self.assertIn('class WorkerSupervisor:',staged)
             self.assertIn('def certificate_health_worker():',staged)
+            self.assertIn('def preventive_maintenance_worker():',staged)
+            self.assertIn("if self.path=='/maintenance':",staged)
             self.assertIn("if self.path=='/certificate-health':",staged)
             self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
             self.assertEqual(guard.count('def cloudflare_diagnostics(q):'),1)
