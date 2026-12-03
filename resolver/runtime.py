@@ -902,7 +902,19 @@ def resolver_wan_context(labels):
 		if not all(k in paths for k in (binding['primary'],binding['backup'])):
 			return None
 		lan=application_health(binding['lan_probe'],time.time()-120)
-		return wan_recovery_diagnose(binding,wan_snapshot(DB),lan)
+		result=wan_recovery_diagnose(binding,wan_snapshot(DB),lan)
+		if os.environ.get('INFRAOPS_WAN_ROUTE_DIAGNOSTICS')=='1':
+			try:
+				route_binding=wan_route_bindings(json.loads(os.environ.get('INFRAOPS_WAN_ROUTE_BINDINGS','[]'))).get(labels.get('instance'))
+				if route_binding:
+					state=device_rpc({'_ui':'routeros_wan_route_read','device':route_binding['device'],'profile':route_binding['profile']})
+					client=application_health(route_binding['client_probe'],time.time()-120)
+					route=wan_route_diagnosis(route_binding,result,state,client)
+					route['scheduler_progress']=scheduler_progress(DB,route_binding,state)
+					result['route_diagnostics']=route
+			except Exception:
+				result['route_diagnostics']={'status':'unknown','authority':'none'}
+		return result
 	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
 		return None
 
