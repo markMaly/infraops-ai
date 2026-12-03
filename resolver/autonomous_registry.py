@@ -12,6 +12,7 @@ _AUTONOMOUS_CATALOG={
     "technitium_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},
     "mikrotik_link_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
     "ubuntu_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},
+    "fibaro_health":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
 def autonomous_catalog():
