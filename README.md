@@ -697,3 +697,12 @@ the staging chain and CI pass, and a non-production environment verifies all
 write boundaries, rollback and health checks.
 
 TopologyMemory is a persistent evidence store only. It does not collect device observations automatically and must not be used as authorization. Actual collectors require the installed executor contract.
+
+
+### Root cause correlation (V2.35)
+Set INFRAOPS_ALERT_DEVICE_MAP to a JSON mapping of exact Grafana instance labels
+to enrolled device IDs. Set INFRAOPS_DEPENDENCIES to a JSON mapping of device IDs
+to lists of their upstream dependencies. Both default to empty; no topology is
+assumed. Cycles are rejected. Only currently firing alerts with compatible onset
+times are candidates. The resolver logs hypotheses and shows them in Incidents;
+it does not automatically suppress alerts, authorize writes, or claim causality.

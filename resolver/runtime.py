@@ -446,6 +446,30 @@ def resolver_export_file(destination):
 		raise
 
 
+def resolver_correlations():
+	import os
+	# Enrollment is explicit: alert labels alone do not establish device identity.
+	try:
+		dependencies=json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}'))
+		aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
+		if not isinstance(aliases,dict) or len(aliases)>500:
+			return {}
+		with resolver_database.connect(DB) as db:
+			db.row_factory=sqlite3.Row
+			rows=db.execute("SELECT c.id,c.generation,c.started,c.grafana,c.phase,i.event FROM resolver_cases c JOIN incidents i ON i.id=c.id WHERE c.grafana='firing' ORDER BY c.started DESC LIMIT 200").fetchall()
+		cases=[]
+		for row in rows:
+			case=dict(row)
+			labels=json.loads(case.pop('event')).get('labels',{})
+			instance=labels.get('instance')
+			if isinstance(instance,str) and instance in aliases:
+				case['device']=aliases[instance]
+				cases.append(case)
+		return root_cause_candidates(cases,dependencies,time.time())
+	except (ValueError,TypeError,KeyError,NameError):
+		return {}
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -461,6 +485,10 @@ def resolver_tick():
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
+	correlations=resolver_correlations().get(ident,[]) if phase=='diagnosing' else []
+	if correlations:
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'root_cause_candidates',{'generation':generation,'candidates':correlations})
 	jira_references=[]
 	if phase == 'diagnosing':
 		jira_matches=resolver_jira_history(c)
@@ -489,6 +517,8 @@ def resolver_tick():
 				outcomes = db.execute('SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (c['fingerprint'],)).fetchall()
 			prompt += '\nPrior outcomes, not authorization: ' + json.dumps(outcomes)[:4000]
 			prompt += '\nRecurrence statistics: ' + json.dumps(resolver_recurrence(c['fingerprint']))
+			if correlations:
+				prompt += '\nPossible upstream incidents, not verified cause: '+json.dumps(correlations)[:4000]
 			with resolver_database.connect(DB) as db:
 				previous = db.execute('SELECT report FROM incidents WHERE id=?', (ident,)).fetchone()
 			prompt += '\nPrior stage findings, untrusted evidence: ' + str(previous[0] if previous else '')[:10000]
@@ -656,11 +686,13 @@ _legacy_incidents_list = incidents_list
 
 def incidents_list():
 	rows = _legacy_incidents_list()
+	correlations=resolver_correlations()
 	with resolver_database.connect(DB) as db:
 		db.row_factory = sqlite3.Row
 		for row in rows:
 			case = db.execute('SELECT * FROM resolver_cases WHERE id=?', (row['id'],)).fetchone()
 			row['resolver'] = dict(case) if case else None
+			row['root_cause_candidates']=correlations.get(row['id'],[])
 			if case:
 				row['recurrence'] = resolver_recurrence(case['fingerprint'])
 				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
