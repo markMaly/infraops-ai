@@ -6,6 +6,7 @@ import time
 import re
 from contextlib import closing
 from .topology_memory import TopologyMemory
+from .topology_changes import topology_track_snapshot
 
 INVENTORY_MENUS=("/ip/arp","/interface/bridge/host","/ip/neighbor","/interface/ethernet")
 
@@ -41,6 +42,7 @@ def topology_discover(database,rpc,devices):
                 rows=result.get("rows")
                 if not isinstance(rows,list) or len(rows)>500:
                     continue
+                topology_track_snapshot(database,device,kind,rows)
                 for row in rows:
                     if kind=="neighbors":
                         protocols=set(row.get("discovered-by","").lower().split(","))

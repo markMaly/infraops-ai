@@ -2,6 +2,7 @@
 import sqlite3
 import time
 from contextlib import closing
+from .topology_changes import topology_change_history
 
 def build_topology_graph(rows,now,max_age=3600):
     links={}
@@ -38,4 +39,5 @@ def topology_graph_snapshot(database):
         rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE observed>=? ORDER BY observed DESC LIMIT 2001",(now-3600,)).fetchall() if exists else []
     result=build_topology_graph(rows[:2000],now)
     result["truncated"]=len(rows)>2000
+    result["changes"]=topology_change_history(database)
     return result
