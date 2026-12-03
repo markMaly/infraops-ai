@@ -35,6 +35,8 @@ def resolver_init():
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
 		db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE EXISTS (SELECT 1 FROM resolver_cases c WHERE c.id=resolver_episodes.incident AND c.generation=resolver_episodes.generation AND c.phase='escalated')",(time.time(),))
 		db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id IN (SELECT id FROM resolver_cases WHERE phase='escalated')")
+		if 'quarantine_orphaned_reservations' in globals():
+			quarantine_orphaned_reservations(db,time.time())
 
 
 def resolver_worker_restarted(worker):
@@ -50,6 +52,8 @@ def resolver_worker_restarted(worker):
 				db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(time.time(),ident,generation))
 				db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
 				resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':detail})
+				if 'settle_recovery_reservation' in globals():
+					settle_recovery_reservation(db,ident,generation,'escalated',time.time())
 	resolver_worker_heartbeat(worker,'running')
 
 
@@ -145,6 +149,8 @@ def resolver_move(ident, generation, phase, detail, **values):
 				if case:
 					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 						(ident, generation, case[0], 'escalated', case[1], case[2], str(detail)[:1000], time.time()))
+			if 'settle_recovery_reservation' in globals():
+				settle_recovery_reservation(db,ident,generation,phase,time.time())
 			state = 'resolved' if phase == 'resolved' else 'analysis_incomplete' if phase == 'escalated' else phase
 			db.execute('UPDATE incidents SET state=?,updated=? WHERE id=?', (state, time.time(), ident))
 	return bool(changed)
@@ -193,6 +199,8 @@ def resolver_ingest():
 						resolver_log(db, ident, 'grafana_resolved', {'received': received})
 						continue
 					if row:
+						if 'settle_recovery_reservation' in globals():
+							settle_recovery_reservation(db,ident,row[2],'escalated',now)
 						db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'superseded') WHERE incident=? AND generation=?", (now,ident,row[2]))
 						resolver_log(db, ident, 'previous_episode', {'generation': row[2], 'phase': row[1]})
 					db.execute('INSERT OR REPLACE INTO resolver_cases (id,fingerprint,phase,generation,attempts,operation,next_at,started,attempt_at,grafana,last_received,detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -611,6 +619,22 @@ def resolver_service_verified(c,target,observation):
 	return resolver_move(ident,generation,'verification_review','Independent application health verified.',next_at=time.time())
 
 
+def resolver_reserve_target(c,kind,alias,dispatch):
+	if 'reserve_recovery_target' not in globals():
+		return True
+	try:
+		result=reserve_recovery_target(DB,recovery_target(kind,alias),c['id'],c['generation'],dispatch)
+	except Exception:
+		result='unavailable'
+	if result=='claimed':
+		return True
+	if result=='busy':
+		resolver_move(c['id'],c['generation'],'resolving','Another incident owns the repair target; recheck independent health.',next_at=time.time()+30)
+	else:
+		resolver_move(c['id'],c['generation'],'escalated','Repair reservation denied: '+result)
+	return False
+
+
 def resolver_service_tick(c,target,settings):
 	ident,generation,phase=c['id'],c['generation'],c['phase']
 	try:
@@ -654,7 +678,10 @@ def resolver_service_tick(c,target,settings):
 	if c['attempts']>=1:
 		resolver_move(ident,generation,'escalated','Service proposal already attempted; no automatic replay.')
 		return
-	if not resolver_move(ident,generation,'dispatching','Persisted before manual service proposal.',attempts=1,attempt_at=time.time()):
+	dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
+	if not resolver_reserve_target(c,'service',target['device'],dispatch):
+		return
+	if not resolver_move(ident,generation,'dispatching','Persisted before service operation.',attempts=1,attempt_at=time.time()):
 		return
 	try:
 		policy=resolver_settings()
@@ -741,6 +768,8 @@ def resolver_docker_tick(c,target,settings):
 		resolver_move(ident,generation,'resolving','Container failure not independently confirmed.',next_at=time.time()+30)
 		return
 	dispatch=hashlib.sha256((ident+':docker:'+str(generation)).encode()).hexdigest()
+	if not resolver_reserve_target(c,'docker',target['service'],dispatch):
+		return
 	if not resolver_move(ident,generation,'dispatching','Persisted before automatic Docker start.',attempts=1,attempt_at=time.time()):
 		return
 	try:
@@ -880,6 +909,19 @@ def resolver_tick():
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__)
 		return
+	if (docker_target is not None or service_target is not None or runbook=='alloy_start') and 'dependency_hold' in globals():
+		try:
+			upstreams=[]
+			for candidate in resolver_correlations().get(ident,[]):
+				parent=resolver_case(candidate['incident'])
+				if parent and parent['generation']==candidate['generation']:
+					upstreams.append(parent)
+			wait=dependency_hold(c,upstreams,time.time())
+		except (ValueError,TypeError,KeyError,sqlite3.Error):
+			wait=0
+		if wait>0:
+			resolver_move(ident,generation,'resolving','Upstream incident active; bounded recovery coordination.',next_at=time.time()+wait)
+			return
 	if docker_target is not None:
 		resolver_docker_tick(c,docker_target,settings)
 		return
@@ -974,6 +1016,8 @@ def resolver_tick():
 		return
 	attempt = c['attempts'] + 1
 	aid = hashlib.sha256((ident + ':v232:' + str(generation) + ':' + str(attempt)).encode()).hexdigest()
+	if not resolver_reserve_target(c,'docker','alloy',aid):
+		return
 	if not resolver_move(ident, generation, 'dispatching', 'Persisted before executor call; never blindly replay after a crash.', attempts=attempt, attempt_at=time.time()):
 		return
 	try:

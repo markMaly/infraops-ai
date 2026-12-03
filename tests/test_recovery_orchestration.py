@@ -1,0 +1,55 @@
+import tempfile
+import sqlite3
+import unittest
+from pathlib import Path
+from resolver.recovery_orchestration import reserve_recovery_target,settle_recovery_reservation,quarantine_orphaned_reservations,dependency_hold,recovery_target
+
+class OrchestrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=Path(tmp.name)/"db"
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_cases(id TEXT,generation INTEGER,phase TEXT,grafana TEXT)")
+            db.executemany("INSERT INTO resolver_cases VALUES (?,1,'resolving','firing')",[("one",),("two",)])
+            db.execute("CREATE TABLE resolver_outcomes(incident TEXT,generation INTEGER,outcome TEXT,operation TEXT)")
+    def reserve(self,incident="one",dispatch="a"*64):
+        return reserve_recovery_target(self.db,"docker:alloy",incident,1,dispatch,100)
+    def test_conflicting_incidents(self):
+        self.assertEqual(self.reserve(),"claimed")
+        self.assertEqual(self.reserve("two","b"*64),"busy")
+    def test_ambiguity_persists(self):
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            settle_recovery_reservation(db,"one",1,"escalated",200)
+        self.assertEqual(self.reserve("two","b"*64),"quarantined")
+    def test_release_requires_verified_outcome(self):
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair','op')")
+            settle_recovery_reservation(db,"one",1,"verification_review",200)
+        self.assertEqual(self.reserve("two","b"*64),"claimed")
+    def test_spontaneous_recovery_does_not_release_claim(self):
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            settle_recovery_reservation(db,"one",1,"resolved",200)
+        self.assertEqual(self.reserve("two","b"*64),"quarantined")
+    def test_orphan_and_case_guard(self):
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE resolver_cases SET generation=2 WHERE id='one'")
+            quarantine_orphaned_reservations(db,200)
+        self.assertEqual(self.reserve(),"case_changed")
+        self.assertEqual(self.reserve("two","b"*64),"quarantined")
+    def test_dependency_wait_bounded(self):
+        case={"phase":"resolving","grafana":"firing","started":100}
+        parent={"phase":"verifying","grafana":"firing"}
+        self.assertEqual(dependency_hold(case,[parent],110),30)
+        self.assertEqual(dependency_hold(case,[parent],270),10)
+        self.assertEqual(dependency_hold(case,[parent],281),0)
+        self.assertEqual(dependency_hold(dict(case,attempts=1),[parent],110),0)
+        self.assertEqual(dependency_hold(case,[dict(parent,phase="escalated")],110),0)
+    def test_target_validation(self):
+        self.assertEqual(recovery_target("docker","alloy"),"docker:alloy")
+        with self.assertRaises(ValueError):
+            recovery_target("docker","../alloy")
