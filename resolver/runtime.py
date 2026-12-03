@@ -231,6 +231,23 @@ def resolver_recurrence(fingerprint):
 	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
 
 
+def resolver_jira_history(case):
+	# Explicit opt-in; disabled by default, and never authorizes a repair.
+	import os
+	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1':
+		return []
+	try:
+		client = JiraHistory(os.environ['INFRAOPS_JIRA_URL'], os.environ['INFRAOPS_JIRA_PROJECT'], os.environ['INFRAOPS_JIRA_EMAIL'], os.environ['INFRAOPS_JIRA_TOKEN'])
+		rows = client.search(case['fingerprint'])
+		with resolver_database.connect(DB) as db:
+			resolver_log(db, case['id'], 'jira_history', {'matches': rows})
+		return rows
+	except Exception as exc:
+		with resolver_database.connect(DB) as db:
+			resolver_log(db, case['id'], 'jira_unavailable', {'error_type':type(exc).__name__})
+		return []
+
+
 def resolver_training_export():
 	"""Curated, metadata-only JSONL export; no raw alerts, reports or credentials.
 	No training or model upload is performed by this function.
@@ -264,6 +281,8 @@ def resolver_tick():
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
+	if phase == 'diagnosing':
+		resolver_jira_history(c)
 	# Previously verified repairs can skip model inference, never the live safety gates.
 	if supported and phase == 'diagnosing' and c['grafana'] == 'firing':
 		with resolver_database.connect(DB) as db:
