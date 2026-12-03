@@ -458,12 +458,27 @@ def resolver_jira_publish():
 			resolver_log(db,ident,'jira_delivery',{'generation':generation,'state':state,'issue_key':key})
 
 
+def resolver_jira_problems():
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_PROBLEM_ENABLED','INFRAOPS_MAINTENANCE_ENABLED')):
+		return
+	client=resolver_jira_client()
+	issue_type=os.environ['INFRAOPS_JIRA_PROBLEM_TYPE_ID']
+	if issue_type==os.environ.get('INFRAOPS_JIRA_ISSUE_TYPE_ID'):
+		raise ValueError('Problem and incident issue types must differ')
+	problem_publish(DB,client,issue_type)
+	if os.environ.get('INFRAOPS_JIRA_PROBLEM_LINK_ENABLED')=='1':
+		problem_link(DB,client,os.environ['INFRAOPS_JIRA_PROBLEM_LINK_TYPE_ID'])
+
+
 def resolver_jira_worker():
 	while True:
 		try:
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
 			resolver_jira_publish()
+			if 'problem_publish' in globals():
+				resolver_jira_problems()
 			resolver_worker_heartbeat('jira','ok')
 		except Exception as exc:
 			try: resolver_worker_heartbeat('jira','error')
