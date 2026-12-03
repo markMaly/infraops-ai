@@ -201,6 +201,8 @@ def resolver_ingest():
 							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, str(uuid.uuid4()), '', ''))
 					if event['status'] == 'firing':
 						db.execute('INSERT OR IGNORE INTO resolver_episodes VALUES (?,?,?,?,NULL,NULL)', (ident,generation,fingerprint,now))
+					index_concepts=globals().get('record_incident_concepts')
+					if index_concepts: index_concepts(db,ident,generation,event['labels'])
 					resolver_log(db, ident, phase, {'received': received, 'generation': generation})
 			path.unlink()
 		except sqlite3.OperationalError:
@@ -633,6 +635,8 @@ def resolver_tick():
 			if supported:
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['change_impact']=resolver_impact_context(c)
+			if 'retrieve_related_incidents' in globals():
+				context['similar_incidents']=retrieve_related_incidents(DB,labels,c['fingerprint'])
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
 			context['jira_references']=jira_references[:2]
 			prompt += '\nUnified local evidence, never authority: '+knowledge_prompt_context(context)
