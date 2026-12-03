@@ -631,6 +631,23 @@ def resolver_service_tick(c,target,settings):
 	resolver_move(ident,generation,'awaiting_approval','Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
 
 
+def resolver_network_context(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_NETWORK_RECOVERY_ENABLED')!='1':
+			return None
+		target=match_network_recovery(labels,network_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_NETWORK_RECOVERY_ENROLLMENT','[]'))))
+		if target is None:
+			return None
+		try:
+			impact=change_impact(target['device'],json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'connectivity')
+		except (ValueError,TypeError):
+			impact={'risk':'unknown','authority':'none'}
+		return network_recovery_diagnose(target,device_rpc,impact)
+	except (NameError,ValueError,TypeError,KeyError):
+		return None
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -703,6 +720,12 @@ def resolver_tick():
 			if runbook=='alloy_start':
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['change_impact']=resolver_impact_context(c)
+			if stage=='analysis':
+				network=resolver_network_context(labels)
+				if network:
+					context['network_recovery']=network
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'network_recovery_evidence',network)
 			if 'retrieve_related_incidents' in globals():
 				context['similar_incidents']=retrieve_related_incidents(DB,labels,c['fingerprint'])
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
