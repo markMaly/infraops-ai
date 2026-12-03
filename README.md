@@ -706,3 +706,9 @@ to lists of their upstream dependencies. Both default to empty; no topology is
 assumed. Cycles are rejected. Only currently firing alerts with compatible onset
 times are candidates. The resolver logs hypotheses and shows them in Incidents;
 it does not automatically suppress alerts, authorize writes, or claim causality.
+
+Root cause scheduling prioritizes due upstream cases over dependent diagnosis/repair
+cases. Verification and pending approval polling retain priority. A first downstream
+write can be deferred for up to 120 seconds from incident onset only while an enrolled
+upstream incident is verifying a recorded operation. This is not alarm suppression;
+normal independent prerequisites and executor policy remain mandatory.

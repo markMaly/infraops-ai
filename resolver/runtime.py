@@ -474,10 +474,16 @@ def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
 		db.row_factory = sqlite3.Row
-		row = db.execute("SELECT c.*,i.event,i.session FROM resolver_cases c JOIN incidents i ON i.id=c.id WHERE c.phase NOT IN ('resolved','escalated','observing') AND c.next_at<=? ORDER BY c.next_at LIMIT 1", (time.time(),)).fetchone()
-	if row is None:
+		rows = db.execute("SELECT c.*,i.event,i.session FROM resolver_cases c JOIN incidents i ON i.id=c.id WHERE c.phase NOT IN ('resolved','escalated','observing') AND c.next_at<=? ORDER BY c.next_at LIMIT 100", (time.time(),)).fetchall()
+	if not rows:
 		return
-	c = dict(row)
+	candidates=[dict(row) for row in rows]
+	try:
+		correlation_map=resolver_correlations()
+		c=prioritize_due_cases(candidates,correlation_map)[0]
+	except (NameError,ValueError,TypeError):
+		correlation_map={}
+		c=candidates[0]
 	ident, generation, phase = c['id'], c['generation'], c['phase']
 	event = json.loads(c['event'])
 	labels = event['labels']
@@ -485,7 +491,7 @@ def resolver_tick():
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
-	correlations=resolver_correlations().get(ident,[]) if phase=='diagnosing' else []
+	correlations=correlation_map.get(ident,[]) if phase=='diagnosing' else []
 	if correlations:
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'root_cause_candidates',{'generation':generation,'candidates':correlations})
@@ -612,6 +618,19 @@ def resolver_tick():
 	# Deterministic known runbook only; arbitrary model text is never dispatched.
 	if state.get('status') != 'exited' or not sample or sample[0] != 0 or not -5 <= time.time()-sample[1] <= 120:
 		resolver_move(ident, generation, 'resolving', 'Repair prerequisites not independently confirmed.', next_at=time.time() + 30)
+		return
+	# Only defer a first write briefly if an enrolled upstream incident is actively being repaired.
+	# Recompute the hypothesis and live state; never close or suppress downstream alerts.
+	try:
+		upstreams=resolver_correlations().get(ident,[])
+		for upstream in upstreams:
+			parent=resolver_case(upstream['incident'])
+			upstream['active_repair']=bool(parent and parent['generation']==upstream['generation'] and parent['grafana']=='firing' and parent['phase']=='verifying' and parent['operation'])
+		wait=upstream_wait_seconds(c,upstreams,time.time())
+	except (NameError,ValueError,TypeError,KeyError):
+		wait=0
+	if wait>0:
+		resolver_move(ident,generation,'resolving','Upstream repair verification in progress; bounded dependency wait.',next_at=time.time()+wait)
 		return
 	# Reload policy immediately before dispatch; legacy clients preserve these fields.
 	policy = resolver_settings()

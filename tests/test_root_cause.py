@@ -19,3 +19,20 @@ class RootCauseTests(unittest.TestCase):
         self.assertEqual(root_cause_candidates(cases,{"dns":["core"]},1001),{})
         with self.assertRaises(ValueError):
             root_cause_candidates(cases,{"dns":["core"],"core":["dns"]},1001)
+
+class SchedulingTests(unittest.TestCase):
+    def test_upstream_priority_and_no_suppression(self):
+        from resolver.root_cause import prioritize_due_cases
+        rows=[dict(id="child",generation=1,phase="diagnosing",next_at=1),dict(id="parent",generation=1,phase="resolving",next_at=2)]
+        links={"child":[dict(incident="parent",generation=1)]}
+        self.assertEqual([x["id"] for x in prioritize_due_cases(rows,links)],["parent","child"])
+        rows[0]["phase"]="verifying"
+        self.assertEqual(prioritize_due_cases(rows,links)[0]["id"],"child")
+    def test_hold_is_bounded_and_never_replays_attempt(self):
+        from resolver.root_cause import upstream_wait_seconds
+        case=dict(phase="resolving",grafana="firing",started=100,attempts=0,operation=None)
+        parents=[dict(active_repair=True)]
+        self.assertEqual(upstream_wait_seconds(case,parents,200),20)
+        self.assertEqual(upstream_wait_seconds(case,parents,220),0)
+        self.assertEqual(upstream_wait_seconds(dict(case,attempts=1),parents,110),0)
+        self.assertEqual(upstream_wait_seconds(case,[dict(active_repair=False)],110),0)
