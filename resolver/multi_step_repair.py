@@ -1,0 +1,129 @@
+"""Offline-tested executor contract for bounded compensating transactions.
+
+Only trusted registered callbacks are accepted. No production adapters are
+registered here. Ambiguous execution or verification stops all compensation.
+"""
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+from .auto_policy import authorize_auto_write
+from .rollback_engine import capture_rollback, canonical_state, guarded_rollback
+
+def multi_step_repair(database,plan_id,steps,registry,store,stop):
+    if not isinstance(plan_id,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_id) or not isinstance(steps,list) or not 1<=len(steps)<=4 or not all(isinstance(s,str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",s) for s in steps) or len(set(steps))!=len(steps):
+        raise ValueError("Invalid multi-step plan")
+    if not callable(stop) or stop() is not False:
+        return "blocked"
+    adapters=[]
+    targets=set()
+    for key in steps:
+        adapter=registry.get(key)
+        if not isinstance(adapter,dict) or adapter.get("rollback_tested") is not True:
+            return "blocked"
+        if not all(callable(adapter.get(k)) for k in ("read","compare_apply","compare_restore","verify","verify_restore","checks")):
+            return "blocked"
+        target,version=adapter.get("target"),adapter.get("version")
+        if not isinstance(target,str) or not target or len(target)>128 or target in targets or not isinstance(version,str) or not version or len(version)>128:
+            return "blocked"
+        targets.add(target)
+        adapters.append(adapter)
+    encoded=json.dumps([(key,a["target"],a["version"]) for key,a in zip(steps,adapters)],separators=(",",":"))
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS multi_repair_plans (id TEXT PRIMARY KEY,manifest TEXT,state TEXT,updated REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS multi_repair_events (seq INTEGER PRIMARY KEY,plan_id TEXT,step INTEGER,state TEXT,observed REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS multi_repair_targets (target TEXT PRIMARY KEY,plan_id TEXT)")
+        if db.execute("SELECT 1 FROM multi_repair_plans WHERE id=?",(plan_id,)).fetchone():
+            return "duplicate"
+        if any(db.execute("SELECT 1 FROM multi_repair_targets WHERE target=?",(t,)).fetchone() for t in targets):
+            return "target_reserved"
+        db.execute("INSERT INTO multi_repair_plans VALUES (?,?,?,?)",(plan_id,encoded,"claimed",time.time()))
+        db.executemany("INSERT INTO multi_repair_targets VALUES (?,?)",[(t,plan_id) for t in sorted(targets)])
+    def persist(index,state,terminal=False,release=False):
+        with closing(sqlite3.connect(database)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            stamp=time.time()
+            db.execute("INSERT INTO multi_repair_events(plan_id,step,state,observed) VALUES (?,?,?,?)",(plan_id,index,state,stamp))
+            db.execute("UPDATE multi_repair_plans SET state=?,updated=? WHERE id=?",(state,stamp,plan_id))
+            if terminal and release:
+                db.execute("DELETE FROM multi_repair_targets WHERE plan_id=?",(plan_id,))
+        return state
+    applied=[]
+    def compensate(index):
+        for i,adapter,snapshot in reversed(applied):
+            try:
+                if stop() is not False:
+                    return persist(i,"rollback_blocked",True)
+                persist(i,"rolling_back")
+                result=guarded_rollback(snapshot,adapter["target"],adapter["version"],adapter["read"],adapter["compare_restore"],stop)
+                if result not in ("rolled_back","already_restored") or adapter["verify_restore"]() is not True:
+                    return persist(i,"rollback_unverified",True)
+                persist(i,"step_restored")
+            except Exception:
+                return persist(i,"rollback_uncertain",True)
+        return persist(index,"rolled_back" if applied else "blocked",True,True)
+    for i,adapter in enumerate(adapters):
+        # Preflight and authenticated baseline precede each write. Failure before
+        # any new write may compensate previously verified steps.
+        try:
+            if stop() is not False:
+                return persist(i,"stopped",True,not applied)
+            checks=dict(adapter["checks"]())
+            checks["rollback_ready"]=True
+            if not authorize_auto_write("safe",{"kind":"write","rollback_tested":True},checks)[0]:
+                return compensate(i)
+            snapshot=capture_rollback(adapter["target"],adapter["version"],adapter["read"],adapter["desired"])
+            dispatch=hashlib.sha256((plan_id+":"+str(i)).encode()).hexdigest()
+            store.save(dispatch,snapshot)
+            if store.load(dispatch,snapshot.target,snapshot.adapter_version)!=snapshot:
+                return compensate(i)
+            if canonical_state(adapter["read"]())!=snapshot.before:
+                return compensate(i)
+        except Exception:
+            return compensate(i)
+        if stop() is not False:
+            return persist(i,"stopped",True,not applied)
+        persist(i,"applying")
+        try:
+            if adapter["compare_apply"](json.loads(snapshot.before),json.loads(snapshot.expected_after)) is not True:
+                return persist(i,"write_uncertain",True)
+        except Exception:
+            return persist(i,"write_uncertain",True)
+        applied.append((i,adapter,snapshot))
+        persist(i,"verifying")
+        try:
+            # State drift is ambiguous, not permission to overwrite.
+            if canonical_state(adapter["read"]())!=snapshot.expected_after:
+                return persist(i,"verification_unknown",True)
+            verified=adapter["verify"]()
+        except Exception:
+            return persist(i,"verification_unknown",True)
+        if verified is False:
+            return compensate(i)
+        if verified is not True:
+            return persist(i,"verification_unknown",True)
+        persist(i,"step_verified")
+    # Earlier steps may have become unhealthy while subsequent steps ran.
+    # Require final verification of all targets before releasing the reservations.
+    for i,adapter,snapshot in applied:
+        try:
+            if canonical_state(adapter["read"]())!=snapshot.expected_after:
+                return persist(i,"verification_unknown",True)
+            verified=adapter["verify"]()
+        except Exception:
+            return persist(i,"verification_unknown",True)
+        if verified is False:
+            return compensate(i)
+        if verified is not True:
+            return persist(i,"verification_unknown",True)
+    return persist(len(adapters),"verified",True,True)
+
+def multi_repair_inventory(database):
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_repair_plans'").fetchone():
+            return []
+        rows=db.execute("SELECT id,state,updated FROM multi_repair_plans ORDER BY updated DESC LIMIT 100").fetchall()
+        return [{"plan_id":i,"state":s,"updated":t,"requires_review":s not in ("verified","rolled_back","blocked"),"automatic_replay":False} for i,s,t in rows]
