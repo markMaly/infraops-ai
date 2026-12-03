@@ -23,3 +23,5 @@ The suite uses temporary databases and mocked transports. It never requires real
 CI publishes coverage as a diagnostic baseline, not a claim of full coverage. Embedded runtime code and historical upgrade fixtures may not be attributed to their original source paths by coverage.py.
 
 Outstanding acceptance tests requiring the actual installed executor and a dedicated test environment: real device API contracts, rollback for each runbook, Full Auto without individual approval, unified emergency stop for all executor write paths, Grafana webhook end-to-end, live Jira lifecycle, local model inference. Do not exercise these on production without explicit approval.
+
+Coverage regression floor: 64% across the existing full source set, including historical modules. This is the verified baseline, not the target. Raise it incrementally as real tests pass. New failure matrices cover write gates, rollback outcomes, RouterOS read projection and filesystem safety, Jira HTTP contracts and local/cloud transport privacy. All network and device calls are mocked.

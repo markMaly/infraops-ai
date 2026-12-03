@@ -1,0 +1,66 @@
+import io
+import json
+import os
+import unittest
+from unittest.mock import patch,Mock
+import test_upgrade_v232 as legacy
+from resolver.adaptive_routing import adaptive_route,adaptive_report_valid
+from resolver.runbook_learning import runbook_performance
+
+class RuntimeTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture=legacy.ResolverTests("test_firing_analysis_then_planning_models_are_separate")
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.env=self.fixture.env
+        # The original function is recovered from the same runtime source, not a fake implementation.
+        exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
+        self.env.update(adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
+        self.fixture.event()
+        self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
+        self.ai=self.env["resolver_ai"]
+        self.settings=dict(self.env["RESOLVER_DEFAULTS"])
+        self.env["resolver_settings"]=lambda:dict(self.settings)
+        env=patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"test-model"})
+        env.start()
+        self.addCleanup(env.stop)
+        p=patch("urllib.request.build_opener")
+        self.opener=p.start().return_value
+        self.addCleanup(p.stop)
+    def response(self,data):
+        return io.BytesIO(json.dumps(data).encode())
+    def test_local_only_no_cloud_or_budget(self):
+        self.settings["ai_mode"]="local_only"
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local evidence indicates service failure."}}]})
+        report=self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
+        self.assertIn("Local evidence",report)
+        req=self.opener.open.call_args.args[0]
+        self.assertIn("private jira",json.loads(req.data)["messages"][0]["content"])
+        self.env["reserve_cost"].assert_not_called()
+    def test_cloud_payload_excludes_private_data(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.opener.open.return_value=self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
+        req=self.opener.open.call_args.args[0]
+        payload=json.loads(req.data)
+        self.assertFalse(payload["store"])
+        for secret in ("private topology","private jira","private-label"):
+            self.assertNotIn(secret,str(payload))
+        self.env["reserve_cost"].assert_called_once()
+        self.env["settle_cost"].assert_called_once()
+    def test_local_failure_fallback_and_circuit(self):
+        self.settings["ai_mode"]="local_first"
+        self.opener.open.side_effect=[TimeoutError(),self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]
+        self.assertIn("fallback",self.ai(self.case,"analysis","private","session"))
+        self.assertIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.settings["ai_mode"]="local_only"
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,"analysis","private","session")
+        self.assertEqual(self.opener.open.call_count,2)
+    def test_oversized_and_empty_local_response(self):
+        self.settings["ai_mode"]="local_only"
+        for response in (io.BytesIO(b"x"*1048577),self.response({"choices":[{"message":{"content":""}}]})):
+            self.env["RESOLVER_BACKEND_FAILURES"].clear()
+            self.opener.open.return_value=response
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private","session")
