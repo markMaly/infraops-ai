@@ -49,11 +49,12 @@ def patch_executor(source):
     link_read=(ROOT/'resolver/routeros_link_read.py').read_text()
     source=once(source,anchor,link_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_link_read':\n        return routeros_link_dispatch(q)\n    if op == 'ssh_read':")
-    for name in ('auto_policy','repair_transaction','full_auto_service','full_auto_docker'):
+    for name in ('auto_policy','repair_transaction','full_auto_service','full_auto_docker','routeros_access_repair'):
         block=(ROOT/'resolver'/(name+'.py')).read_text()
         source=once(source,anchor,'\n'.join(line for line in block.splitlines() if not line.startswith('from .'))+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_service_start':\n        return full_auto_service_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_docker_start':\n        return full_auto_docker_dispatch(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_access_enable':\n        return routeros_access_repair_dispatch(q)\n    if op == 'ssh_read':")
     compile(source,'executor.py','exec')
     return source
 
