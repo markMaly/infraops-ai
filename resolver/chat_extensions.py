@@ -46,52 +46,122 @@ def emit_knowledge_event(repair_id: str, event_type: str, data: Dict[str, Any]) 
 		return "ERROR: all fields required"
 	return f"Event: {event_type} for {repair_id}"
 
-def extract_operator_task(model_output: str) -> Optional[Dict[str, str]]:
-	if 'operator' not in model_output.lower() or 'task' not in model_output.lower():
+def extract_operator_task(artifact_or_output, incident_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+	"""Build a manual-resolution task from an artifact or parse one from text."""
+	if isinstance(artifact_or_output, dict):
+		suggestion = artifact_or_output.get('operator_suggestion')
+		if not suggestion:
+			return None
+		return {
+			'incident_id': incident_id,
+			'task_type': 'manual_resolution',
+			'description': str(suggestion),
+			'priority': 'medium',
+			'suggested_runbook': artifact_or_output.get('suggested_runbook'),
+			'preventive_diagnostics': artifact_or_output.get('preventive_diagnostics', [])
+		}
+	if not isinstance(artifact_or_output, str):
+		return None
+	if 'operator' not in artifact_or_output.lower() or 'task' not in artifact_or_output.lower():
 		return None
 	import re
-	match = re.search(r'operator.*?task[:=\s]+([^\n]+)', model_output, re.IGNORECASE)
-	if match:
-		return {
-			'description': match.group(1).strip(),
-			'priority': 'medium',
-			'suggested_runbook': None
-		}
-	return None
+	match = re.search(r'operator.*?task[:=\\s]+([^\\n]+)', artifact_or_output, re.IGNORECASE)
+	if not match:
+		return None
+	return {
+		'incident_id': incident_id,
+		'task_type': 'manual_resolution',
+		'description': match.group(1).strip(),
+		'priority': 'medium',
+		'suggested_runbook': None,
+		'preventive_diagnostics': []
+	}
 
-def should_auto_approve_repair(artifact: Dict[str, Any], knowledge_bridge=None) -> bool:
+def should_auto_approve_repair(artifact: Dict[str, Any], incident_id: Optional[str] = None,
+								settings: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+	"""Evaluate the testable confidence and support gates for a repair proposal."""
+	if not isinstance(artifact, dict):
+		return False, 'Invalid decision artifact'
+	if artifact.get('operator_suggestion') or artifact.get('supported_runbook') is False:
+		return False, 'Unsupported incident requires operator review'
+	settings = settings or {}
 	try:
-		confidence = artifact.get('confidence', 0.0)
-		if confidence < 0.85:
-			return False
-		return True
-	except:
-		return False
+		confidence = float(artifact.get('confidence', 0.0))
+		threshold = float(settings.get('alloy_start_confidence_threshold', 0.7))
+	except (TypeError, ValueError):
+		return False, 'Invalid confidence threshold or artifact confidence'
+	if not 0.0 <= confidence <= 1.0 or not 0.0 <= threshold <= 1.0:
+		return False, 'Confidence and threshold must be between 0 and 1'
+	if confidence < threshold:
+		return False, f'Confidence {confidence:.2f} is below threshold {threshold:.2f}'
+	return True, f'Confidence {confidence:.2f} meets threshold {threshold:.2f}'
 
 def get_contextual_suggestions_for_incident(incident_description: str, knowledge_bridge=None, incident_fingerprint: Optional[str] = None) -> Dict[str, Any]:
+	"""Retrieve recommendations and prediction from the shared repair knowledge."""
+	import hashlib
 	if incident_fingerprint is None:
-		import hashlib
 		incident_fingerprint = hashlib.md5(incident_description.encode()).hexdigest()[:16]
+	if knowledge_bridge is None:
+		return {
+			'status': 'context_unavailable',
+			'fingerprint': incident_fingerprint,
+			'similar_past_incidents': 0,
+			'suggestions': [],
+			'recommendations': [],
+			'strategy_prediction': None,
+			'contradictions': None,
+			'confidence_boost': 0.0
+		}
+
+	raw_recommendations = knowledge_bridge.get_recommendations_for_fingerprint(incident_fingerprint)
+	recommendations = []
+	for entry, confidence, reason in raw_recommendations:
+		recommendations.append({
+			'repair_id': entry.repair_id,
+			'runbook': entry.runbook,
+			'strategy_index': entry.strategy_index,
+			'confidence': round(float(confidence), 3),
+			'reason': reason
+		})
+	prediction = knowledge_bridge.get_strategy_prediction_for_fingerprint(incident_fingerprint)
+	contradictions = knowledge_bridge.detect_contradictions_for_fingerprint(incident_fingerprint)
+	suggestions = [
+		f"Strategy {item['strategy_index']} for {item['runbook']} ({item['confidence']:.0%} confidence)"
+		for item in recommendations
+	]
+	approved = any(
+		entry.chat_feedback == 'approved'
+		for entry, _, _ in raw_recommendations
+	)
 	return {
-		'status': 'context_available',
+		'status': 'context_available' if recommendations else 'no_history',
 		'fingerprint': incident_fingerprint,
-		'similar_past_incidents': 1,
-		'suggestions': ['Strategy A', 'Strategy B'],
-		'recommendations': [],
-		'strategy_prediction': None,
-		'contradictions': None,
-		'confidence_boost': 0.15
+		'similar_past_incidents': len(recommendations),
+		'suggestions': suggestions,
+		'recommendations': recommendations,
+		'strategy_prediction': prediction,
+		'contradictions': contradictions,
+		'confidence_boost': 0.2 if approved else (0.05 if recommendations else 0.0)
 	}
 
 def wrap_response_with_knowledge_context(response: str, knowledge_context: Dict[str, Any]) -> str:
-	return response
+	if not isinstance(knowledge_context, dict):
+		return response
+	suggestions = knowledge_context.get('suggestions') or []
+	if knowledge_context.get('status') not in ('context_available', 'no_history') or not suggestions:
+		return response
+	lines = ['Learned from past repairs:']
+	lines.extend(f'- {suggestion}' for suggestion in suggestions[:3])
+	return response + '\\n\\n' + '\\n'.join(lines)
 
-demo_artifact = {
-	'observation': 'alloy_up=0',
-	'confidence': 0.8,
-	'hypotheses': ['Service crashed'],
-	'recommended_strategy': 'restart'
-}
+def demo_artifact() -> Dict[str, Any]:
+	"""Return a fresh example decision artifact for tests and demonstrations."""
+	return {
+		'observation': 'alloy_up=0',
+		'confidence': 0.8,
+		'hypotheses': ['Service crashed'],
+		'recommended_strategy': 'restart'
+	}
 
 class RunbookSuggestion:
 	def __init__(self):
