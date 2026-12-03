@@ -1527,6 +1527,22 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self,status,data,ctype='application/json'):
         self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())
     def valid(self): return self.headers.get('Host') in ('localhost:8090','127.0.0.1:8090')
+    def integration_settings(self, body=None):
+        # Use the same authenticated administrative boundary as other settings.
+        # Fail closed when the separately provisioned encryption key is unavailable.
+        try:
+            from resolver.integration_service import IntegrationService
+            key = os.environ.get('INFRAOPS_CREDENTIAL_KEY')
+            if not key:
+                return self.respond(503, '{"error":"Credential encryption key not configured"}')
+            service = IntegrationService(DB, key.encode('ascii'))
+            result = service.settings() if body is None else service.change(body)
+            return self.respond(200, json.dumps(result))
+        except ValueError:
+            return self.respond(400, '{"error":"Invalid integration configuration"}')
+        except Exception:
+            return self.respond(503, '{"error":"Integration service unavailable"}')
+
     def do_GET(self):
         inventory_probe = (
             self.path == '/health/inventory'
@@ -1536,6 +1552,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, '{}')
         if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')
         if self.path=='/health': return self.respond(200,'{"status":"ok","version":"2.21"}')
+        if self.path=='/integrations':
+            if not self.valid(): return self.respond(403, '{}')
+            return self.integration_settings()
         if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))
         if self.path == '/health/inventory':
             try:
@@ -1585,11 +1604,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200,json.dumps(rows))
         self.respond(404,'{}')
     def do_POST(self):
-        if not self.valid() or self.headers.get('Origin') not in ('http://localhost:8090','http://127.0.0.1:8090','https://infraops.krekynator.com') or self.path not in ('/chat','/decision','/device-decision','/policy','/budget','/knowledge'): return self.respond(403,'{}')
+        if not self.valid() or self.headers.get('Origin') not in ('http://localhost:8090','http://127.0.0.1:8090','https://infraops.krekynator.com') or self.path not in ('/chat','/decision','/device-decision','/policy','/budget','/knowledge','/integrations'): return self.respond(403,'{}')
         try:
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=20000: raise ValueError('Invalid request length')
             body=json.loads(self.rfile.read(n))
+            if self.path=='/integrations': return self.integration_settings(body)
             if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))
             if self.path=='/knowledge': return self.respond(200,json.dumps(km_ui_change(body)))
             if self.path=='/device-decision':
