@@ -30,6 +30,7 @@ class RepairPlannerTests(unittest.TestCase):
     def test_no_replay_after_dispatch(self):
         self.step("reserve")
         self.phase("dispatching")
+        self.assertFalse(self.phase("dispatching"))
         self.phase("verifying")
         self.assertFalse(self.phase("planning"))
         self.assertFalse(self.phase("dispatching"))

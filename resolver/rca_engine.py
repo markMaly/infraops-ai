@@ -42,6 +42,12 @@ def rca_assess(context,drift,recurrence):
             add("capacity_pressure","capacity_metrics",2)
         elif row.get("source")=="nas" and row.get("status")=="health_warning":
             add("storage_health_failure","storage_metrics",2)
+    logs=context.get("log_evidence",{})
+    if isinstance(logs,dict) and logs.get("status")=="observed":
+        mapping={"memory_pressure":"memory_pressure","process_crash":"process_crash","storage_capacity":"capacity_pressure","storage_io":"storage_io","dns_failure":"dns_failure","link_failure":"physical_link_failure","tls_failure":"tls_failure","authentication_failure":"authentication_failure"}
+        for row in logs.get("patterns",[])[:8]:
+            if isinstance(row,dict) and row.get("category") in mapping and type(row.get("before_onset")) is int and row["before_onset"]>0:
+                add(mapping[row["category"]],"loki_pattern",1)
     # Repeated symptoms and successful repairs do not independently establish cause.
     history={"recurring":recurrence is True,"similar_episode_count":min(10,len(context.get("similar_incidents",[]))),"verified_repair_count":min(5,len(context.get("verified_repairs",[])))}
     result=[]

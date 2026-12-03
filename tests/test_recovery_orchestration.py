@@ -26,9 +26,15 @@ class OrchestrationTests(unittest.TestCase):
     def test_release_requires_verified_outcome(self):
         self.reserve()
         with sqlite3.connect(self.db) as db:
-            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair','op')")
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",('a'*64,))
             settle_recovery_reservation(db,"one",1,"verification_review",200)
         self.assertEqual(self.reserve("two","b"*64),"claimed")
+    def test_mismatched_operation_quarantines(self):
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair','other-operation')")
+            settle_recovery_reservation(db,"one",1,"verification_review",200)
+        self.assertEqual(self.reserve("two","b"*64),"quarantined")
     def test_spontaneous_recovery_does_not_release_claim(self):
         self.reserve()
         with sqlite3.connect(self.db) as db:

@@ -151,6 +151,7 @@ def resolver_move(ident, generation, phase, detail, **values):
 				repair_plan_transition(db,ident,generation,phase,time.time())
 				# Report denial to caller even when the escalation itself is persisted.
 				plan_denied=True
+				values={}
 			else:
 				plan_denied=False
 		else:
@@ -469,6 +470,8 @@ def resolver_jira_problems():
 	problem_publish(DB,client,issue_type)
 	if os.environ.get('INFRAOPS_JIRA_PROBLEM_LINK_ENABLED')=='1':
 		problem_link(DB,client,os.environ['INFRAOPS_JIRA_PROBLEM_LINK_TYPE_ID'])
+	if os.environ.get('INFRAOPS_JIRA_RCA_ENABLED')=='1':
+		jira_rca_publish(DB,client)
 
 
 def resolver_jira_worker():
@@ -532,6 +535,10 @@ def resolver_training_export():
 			'eligible_for_positive_review': outcome == 'verified_repair',
 			'requires_human_curation': True
 		}, ensure_ascii=True)
+
+	if 'rca_training_rows' in globals():
+		for reviewed in rca_training_rows(DB):
+			yield json.dumps(reviewed,ensure_ascii=True)
 
 
 def resolver_export_file(destination):
@@ -725,8 +732,9 @@ def resolver_service_tick(c,target,settings):
 		return
 	try:
 		policy=resolver_settings()
-		if policy.get('emergency_stop') is not False:
-			resolver_move(ident,generation,'escalated','Emergency stop activated before dispatch.')
+		current=resolver_case(ident)
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or resolver_service_target(json.loads(c['event'])['labels'])!=target:
+			resolver_move(ident,generation,'escalated','Service policy or enrollment changed before dispatch.')
 			return
 		if policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
 			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
@@ -891,7 +899,7 @@ def resolver_docker_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False:
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(c['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Policy changed before container dispatch.')
 			return
 		result=device_rpc({'_ui':'full_auto_docker_start','service':target['service'],'dispatch_id':dispatch})
@@ -1213,7 +1221,9 @@ def resolver_tick():
 			context['jira_references']=jira_references[:2]
 			if stage=='analysis' and 'rca_assess' in globals():
 				try:
-					assessment=rca_assess(context,drift,False)
+					if os.environ.get('INFRAOPS_LOG_CORRELATION_ENABLED')=='1':
+						context['log_evidence']=incident_log_evidence(labels.get('instance'),json.loads(os.environ.get('INFRAOPS_LOG_ENROLLMENT','{}')),c['started'])
+					assessment=rca_assess(context,drift,resolver_recurrence(c['fingerprint'])['occurrences']>=3)
 					rca_store(DB,ident,generation,assessment)
 					context['rca_assessment']=assessment
 					with resolver_database.connect(DB) as db:
@@ -1285,7 +1295,7 @@ def resolver_tick():
 	except Exception:
 		resolver_move(ident, generation, 'verifying' if c['operation'] else 'resolving', 'Health evidence unavailable; no write authorized.', next_at=time.time() + 30)
 		return
-	fresh = bool(sample and sample[0] == 1 and sample[1] > (c['attempt_at'] or c['started']))
+	fresh = bool(sample and sample[0] == 1 and sample[1] > (c['attempt_at'] or c['started']) and -5 <= time.time()-sample[1] <= 120)
 	if state.get('running') is True and fresh:
 		proof = {'runbook': 'alloy_start', 'operation': c['operation'], 'sample': sample, 'running': True, 'target_identity': state.get('id'), 'attempts': c['attempts']}
 		operation = None
@@ -1326,8 +1336,8 @@ def resolver_tick():
 	if phase == 'verifying':
 		if time.time() - (c['attempt_at'] or c['started']) < settings['verify_seconds']:
 			resolver_move(ident, generation, phase, 'Waiting for fresh independent recovery evidence.', next_at=time.time() + 15)
-		elif c['attempts'] >= settings['max_attempts']:
-			resolver_move(ident, generation, 'escalated', 'Verification failed; repair attempt limit reached.')
+		elif c['attempts'] >= settings['max_attempts'] or ('ensure_repair_plan' in globals() and c['attempts']>0):
+			resolver_move(ident, generation, 'escalated', 'Verification failed; no automatic replay of a dispatched repair.')
 		else:
 			resolver_move(ident, generation, 'planning', 'Verification failed; re-plan after runbook cooldown.', next_at=max(time.time(), (c['attempt_at'] or time.time()) + settings['retry_seconds']))
 		return
@@ -1369,6 +1379,11 @@ def resolver_tick():
 	if not resolver_move(ident, generation, 'dispatching', 'Persisted before executor call; never blindly replay after a crash.', attempts=attempt, attempt_at=time.time()):
 		return
 	try:
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full'):
+			resolver_move(ident,generation,'escalated','Policy changed before legacy dispatch.')
+			return
 		# Preserve legacy executor authority. Do not silently enable a legacy automatic policy
 		# in Safe mode when this runbook has no enrolled/tested rollback.
 		if policy['auto_mode']=='safe':

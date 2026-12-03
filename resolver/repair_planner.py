@@ -77,7 +77,7 @@ def repair_plan_transition(db,incident,generation,phase,now=None):
         return True
     current=row[0]
     if phase=="dispatching":
-        return advance_repair_plan(db,incident,generation,"dispatch",now)
+        return current=="reserve" and advance_repair_plan(db,incident,generation,"dispatch",now)
     if phase in ("verifying","awaiting_approval"):
         if current=="precheck":
             # Health-only checks with no dispatched operation are not a write stage.

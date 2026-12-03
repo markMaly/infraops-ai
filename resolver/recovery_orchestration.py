@@ -48,7 +48,7 @@ def settle_recovery_reservation(db,incident,generation,phase,now):
             continue
         next_state="quarantined"
         if phase in ("resolved","verification_review"):
-            proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation IS NOT NULL",(incident,generation)).fetchone()
+            proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation=?",(incident,generation,dispatch)).fetchone()
             if proof:
                 next_state="verified"
         db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,next_state,now))
