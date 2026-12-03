@@ -26,7 +26,7 @@ def patch_agent(source):
     source=once(source,"        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))","        if self.path=='/integrations':\n            if not self.valid(): return self.respond(403, '{}')\n            return self.integration_settings()\n        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))")
     source=once(source,"'/knowledge','/resolver')","'/knowledge','/resolver','/integrations')")
     source=once(source,"            if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))","            if self.path=='/integrations': return self.integration_settings(body)\n            if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))")
-    source=once(source,"    threading.Thread(target=incident_worker,daemon=True).start()","    threading.Thread(target=integration_worker,daemon=True).start()\n    threading.Thread(target=incident_worker,daemon=True).start()")
+    source=once(source,"    threading.Thread(target=incident_worker,daemon=True).start()","    threading.Thread(target=integration_worker,daemon=True).start()\n    threading.Thread(target=resolver_jira_worker,daemon=True).start()\n    threading.Thread(target=incident_worker,daemon=True).start()")
     nodes=[n for n in ast.parse(source).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='HTML' for t in n.targets)]
     if len(nodes)!=1: raise ValueError('HTML assignment missing')
     n=nodes[0]; lines=source.splitlines(keepends=True)

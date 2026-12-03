@@ -231,6 +231,47 @@ def resolver_recurrence(fingerprint):
 	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
 
 
+def resolver_jira_publish():
+	# Explicit opt-in; ambiguous write results are never automatically replayed.
+	import os
+	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1' or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED') != '1':
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_episodes e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE e.outcome IN ('resolved','escalated','superseded') AND d.incident IS NULL ORDER BY e.started LIMIT 1").fetchone()
+		if not row: return
+		ident,generation,fingerprint,outcome,attempts=row
+		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?)",(ident,generation,time.time()))
+	key=None
+	state='uncertain'
+	try:
+		client=JiraHistory(os.environ['INFRAOPS_JIRA_URL'],os.environ['INFRAOPS_JIRA_PROJECT'],os.environ['INFRAOPS_JIRA_EMAIL'],os.environ['INFRAOPS_JIRA_TOKEN'])
+		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
+		with resolver_database.connect(DB) as db:
+			prior=db.execute("SELECT d.issue_key FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=? AND d.state='sent' AND d.issue_key IS NOT NULL ORDER BY d.updated DESC LIMIT 1",(fingerprint,)).fetchone()
+		matches=client.search(fingerprint) if not prior else []
+		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		client.append_episode(key,marker,outcome,attempts)
+		state='sent'
+	except Exception as exc:
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'jira_delivery_uncertain',{'generation':generation,'error_type':type(exc).__name__})
+	finally:
+		with resolver_database.connect(DB) as db:
+			db.execute('UPDATE jira_delivery SET state=?,issue_key=?,updated=? WHERE incident=? AND generation=?',(state,key,time.time(),ident,generation))
+			resolver_log(db,ident,'jira_delivery',{'generation':generation,'state':state,'issue_key':key})
+
+
+def resolver_jira_worker():
+	while True:
+		try:
+			resolver_jira_publish()
+		except Exception as exc:
+			print('Jira worker error:',type(exc).__name__,flush=True)
+		time.sleep(60)
+
+
 def resolver_jira_history(case):
 	# Explicit opt-in; disabled by default, and never authorizes a repair.
 	import os

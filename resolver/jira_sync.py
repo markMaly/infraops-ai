@@ -45,3 +45,33 @@ class JiraHistory:
             status=(fields.get("status") or {}).get("statusCategory") or {}
             rows.append({"key":key,"done":status.get("key")=="done"})
         return rows
+
+    def _write(self, path, body):
+        request = urllib.request.Request(self.origin+path,data=json.dumps(body).encode(),headers={"Authorization":self.authorization,"Content-Type":"application/json","Accept":"application/json"},method="POST")
+        with self.opener.open(request,timeout=10) as response:
+            raw=response.read(1048577)
+        if len(raw)>1048576:
+            raise ValueError("Jira response too large")
+        return json.loads(raw) if raw else {}
+
+    @staticmethod
+    def document(message):
+        return {"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":message}]}]}
+
+    def create_incident(self, fingerprint, issue_type_id, episode_marker):
+        if not re.fullmatch(r"[0-9]+", issue_type_id):
+            raise ValueError("Invalid Jira issue type ID")
+        label=self.fingerprint_label(fingerprint)
+        data=self._write("/rest/api/3/issue",{"fields":{"project":{"key":self.project},"issuetype":{"id":issue_type_id},"summary":"InfraOps incident "+label[-12:],"labels":[label,episode_marker],"description":self.document("Incident recorded by InfraOps. Episode: "+episode_marker)}})
+        return self._validate_key(data.get("key"))
+
+    def _validate_key(self, key):
+        if not isinstance(key,str) or not re.fullmatch(re.escape(self.project)+r"-[0-9]+",key):
+            raise ValueError("Jira issue outside enrolled project")
+        return key
+
+    def append_episode(self, key, marker, outcome, attempts):
+        key=self._validate_key(key)
+        if outcome not in ("resolved","escalated","superseded") or type(attempts) is not int:
+            raise ValueError("Invalid outcome")
+        self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
