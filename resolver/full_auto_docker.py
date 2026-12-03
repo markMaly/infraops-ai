@@ -11,10 +11,10 @@ def full_auto_docker_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id"} or q["_ui"]!="full_auto_docker_start":
         raise ValueError("Invalid Docker recovery request")
     service,dispatch=q["service"],q["dispatch_id"]
-    if not isinstance(service,str) or service not in ("alloy","loki","cadvisor") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+    if not isinstance(service,str) or service not in ("alloy","loki","cadvisor","cloudflared") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid container identity")
     def stop():
-        return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",")
+        return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",") or (service=="cloudflared" and os.environ.get("INFRAOPS_EXECUTOR_CLOUDFLARED_START")!="1")
     if stop():
         return {"status":"blocked"}
     with LOCK:

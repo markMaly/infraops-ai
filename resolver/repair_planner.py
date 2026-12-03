@@ -17,7 +17,7 @@ def build_repair_plan(kind,target):
         raise ValueError("Invalid repair plan target")
     if kind=="alloy" and target!="alloy":
         raise ValueError("Invalid legacy target")
-    if kind=="docker" and target not in ("alloy","loki","cadvisor"):
+    if kind=="docker" and target not in ("alloy","loki","cadvisor","cloudflared"):
         raise ValueError("Unsupported Docker target")
     return {"version":REPAIR_PLAN_VERSION,"kind":kind,"target":target,"steps":list(PLAN_STEPS),"max_writes":1,"authority":"none"}
 

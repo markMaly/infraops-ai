@@ -911,6 +911,62 @@ def resolver_docker_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
 
 
+def resolver_cloudflare_auto_target(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_CLOUDFLARE_RECOVERY_ENABLED')!='1' or os.environ.get('INFRAOPS_CLOUDFLARE_AUTO_ENABLED')!='1':
+			return None
+		return match_cloudflare_auto(labels,cloudflare_auto_enrollment(json.loads(os.environ.get('INFRAOPS_CLOUDFLARE_AUTO_ENROLLMENT','[]'))),cloudflare_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_CLOUDFLARE_RECOVERY_ENROLLMENT','[]'))))
+	except (NameError,ValueError,TypeError,KeyError):
+		return None
+
+
+def resolver_cloudflare_auto_tick(c,target,settings):
+	ident,generation=c['id'],c['generation']
+	observation=cloudflare_auto_observe(target,device_rpc,application_health,c['attempt_at'] or c['started'])
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,ident,'cloudflare_auto_observation',{'generation':generation,**observation})
+	if c['operation']:
+		try:
+			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
+		except Exception:
+			op=None
+		if observation['status']=='healthy' and op and op.get('status')=='executed' and op.get('kind')=='automatic_docker_start' and op.get('request',{}).get('selector')=='cloudflared' and op.get('before',{}).get('id')==observation['id']:
+			resolver_service_verified(c,{'device':'cloudflared','kind':'docker'},observation)
+		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+			resolver_move(ident,generation,'escalated','Cloudflare connector recovery unverified; no replay.')
+		else:
+			resolver_move(ident,generation,'verifying','Waiting for same connector, tunnel and public application health.',next_at=time.time()+15)
+		return
+	if observation['status']=='healthy':
+		resolver_service_verified(c,{'device':'cloudflared','kind':'docker'},observation)
+		return
+	policy=resolver_settings()
+	if c['phase']!='resolving' or c['attempts'] or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or c['grafana']!='firing':
+		resolver_move(ident,generation,'escalated','Cloudflare automatic repair policy denied.')
+		return
+	if observation['status']!='repair_candidate':
+		resolver_move(ident,generation,'resolving','Connector failure or dependencies unverified.',next_at=time.time()+30)
+		return
+	dispatch=hashlib.sha256((ident+':cloudflared:'+str(generation)).encode()).hexdigest()
+	if not resolver_reserve_target(c,'docker','cloudflared',dispatch):
+		return
+	if not resolver_move(ident,generation,'dispatching','Persisted before cloudflared start.',attempts=1,attempt_at=time.time()):
+		return
+	try:
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(c['event'])['labels'])!=target:
+			raise ValueError('Connector policy changed')
+		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch})
+		if result.get('id')!=dispatch or result.get('status')!='executed':
+			raise ValueError('Connector start not confirmed')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Connector start blocked or ambiguous; no replay.')
+		return
+	resolver_move(ident,generation,'verifying','Connector started; independent tunnel and public checks required.',operation=dispatch,next_at=time.time()+15)
+
+
 def resolver_cloudflare_context(labels):
 	import os
 	try:
@@ -1080,13 +1136,14 @@ def resolver_tick():
 	service_target=resolver_service_target(labels)
 	docker_target=resolver_docker_target(labels)
 	network_target=resolver_network_auto_target(labels)
-	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None
+	cloudflare_target=resolver_cloudflare_auto_target(labels)
+	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
 	if supported and 'ensure_repair_plan' in globals():
 		try:
-			kind,target=('network',network_target_key(network_target)) if network_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
+			kind,target=('network',network_target_key(network_target)) if network_target else ('docker','cloudflared') if cloudflare_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				plan_stage=ensure_repair_plan(db,ident,generation,build_repair_plan(kind,target))
@@ -1277,6 +1334,9 @@ def resolver_tick():
 		if wait>0:
 			resolver_move(ident,generation,'resolving','Upstream incident active; bounded recovery coordination.',next_at=time.time()+wait)
 			return
+	if cloudflare_target is not None:
+		resolver_cloudflare_auto_tick(c,cloudflare_target,settings)
+		return
 	if network_target is not None:
 		resolver_network_auto_tick(c,network_target,settings)
 		return
