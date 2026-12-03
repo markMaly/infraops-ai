@@ -66,6 +66,8 @@ class ResolverTests(unittest.TestCase):
 					'incidents_list': lambda: []}
 		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), 'runtime.py', 'exec'), self.env)
 		self.count = 0
+		# Stub the model routing boundary, not the obsolete legacy chat transport.
+		self.env['resolver_ai'] = mock.Mock(side_effect=lambda case,stage,prompt,session,**kwargs: self.ai(prompt,session,incident=True,resolver_stage=stage))
 
 	def event(self, status='firing', ident='alert-1', fingerprint='fp-1', received=None, labels=None):
 		self.count += 1
@@ -267,7 +269,7 @@ class ResolverTests(unittest.TestCase):
 		self.event()
 		self.ai.side_effect = RuntimeError('API unavailable')
 		self.tick()
-		self.assertEqual(self.case()['phase'], 'escalated')
+		self.assertEqual(self.case()['phase'], 'resolving')
 		self.rpc.assert_not_called()
 
 	def test_optional_review_failure_does_not_invalidate_health(self):

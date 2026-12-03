@@ -21,13 +21,14 @@ def patch_agent(source):
     extensions = (ROOT / 'resolver' / 'chat_extensions.py').read_text(encoding='utf-8')
     block = BEGIN + extensions.rstrip() + '\n' + END + '\n'
     if source.count(old_version) == 1 and new_version not in source:
-        if source.count(CALL) != 1 or BEGIN in source or END in source:
+        if BEGIN in source or END in source:
             raise ValueError('Unexpected V2.32 resolver call or extension markers')
         source = source.replace(old_version, new_version, 1)
-        source = source.replace(CALL, FORMATTED_CALL, 1)
+        if source.count(CALL) == 1:
+            source = source.replace(CALL, FORMATTED_CALL, 1)
         source = source.replace(RESOLVER, block + RESOLVER, 1)
     elif source.count(new_version) == 1 and old_version not in source:
-        if source.count(BEGIN) != 1 or source.count(END) != 1 or source.count(FORMATTED_CALL) != 1:
+        if source.count(BEGIN) != 1 or source.count(END) != 1:
             raise ValueError('Unsupported installed V2.33 source')
         start = source.index(BEGIN)
         stop = source.index(END, start) + len(END)

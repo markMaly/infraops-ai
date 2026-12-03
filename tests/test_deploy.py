@@ -61,10 +61,10 @@ class DeploymentTests(unittest.TestCase):
 		path.chmod(0o600)
 
 	def test_explicit_route_and_no_downgrades(self):
-		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34'])
+		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35'])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
-		for value in ('2.35', '2.20', 'unknown'):
+		for value in ('2.36', '2.20', 'unknown'):
 			with self.assertRaises(ValueError):
 				DEPLOY.upgrade_route(MANIFEST, value)
 
@@ -98,7 +98,7 @@ class DeploymentTests(unittest.TestCase):
 
 	def test_older_runtime_changes_require_new_upgrade(self):
 		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
-		self.ledger(self.plan()['commit'])
+		self.ledger(self.git('rev-parse','HEAD').decode().strip())
 		(self.repo / 'source').mkdir()
 		(self.repo / 'source' / 'app.py').write_text('do_not_copy = True\n', encoding='utf-8')
 		self.commit()
@@ -107,7 +107,7 @@ class DeploymentTests(unittest.TestCase):
 
 	def test_same_commit_is_noop_and_ui_change_requires_upgrade(self):
 		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
-		self.ledger(self.plan()['commit'])
+		self.ledger(self.git('rev-parse','HEAD').decode().strip())
 		self.assertFalse(self.plan()['pending'])
 		(self.repo / 'ui').mkdir()
 		(self.repo / 'ui' / 'index.html').write_text('<html></html>', encoding='utf-8')
