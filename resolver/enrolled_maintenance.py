@@ -25,6 +25,14 @@ def maintenance_executor_config(device,kind):
         raise ValueError("Maintenance helper not accepted")
     return config
 
+def maintenance_long_ssh(config,kind):
+    import subprocess
+    alias=config.get("ssh_alias")
+    if kind!="certificate" or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",alias):
+        raise ValueError("Invalid renewal SSH binding")
+    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes","-o","RequestTTY=no","--",alias,"sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply"],capture_output=True,text=True,timeout=210)
+    return result.returncode,result.stdout[:2000].strip()
+
 def maintenance_helper_state(config,kind):
     code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" status")
     if code or raw not in ("ready","healthy","blocked"):
@@ -72,7 +80,7 @@ def enrolled_maintenance_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
-            code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply")
+            code,raw=maintenance_long_ssh(config,kind) if kind=="certificate" else enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply")
             return code==0 and raw=="applied"
         def verify():
             return maintenance_helper_state(config,kind)=="healthy"
