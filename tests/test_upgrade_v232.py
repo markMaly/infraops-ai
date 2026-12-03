@@ -274,6 +274,30 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(len(self.rows('resolver_outcomes')),1)
 		self.rpc.assert_not_called()
 
+	def test_cloud_budget_denial_prevents_network_request(self):
+		import os
+		self.event()
+		case=self.case()
+		case['event']=json.dumps({'labels':{'alertname':'InfraOps Alloy stopped','infraops_action':'start_alloy'}})
+		body=dict(self.env['RESOLVER_DEFAULTS'])
+		body['ai_mode']='cloud_first'
+		self.env['resolver_config'](body)
+		self.env['KEY']='test-only'
+		self.env['reserve_cost']=mock.Mock(side_effect=RuntimeError('AI budget blocked'))
+		self.env['settle_cost']=mock.Mock()
+		with mock.patch.dict(os.environ,{'INFRAOPS_LOCAL_AI_URL':'','INFRAOPS_LOCAL_AI_MODEL':''}), mock.patch('urllib.request.OpenerDirector.open') as request:
+			# Call the actual router, not the regression fixture's model stub.
+			namespace=dict(self.env)
+			source=(ROOT/'resolver/runtime.py').read_text()
+			start=source.index('def resolver_ai(')
+			end=source.index('def resolver_recurrence(',start)
+			exec(source[start:end],namespace)
+			with self.assertRaises(RuntimeError):
+				namespace['resolver_ai'](case,'analysis','private evidence','test-session')
+			request.assert_not_called()
+		self.env['reserve_cost'].assert_called_once()
+		self.env['settle_cost'].assert_not_called()
+
 	def test_no_repair_after_grafana_recovered(self):
 		stamp = time.time() - 10
 		self.event(received=stamp)
