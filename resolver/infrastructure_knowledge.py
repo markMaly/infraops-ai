@@ -18,7 +18,7 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
                 if runbook=="service_start":
                     try:
                         proof=json.loads(raw)
-                        if proof.get("independent_health") is True and proof.get("operation") and proof.get("kind") in ("ubuntu","technitium","docker"):
+                        if proof.get("independent_health") is True and proof.get("operation") and proof.get("kind") in ("ubuntu","technitium","docker","network"):
                             result["verified_repairs"].append({"runbook":runbook,"observed":stamp,"kind":proof["kind"],"independent_health":True})
                     except (ValueError,TypeError,AttributeError):
                         pass

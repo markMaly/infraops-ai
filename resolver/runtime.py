@@ -745,6 +745,82 @@ def resolver_network_context(labels):
 		return None
 
 
+def resolver_network_auto_target(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_NETWORK_RECOVERY_ENABLED')!='1' or os.environ.get('INFRAOPS_NETWORK_AUTO_ENABLED')!='1':
+			return None
+		target=match_network_recovery(labels,network_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_NETWORK_RECOVERY_ENROLLMENT','[]'))))
+		return match_network_auto(target,network_auto_enrollment(json.loads(os.environ.get('INFRAOPS_NETWORK_AUTO_ENROLLMENT','[]'))))
+	except (NameError,ValueError,TypeError,KeyError):
+		return None
+
+
+def resolver_network_auto_impact(target):
+	import os
+	try:
+		return network_auto_impact(target,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')))
+	except (ValueError,TypeError,KeyError,NameError):
+		return False
+
+
+def resolver_network_auto_tick(c,target,settings):
+	ident,generation=c['id'],c['generation']
+	observation=network_auto_observe(target,device_rpc,lambda:application_health(target['probe'],c['attempt_at'] or c['started']))
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,ident,'network_auto_observation',{'generation':generation,'device':target['device'],'interface':target['interface'],**observation})
+	if c['operation']:
+		try:
+			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
+		except Exception:
+			op=None
+		if observation['status']=='healthy' and network_operation_matches(target,observation,op,c['operation']):
+			resolver_service_verified(c,{'kind':'network','device':network_target_key(target)},observation)
+		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+			resolver_move(ident,generation,'escalated','Access repair not independently verified; no replay.')
+		else:
+			resolver_move(ident,generation,'verifying','Waiting for same port and independent endpoint recovery.',next_at=time.time()+15)
+		return
+	if observation['status']=='healthy':
+		resolver_service_verified(c,{'kind':'network','device':network_target_key(target)},observation)
+		return
+	if c['phase']!='resolving' or c['attempts']>=1:
+		resolver_move(ident,generation,'escalated','Interrupted or attempted network repair.')
+		return
+	current=resolver_case(ident)
+	policy=resolver_settings()
+	if not current or current['generation']!=generation:
+		return
+	if current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
+		resolver_move(ident,generation,'escalated','Network policy or topology does not authorize access repair.')
+		return
+	if observation['status']=='physical_link_down':
+		resolver_move(ident,generation,'escalated','Physical link failure; inspect peer, cable and transceiver.')
+		return
+	if observation['status']!='repair_candidate':
+		resolver_move(ident,generation,'resolving','Access repair prerequisites unconfirmed.',next_at=time.time()+30)
+		return
+	dispatch=hashlib.sha256((ident+':network:'+str(generation)).encode()).hexdigest()
+	if not resolver_reserve_target(c,'network',network_target_key(target),dispatch):
+		return
+	if not resolver_move(ident,generation,'dispatching','Persisted before fixed access-port enable.',attempts=1,attempt_at=time.time()):
+		return
+	try:
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
+			raise ValueError('Network policy changed')
+		if resolver_network_auto_target(json.loads(c['event'])['labels'])!=target:
+			raise ValueError('Enrollment changed')
+		result=device_rpc({'_ui':'full_auto_access_enable','device':target['device'],'interface':target['interface'],'dispatch_id':dispatch})
+		if result.get('status')!='executed' or result.get('id')!=dispatch:
+			raise ValueError('Unverified executor response')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Access repair blocked or ambiguous; no replay.')
+		return
+	resolver_move(ident,generation,'verifying','Port enabled; independent endpoint verification required.',operation=dispatch,next_at=time.time()+15)
+
+
 def resolver_docker_target(labels):
 	import os
 	try:
@@ -883,13 +959,14 @@ def resolver_tick():
 	runbook=resolver_registered_runbook(labels)
 	service_target=resolver_service_target(labels)
 	docker_target=resolver_docker_target(labels)
-	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None
+	network_target=resolver_network_auto_target(labels)
+	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
 	if supported and 'ensure_repair_plan' in globals():
 		try:
-			kind,target=('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
+			kind,target=('network',network_target_key(network_target)) if network_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				plan_stage=ensure_repair_plan(db,ident,generation,build_repair_plan(kind,target))
@@ -1018,7 +1095,7 @@ def resolver_tick():
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__)
 		return
-	if (docker_target is not None or service_target is not None or runbook=='alloy_start') and 'dependency_hold' in globals():
+	if (docker_target is not None or service_target is not None or network_target is not None or runbook=='alloy_start') and 'dependency_hold' in globals():
 		try:
 			upstreams=[]
 			for candidate in resolver_correlations().get(ident,[]):
@@ -1031,6 +1108,9 @@ def resolver_tick():
 		if wait>0:
 			resolver_move(ident,generation,'resolving','Upstream incident active; bounded recovery coordination.',next_at=time.time()+wait)
 			return
+	if network_target is not None:
+		resolver_network_auto_tick(c,network_target,settings)
+		return
 	if docker_target is not None:
 		resolver_docker_tick(c,docker_target,settings)
 		return

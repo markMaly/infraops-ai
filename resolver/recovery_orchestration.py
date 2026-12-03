@@ -9,7 +9,7 @@ import re
 from contextlib import closing
 
 def recovery_target(kind,alias):
-    if kind not in ("service","docker") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
+    if kind not in ("service","docker","network") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
         raise ValueError("Invalid repair target")
     return kind+":"+alias
 
@@ -18,7 +18,7 @@ def recovery_reservation_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservation_history (seq INTEGER PRIMARY KEY,target TEXT,incident TEXT,generation INTEGER,dispatch TEXT,state TEXT,observed REAL)")
 
 def reserve_recovery_target(database,target,incident,generation,dispatch,now=None):
-    if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
+    if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
         raise ValueError("Invalid recovery reservation")
     now=time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db,db:
