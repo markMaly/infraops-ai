@@ -9,6 +9,7 @@ Patches installed V2.32 app and executor to add:
 - Chat extensions (artifact parsing and routing)
 """
 
+import argparse
 import os
 import sys
 import json
@@ -17,6 +18,10 @@ import tempfile
 import shutil
 import subprocess
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+	sys.path.insert(0, str(ROOT))
 
 def patch_agent(source_content):
 	"""Patch app.py to embed V2.33 kernel, adapters, knowledge bridge and integration."""
