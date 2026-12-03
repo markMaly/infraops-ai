@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy a signed InfraOps main revision
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/infraops-auto
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=/usr/bin/python3 -B /opt/infraops-auto/scripts/auto_deploy.py --repo /opt/infraops-auto --config /root/infraops-deploy.json --signers /etc/infraops-allowed-signers
+TimeoutStartSec=20min
