@@ -180,8 +180,24 @@ def resolver_ai(case, stage, prompt, session):
 			raise ValueError('Empty local model response')
 		return report
 	def cloud():
-		report = chat(prompt, session, incident=True, resolver_stage=stage)
-		if not isinstance(report, str) or report.startswith('Diagnostika nedokončená:'):
+		# Cloud receives only a fixed incident category and bounded outcome metadata.
+		# Do not send free-form labels, previous reports, topology or local credentials.
+		# Direct model call avoids chat history and tool-result leakage.
+		import urllib.request
+		with resolver_database.connect(DB) as db:
+			rows = db.execute('SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (case['fingerprint'],)).fetchall()
+		category = 'alloy_service_recovery' if 'alloy_start' in prompt and 'InfraOps Alloy stopped' in prompt else 'unclassified_infrastructure_incident'
+		metadata = [{'outcome': o, 'attempts': a} for o,a in rows if o in ('verified_repair','observed_recovery','escalated') and type(a) is int]
+		payload = {'model': resolver_settings()[stage+'_model'], 'input': 'Provide read-only diagnostic advice; no commands or authority to execute. Stage: '+stage+'. Category: '+category+'. Prior outcomes: '+json.dumps(metadata), 'store': False, 'max_output_tokens': 1000}
+		request = urllib.request.Request('https://api.openai.com/v1/responses', data=json.dumps(payload).encode(), headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
+		class RejectRedirect(urllib.request.HTTPRedirectHandler):
+			def redirect_request(self, *args, **kwargs):
+				return None
+		opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
+		with opener.open(request, timeout=20) as response:
+			data = json.loads(response.read(1048576))
+		report = '\n'.join(part['text'] for item in data.get('output',[]) if item.get('type')=='message' for part in item.get('content',[]) if part.get('type')=='output_text' and isinstance(part.get('text'),str))
+		if not isinstance(report, str) or not report.strip() or report.startswith('Diagnostika nedokončená:'):
 			raise RuntimeError('Cloud analysis incomplete')
 		return report
 	backends = [('local', local)] if mode == 'local_only' else [('cloud', cloud), ('local', local)] if mode == 'cloud_first' else [('local', local), ('cloud', cloud)]
