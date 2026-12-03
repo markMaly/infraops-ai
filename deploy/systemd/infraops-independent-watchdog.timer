@@ -1,0 +1,11 @@
+[Unit]
+Description=Run independent InfraOps watchdog every minute
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=infraops-independent-watchdog.service
+
+[Install]
+WantedBy=timers.target
