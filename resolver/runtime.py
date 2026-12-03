@@ -346,6 +346,35 @@ def resolver_jira_client():
 	return JiraHistory(origin,project,os.environ['INFRAOPS_JIRA_EMAIL'],os.environ['INFRAOPS_JIRA_TOKEN'])
 
 
+def resolver_jira_open():
+	# Optional early ticket creation. A separate durable claim protects ambiguous writes.
+	import os
+	if os.environ.get('INFRAOPS_JIRA_ENABLED')!='1' or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or os.environ.get('INFRAOPS_JIRA_OPEN_ON_FIRING')!='1':
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		db.execute("CREATE TABLE IF NOT EXISTS jira_open_cases (fingerprint TEXT PRIMARY KEY,state TEXT,issue_key TEXT,updated REAL)")
+		row=db.execute("SELECT c.id,c.fingerprint,c.generation FROM resolver_cases c LEFT JOIN jira_open_cases j ON j.fingerprint=c.fingerprint WHERE c.grafana='firing' AND c.phase NOT IN ('resolved','escalated','observing') AND j.fingerprint IS NULL ORDER BY c.started LIMIT 1").fetchone()
+		if not row: return
+		ident,fingerprint,generation=row
+		db.execute("INSERT INTO jira_open_cases VALUES (?,'claimed',NULL,?)",(fingerprint,time.time()))
+	key=None
+	state='uncertain'
+	try:
+		client=resolver_jira_client()
+		matches=client.search(fingerprint)
+		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
+		key=client._validate_key(matches[0]['key']) if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		state='sent'
+	except Exception as exc:
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'jira_open_uncertain',{'generation':generation,'error_type':type(exc).__name__})
+	finally:
+		with resolver_database.connect(DB) as db:
+			db.execute("UPDATE jira_open_cases SET state=?,issue_key=?,updated=? WHERE fingerprint=?",(state,key,time.time(),fingerprint))
+			resolver_log(db,ident,'jira_open',{'generation':generation,'state':state,'issue_key':key})
+
+
 def resolver_jira_publish():
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
 	import os
@@ -365,6 +394,14 @@ def resolver_jira_publish():
 		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
 		with resolver_database.connect(DB) as db:
 			prior=db.execute("SELECT d.issue_key FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=? AND d.state='sent' AND d.issue_key IS NOT NULL ORDER BY d.updated DESC LIMIT 1",(fingerprint,)).fetchone()
+		with resolver_database.connect(DB) as db:
+			db.execute("CREATE TABLE IF NOT EXISTS jira_open_cases (fingerprint TEXT PRIMARY KEY,state TEXT,issue_key TEXT,updated REAL)")
+			opened=db.execute("SELECT state,issue_key FROM jira_open_cases WHERE fingerprint=?",(fingerprint,)).fetchone()
+		if opened and opened[0]!='sent' and not prior:
+			# Eventual search consistency cannot disprove a timed-out create.
+			raise RuntimeError('Early Jira ticket creation requires reconciliation')
+		if not prior and opened and opened[1]:
+			prior=(opened[1],)
 		matches=client.search(fingerprint) if not prior else []
 		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		client.append_episode(key,marker,outcome,attempts)
@@ -394,6 +431,7 @@ def resolver_jira_worker():
 	while True:
 		try:
 			resolver_worker_heartbeat('jira','running')
+			resolver_jira_open()
 			resolver_jira_publish()
 			resolver_worker_heartbeat('jira','ok')
 		except Exception as exc:

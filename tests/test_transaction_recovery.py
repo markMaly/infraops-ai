@@ -1,0 +1,41 @@
+import tempfile
+import sqlite3
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+from cryptography.fernet import Fernet
+from resolver.rollback_snapshot_store import RollbackSnapshotStore
+from resolver.rollback_engine import capture_rollback
+from resolver.transaction_recovery import reconcile_transaction,reconciliation_history
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=Path(tmp.name)/"db"
+        self.store=RollbackSnapshotStore(self.db,Fernet.generate_key())
+        self.store.save("id",capture_rollback("device","v1",lambda:{"enabled":False},{"enabled":True}))
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE repair_transactions(dispatch_id TEXT PRIMARY KEY,state TEXT,updated REAL)")
+            db.execute("INSERT INTO repair_transactions VALUES ('id','applying',10)")
+    def test_state_classification_never_replays(self):
+        for state,expected in [({"enabled":False},"original_state_observed"),({"enabled":True},"desired_state_observed"),({"enabled":True,"other":1},"conflicting_state_observed")]:
+            result=reconcile_transaction(self.db,self.store,"id","device","v1",lambda:state,lambda:True)
+            self.assertEqual(result["status"],expected)
+            self.assertFalse(result["automatic_replay"])
+        self.assertEqual(len(reconciliation_history(self.db,"id")),3)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT state FROM repair_transactions").fetchone()[0],"applying")
+    def test_not_quiescent_no_read(self):
+        read=Mock()
+        self.assertEqual(reconcile_transaction(self.db,self.store,"id","device","v1",read,lambda:False)["status"],"executor_not_quiescent")
+        read.assert_not_called()
+    def test_wrong_identity_or_unavailable_state(self):
+        self.assertEqual(reconcile_transaction(self.db,self.store,"id","wrong","v1",Mock(),lambda:True)["status"],"evidence_unavailable")
+    def test_transaction_changes_during_read(self):
+        def read():
+            with sqlite3.connect(self.db) as db:
+                db.execute("UPDATE repair_transactions SET state='verified'")
+            return {"enabled":True}
+        self.assertEqual(reconcile_transaction(self.db,self.store,"id","device","v1",read,lambda:True)["status"],"transaction_changed")
+        self.assertEqual(reconciliation_history(self.db,"id"),[])
