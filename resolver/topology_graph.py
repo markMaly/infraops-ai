@@ -3,6 +3,7 @@ import sqlite3
 import time
 from contextlib import closing
 from .topology_changes import topology_change_history
+from .config_drift import config_drift_history
 
 def build_topology_graph(rows,now,max_age=3600):
     links={}

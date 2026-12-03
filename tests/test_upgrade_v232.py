@@ -64,7 +64,7 @@ class ResolverTests(unittest.TestCase):
 					'INBOX': self.inbox, 'uuid': uuid, 'hashlib': hashlib,
 					'device_rpc': self.rpc, 'chat': self.ai, 'alloy_prom_sample': self.sample,
 					'incidents_list': lambda: []}
-		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), 'runtime.py', 'exec'), self.env)
+		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), str(ROOT / 'resolver' / 'runtime.py'), 'exec'), self.env)
 		self.count = 0
 		# Stub the model routing boundary, not the obsolete legacy chat transport.
 		self.env['resolver_ai'] = mock.Mock(side_effect=lambda case,stage,prompt,session,**kwargs: self.ai(prompt,session,incident=True,resolver_stage=stage))

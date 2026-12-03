@@ -1,0 +1,57 @@
+"""Executor-side transaction contract for future explicitly enrolled adapters.
+No production adapter is registered by this module. Adapter callbacks are trusted code,
+not model-provided commands. Ambiguous writes are never automatically rolled back/replayed.
+"""
+import sqlite3
+import time
+from contextlib import closing
+from .auto_policy import authorize_auto_write
+
+def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None):
+    if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
+        raise ValueError("Invalid dispatch ID")
+    if stop is None or stop() is not False:
+        return "blocked"
+    # Caller supplies independent evidence; rollback availability is checked here too.
+    checks=dict(checks)
+    checks["rollback_ready"]=checks.get("rollback_ready") is True and callable(rollback) and callable(verify_rollback)
+    if not callable(apply) or not callable(verify):
+        return "blocked"
+    if not authorize_auto_write(mode,operation,checks)[0]:
+        return "blocked"
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
+        claim=db.execute("INSERT OR IGNORE INTO repair_transactions VALUES (?,'claimed',?)",(dispatch_id,time.time()))
+        if claim.rowcount!=1:
+            return "duplicate"
+    def persist(state):
+        with closing(sqlite3.connect(database)) as db,db:
+            db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=?",(state,time.time(),dispatch_id))
+        return state
+    if stop() is not False:
+        return persist("blocked")
+    persist("applying")
+    try:
+        # Only explicit applied=True establishes completed execution.
+        if apply() is not True:
+            return persist("uncertain")
+    except Exception:
+        return persist("uncertain")
+    persist("verifying")
+    try:
+        result=verify()
+    except Exception:
+        return persist("verification_unknown")
+    if result is True:
+        return persist("verified")
+    if result is not False:
+        return persist("verification_unknown")
+    if operation.get("rollback_tested") is not True or not checks["rollback_ready"] or stop() is not False:
+        return persist("verification_failed")
+    persist("rolling_back")
+    try:
+        if rollback() is not True:
+            return persist("rollback_uncertain")
+        return persist("rolled_back" if verify_rollback() is True else "rollback_unverified")
+    except Exception:
+        return persist("rollback_uncertain")

@@ -119,6 +119,7 @@ def resolver_config(body=None):
 			db.execute('INSERT OR REPLACE INTO resolver_settings VALUES (1,?)', (json.dumps(body),))
 	return {'settings': resolver_settings(), 'models': list(RESOLVER_MODELS),
 			'local_backend': resolver_local_backend_status(), 'workers': resolver_worker_health(),
+			'runbooks': globals()['autonomous_catalog']() if 'autonomous_catalog' in globals() else [],
 			'runbook': 'alloy_start', 'note': 'Limits apply to Alloy only; other repairs require an operator.'}
 
 
@@ -502,6 +503,13 @@ def resolver_drift_context(case):
 		return []
 
 
+def resolver_registered_runbook(labels):
+	registry=globals().get('match_registered_runbook')
+	if registry:
+		return registry(labels)
+	return 'alloy_start' if labels.get('alertname')=='InfraOps Alloy stopped' and labels.get('infraops_action')=='start_alloy' else None
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -519,7 +527,8 @@ def resolver_tick():
 	ident, generation, phase = c['id'], c['generation'], c['phase']
 	event = json.loads(c['event'])
 	labels = event['labels']
-	supported = labels.get('alertname') == 'InfraOps Alloy stopped' and labels.get('infraops_action') == 'start_alloy'
+	runbook=resolver_registered_runbook(labels)
+	supported = runbook=='alloy_start'
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
@@ -700,7 +709,9 @@ def resolver_tick():
 			if not isinstance(legacy_policy,dict) or legacy_policy.get('incident_auto') is not False:
 				resolver_move(ident,generation,'escalated','Safe mode requires legacy automatic writes disabled until rollback is validated.')
 				return
-		result = device_rpc({'_ui': 'incident_runbook', 'incident': aid, 'alertname': 'InfraOps Alloy stopped', 'action': 'start_alloy'})
+		builder=globals().get('registered_legacy_request')
+		request=builder(runbook,aid) if builder else {'_ui':'incident_runbook','incident':aid,'alertname':'InfraOps Alloy stopped','action':'start_alloy'}
+		result=device_rpc(request)
 	except Exception:
 		resolver_move(ident, generation, 'escalated', 'Executor response unknown; inspect executor audit, no automatic replay.')
 		return

@@ -7,6 +7,7 @@ import re
 from contextlib import closing
 from .topology_memory import TopologyMemory
 from .topology_changes import topology_track_snapshot
+from .config_drift import config_drift_collect
 
 INVENTORY_MENUS=("/ip/arp","/interface/bridge/host","/ip/neighbor","/interface/ethernet")
 
