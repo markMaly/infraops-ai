@@ -266,6 +266,14 @@ class ResolverTests(unittest.TestCase):
 			db.execute('UPDATE resolver_heartbeat SET updated=0')
 		self.assertEqual(health()['incident']['status'],'stale')
 
+	def test_watchdog_escalates_ambiguous_dispatch(self):
+		self.event()
+		self.phase('dispatching')
+		self.env['resolver_worker_restarted']('incident')
+		self.assertEqual(self.case()['phase'],'escalated')
+		self.assertEqual(len(self.rows('resolver_outcomes')),1)
+		self.rpc.assert_not_called()
+
 	def test_no_repair_after_grafana_recovered(self):
 		stamp = time.time() - 10
 		self.event(received=stamp)

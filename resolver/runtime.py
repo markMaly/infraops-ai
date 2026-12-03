@@ -35,6 +35,22 @@ def resolver_init():
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
 
 
+def resolver_worker_restarted(worker):
+	# A dead repair worker may have died after sending a request. Never replay it.
+	if worker=='incident':
+		with resolver_database.connect(DB) as db:
+			db.execute('BEGIN IMMEDIATE')
+			rows=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
+			for ident,generation,fingerprint,attempts,operation in rows:
+				detail='Worker terminated during active stage; inspect audit before retrying.'
+				db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=?",(detail,ident,generation))
+				db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE id=?",(time.time(),ident))
+				db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(time.time(),ident,generation))
+				db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
+				resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':detail})
+	resolver_worker_heartbeat(worker,'running')
+
+
 def resolver_worker_heartbeat(worker,status):
 	if worker not in ('incident','ingestion','jira') or status not in ('running','ok','error'):
 		raise ValueError('Invalid heartbeat')
