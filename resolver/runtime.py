@@ -87,7 +87,7 @@ def resolver_local_backend_status():
 	settings=resolver_settings()
 	model=settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
 	configured=bool(os.environ.get('INFRAOPS_LOCAL_AI_URL') and model)
-	cooldown=max(0,int(globals().get('RESOLVER_BACKEND_FAILURES',{}).get('local',0)-time.monotonic()))
+	cooldown=max(0,math.ceil(globals().get('RESOLVER_BACKEND_FAILURES',{}).get('local',0)-time.monotonic()))
 	return {'configured':configured,'model':model,'status':'circuit_open' if cooldown else 'configured_unverified' if configured else 'not_configured','cooldown_seconds':cooldown}
 
 
@@ -287,13 +287,31 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		if not isinstance(report, str) or not report.strip() or report.startswith('Diagnostika nedokončená:'):
 			raise RuntimeError('Cloud analysis incomplete')
 		return report
-	backends = [('local', local)] if mode == 'local_only' else [('cloud', cloud), ('local', local)] if mode == 'cloud_first' else [('local', local), ('cloud', cloud)]
+	# Explicit settings remain authoritative. Hybrid uses incident category and local evidence.
+	labels=json.loads(case.get('event','{}')).get('labels',{})
+	supported=labels.get('alertname')=='InfraOps Alloy stopped' and labels.get('infraops_action')=='start_alloy'
+	try:
+		known=bool(supported and runbook_performance(DB,case['fingerprint'])['verified'])
+	except (NameError,sqlite3.Error,ValueError,TypeError):
+		known=False
+	try:
+		decision=adaptive_route(mode,stage,supported,known,bool(endpoint and model),bool(globals().get('KEY')))
+	except NameError:
+		# Compatibility with standalone V2.32 regression fixture.
+		decision={'backends':['local'] if mode=='local_only' else ['cloud','local'] if mode=='cloud_first' else ['local','cloud'],'reason':'legacy_route'}
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,**decision})
+	providers={'local':local,'cloud':cloud}
+	backends=[(name,providers[name]) for name in decision['backends']]
 	for name, backend in backends:
 		if RESOLVER_BACKEND_FAILURES.get(name, 0) > time.monotonic():
 			record(name, 'circuit_open')
 			continue
 		try:
 			report = backend()
+			validator=globals().get('adaptive_report_valid')
+			if validator and not validator(report):
+				raise ValueError('Incomplete model report')
 		except Exception as exc:
 			RESOLVER_BACKEND_FAILURES[name] = time.monotonic() + 60
 			record(name, type(exc).__name__)
