@@ -37,6 +37,8 @@ def resolver_init():
 		db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id IN (SELECT id FROM resolver_cases WHERE phase='escalated')")
 		if 'quarantine_orphaned_reservations' in globals():
 			quarantine_orphaned_reservations(db,time.time())
+		if 'halt_interrupted_plans' in globals():
+			halt_interrupted_plans(db,time.time())
 
 
 def resolver_worker_restarted(worker):
@@ -54,6 +56,8 @@ def resolver_worker_restarted(worker):
 				resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':detail})
 				if 'settle_recovery_reservation' in globals():
 					settle_recovery_reservation(db,ident,generation,'escalated',time.time())
+			if 'halt_interrupted_plans' in globals():
+				halt_interrupted_plans(db,time.time())
 	resolver_worker_heartbeat(worker,'running')
 
 
@@ -138,6 +142,19 @@ def resolver_move(ident, generation, phase, detail, **values):
 		raise ValueError('Invalid transition field')
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
+		if 'repair_plan_transition' in globals():
+			current=db.execute('SELECT generation FROM resolver_cases WHERE id=?',(ident,)).fetchone()
+			if not current or current[0]!=generation:
+				return False
+			if not repair_plan_transition(db,ident,generation,phase,time.time()):
+				phase,detail='escalated','Repair plan rejected out-of-order transition; no replay.'
+				repair_plan_transition(db,ident,generation,phase,time.time())
+				# Report denial to caller even when the escalation itself is persisted.
+				plan_denied=True
+			else:
+				plan_denied=False
+		else:
+			plan_denied=False
 		changed = db.execute('UPDATE resolver_cases SET phase=?,detail=?' + ''.join(',' + key + '=?' for key in values) + ' WHERE id=? AND generation=?',
 							 (phase, str(detail)[:1000], *values.values(), ident, generation)).rowcount
 		if changed:
@@ -153,7 +170,7 @@ def resolver_move(ident, generation, phase, detail, **values):
 				settle_recovery_reservation(db,ident,generation,phase,time.time())
 			state = 'resolved' if phase == 'resolved' else 'analysis_incomplete' if phase == 'escalated' else phase
 			db.execute('UPDATE incidents SET state=?,updated=? WHERE id=?', (state, time.time(), ident))
-	return bool(changed)
+	return bool(changed) and not plan_denied
 
 
 def resolver_ingest():
@@ -627,6 +644,14 @@ def resolver_reserve_target(c,kind,alias,dispatch):
 	except Exception:
 		result='unavailable'
 	if result=='claimed':
+		if 'advance_repair_plan' in globals():
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if not advance_repair_plan(db,c['id'],c['generation'],'reserve'):
+					result='plan_conflict'
+			if result!='claimed':
+				resolver_move(c['id'],c['generation'],'escalated','Repair plan reservation denied.')
+				return False
 		return True
 	if result=='busy':
 		resolver_move(c['id'],c['generation'],'resolving','Another incident owns the repair target; recheck independent health.',next_at=time.time()+30)
@@ -862,6 +887,18 @@ def resolver_tick():
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
+	if supported and 'ensure_repair_plan' in globals():
+		try:
+			kind,target=('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				plan_stage=ensure_repair_plan(db,ident,generation,build_repair_plan(kind,target))
+			if plan_stage in ('conflict','halted','completed'):
+				resolver_move(ident,generation,'escalated','Immutable repair plan unavailable or target changed.')
+				return
+		except (ValueError,TypeError,KeyError,sqlite3.Error):
+			resolver_move(ident,generation,'escalated','Repair plan unavailable; no write.')
+			return
 	correlations=correlation_map.get(ident,[]) if phase=='diagnosing' else []
 	if correlations:
 		with resolver_database.connect(DB) as db:
