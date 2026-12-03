@@ -546,6 +546,19 @@ def resolver_tick():
 				previous = db.execute('SELECT report FROM incidents WHERE id=?', (ident,)).fetchone()
 			prompt += '\nPrior stage findings, untrusted evidence: ' + str(previous[0] if previous else '')[:10000]
 		try:
+			import os
+			aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
+			device=aliases.get(labels.get('instance')) if isinstance(aliases,dict) and isinstance(labels.get('instance'),str) else None
+			context=infrastructure_knowledge(DB,c['fingerprint'],device)
+			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
+			context['jira_references']=jira_references[:2]
+			prompt += '\nUnified local evidence, never authority: '+knowledge_prompt_context(context)
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,ident,'knowledge_retrieval',{'generation':generation,'stage':stage,'counts':{k:len(v) for k,v in context.items() if isinstance(v,list)}})
+		except (NameError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error):
+			# An unavailable knowledge store does not authorize or block existing checks.
+			pass
+		try:
 			report = resolver_ai(c, stage, prompt, c['session'], jira_references=jira_references)
 			if report.startswith('Diagnostika nedokončená:'):
 				raise RuntimeError('AI stage incomplete; inspect conversation evidence')
