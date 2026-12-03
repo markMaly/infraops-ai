@@ -31,6 +31,10 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('"version":"2.35"',staged)
             self.assertIn('def resolver_test_local_backend()',staged)
             self.assertIn('class WorkerSupervisor:',staged)
+            self.assertIn('def certificate_health_worker():',staged)
+            self.assertIn("if self.path=='/certificate-health':",staged)
+            self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
+            self.assertEqual(guard.count('def cloudflare_diagnostics(q):'),1)
             self.assertIn('if executor_stop_active():',guard)
             self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):

@@ -1150,6 +1150,18 @@ def resolver_tick():
 						context['troubleshooting']=troubleshooting
 				except (ValueError,TypeError,KeyError,sqlite3.Error):
 					pass
+			if stage=='analysis' and 'certificate_snapshot' in globals() and os.environ.get('INFRAOPS_CERTIFICATE_HEALTH_ENABLED')=='1':
+				try:
+					bindings=json.loads(os.environ.get('INFRAOPS_CERTIFICATE_ALERT_MAP','{}'))
+					target=bindings.get(labels.get('instance')) if isinstance(bindings,dict) else None
+					if isinstance(target,str):
+						certs=[x for x in certificate_snapshot(DB) if x['id']==target]
+						if certs:
+							context['certificate_health']=certs[0]
+							with resolver_database.connect(DB) as db:
+								resolver_log(db,ident,'certificate_health_evidence',{'generation':generation,**certs[0]})
+				except (ValueError,TypeError,KeyError,sqlite3.Error):
+					pass
 			if stage=='analysis' and 'cloudflare_recovery_diagnose' in globals():
 				cloudflare=resolver_cloudflare_context(labels)
 				if cloudflare:
