@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "latest": "2.33",
+  "refresh": "upgrades/upgrade-infraops-v233.py",
+  "refresh_paths": ["ui/", "resolver/", "upgrades/upgrade-infraops-v233.py", "upgrades/upgrade-infraops-v232.py"],
+  "upgrades": [
+    {"version": "2.22", "from": ["2.21"], "script": "upgrades/upgrade-infraops-v222.py"},
+    {"version": "2.23", "from": ["2.22"], "script": "upgrades/upgrade-infraops-v223.py"},
+    {"version": "2.24", "from": ["2.23"], "script": "upgrades/upgrade-infraops-v224.py"},
+    {"version": "2.25", "from": ["2.23", "2.24"], "script": "upgrades/upgrade-infraops-v225.py"},
+    {"version": "2.26", "from": ["2.25"], "script": "upgrades/upgrade-infraops-v226.py"},
+    {"version": "2.27", "from": ["2.26"], "script": "upgrades/upgrade-infraops-v227.py"},
+    {"version": "2.28", "from": ["2.27"], "script": "upgrades/upgrade-infraops-v228.py"},
+    {"version": "2.29", "from": ["2.28"], "script": "upgrades/upgrade-infraops-v229.py"},
+    {"version": "2.30", "from": ["2.29"], "script": "upgrades/upgrade-infraops-v230.py"},
+    {"version": "2.31", "from": ["2.30"], "script": "upgrades/upgrade-infraops-v231.py"},
+    {"version": "2.32", "from": ["2.31"], "script": "upgrades/upgrade-infraops-v232.py"},
+    {"version": "2.33", "from": ["2.32"], "script": "upgrades/upgrade-infraops-v233.py"}
+  ]
+}

@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Preview and manually deploy committed InfraOps upgrades on the existing NUC."""
+
+import argparse
+import ast
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+
+EXAMPLE = {
+	'agent_path': '/REPLACE/installed/app.py',
+	'executor_path': '/REPLACE/installed/executor.py',
+	'state_path': '/var/lib/infraops-deploy/state.json',
+	'backup_root': '/var/lib/infraops-deploy/backups',
+	'command_cwd': '/REPLACE/service-directory',
+	'stop_commands': [['systemctl', 'stop', 'REPLACE-agent.service'], ['systemctl', 'stop', 'REPLACE-executor.service']],
+	'start_commands': [['systemctl', 'start', 'REPLACE-executor.service'], ['systemctl', 'start', 'REPLACE-agent.service']],
+	'health_url': 'http://127.0.0.1:8090/health',
+}
+
+
+def run(argv, cwd=None):
+	return subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+
+def git(repo, *args):
+	return run(['git', '--no-pager', '-C', str(repo), *args])
+
+
+def digest(data):
+	return hashlib.sha256(data).hexdigest()
+
+
+def private_file(path):
+	info = path.lstat()
+	if not stat.S_ISREG(info.st_mode):
+		raise ValueError(f'Expected a regular, non-symlink file: {path}')
+	if os.name == 'posix' and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
+		raise ValueError(f'File must be private and deployment-user owned: {path}')
+
+
+def load_config(path):
+	private_file(path)
+	config = json.loads(path.read_text(encoding='utf-8'))
+	if set(config) != set(EXAMPLE):
+		raise ValueError('Configuration fields must match --example-config')
+	for key in ('agent_path', 'executor_path', 'state_path', 'backup_root', 'command_cwd'):
+		value = config[key]
+		if not isinstance(value, str) or not Path(value).is_absolute() or 'REPLACE' in value:
+			raise ValueError(f'Configure an actual absolute {key}')
+	for key in ('stop_commands', 'start_commands'):
+		rows = config[key]
+		if not isinstance(rows, list) or not rows:
+			raise ValueError(f'Configure {key}')
+		for row in rows:
+			if not isinstance(row, list) or not row or not all(isinstance(v, str) and v and 'REPLACE' not in v and '\x00' not in v for v in row):
+				raise ValueError(f'{key} must contain nonempty argv arrays, not shell strings')
+	parts = urllib.parse.urlsplit(config['health_url'])
+	if (parts.scheme != 'http' or parts.hostname not in ('127.0.0.1', 'localhost')
+			or parts.username is not None or parts.path != '/health' or parts.query or parts.fragment):
+		raise ValueError('health_url must be a loopback HTTP /health endpoint')
+	paths = [Path(config[k]).resolve() for k in ('agent_path', 'executor_path', 'state_path')]
+	if len(set(paths)) != 3:
+		raise ValueError('Agent, executor and state paths must differ')
+	return config
+
+
+def installed_sources(config):
+	result = {}
+	for key in ('agent_path', 'executor_path'):
+		path = Path(config[key])
+		if not stat.S_ISREG(path.lstat().st_mode):
+			raise ValueError(f'Live source must be a regular non-symlink file: {path}')
+		result[key] = path.read_bytes()
+	return result
+
+
+def application_version(source):
+	versions = set()
+	for node in ast.walk(ast.parse(source.decode('utf-8'))):
+		if isinstance(node, ast.Constant) and isinstance(node.value, str):
+			try:
+				value = json.loads(node.value)
+			except ValueError:
+				continue
+			if isinstance(value, dict) and value.get('status') == 'ok' and re.fullmatch(r'\d+\.\d+', str(value.get('version', ''))):
+				versions.add(value['version'])
+	if len(versions) != 1:
+		raise ValueError('Cannot identify exactly one installed /health version')
+	return versions.pop()
+
+
+def upgrade_route(manifest, current):
+	if manifest.get('schema') != 1 or not isinstance(manifest.get('upgrades'), list):
+		raise ValueError('Unsupported deployment manifest')
+	latest = manifest.get('latest', '')
+	if not re.fullmatch(r'\d+\.\d+', latest):
+		raise ValueError('Invalid latest version')
+	route, seen = [], set()
+	while current != latest:
+		if current in seen:
+			raise ValueError('Cyclic upgrade route')
+		seen.add(current)
+		candidates = [row for row in manifest['upgrades'] if current in row.get('from', [])]
+		if not candidates:
+			raise ValueError(f'No supported upgrade route from {current} to {latest}; no downgrade or snapshot overwrite allowed')
+		row = candidates[0]
+		if not re.fullmatch(r'upgrades/upgrade-infraops-v\d+\.py', row.get('script', '')) or not re.fullmatch(r'\d+\.\d+', row.get('version', '')):
+			raise ValueError('Invalid upgrade manifest entry')
+		route.append(row)
+		current = row['version']
+	return route
+
+
+def make_plan(repo, config, ref):
+	commit = git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').decode().strip()
+	if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+		raise ValueError('Invalid resolved Git commit')
+	manifest = json.loads(git(repo, 'show', commit + ':deploy/manifest.json'))
+	live = installed_sources(config)
+	hashes = {key: digest(value) for key, value in live.items()}
+	state_path = Path(config['state_path'])
+	state = None
+	if state_path.exists():
+		private_file(state_path)
+		state = json.loads(state_path.read_text(encoding='utf-8'))
+		if hashes != state.get('hashes'):
+			raise ValueError('Installed source drift detected; review manual changes before deploying')
+		git(repo, 'merge-base', '--is-ancestor', state['commit'], commit)
+		changed = git(repo, 'diff', '--name-only', state['commit'], commit).decode().splitlines()
+	else:
+		changed = git(repo, 'ls-tree', '-r', '--name-only', commit).decode().splitlines()
+	current = application_version(live['agent_path'])
+	route = upgrade_route(manifest, current)
+	runtime_changes = [p for p in changed if p.startswith(('source/', 'upgrades/', 'ui/', 'resolver/'))]
+	refresh = False
+	if not route and (state is None or runtime_changes):
+		allowed = manifest.get('refresh_paths', [])
+		if not allowed or any(not any(p == prefix or p.startswith(prefix) for prefix in allowed) for p in runtime_changes if state is not None):
+			raise ValueError('Runtime changes need a new upgrade version; historical snapshots/older patches are never copied over live sources')
+		script = manifest.get('refresh', '')
+		if not re.fullmatch(r'upgrades/upgrade-infraops-v\d+\.py', script):
+			raise ValueError('No supported refresh route')
+		route = [{'version': current, 'script': script}]
+		refresh = True
+	return {'commit': commit, 'previous_commit': state.get('commit') if state else None,
+			'current': current, 'target': manifest['latest'], 'changed': changed,
+			'route': route, 'refresh': refresh, 'hashes': hashes,
+			'pending': state is None or state.get('commit') != commit}
+
+
+def materialize(repo, commit, destination):
+	archive = git(repo, 'archive', '--format=tar', commit)
+	with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+		for member in bundle.getmembers():
+			name = PurePosixPath(member.name)
+			if name.is_absolute() or '..' in name.parts or not (member.isfile() or member.isdir()):
+				raise ValueError('Git snapshot contains unsupported links or unsafe paths')
+			path = destination.joinpath(*name.parts)
+			if member.isdir():
+				path.mkdir(parents=True, exist_ok=True, mode=0o700)
+			else:
+				path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+				with bundle.extractfile(member) as source, path.open('xb') as output:
+					output.write(source.read())
+				path.chmod(0o600)
+
+
+def prepare(repo, config, plan, work):
+	snapshot = work / 'snapshot'
+	snapshot.mkdir(mode=0o700)
+	materialize(repo, plan['commit'], snapshot)
+	# Candidate code is executed only after the explicit commit confirmation.
+	run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=snapshot)
+	live = installed_sources(config)
+	agent, executor = work / 'app.py', work / 'executor.py'
+	agent.write_bytes(live['agent_path'])
+	executor.write_bytes(live['executor_path'])
+	for number, item in enumerate(plan['route']):
+		output = work / ('stage-' + str(number))
+		run([sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)], cwd=snapshot)
+		agent, executor = output / 'app.py', output / 'executor.py'
+		if application_version(agent.read_bytes()) != item['version']:
+			raise ValueError('Staged upgrade version differs from manifest')
+	sources = {'agent_path': agent.read_bytes(), 'executor_path': executor.read_bytes()}
+	for key, source in sources.items():
+		compile(source, key, 'exec')
+	return sources
+
+
+def atomic_write(path, data, metadata=None):
+	path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+	if path.is_symlink():
+		raise ValueError('Refusing to replace a symlink')
+	fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+	try:
+		with os.fdopen(fd, 'wb') as file:
+			file.write(data)
+			file.flush()
+			os.fsync(file.fileno())
+		os.chmod(temporary, stat.S_IMODE(metadata.st_mode) if metadata else 0o600)
+		if metadata and os.name == 'posix' and os.geteuid() == 0:
+			os.chown(temporary, metadata.st_uid, metadata.st_gid)
+		os.replace(temporary, path)
+	finally:
+		if os.path.exists(temporary):
+			os.unlink(temporary)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+	def redirect_request(self, *args, **kwargs):
+		return None
+
+
+def check_health(config, version, attempts=30):
+	opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+	for attempt in range(attempts):
+		try:
+			with opener.open(config['health_url'], timeout=2) as response:
+				value = json.loads(response.read(4096))
+			if value.get('status') == 'ok' and value.get('version') == version:
+				return
+		except (OSError, ValueError):
+			pass
+		if attempt + 1 < attempts:
+			time.sleep(2)
+	raise RuntimeError(f'Health/version check failed for {version}')
+
+
+def lifecycle(config, key):
+	for argv in config[key]:
+		run(argv, cwd=config['command_cwd'])
+
+
+def install(config, plan, sources):
+	original = installed_sources(config)
+	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
+		raise ValueError('Installed sources changed after preview; no changes made')
+	metadata = {key: Path(config[key]).stat() for key in original}
+	state_path = Path(config['state_path'])
+	previous_state = state_path.read_bytes() if state_path.exists() else None
+	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
+	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
+	for key, data in original.items():
+		atomic_write(backup / (key + '.bak'), data)
+	if previous_state is not None:
+		atomic_write(backup / 'state.json.bak', previous_state)
+	atomic_write(backup / 'deployment.json', json.dumps(plan, indent=2).encode())
+	touched = False
+	try:
+		if plan['route']:
+			lifecycle(config, 'stop_commands')
+			touched = True
+			for key, data in sources.items():
+				atomic_write(Path(config[key]), data, metadata[key])
+			lifecycle(config, 'start_commands')
+		check_health(config, plan['target'])
+		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
+				 'hashes': {key: digest(value) for key, value in sources.items()}, 'backup': str(backup)}
+		atomic_write(state_path, json.dumps(state, indent=2).encode())
+	except Exception as error:
+		failures = []
+		if touched:
+			try:
+				lifecycle(config, 'stop_commands')
+			except Exception as failure:
+				failures.append('stop: ' + str(failure))
+			for key, data in original.items():
+				try:
+					atomic_write(Path(config[key]), data, metadata[key])
+				except Exception as failure:
+					failures.append(key + ': ' + str(failure))
+		try:
+			lifecycle(config, 'start_commands')
+			check_health(config, plan['current'])
+		except Exception as failure:
+			failures.append('restart/health: ' + str(failure))
+		try:
+			if previous_state is not None:
+				atomic_write(state_path, previous_state)
+			elif state_path.exists():
+				state_path.unlink()
+		except Exception as failure:
+			failures.append('state: ' + str(failure))
+		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else '; original sources restored/restarted'
+		raise RuntimeError(f'Deployment failed: {error}{detail}. Backup: {backup}') from error
+	return backup
+
+
+def main():
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
+	parser.add_argument('--config', type=Path)
+	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
+	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
+	parser.add_argument('--example-config', action='store_true')
+	args = parser.parse_args()
+	if args.example_config:
+		print(json.dumps(EXAMPLE, indent=2))
+		return
+	if args.config is None:
+		parser.error('--config is required; generate a template with --example-config')
+	config = load_config(args.config)
+	plan = make_plan(args.repo, config, args.ref)
+	print(json.dumps(plan, indent=2))
+	print('Lifecycle commands:', json.dumps({key: config[key] for key in ('stop_commands', 'start_commands')}))
+	if not plan['pending']:
+		print('Already deployed; no changes.')
+		return
+	if not args.apply:
+		print('PREVIEW ONLY. No candidate code, service commands or deployment writes executed.')
+		return
+	if sys.platform != 'linux' or not sys.stdin.isatty():
+		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
+	if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:
+		raise ValueError('Not confirmed; no changes made')
+	lock = Path(config['state_path'] + '.lock')
+	lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+	lock.mkdir(mode=0o700)
+	try:
+		current = make_plan(args.repo, config, plan['commit'])
+		if current != plan:
+			raise ValueError('Deployment plan changed; preview again')
+		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
+			sources = prepare(args.repo, config, plan, Path(temporary))
+			backup = install(config, plan, sources)
+		print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
+	finally:
+		lock.rmdir()
+
+
+if __name__ == '__main__':
+	try:
+		main()
+	except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+		print('ERROR:', error, file=sys.stderr)
+		if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+			print(error.stderr.decode(errors='replace')[-6000:], file=sys.stderr)
+		raise SystemExit(1)

@@ -3,5 +3,666 @@
 InfraOps source snapshots, upgrade scripts and Grafana dashboard.
 
 - `source/` contains the available application and executor snapshots. These are historical inputs, not an export of the live NUC.
-- `upgrades/` contains staging scripts. Use the installed sources for the matching prerequisite version. V2.24 is a staged RouterOS extension and has not been validated on live hardware.
+- `upgrades/` contains staging scripts. Use the installed sources for the matching prerequisite version. RouterOS extensions through V2.26 are staged and have not been validated on live hardware.
 - `dashboards/` contains the Infra NOC Grafana dashboard.
+
+## RouterOS V2.26: generic reads and writes
+
+V2.26 removes the fixed menu/operation limit through two additional tools. Existing
+typed changes and diagnostics remain available and retain their original policies.
+
+- `routeros_read`: print any RouterOS menu using an absolute slash-separated path,
+  such as `/ip/firewall/filter`, `/interface/wifi` or `/routing/bgp/session`.
+  Modes: `detail`, `terse`, `stats`, `count-only`. Unsupported menus/modes fail on
+  the device. Only `count-only` returns a numeric value to the model; detailed
+  stdout/stderr are retained as private local files because they can contain secrets.
+  Use the existing diagnostic tools when model-readable evidence is needed.
+- `propose_routeros_command`: propose any noninteractive RouterOS CLI command or
+  script, including reads, `add`, `set`, `remove`, `enable`, `disable`, `move`,
+  resets, imports/exports, backups/restores, scripts, reboot and package operations.
+  Availability depends on RouterOS version, installed packages and the enrolled SSH
+  account's permissions. This is not a promise that every command exists on every device.
+
+### Stage the upgrade
+
+Use the **installed V2.25** application and executor sources, not the historical
+`source/` snapshots: `py upgrades/upgrade-infraops-v226.py <installed-app.py> <installed-executor.py> <new-output-directory>`
+(use `python3` instead of `py` on Linux). The script validates expected source
+anchors, compiles both outputs and creates private `app.py` and `executor.py` files.
+It does not deploy files, restart services, modify enrollment or contact devices.
+An existing output directory is never overwritten. Review and deploy both files
+using the existing service/container procedure. A prerequisite upgrade can be
+staged with the matching V2.22, V2.23 and V2.25 scripts.
+
+### Explicit enrollment and approval
+
+In the executor-owned, private `/opt/infraops-executor/devices-v222.json` registry,
+use an existing RouterOS device alias with `type` set to `routeros`, its configured
+`ssh_alias` and the exact `expected_identity`:
+
+- Set `allow_routeros_read` to boolean `true` to enable generic menu reads.
+- Add `routeros_command` to its `allow_changes` array to enable arbitrary command
+  proposals. Preserve any existing typed operation entries. This grants a broad
+  capability to the executor; enable it only for explicitly authorized devices.
+- Keep SSH host keys pinned in the existing executor SSH configuration and grant
+  only the device permissions needed. Discovery does not enroll a device.
+
+Proposals never execute immediately or through automatic chat/incident policy.
+In **Operations**, expand **Podrobnosti**, review the entire `request.command` and
+the target device, then approve or reject. The executor rechecks identity and
+enrollment; proposals expire after ten minutes and cannot be replayed after an
+execution attempt. Incident analysis cannot invoke the proposal tool.
+
+### Results and limitations
+
+Full stdout/stderr are written to unique mode-0600 files under the executor's
+private `/opt/infraops-executor/routeros-output/` directory. RPC results contain
+paths, byte counts, exit status and timeout information, not file contents.
+Inspect these files locally; do not paste secret-bearing output into chat. Apply
+an operator-managed retention policy and monitor disk usage for large outputs.
+Commands themselves are retained in proposals/audit, so never embed credentials
+or other secrets in a proposed command.
+
+Arbitrary commands have **no automatic rollback or state verification**. After an
+attempt the proposal becomes `manual_review`, even with exit code zero; it must
+not be reported as verified success. RouterOS errors may appear only in output.
+Use separate diagnostics and operator review to verify the intended result.
+SSH has a 60-second timeout and no interactive stdin/TTY. A timeout, reboot or
+disconnect can leave the result unknown while the device continues working;
+inspect the device before proposing another attempt. Commands requiring a
+terminal or interactive confirmation are not supported. Destructive operations
+can erase configuration or lose management access; arrange recovery access first.
+After changing identity, update enrollment's `expected_identity` before further calls.
+
+## Fibaro HC3 V2.27: generic REST reads and writes
+
+V2.27 adds generic REST access alongside the existing `fibaro_devices` and
+`propose_fibaro_switch` tools. It is staged only and has not been tested on live HC3 hardware.
+
+- `hc3_read` performs GET against an exact operator-enrolled `/api/` target,
+  including its query string. Examples: `/api/rooms`, `/api/sections`,
+  `/api/devices?offset=0`, `/api/globalVariables`, `/api/scenes`, `/api/profiles`.
+  Response bodies remain local; use `fibaro_devices` for model-readable device summaries.
+- `propose_hc3_request` supports GET, HEAD, OPTIONS, POST, PUT, PATCH and DELETE on
+  any `/api/` endpoint the HC3 firmware and account permit. This covers device
+  actions, scene execution and editing, rooms, sections, variables, profiles,
+  Quick Apps and other supported resources without a fixed endpoint list.
+  Endpoint availability and exact request schemas must be checked against the controller's API.
+  Unrestricted requests **always require manual approval**, even GET: some endpoints
+  can have side effects despite their HTTP method.
+
+### Stage and enroll HC3
+
+Run `py upgrades/upgrade-infraops-v227.py <installed-v226-app.py> <installed-v226-executor.py> <new-output-directory>`
+(use `python3` on Linux). Review and deploy both staged files using the existing
+deployment procedure. Staging does not contact the controller or change live services.
+The V2.26 RouterOS extension remains intact.
+
+Use the executor's existing private `devices-v222.json` registry. For an explicitly
+authorized HC3 alias, retain `type: fibaro`, its HTTPS-origin `url` and its
+`credentials` file name:
+
+- Set `allow_hc3_read` to boolean `true` and set `hc3_read_targets` to a list of
+  **exact** safe API targets, such as `["/api/rooms", "/api/devices?offset=0"]`.
+  This is not a prefix or wildcard list; a different query needs its own entry.
+  Enroll only GET URLs the operator has verified are safe. Other reads can use a
+  manually approved REST proposal instead.
+- Add `hc3_request` to the `allow_changes` array to enable unrestricted proposals.
+  Existing `switch_ids` authorization and typed switch behavior are unchanged.
+- The executor-owned mode-0600 credential JSON contains `username` and `password`.
+  An optional private `headers` object supports firmware-specific headers, e.g.
+  `X-Fibaro-Version` or a required PIN header. Never put passwords/PINs in chat,
+  proposal bodies or URLs. Authentication and routing headers cannot be overridden.
+- HTTPS certificate verification stays enabled. Install the required CA in the
+  executor's trust store; do not disable verification. HTTP, redirects, URL userinfo,
+  path traversal and environment proxies are rejected or disabled.
+
+### Request bodies, approval and results
+
+Provide `device`, `method`, `path`, `body`, `encoding` and `content_type` for every
+proposal. Use `encoding: none` with empty `body` and `content_type` for no body;
+otherwise select `json`, `text` or `base64` and provide an explicit content type.
+Base64 permits binary payloads, including prebuilt multipart content with its
+matching boundary. Serialized requests are limited to 24,576 bytes; large file
+uploads/restores require a separate operator workflow.
+
+In **Operations**, expand **Podrobnosti** and review the controller, HTTP method,
+entire path/query and body before approval. Proposals expire after ten minutes;
+enrollment and credential-file fingerprints are rechecked before sending. Automatic
+chat/incident policy cannot approve them, and execution attempts cannot be replayed.
+
+Response bodies, including HTTP error responses, are stored in unique mode-0600
+files in `/opt/infraops-executor/hc3-output/`, capped at 2,000,000 bytes with an
+explicit truncation flag. RPC results contain only local file metadata, HTTP
+status and transport/truncation flags, not response bodies or authentication headers.
+Apply local retention and inspect secret-bearing responses only on the executor.
+Requests have a 15-second network timeout; failures are not automatically retried.
+After any attempt the proposal enters `manual_review`: HTTP 2xx is not proof of
+physical device state, scene completion or a verified configuration change.
+There is no generic rollback; verify independently before retrying uncertain requests.
+
+## QNAP and Raspberry Pi V2.28
+
+V2.28 adds QNAP access over **SSH and HTTPS API**, and generic Raspberry Pi SSH
+read/write access. RouterOS, HC3 and existing typed host-service operations remain
+available. This is a staged extension, not a live-device deployment or validation.
+
+### Stage the upgrade
+
+Run `py upgrades/upgrade-infraops-v228.py <installed-v227-app.py> <installed-v227-executor.py> <new-output-directory>`
+(use `python3` on Linux), then review and deploy both staged files through the
+existing deployment procedure. Existing output directories are never overwritten.
+Staging does not contact devices, create SSH keys, renew API sessions or change enrollment.
+
+### SSH: QNAP and Raspberry Pi
+
+In the private executor-owned `devices-v222.json` registry:
+
+- Use `type: qnap` for a NAS. For a Raspberry Pi, keep the existing `type: ssh`
+  to retain `ssh_host_status` and typed service management. Explicit
+  `type: raspberry_pi` is also accepted by the new generic SSH tools.
+- Set `ssh_alias` to an operator-configured host alias in
+  `/opt/infraops-executor/ssh-v222.conf`. Configure the real host, user and private
+  key there, pin its host key in the configured known-hosts file, and verify it
+  independently. No arbitrary hostname or user is accepted from a tool request.
+- Set `allow_ssh_read` to boolean `true` and configure `ssh_read_commands` as a
+  name-to-exact-command object, e.g. `{"uptime":"uptime","disk":"df -h"}`.
+  Only enroll commands verified safe on that host. `ssh_read(device, operation)`
+  runs the named command without interpolating user text or adding arguments.
+- Add `ssh_command` to `allow_changes` to enable `propose_ssh_command(device, command)`.
+  This supports any noninteractive command or script allowed by the SSH account,
+  including service management, file changes and maintenance. Every unrestricted
+  command, including an unenrolled read, requires manual Operations approval.
+
+SSH has no stdin or TTY, a 60-second timeout and a 16,384-byte UTF-8 command limit.
+Grant only necessary device permissions; sudo is not enabled or elevated by this
+upgrade. Where authorized, commands should use noninteractive sudo (`sudo -n`).
+Long-running/interactive jobs require a separate operator workflow. Killing a
+timed-out local SSH process does not guarantee the remote command stopped.
+stdout/stderr are drained concurrently and each local capture is capped at
+2,000,000 bytes, with a truncation flag, under the private `ssh-output/` directory.
+
+### QNAP HTTPS API
+
+For a `type: qnap` device, configure its HTTPS-origin `url` (no path, query,
+userinfo or fragment) and private `credentials` JSON file name. SSH and API can
+share the same registry entry, but their permissions are independent:
+
+- Set `allow_qnap_read` to boolean `true` and `qnap_read_targets` to a list of
+  exact operator-verified safe GET targets, including their public query string.
+  `qnap_read(device, path)` runs only those targets. QNAP GET endpoints can perform
+  writes, so neither a GET method nor a path prefix proves safety.
+- Add `qnap_request` to `allow_changes` for `propose_qnap_request`. It accepts
+  GET, HEAD, OPTIONS, POST, PUT, PATCH and DELETE against origin-relative paths,
+  including firmware/application-specific `/cgi-bin/` and `/api/` endpoints.
+  Every unrestricted request requires manual approval, including GET.
+- The executor-owned mode-0600 credential JSON contains `headers` and/or `query`
+  objects for the authentication mechanism required by the actual QNAP API.
+  For example, an operator-managed SID can be supplied as private `query.sid`,
+  or a firmware-supported session cookie/token as a private header. Use the
+  mechanism documented for the installed firmware/application; no universal
+  QNAP login endpoint or automatic SID renewal is assumed. MFA/session renewal
+  remains operator-managed. Private query keys cannot be overridden by proposals.
+- Never put passwords, SID values, cookies or tokens in chat, proposal URLs or
+  bodies. Routing/proxy headers are forbidden. HTTPS certificate verification
+  stays enabled; install the appropriate CA in the executor trust store rather
+  than disabling verification. Redirects and environment proxies are disabled.
+
+API proposals use the HC3 tool's body contract: `none` with empty body/content type,
+or `json`, `text`, `base64` with an explicit `content_type`. Form-encoded QNAP
+requests can use `text` with `application/x-www-form-urlencoded`. Serialized
+requests are capped at 24,576 bytes; large uploads/restores need another workflow.
+Responses are captured privately under `qnap-output/`, capped at 2,000,000 bytes,
+with a 15-second network timeout. Metadata is returned to the model, not bodies
+or injected authentication. HTTP 200 may still contain an expired-session or
+application error; it never establishes a verified successful change.
+
+### Manual approval and verification
+
+In **Operations**, expand **Podrobnosti** and review the exact device and command,
+or method/path/body. Proposals expire after ten minutes, enrollment is rechecked,
+and QNAP credential changes invalidate API approval. Automatic chat/incident policy
+cannot approve these operations, and attempted writes cannot be replayed.
+After any attempt, `manual_review` means **unverified**, including exit zero or
+HTTP 2xx. There is no generic rollback or automatic retry; independently verify
+the result and arrange recovery access before destructive operations. Retain or
+remove private output files locally according to an operator-managed policy.
+
+## Technitium DNS Server V2.29: generic HTTP API
+
+V2.29 adds generic Technitium API reads/writes alongside the existing
+`technitium_read`, `technitium_records`, `technitium_probe` and `propose_dns_edit`
+tools. Existing typed DNS1 Primary writes and DNS2 Secondary verification are
+unchanged. This extension is staged only and has not been validated on live DNS servers.
+
+- `technitium_api_read(device, path)` runs GET against an exact enrolled safe
+  `/api/` target, including its query string. Examples include `/api/zones/list`
+  and `/api/dashboard/stats/get?type=LastHour`. Enroll only verified read endpoints:
+  Technitium also uses GET for operations that change configuration.
+- `propose_technitium_request` supports GET, HEAD, OPTIONS, POST, PUT, PATCH and
+  DELETE on any `/api/` endpoint permitted by the installed version and API token.
+  This supports zones and record types beyond the typed tool, settings, cache,
+  allow/block lists, statistics, logs and other exposed API functions without a
+  fixed endpoint list. Every unrestricted request requires **manual approval**,
+  including GET. Check the installed server's API schema before proposing a request.
+
+### Stage and enroll Technitium
+
+Run `py upgrades/upgrade-infraops-v229.py <installed-v228-app.py> <installed-v228-executor.py> <new-output-directory>`
+(use `python3` on Linux), then review and deploy both staged files through the
+existing procedure. Staging neither contacts DNS servers nor changes live configuration.
+
+Create an explicitly authorized server alias in the executor's private
+`devices-v222.json` registry with:
+
+- `type: technitium`, the server's HTTPS-origin `url` and a private `credentials`
+  JSON file name. Use the actual management hostname and port, e.g. the existing
+  deployment uses HTTPS port 53443. No URL path, userinfo, query or fragment is allowed.
+- `allow_technitium_read: true` and a `technitium_read_targets` list of exact safe
+  targets, e.g. `["/api/zones/list", "/api/dashboard/stats/get?type=LastHour"]`.
+  A different query is a different target; no wildcard/prefix authorization applies.
+- Add `technitium_request` to `allow_changes` to enable unrestricted API proposals.
+  Read and write permissions are independent; tokens must also have the required
+  server-side permissions. Use least-privilege tokens for the intended server/scope.
+
+The executor-owned mode-0600 credential file under `/opt/infraops-executor/`
+contains `{"token":"<operator-provisioned-api-token>"}`. The token is injected as
+`Authorization: Bearer ...`, matching the existing integration, never into public
+request URLs. Existing application `/data/dns-secrets/` files are not automatically
+copied or enrolled. Do not put tokens/passwords in chat, proposal parameters or
+bodies; authentication/password fields in query strings and JSON/form parameters
+are rejected. Token provisioning/renewal and credentials-changing API operations
+belong in an operator-managed secret workflow.
+
+HTTPS certificate verification remains enabled; install the appropriate CA in the
+executor trust store. Plain HTTP, redirects, environment proxies, origin escape
+and path traversal are not supported. API bodies use `none` with empty body and
+content type, or `json`, `text`, `base64` with an explicit content type. Use `text`
+and `application/x-www-form-urlencoded` for form APIs. Requests are capped at
+24,576 serialized bytes; large backup uploads/restores require another workflow.
+
+### DNS approval, responses and verification
+
+Review the exact server, endpoint, query/body, zone role and replication/availability
+effects in **Operations / Podrobnosti**. Proposals expire after ten minutes;
+enrollment/token changes block execution. Automatic chat/incident policy cannot
+approve requests, and attempted writes cannot be replayed or automatically retried.
+
+Generic requests target **one server only**. They do not automatically select a
+Primary, protect the typed tool's hostname list, mirror changes, verify a Secondary
+or roll back. Prefer `propose_dns_edit` for supported A/AAAA/CNAME changes when its
+DNS1-write/DNS2-verification workflow applies. Generic enrollment is a separate,
+broader permission that must be reviewed deliberately.
+
+Response bodies remain in private mode-0600 files under `technitium-output/`, capped
+at 2,000,000 bytes, with a 15-second network timeout. RPC results contain transport
+metadata and a small allowlisted `api_status`/`api_ok` summary, never raw DNS settings,
+query history, tokens or server error messages. Unknown, binary and truncated
+responses have no positive API-status assertion. Inspect sensitive output locally
+and apply an operator-managed retention policy.
+
+HTTP 200 can contain `status: error` or `invalid-token`. Even HTTP 2xx with API
+`status: ok` is not proof of correct records, DNS health, completed propagation or
+replication. Attempted proposals end in `manual_review` with `verified: false`;
+verify intended state and affected resolvers independently before another attempt.
+
+## Ubuntu Linux V2.30: SSH and local read/write commands
+
+V2.30 adds `ubuntu_read(device, operation)` and
+`propose_ubuntu_command(device, command)` for both enrolled Ubuntu SSH servers and
+the local executor runtime. Arbitrary noninteractive commands/scripts cover
+diagnostics, package management, services, files, users/groups, permissions,
+networking, storage and maintenance within the selected account's permissions.
+This is generic command execution, not a fixed list of Linux operations or a sandbox.
+
+### Stage and enroll Ubuntu
+
+Run `py upgrades/upgrade-infraops-v230.py <installed-v229-app.py> <installed-v229-executor.py> <new-output-directory>`
+(use `python3` on Linux), then review and deploy both staged files through the
+existing procedure. Staging neither runs Ubuntu commands nor changes live services.
+
+In the private executor-owned `devices-v222.json` registry, create an explicitly
+authorized alias with `type: ubuntu` and an explicit `transport: ssh` or
+`transport: local`. No transport is selected automatically.
+
+- Set `allow_ubuntu_read` to boolean `true` and `ubuntu_read_commands` to a map
+  of safe operation names to exact commands, e.g.
+  `{"uptime":"uptime","disk":"df -h","services":"systemctl --failed --no-pager"}`.
+  `ubuntu_read` accepts only the operation name; it never interpolates user text.
+  Only enroll commands verified read-only in that particular runtime.
+- Add `ubuntu_command` to `allow_changes` to permit arbitrary command proposals.
+  Every unrestricted command requires **manual Operations approval**, including
+  read commands not present in the map. Read and write permissions are independent.
+- For SSH, set `ssh_alias` to a configured host alias in
+  `/opt/infraops-executor/ssh-v222.conf`, with the intended user/key and independently
+  verified pinned host key. Confirm the remote OS and installed commands separately;
+  Ubuntu enrollment is not a live OS discovery result.
+- Existing `type: ssh` entries retain their original generic SSH tools and service
+  policies. They already permit Ubuntu access through `ssh_read` and
+  `propose_ssh_command`; use a separate Ubuntu alias for the new tools rather than
+  silently reclassifying an existing host.
+
+### Explicit local execution
+
+Local aliases additionally require `allow_local_execution: true` and
+`expected_machine_id_sha256`: the SHA-256 digest of the **stripped, lowercase
+contents of `/etc/machine-id`, without a trailing newline**. Obtain the digest in
+the actual executor runtime and review it independently. Do not copy a digest
+from an unrelated workstation or assume a container has its host's identity.
+Local calls require Linux, `/etc/os-release` with `ID=ubuntu`, and a valid matching
+machine ID. Local machine identity and effective user ID are rechecked on approval.
+
+**Local means the executor's actual namespace/container**, not automatically the
+physical Ubuntu NUC. A Debian/Alpine executor container is not a local Ubuntu
+runtime; use an enrolled SSH target for the Ubuntu host instead. A machine-ID
+hash is an enrollment check, not hardware attestation or a containment boundary.
+
+Local Bash is launched as `/bin/bash --noprofile --norc -c` with working directory
+`/`, a minimal PATH/HOME/locale environment, no interactive stdin/TTY and a separate
+process group. It runs with the executor's existing privileges. No sudo access is
+granted automatically; authorized noninteractive privilege elevation must already
+exist, e.g. narrowly scoped `sudo -n`. Review the effective user shown in the
+proposal's `before.euid`, especially when the executor runs as root.
+
+**Arbitrary local commands can modify the executor itself**, including installed
+code, credentials, enrollment, approval state and audit files. Manual approval is
+not a sandbox. Enable this capability only for trusted operators and use external
+audit/recovery controls and least privilege; those files are not protected from
+an approved command running with sufficient privileges.
+
+### Approval, output and limits
+
+In **Operations / Podrobnosti**, review the exact alias, transport, command,
+privileges, destructive effects and recovery access. Proposals expire after ten
+minutes; changed enrollment, local identity or effective privileges block execution.
+Automatic chat/incident policy cannot approve commands, and an attempted command
+cannot be replayed. Never embed credentials or other secrets in commands because
+the exact command is retained in the proposal/audit.
+
+Commands are limited to 16,384 UTF-8 bytes and a 60-second timeout. stdout/stderr
+are captured privately, each capped at 2,000,000 bytes with truncation/capture-error
+flags. SSH uses `ssh-output/`; local commands use `ubuntu-local-output/`. Model
+responses contain metadata and local file paths, not command output. Apply local
+retention and inspect sensitive output only on the executor.
+
+Local cleanup terminates the command process group and bounds output-drain waits;
+detached daemons, privileged children or service-manager-started jobs may survive.
+SSH timeout does not guarantee remote cancellation. Completed writes are never
+undone by a timeout. Interactive sessions and long-running/background jobs need
+a separate operator workflow. Attempts end in `manual_review` with
+`verified: false`, even for exit zero. There is no generic rollback, automatic
+retry or state verification; independently check results before another attempt.
+
+## V2.31: personalized English workspace
+
+`ui/index.html` is a self-contained, dependency-free frontend embedded by
+`upgrades/upgrade-infraops-v231.py`. Stage it with
+`python3 upgrades/upgrade-infraops-v231.py <installed-app.py> <installed-executor.py> <new-output-directory>`.
+It accepts installed V2.30 or refreshes V2.31, leaves executor behavior unchanged,
+and switches controlled assistant instructions to English. Existing records and
+backend error messages are not translated. No database schema changes are made.
+
+The dashboard offers browser-local display name/workspace label, pinned diagnostic
+starters, comfortable/compact layouts, and system/light/dark themes. Use the top
+search box (or `/`) to find pages and guided actions. Guided diagnostics **only
+prepare a draft**: review it in Assistant and explicitly send it. Model read-only
+instructions are not an authorization boundary; executor enrollment and approval
+policies remain authoritative. Operations show the exact request and require an
+explicit review checkbox and confirmation before approval. `manual_review` remains
+unverified, not successful. Existing conversations, incident evidence, knowledge
+notes/archive/restore, budget settings and execution-policy controls remain available.
+
+Personal preferences contain no credentials or chat history. They stay in this
+browser profile, are not a login/account, and are shared by people using that
+profile. Reset them under **My settings** without deleting server data. If browser
+storage is unavailable, the UI works with nonpersistent preferences. Application
+reachability and usage estimates do not establish device health or provider billing.
+
+## Manually confirmed Git deployment on the NUC
+
+`scripts/deploy.py` compares an explicitly selected **committed Git revision** with
+a private local deployment ledger and the installed source hashes. The manifest
+in `deploy/manifest.json` defines the supported upgrade chain from V2.21 through
+V2.31. Unsupported bases, local source drift and non-descendant revisions fail
+closed. It never copies `source/` snapshots over live files and does not infer
+installation paths, credentials, device enrollment or service topology.
+
+1. On the existing Ubuntu NUC, generate a configuration template with
+   `python3 scripts/deploy.py --example-config`. Save it outside Git as a private
+   file owned by the deployment user (mode `0600`). Replace **every** `REPLACE`
+   value with the actual installed application/executor paths, service working
+   directory, and stop/start commands. Commands are argv arrays, not shell strings;
+   use the real systemd or container lifecycle procedure. Stop the agent before
+   the executor; start the executor before the agent. `health_url` must be a
+   reachable loopback HTTP `/health` endpoint. Keep state/backups outside the repo.
+2. Commit and review all intended changes. Optionally run `git fetch origin`
+   separately, then preview with
+   `python3 scripts/deploy.py --config /private/deploy.json --ref origin/main`.
+   Default `--ref HEAD` uses the current local commit. Uncommitted files are not
+   deployed. Preview prints the pinned commit, changed paths, missing upgrade
+   stages and configured lifecycle commands; it does not execute candidate code,
+   stop services or write a deployment ledger. First adoption has no previous
+   Git baseline, so it lists tracked files and stages from the installed version.
+3. After reviewing and trusting that exact commit, run the same command with
+   `--apply` in an interactive Linux terminal. Type `DEPLOY` followed by the full
+   printed commit hash when prompted. There is intentionally no unattended/yes
+   option. The selected commit's tests and upgrade scripts execute with the
+   deployment user's privileges, so do not approve untrusted Git code.
+
+Apply serializes deployments with a local lock, materializes a pinned snapshot,
+runs its Python test suite, stages the missing upgrades and compiles outputs
+**before** stopping services. It then backs up both sources and the prior ledger,
+atomically replaces files, starts services and requires the expected application
+health version before recording the deployed commit and source hashes. Changes
+limited to docs/tooling advance the ledger without a source restart. V2.31 UI
+changes can refresh V2.31; other runtime changes require an explicit new upgrade
+and manifest entry. Already-recorded unchanged commits are a no-op.
+
+Use the Python version supported by the installed application and all staged
+scripts (Python 3.9+ is needed for `str.removesuffix`). The process needs permission
+to read/write installed sources, private state/backups, and run the configured
+lifecycle commands. Existing parent directories must be trusted and inaccessible
+to untrusted writers. Files must be regular files, not symlinks. Atomic replacement
+may not work with single-file container bind mounts; use an appropriate directory
+mount and verify the actual container loads the replaced files.
+
+On install/start/health failure, the script attempts to restore **source files**
+and the prior ledger, restart the original services and check the old health
+version. Rollback failures are reported explicitly with the backup path. This is
+not transactional rollback of databases, device changes, service configuration,
+or side effects of candidate code. The health check covers application reachability
+and version, not independent executor/device correctness; validate those separately.
+Keep external backups and recovery access. After a crash, inspect sources, services,
+backup and ledger before removing a stale `<state_path>.lock` directory. Resolve
+source drift deliberately rather than editing ledger hashes to bypass the check.
+No live deployment or hardware validation is performed by repository tests.
+
+## V2.32: durable incident resolver
+
+Stage from installed V2.31 with
+`python3 upgrades/upgrade-infraops-v232.py <installed-app.py> <installed-executor.py> <new-output-directory>`.
+The staged application embeds `resolver/runtime.py`; no additional runtime Python
+module installation is required. V2.32 can refresh its embedded runtime/UI through
+the Git deployer. Executor code, credentials and enrollment are unchanged. SQLite
+adds resolver settings, cases, an append-only attempt journal and verified-history
+tables; back up the database before installing. Source rollback does not remove
+or undo these tables. Only one application instance may own the resolver worker.
+
+### Lifecycle and execution
+
+New normalized Grafana inbox notifications drive
+**firing → diagnosing → planning → resolving → verifying → resolved**.
+Failed verification returns to planning after the configured cooldown, until the
+attempt or overall time limit is reached; then it escalates and stays open. Missing
+evidence never proves recovery. Grafana recovered notifications are tracked
+separately, stop further repairs, and are not themselves an independent health
+check. Matching uses event aliases and fingerprint; repeated firing notifications
+do not restart the analysis. A later firing after Grafana recovery starts another
+episode. Notifications older than the last normalized `received` timestamp are
+ignored. This timestamp is receiver ordering, not a guarantee of upstream event
+ordering: the external webhook receiver is not included in this repository.
+
+The current executable adapter is **Alloy start only**, for the existing
+`InfraOps Alloy stopped` / `infraops_action=start_alloy` runbook. Other incidents
+receive read-only diagnosis and repair planning, then escalate for an operator;
+this is not a universal autonomous Linux/network repair engine. Adding another
+adapter requires deterministic target/prerequisite checks, executor authorization,
+independent verification and regression tests—not just an AI prompt or saved fix.
+
+Automatic repair follows the executor's existing **incident automatic execution**
+policy in My settings. When disabled, the supported runbook creates an operation
+for manual approval; rejection, expiry, failure or ambiguous status escalates
+instead of generating another approval. When enabled, the executor still decides
+whether execution is permitted. Generic device/API/host changes retain manual
+approval. No arbitrary model text is executed. Never enable automatic repair
+without confirming the actual enrolled target and executor policy on the NUC.
+
+Alloy resolution requires a running container and a successful, fresh Prometheus
+scrape newer than the attempt. An executed operation is additionally required
+before recording a successful *repair*. Spontaneous recovery may resolve health,
+but is not learned as proof of repair. Optional AI verification review cannot
+override failed checks; an AI outage after verified recovery does not undo that
+health evidence. Grafana may still show firing until its next evaluation.
+
+### Models, limits and memory
+
+My settings → Incident resolver has separate selectors for **diagnosis**, **repair
+planning**, and **verification review**. Supported profiles are `gpt-4.1-mini` and
+`gpt-5.4-mini`, using existing tariffs and budget reservations. Per-stage choices
+are pinned for that stage, not silently overridden by the interactive chat's
+adaptive reasoning setting. Models still require availability on the configured
+API account; unsupported/unpriced model names are rejected. Budget settings remain
+separate. AI-stage errors escalate safely; they do not authorize a repair.
+
+The Alloy runbook has configurable maximum attempts (1–10), retry cooldown
+(3600–86400 seconds), per-attempt verification wait (30–900 seconds), and total
+processing deadline (3600–604800 seconds). Existing executor cooldown and permission
+rules remain stronger constraints; an executor refusal escalates rather than being
+bypassed. These limits apply only to the currently supported Alloy adapter.
+
+Incidents show resolver phase, attempt count, episode, Grafana state and a journal
+of stage reports, selected models, executor result metadata and verification
+evidence. Successful executed-and-verified repairs are retained by fingerprint
+and supplied as historical evidence to later planning. Historical success is not
+authorization, not current health, and never an automatically executable command.
+The journal is application-local persistence, not tamper-proof external audit;
+apply database access controls, retention and backups. It may contain operational
+details, so do not put credentials in alerts or model requests.
+
+Dispatch state is committed before the executor call. After a crash, interrupted
+AI/dispatch stages escalate rather than replaying an uncertain write. Pending
+approvals and verification resume from stored state. There is deliberately no
+blind retry/reset control for ambiguous operations: inspect the journal and
+executor audit first. Existing pre-V2.32 incidents are displayed but are not
+automatically adopted for repair; a new normalized notification is needed.
+No live NUC deployment or repair has been performed by these tests.
+
+## Validation
+
+Run `py -B -m unittest discover -s tests -v` (or `python3` on Linux). Tests compile the
+staged upgrade chain and mock all device access. The installed base executor is
+not included, so its patch anchors are represented by a fixture; actual deployment
+and live RouterOS, HC3, QNAP, SSH, Technitium and Ubuntu behavior require separate operator validation.
+
+## V2.33: Intelligent Multi-Strategy Resolver with Confidence-Guided Autonomy
+
+V2.33 extends V2.32 with a **decision kernel** and **runbook adapters** to make incident resolution smarter and more autonomous while preserving safety.
+
+### Decision Kernel and Confidence Scoring
+
+Every diagnosis, planning, and verification phase produces a **structured decision artifact**:
+- **Observation**: Raw evidence from metrics, state, symptoms
+- **Confidence**: 0.0–1.0 score from evidence freshness, source diversity, contradictions
+- **Hypotheses**: Ranked root causes with individual confidence
+- **Candidate Strategies**: Up to 3 repair approaches per runbook, each with preconditions and expected effects
+- **Verification Contract**: Independent health checks required to confirm repair success
+
+Confidence computation: (freshness + source_diversity) / 2 × contradiction_penalty, where:
+- Freshness: 1.0 if < 60s old, decays quadratically to 0.0 at 3600s
+- Source diversity: 1.0 for ≥ 3 sources, 0.7 for 2, 0.5 for 1
+- Contradictions: −10% penalty per contradiction (min 0.0)
+
+### Multi-Strategy Repair with Bounded Retries
+
+Supported runbooks now have **3 distinct strategies** in priority order. **Alloy Start**:
+1. **Cold Start**: Full stop then start (most reliable, slowest)
+2. **Warm Restart**: Graceful restart (faster, sometimes fails)
+3. **Config Reload**: Reload config only (lightest, config-only issues)
+
+If strategy 1 fails verification, strategy 2 is tried after cooldown, then strategy 3. No blind retry of same strategy. After all exhausted or attempt limit reached, escalates to operator.
+
+### Autonomy Gates: Evidence-Based Automatic Execution
+
+Autonomous execution requires:
+1. Runbook enabled for autonomy (per-runbook toggle)
+2. Confidence ≥ configured threshold (default 0.7)
+3. All preconditions independently verified
+4. Grafana still firing (not already resolved)
+
+If any gate fails, waits for operator approval or escalates. **Supported runbook**: alloy_start (alerts with `alertname="InfraOps Alloy stopped"`). All others escalate or request operator action.
+
+### Bidirectional Knowledge Bridge
+
+**Shared memory** with provenance and TTL decay:
+- Resolver records successful repair: fingerprint, strategy, confidence, executor status, verification results
+- User approves/rejects in chat: feedback recorded with session, note
+- Future incidents get ranked recommendations: approved repairs boosted (+0.2), rejected penalized (−0.3)
+- All entries decay over TTL (default 14 days)
+
+Bidirectional: resolver's verified fixes inform chat; user feedback refines strategy selection.
+
+### Operator Workflow for Unsupported Incidents
+
+Unsupported incidents create **operator tasks**:
+- Alert summary and symptoms
+- AI-generated preventive diagnostic suggestions
+- Request for manual approval or new runbook definition
+
+### UI Enhancements
+
+**Settings**: Per-runbook autonomy toggle, confidence threshold slider (0–100%, default 70%), existing model/limit controls
+
+**Incidents View**: Expandable decision artifact (observation, confidence, hypotheses, strategies, verification), journal with reports/outcomes/verification
+
+**Chat**: Optional knowledge feedback ("✓ Approve" / "✗ Reject" with optional note), linked resolver case
+
+### Safety and Approval Boundaries
+
+- No arbitrary model output executes; only pre-registered strategies dispatch
+- Historical success is evidence only, never permission to execute
+- Spontaneous recovery (Grafana resolved) ≠ repair verification; requires executed operation + fresh independent health
+- Ambiguous executor results escalate; no blind replay after crash
+- Executor policy and permissions remain final gatekeepers
+- Confidence selects among safe strategies, never bypasses gates
+
+### Configuration
+
+`My settings` → `Incident Resolver`:
+- `alloy_start_auto_enabled`: true/false
+- `alloy_start_confidence_threshold`: 0.0–1.0 (default 0.7)
+- Existing model, attempt, cooldown, verification and deadline settings retained
+
+### Staging from V2.31 or V2.32
+
+```
+py upgrades/upgrade-infraops-v233.py <output-dir> <v231-app-path> <v230-executor-path>
+```
+
+Embeds kernel, adapters, knowledge bridge and chat extensions. Database schema extended with `resolver_strategies` and `resolver_knowledge` tables. No automatic deployment; review and deploy through existing procedure.
+
+### Known Limitations and Future Work
+
+- Only Alloy runbook supported; others escalate or request manual action
+- Knowledge bridge resets on app restart (future: SQL persistence)
+- Confidence scoring is experimental; no production tuning yet
+- No external incident tracking (Jira, PagerDuty) or alerting integration
+- No live NUC deployment or repair executed to date
+
+### Tests
+
+40+ test cases covering decision kernel, strategy selection, confidence decay, multi-strategy sequencing, knowledge bridge feedback, autonomy gates, chat artifact parsing, operator task creation, and end-to-end workflows:
+
+```
+py -B -m unittest discover -s tests -v
+```
+

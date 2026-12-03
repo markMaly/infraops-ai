@@ -1,0 +1,191 @@
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('infraops_deploy', ROOT / 'scripts' / 'deploy.py')
+DEPLOY = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(DEPLOY)
+MANIFEST = json.loads((ROOT / 'deploy' / 'manifest.json').read_text(encoding='utf-8'))
+
+
+def agent(version):
+	return ('HEALTH = ' + repr(json.dumps({'status': 'ok', 'version': version})) + '\n').encode()
+
+
+class DeploymentTests(unittest.TestCase):
+	def setUp(self):
+		self.temp = tempfile.TemporaryDirectory()
+		self.addCleanup(self.temp.cleanup)
+		self.base = Path(self.temp.name)
+		self.repo = self.base / 'repo'
+		self.repo.mkdir()
+		self.git('init')
+		self.git('config', 'user.email', 'test@example.invalid')
+		self.git('config', 'user.name', 'Test')
+		(self.repo / 'deploy').mkdir()
+		(self.repo / 'deploy' / 'manifest.json').write_text(json.dumps(MANIFEST), encoding='utf-8')
+		self.commit()
+		self.config = dict(DEPLOY.EXAMPLE)
+		for key in ('agent_path', 'executor_path', 'state_path', 'backup_root'):
+			self.config[key] = str(self.base / key)
+		self.config['command_cwd'] = str(self.base)
+		self.config['stop_commands'] = [['fake-service', 'stop']]
+		self.config['start_commands'] = [['fake-service', 'start']]
+		Path(self.config['agent_path']).write_bytes(agent('2.30'))
+		Path(self.config['executor_path']).write_bytes(b'original = True\n')
+
+	def git(self, *args):
+		return subprocess.run(['git', '-C', str(self.repo), *args], check=True,
+							  stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+	def commit(self):
+		self.git('add', '.')
+		self.git('commit', '-m', 'fixture')
+		return self.git('rev-parse', 'HEAD').decode().strip()
+
+	def plan(self):
+		return DEPLOY.make_plan(self.repo, self.config, 'HEAD')
+
+	def ledger(self, commit):
+		state = {'commit': commit, 'hashes': {key: DEPLOY.digest(value) for key, value in DEPLOY.installed_sources(self.config).items()}}
+		path = Path(self.config['state_path'])
+		path.write_text(json.dumps(state), encoding='utf-8')
+		path.chmod(0o600)
+
+	def test_explicit_route_and_no_downgrades(self):
+		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33'])
+		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
+		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
+		for value in ('2.34', '2.20', 'unknown'):
+			with self.assertRaises(ValueError):
+				DEPLOY.upgrade_route(MANIFEST, value)
+
+	def test_cycle_rejected(self):
+		with self.assertRaises(ValueError):
+			DEPLOY.upgrade_route({'schema': 1, 'latest': '2.31', 'upgrades': [{'from': ['2.30'], 'version': '2.30', 'script': 'upgrades/upgrade-infraops-v230.py'}]}, '2.30')
+
+	def test_preview_pins_commit_without_executing_candidate(self):
+		with mock.patch.object(DEPLOY, 'prepare', side_effect=AssertionError('candidate code executed')):
+			plan = self.plan()
+		self.assertEqual(plan['commit'], self.git('rev-parse', 'HEAD').decode().strip())
+		self.assertEqual(plan['route'][0]['version'], '2.31')
+		self.assertTrue(plan['pending'])
+		self.assertFalse(Path(self.config['backup_root']).exists())
+		self.assertFalse(Path(self.config['state_path']).exists())
+
+	def test_uncommitted_manifest_is_ignored(self):
+		(self.repo / 'deploy' / 'manifest.json').write_text('{}', encoding='utf-8')
+		self.assertEqual(self.plan()['target'], MANIFEST['latest'])
+
+	def test_installed_drift_is_rejected(self):
+		self.ledger(self.plan()['commit'])
+		Path(self.config['executor_path']).write_bytes(b'edited = True\n')
+		with self.assertRaisesRegex(ValueError, 'drift'):
+			self.plan()
+
+	def test_latest_adoption_uses_refresh(self):
+		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
+		plan = self.plan()
+		self.assertTrue(plan['refresh'])
+		self.assertEqual(plan['route'][0]['script'], MANIFEST['refresh'])
+
+	def test_older_runtime_changes_require_new_upgrade(self):
+		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
+		self.ledger(self.plan()['commit'])
+		(self.repo / 'source').mkdir()
+		(self.repo / 'source' / 'app.py').write_text('do_not_copy = True\n', encoding='utf-8')
+		self.commit()
+		with self.assertRaisesRegex(ValueError, 'new upgrade version'):
+			self.plan()
+
+	def test_same_commit_is_noop_and_ui_change_refreshes(self):
+		Path(self.config['agent_path']).write_bytes(agent(MANIFEST['latest']))
+		self.ledger(self.plan()['commit'])
+		self.assertFalse(self.plan()['pending'])
+		(self.repo / 'ui').mkdir()
+		(self.repo / 'ui' / 'index.html').write_text('<html></html>', encoding='utf-8')
+		self.commit()
+		self.assertTrue(self.plan()['refresh'])
+
+	def test_config_rejects_placeholders_shell_strings_and_remote_health(self):
+		path = self.base / 'config.json'
+		for change in ({'agent_path': '/REPLACE/app.py'}, {'stop_commands': ['systemctl stop app']}, {'health_url': 'https://example.invalid/health'}):
+			path.write_text(json.dumps({**self.config, **change}), encoding='utf-8')
+			path.chmod(0o600)
+			with self.assertRaises(ValueError):
+				DEPLOY.load_config(path)
+
+	def test_ast_version_detection_never_executes(self):
+		self.assertEqual(DEPLOY.application_version(agent('2.30') + b'raise RuntimeError("never run")\n'), '2.30')
+		with self.assertRaises(ValueError):
+			DEPLOY.application_version(b'x = 1\n')
+
+	def test_archive_rejects_links_and_traversal(self):
+		for name, kind in [('../escape', tarfile.REGTYPE), ('link', tarfile.SYMTYPE)]:
+			stream = io.BytesIO()
+			with tarfile.open(fileobj=stream, mode='w') as archive:
+				item = tarfile.TarInfo(name)
+				item.type = kind
+				archive.addfile(item)
+			with mock.patch.object(DEPLOY, 'git', return_value=stream.getvalue()):
+				with self.assertRaises(ValueError):
+					DEPLOY.materialize(self.repo, 'fake', self.base / 'snapshot')
+
+	def test_install_writes_sources_backup_and_ledger(self):
+		plan = self.plan()
+		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health'):
+			backup = DEPLOY.install(self.config, plan, sources)
+		self.assertEqual(Path(self.config['agent_path']).read_bytes(), sources['agent_path'])
+		self.assertEqual((backup / 'agent_path.bak').read_bytes(), agent('2.30'))
+		self.assertEqual(json.loads(Path(self.config['state_path']).read_text())['commit'], plan['commit'])
+		self.assertEqual([c.args[1] for c in lifecycle.call_args_list], ['stop_commands', 'start_commands'])
+
+	def test_health_failure_restores_sources_and_prior_ledger(self):
+		plan = self.plan()
+		self.ledger(plan['commit'])
+		before = Path(self.config['state_path']).read_bytes()
+		original = DEPLOY.installed_sources(self.config)
+		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
+		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=[RuntimeError('bad health'), None]):
+			with self.assertRaisesRegex(RuntimeError, 'original sources restored'):
+				DEPLOY.install(self.config, plan, sources)
+		self.assertEqual(DEPLOY.installed_sources(self.config), original)
+		self.assertEqual(Path(self.config['state_path']).read_bytes(), before)
+
+	def test_rollback_failure_is_not_reported_as_success(self):
+		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+			with self.assertRaisesRegex(RuntimeError, 'rollback incomplete'):
+				DEPLOY.install(self.config, self.plan(), {'agent_path': agent('2.31'), 'executor_path': b'x=1\n'})
+
+	def test_drift_between_preview_and_install_stops_before_services(self):
+		plan = self.plan()
+		Path(self.config['executor_path']).write_bytes(b'changed=1\n')
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError, 'changed after preview'):
+				DEPLOY.install(self.config, plan, {})
+			lifecycle.assert_not_called()
+
+	def test_prepare_failure_cannot_stop_services(self):
+		with mock.patch.object(DEPLOY, 'materialize'), mock.patch.object(DEPLOY, 'run', side_effect=RuntimeError('test failure')), mock.patch.object(DEPLOY, 'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError, 'test failure'):
+				DEPLOY.prepare(self.repo, self.config, self.plan(), self.base)
+			lifecycle.assert_not_called()
+
+	def test_noninteractive_apply_is_rejected(self):
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', ['deploy', '--repo', str(self.repo), '--config', 'unused', '--apply']), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO):
+			with self.assertRaisesRegex(ValueError, 'interactive terminal'):
+				DEPLOY.main()
+			prepare.assert_not_called()
+
+
+if __name__ == '__main__':
+	unittest.main()
