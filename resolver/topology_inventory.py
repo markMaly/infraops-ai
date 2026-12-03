@@ -64,6 +64,8 @@ def topology_inventory_worker():
             if os.environ.get("INFRAOPS_TOPOLOGY_ENABLED")=="1":
                 devices=json.loads(os.environ.get("INFRAOPS_TOPOLOGY_DEVICES","[]"))
                 topology_inventory(DB,device_rpc,devices)
+                if os.environ.get('INFRAOPS_CONFIG_DRIFT_ENABLED')=='1':
+                    config_drift_collect(DB,backup_status,devices)
                 if os.environ.get("INFRAOPS_TOPOLOGY_DISCOVERY")=="1":
                     topology_discover(DB,device_rpc,devices)
         except Exception as exc:

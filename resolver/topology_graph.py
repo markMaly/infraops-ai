@@ -40,4 +40,5 @@ def topology_graph_snapshot(database):
     result=build_topology_graph(rows[:2000],now)
     result["truncated"]=len(rows)>2000
     result["changes"]=topology_change_history(database)
+    result["configuration_changes"]=config_drift_history(database)
     return result

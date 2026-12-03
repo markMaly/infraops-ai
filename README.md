@@ -725,3 +725,5 @@ authorize writes. RouterOS terse output compatibility requires live validation.
 Topology graph: Settings → Infrastructure topology loads a bounded, authenticated snapshot of observations newer than one hour. Reciprocal neighbor observations are distinguished from single-sided sightings and ARP/FDB mappings; no automatic dependency inference. The current UI lists edges, not a graphical map.
 
 Topology change history records positive new observations and changed mappings after a baseline. Empty, incomplete or failed reads never establish device disappearance. A new FDB port observation is not a proven physical move. History is visible through the authenticated topology endpoint. No writes or automatic actions result from changes.
+
+Configuration drift: opt in with INFRAOPS_CONFIG_DRIFT_ENABLED=1 alongside topology inventory. Reuses existing scheduled backup comparison metadata; no new exports or restores. Records unique comparisons, line counts and first observation time, not raw config. Incident context matches enrolled device aliases and observation times, never asserts causality or exact edit time.

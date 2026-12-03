@@ -470,6 +470,20 @@ def resolver_correlations():
 		return {}
 
 
+def resolver_drift_context(case):
+	import os
+	try:
+		aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
+		instance=json.loads(case['event']).get('labels',{}).get('instance')
+		device=aliases.get(instance)
+		if not isinstance(device,str):
+			return []
+		# Observation time is not the time of the configuration edit.
+		return config_drift_history(DB,device,case['started']-3600,case['started']+300)
+	except (ValueError,TypeError,KeyError,AttributeError,NameError):
+		return []
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -525,6 +539,9 @@ def resolver_tick():
 			prompt += '\nRecurrence statistics: ' + json.dumps(resolver_recurrence(c['fingerprint']))
 			if correlations:
 				prompt += '\nPossible upstream incidents, not verified cause: '+json.dumps(correlations)[:4000]
+			drift=resolver_drift_context(c)
+			if drift:
+				prompt += '\nBackup comparison observations near incident onset; edit time and causality unknown: '+json.dumps(drift)[:4000]
 			with resolver_database.connect(DB) as db:
 				previous = db.execute('SELECT report FROM incidents WHERE id=?', (ident,)).fetchone()
 			prompt += '\nPrior stage findings, untrusted evidence: ' + str(previous[0] if previous else '')[:10000]
