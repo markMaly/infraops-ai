@@ -578,6 +578,11 @@ def resolver_service_target(labels):
 		return None
 
 
+def os_service_full_auto_enabled():
+	import os
+	return os.environ.get('INFRAOPS_SERVICE_FULL_AUTO_ENABLED')=='1'
+
+
 def resolver_service_tick(c,target,settings):
 	ident,generation,phase=c['id'],c['generation'],c['phase']
 	try:
@@ -624,11 +629,23 @@ def resolver_service_tick(c,target,settings):
 	if not resolver_move(ident,generation,'dispatching','Persisted before manual service proposal.',attempts=1,attempt_at=time.time()):
 		return
 	try:
-		result=service_recovery_proposal(target,device_rpc)
+		policy=resolver_settings()
+		if policy.get('emergency_stop') is not False:
+			resolver_move(ident,generation,'escalated','Emergency stop activated before dispatch.')
+			return
+		if policy.get('auto_mode')=='full' and target['kind']=='technitium' and os_service_full_auto_enabled():
+			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
+			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch})
+		else:
+			result=service_recovery_proposal(target,device_rpc)
 	except Exception:
 		resolver_move(ident,generation,'escalated','Service proposal response unknown; inspect executor audit.')
 		return
-	resolver_move(ident,generation,'awaiting_approval','Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
+	status=result.get('status')
+	if status not in ('pending','executed') or not isinstance(result.get('id'),str):
+		resolver_move(ident,generation,'escalated','Service operation blocked or ambiguous; no replay.')
+		return
+	resolver_move(ident,generation,'verifying' if status=='executed' else 'awaiting_approval','Service start executed; independent DNS verification required.' if status=='executed' else 'Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
 
 
 def resolver_network_context(labels):
@@ -720,6 +737,13 @@ def resolver_tick():
 			if runbook=='alloy_start':
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['change_impact']=resolver_impact_context(c)
+			if 'incident_monitoring_evidence' in globals():
+				try:
+					context['monitoring_evidence']=incident_monitoring_evidence(DB,labels.get('instance'),json.loads(os.environ.get('INFRAOPS_MONITOR_BINDINGS','{}')),time.time())
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'monitoring_evidence',{'generation':generation,'stage':stage,'observations':context['monitoring_evidence']})
+				except (ValueError,TypeError,sqlite3.Error):
+					pass
 			if stage=='analysis':
 				network=resolver_network_context(labels)
 				if network:
