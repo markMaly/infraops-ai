@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Deploy signed origin/main revisions from a dedicated root-owned checkout."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+import deploy
+
+
+def root_owned(path):
+    """Reject paths replaceable by non-root users."""
+    if not path.is_absolute():
+        raise ValueError(f'Use an absolute path: {path}')
+    for entry in (path, *path.parents):
+        info = entry.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+            raise ValueError(f'Expected a root-controlled path: {entry}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', required=True, type=Path)
+    parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--signers', required=True, type=Path)
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error('Run as root from a dedicated checkout')
+    for path in (Path(__file__).absolute(), Path(deploy.__file__).absolute(),
+                 args.repo / '.git' / 'config', args.config, args.signers):
+        root_owned(path)
+    config = deploy.load_config(args.config)
+    state_path = Path(config['state_path'])
+    root_owned(state_path)
+    poll_lock = state_path.with_name('auto-deploy.lock')
+    with os.fdopen(os.open(poll_lock, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deploy.git(args.repo, 'fetch', '--no-tags', 'origin',
+                   '+refs/heads/main:refs/remotes/origin/main')
+        commit = deploy.git(args.repo, 'rev-parse', '--verify',
+                            'refs/remotes/origin/main^{commit}').decode().strip()
+        if json.loads(state_path.read_text())['commit'] == commit:
+            print('Already deployed', commit)
+            return
+        deploy.git(args.repo, '-c', 'gpg.format=ssh',
+                   '-c', f'gpg.ssh.allowedSignersFile={args.signers}',
+                   '-c', 'gpg.minTrustLevel=fully', 'verify-commit', commit)
+        apply_lock = Path(str(state_path) + '.lock')
+        apply_lock.mkdir(mode=0o700)
+        try:
+            plan = deploy.make_plan(args.repo, config, commit)
+            if not plan['pending']:
+                return
+            with tempfile.TemporaryDirectory(prefix='infraops-auto-deploy-') as directory:
+                sources = deploy.prepare(args.repo, config, plan, Path(directory))
+                backup = deploy.install(config, plan, sources)
+            print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)
+        finally:
+            apply_lock.rmdir()
+
+
+if __name__ == '__main__':
+    main()
