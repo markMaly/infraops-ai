@@ -345,17 +345,33 @@ def resolver_training_export():
 	No training or model upload is performed by this function.
 	"""
 	with resolver_database.connect(DB) as db:
-		rows = db.execute("SELECT fingerprint,outcome,attempts,created FROM resolver_outcomes ORDER BY created").fetchall()
-	for fingerprint, outcome, attempts, created in rows:
+		rows = db.execute("SELECT o.fingerprint,o.outcome,o.attempts,o.created,e.started,e.ended FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation ORDER BY o.created").fetchall()
+	for fingerprint, outcome, attempts, created, started, ended in rows:
 		if outcome not in ('verified_repair', 'observed_recovery', 'escalated'):
 			continue
 		yield json.dumps({
-			'schema_version': 1,
+			'schema_version': 2,
+			'recovery_seconds': round(ended-started,3) if started is not None and ended is not None and ended>=started else None,
 			'fingerprint_hash': hashlib.sha256(fingerprint.encode()).hexdigest(),
 			'outcome': outcome, 'attempts': attempts, 'created': created,
 			'eligible_for_positive_review': outcome == 'verified_repair',
 			'requires_human_curation': True
 		}, ensure_ascii=True)
+
+
+def resolver_export_file(destination):
+	"""Write a private, local, non-overwriting JSONL export; no upload."""
+	import os
+	fd=os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+	try:
+		with os.fdopen(fd,'w',encoding='utf-8') as output:
+			for line in resolver_training_export():
+				output.write(line+'\\n')
+			output.flush()
+			os.fsync(output.fileno())
+	except Exception:
+		os.unlink(destination)
+		raise
 
 
 def resolver_tick():

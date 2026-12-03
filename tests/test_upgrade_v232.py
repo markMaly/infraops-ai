@@ -273,6 +273,19 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(self.case()['phase'],'escalated')
 		self.assertFalse(any(c.args[0]['_ui']=='incident_runbook' for c in self.rpc.call_args_list))
 
+	def test_training_export_is_private_and_never_overwrites(self):
+		self.event()
+		self.phase('escalated')
+		path=self.base/'training.jsonl'
+		self.env['resolver_export_file'](path)
+		row=json.loads(path.read_text().strip())
+		self.assertEqual(row['schema_version'],2)
+		self.assertEqual(row['outcome'],'escalated')
+		self.assertNotIn('fp-1',path.read_text())
+		self.assertEqual(path.stat().st_mode & 0o777,0o600)
+		with self.assertRaises(FileExistsError):
+			self.env['resolver_export_file'](path)
+
 	def test_bad_event_batch_is_atomic(self):
 		path = self.inbox / 'bad.json'
 		path.write_text(json.dumps([{'status': 'unknown'}]), encoding='utf-8')
