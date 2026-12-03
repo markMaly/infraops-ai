@@ -564,7 +564,10 @@ staged upgrade chain and mock all device access. The installed base executor is
 not included, so its patch anchors are represented by a fixture; actual deployment
 and live RouterOS, HC3, QNAP, SSH, Technitium and Ubuntu behavior require separate operator validation.
 
-## V2.33: Intelligent Multi-Strategy Resolver with Confidence-Guided Autonomy
+## V2.33: staging and resolver preview
+
+The deployable V2.33 stage retains the V2.32 resolver, executor and UI. It adds a structured JSON prompt to read-only incident analysis, planning and verification. The multi-strategy runtime, decision kernel, knowledge integration and new UI below describe prototype code and are not activated by this upgrade.
+
 
 V2.33 extends V2.32 with a **decision kernel** and **runbook adapters** to make incident resolution smarter and more autonomous while preserving safety.
 
@@ -652,9 +655,7 @@ python3 upgrades/upgrade-infraops-v233.py <installed-v232-app.py> <installed-v23
 ```
 
 The script compiles both outputs and writes them into a new private output
-directory without overwriting existing files. It embeds the kernel, adapters,
-knowledge bridge and chat extensions. The database schema adds
-`resolver_strategies` and `resolver_knowledge` tables. Staging does not deploy
+directory without overwriting existing files. It embeds the chat prompt helpers. The deployed database schema stays on V2.32. Staging does not deploy
 files, restart services, or contact devices; review outputs and deploy through the
 existing procedure.
 
