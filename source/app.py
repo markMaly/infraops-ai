@@ -1552,6 +1552,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = checks.check(body['integration'], body['device'])
             else:
                 result = service.settings() if body is None else service.change(body)
+                with INTEGRATION_CHECKS_LOCK:
+                    if INTEGRATION_CHECKS is not None and body is not None:
+                        INTEGRATION_CHECKS.invalidate(body['integration'], body['device'])
+                    if INTEGRATION_CHECKS is not None:
+                        for profile in result['profiles']:
+                            profile['connection'] = INTEGRATION_CHECKS.status(profile['integration'], profile['device'])
             return self.respond(200, json.dumps(result))
         except ValueError:
             return self.respond(400, '{"error":"Invalid integration configuration"}')
