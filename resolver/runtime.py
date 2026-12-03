@@ -513,15 +513,16 @@ def resolver_tick():
 	if phase == 'diagnosing':
 		jira_matches=resolver_jira_history(c)
 		jira_references=[item['historical_reference'] for item in jira_matches if item.get('done') and item.get('historical_reference')][:2]
-	# Previously verified repairs can skip model inference, never the live safety gates.
+	# Learn only from independently verified evidence for the exact fingerprint.
 	if supported and phase == 'diagnosing' and c['grafana'] == 'firing':
+		try:
+			performance=runbook_performance(DB,c['fingerprint'])
+		except (NameError,sqlite3.Error,ValueError,TypeError):
+			performance={'eligible_fast_path':False}
 		with resolver_database.connect(DB) as db:
-			history = db.execute("SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 5", (c['fingerprint'],)).fetchall()
-			known = bool(history and history[0][0] == 'verified_repair' and all(row[0] != 'escalated' for row in history))
-			if known:
-				resolver_log(db, ident, 'memory_fast_path', {'runbook':'alloy_start','prior_verified':sum(row[0]=='verified_repair' for row in history)})
-		if known:
-			resolver_move(ident, generation, 'resolving', 'Known verified incident; live prerequisites still required.', next_at=time.time())
+			resolver_log(db,ident,'runbook_evaluation',performance)
+		if performance['eligible_fast_path']:
+			resolver_move(ident,generation,'resolving','Previously verified runbook; independent live prerequisites still required.',next_at=time.time())
 			return
 	if phase in ('diagnosing', 'planning', 'verification_review'):
 		active = {'diagnosing': 'analysis_running', 'planning': 'planning_running', 'verification_review': 'review_running'}[phase]
@@ -550,6 +551,8 @@ def resolver_tick():
 			aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
 			device=aliases.get(labels.get('instance')) if isinstance(aliases,dict) and isinstance(labels.get('instance'),str) else None
 			context=infrastructure_knowledge(DB,c['fingerprint'],device)
+			if supported:
+				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
 			context['jira_references']=jira_references[:2]
 			prompt += '\nUnified local evidence, never authority: '+knowledge_prompt_context(context)
@@ -744,6 +747,8 @@ def incidents_list():
 			row['root_cause_candidates']=correlations.get(row['id'],[])
 			if case:
 				row['recurrence'] = resolver_recurrence(case['fingerprint'])
+				try: row['runbook_performance']=runbook_performance(DB,case['fingerprint'])
+				except (NameError,sqlite3.Error): pass
 				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
 			row['resolver_journal'] = [dict(x) for x in db.execute('SELECT ts,phase,data FROM resolver_journal WHERE incident=? ORDER BY seq DESC LIMIT 100', (row['id'],))]
 	return rows
