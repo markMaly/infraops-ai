@@ -888,6 +888,28 @@ def resolver_docker_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
 
 
+def resolver_nas_context(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_NAS_HEALTH_ENABLED')!='1' or os.environ.get('INFRAOPS_NAS_RECOVERY_ENABLED')!='1':
+			return None
+		if labels.get('alertname')!='InfraOps NAS service unhealthy' or labels.get('service')!='plex':
+			return None
+		target=nas_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_NAS_RECOVERY_ENROLLMENT','[]'))).get(labels.get('instance'))
+		if not target:
+			return None
+		specs=nas_enrollment(json.loads(os.environ.get('INFRAOPS_NAS_ENROLLMENT','[]')))
+		available={(s['kind'],s['resource']) for s in specs if s['device']==target['device']}
+		if not nas_required_resources(target)<=available:
+			return {'status':'storage_inventory_incomplete','authority':'none','automatic_write':False}
+		management=application_health(target['management_probe'],time.time()-120)
+		service=application_health(target['service_probe'],time.time()-120)
+		now=time.time()
+		return nas_recovery_diagnose(target,nas_snapshot(DB,now),management,service,now)
+	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+		return None
+
+
 def resolver_wan_context(labels):
 	import os
 	try:
@@ -1089,6 +1111,12 @@ def resolver_tick():
 						context['troubleshooting']=troubleshooting
 				except (ValueError,TypeError,KeyError,sqlite3.Error):
 					pass
+			if stage=='analysis' and 'nas_recovery_diagnose' in globals():
+				nas=resolver_nas_context(labels)
+				if nas:
+					context['nas_recovery']=nas
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'nas_recovery_evidence',{'generation':generation,**nas})
 			if stage=='analysis' and 'wan_recovery_diagnose' in globals():
 				wan=resolver_wan_context(labels)
 				if wan:
