@@ -254,6 +254,18 @@ def resolver_jira_publish():
 		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		client.append_episode(key,marker,outcome,attempts)
 		state='sent'
+		# Closing is separate from publishing and requires independently verified evidence.
+		if outcome=='resolved' and os.environ.get('INFRAOPS_JIRA_AUTO_CLOSE')=='1':
+			with resolver_database.connect(DB) as db:
+				verified=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(ident,generation)).fetchone()
+				active=db.execute("SELECT 1 FROM resolver_cases WHERE fingerprint=? AND (grafana='firing' OR phase NOT IN ('resolved','escalated','observing'))",(fingerprint,)).fetchone()
+			if verified and not active:
+				try:
+					closure=client.close_verified_incident(key,os.environ.get('INFRAOPS_JIRA_DONE_TRANSITION_ID',''))
+				except Exception:
+					closure='uncertain'
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,ident,'jira_closure',{'generation':generation,'issue_key':key,'status':closure})
 	except Exception as exc:
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'jira_delivery_uncertain',{'generation':generation,'error_type':type(exc).__name__})

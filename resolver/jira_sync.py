@@ -113,3 +113,22 @@ class JiraHistory:
         comments=self._read("/rest/api/3/issue/"+key+"/comment?maxResults=10&orderBy=-created")
         return {"key":key,"description":self.text_from_document(fields.get("description")),
                 "comments":[self.text_from_document(c.get("body"),1000) for c in comments.get("comments",[])[:5] if isinstance(c,dict)]}
+
+    def close_verified_incident(self,key,transition_id):
+        """Use only the explicitly enrolled workflow transition to a Done category."""
+        key=self._validate_key(key)
+        if not isinstance(transition_id,str) or not re.fullmatch(r"[0-9]+",transition_id):
+            raise ValueError("Invalid Jira transition ID")
+        issue=self._read("/rest/api/3/issue/"+key+"?fields=status")
+        category=((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")
+        if category=="done":
+            return "already_done"
+        transitions=self._read("/rest/api/3/issue/"+key+"/transitions").get("transitions",[])
+        allowed=[t for t in transitions if t.get("id")==transition_id and ((t.get("to") or {}).get("statusCategory") or {}).get("key")=="done"]
+        if len(allowed)!=1:
+            return "transition_unavailable"
+        self._write("/rest/api/3/issue/"+key+"/transitions",{"transition":{"id":transition_id}})
+        issue=self._read("/rest/api/3/issue/"+key+"?fields=status")
+        if ((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")!="done":
+            return "unverified"
+        return "closed"

@@ -16,3 +16,15 @@ class JiraHistoryTests(unittest.TestCase):
         doc={"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"abcdefghij"}]}]}
         self.assertEqual(JiraHistory.text_from_document(doc,4),"abcd")
         self.assertEqual(JiraHistory.text_from_document(None),"")
+
+    def test_close_rejects_non_done_transition(self):
+        client=JiraHistory("https://example.atlassian.net","OPS","test","secret")
+        client._read=lambda path: {"transitions":[{"id":"31","to":{"statusCategory":{"key":"indeterminate"}}}]} if path.endswith("/transitions") else {"fields":{"status":{"statusCategory":{"key":"new"}}}}
+        client._write=lambda *args: self.fail("Unexpected write")
+        self.assertEqual(client.close_verified_incident("OPS-1","31"),"transition_unavailable")
+
+    def test_close_already_done_is_noop(self):
+        client=JiraHistory("https://example.atlassian.net","OPS","test","secret")
+        client._read=lambda path: {"fields":{"status":{"statusCategory":{"key":"done"}}}}
+        client._write=lambda *args: self.fail("Unexpected write")
+        self.assertEqual(client.close_verified_incident("OPS-1","31"),"already_done")
