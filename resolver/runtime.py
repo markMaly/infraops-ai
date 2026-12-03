@@ -888,6 +888,24 @@ def resolver_docker_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
 
 
+def resolver_cloudflare_context(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_CLOUDFLARE_RECOVERY_ENABLED')!='1' or labels.get('alertname')!='InfraOps Cloudflare tunnel unhealthy':
+			return None
+		target=cloudflare_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_CLOUDFLARE_RECOVERY_ENROLLMENT','[]'))).get(labels.get('instance'))
+		if not target or labels.get('tunnel_id')!=target['tunnel_id']:
+			return None
+		try:
+			tunnel=device_rpc({'_ui':'cloudflare_diagnostics','operation':'tunnel','tunnel_id':target['tunnel_id'],'page':1})
+		except Exception:
+			tunnel={}
+		probes={target[k]:application_health(target[k],time.time()-120) for k in ('origin_probe','dns_probe','tls_probe','public_probe')}
+		return cloudflare_recovery_diagnose(target,tunnel,probes,time.time())
+	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+		return None
+
+
 def resolver_fibaro_context(labels):
 	import os
 	try:
@@ -1132,6 +1150,12 @@ def resolver_tick():
 						context['troubleshooting']=troubleshooting
 				except (ValueError,TypeError,KeyError,sqlite3.Error):
 					pass
+			if stage=='analysis' and 'cloudflare_recovery_diagnose' in globals():
+				cloudflare=resolver_cloudflare_context(labels)
+				if cloudflare:
+					context['cloudflare_recovery']=cloudflare
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'cloudflare_recovery_evidence',{'generation':generation,**cloudflare})
 			if stage=='analysis' and 'fibaro_recovery_diagnose' in globals():
 				fibaro=resolver_fibaro_context(labels)
 				if fibaro:
