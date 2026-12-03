@@ -231,6 +231,22 @@ def resolver_recurrence(fingerprint):
 	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
 
 
+def resolver_jira_client():
+	import os
+	# The operator must explicitly enroll the Jira site and project outside the UI.
+	# Credentials come from the encrypted store; legacy environment credentials remain supported.
+	origin=os.environ['INFRAOPS_JIRA_URL']
+	project=os.environ['INFRAOPS_JIRA_PROJECT']
+	device=os.environ.get('INFRAOPS_JIRA_PROFILE')
+	if device:
+		service,_=integration_context()
+		profile=service.resolve_for_adapter('jira',device)
+		if profile['endpoint'].rstrip('/')!=origin.rstrip('/') or profile['project']!=project:
+			raise ValueError('Jira profile does not match enrolled site/project')
+		return JiraHistory(origin,project,profile['email'],profile['token'])
+	return JiraHistory(origin,project,os.environ['INFRAOPS_JIRA_EMAIL'],os.environ['INFRAOPS_JIRA_TOKEN'])
+
+
 def resolver_jira_publish():
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
 	import os
@@ -246,7 +262,7 @@ def resolver_jira_publish():
 	key=None
 	state='uncertain'
 	try:
-		client=JiraHistory(os.environ['INFRAOPS_JIRA_URL'],os.environ['INFRAOPS_JIRA_PROJECT'],os.environ['INFRAOPS_JIRA_EMAIL'],os.environ['INFRAOPS_JIRA_TOKEN'])
+		client=resolver_jira_client()
 		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
 		with resolver_database.connect(DB) as db:
 			prior=db.execute("SELECT d.issue_key FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=? AND d.state='sent' AND d.issue_key IS NOT NULL ORDER BY d.updated DESC LIMIT 1",(fingerprint,)).fetchone()
@@ -290,7 +306,7 @@ def resolver_jira_history(case):
 	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1':
 		return []
 	try:
-		client = JiraHistory(os.environ['INFRAOPS_JIRA_URL'], os.environ['INFRAOPS_JIRA_PROJECT'], os.environ['INFRAOPS_JIRA_EMAIL'], os.environ['INFRAOPS_JIRA_TOKEN'])
+		client = resolver_jira_client()
 		rows = client.search(case['fingerprint'])
 		# Historical free text is opt-in and stays local; it is untrusted evidence.
 		if os.environ.get('INFRAOPS_JIRA_READ_DETAILS') == '1':

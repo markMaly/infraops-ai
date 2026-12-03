@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit
 
 PROFILES = {
+    "jira": {"fields": ["email", "token", "project"], "help": "Create an Atlassian API token at https://id.atlassian.com/manage-profile/security/api-tokens. Use a dedicated account with access to the intended Jira project. Enter the Jira Cloud HTTPS site origin, account email and project key. Writing and automatic closure require separate server-side opt-in."},
     "fibaro": {"fields": ["username", "password"], "help": "Use a dedicated HC3 local user with permissions for the required devices. Configure users in the HC3 administration interface; local REST authentication uses the account credentials, not an assumed API key."},
     "technitium": {"fields": ["token"], "help": "In the DNS web console, create an API token for a dedicated account with the required permissions. Copy the token at creation."},
     "mikrotik": {"fields": ["username", "password"], "help": "Create a dedicated RouterOS user and restricted group. Enable HTTPS REST only on the management network if using REST; do not expose it publicly."},
@@ -27,4 +28,8 @@ def validate_profile(integration, endpoint, credentials):
         raise ValueError("Invalid credential fields")
     if not all(isinstance(v, str) and v.strip() and len(v) <= 16384 for v in credentials.values()):
         raise ValueError("Invalid credential value")
+    if integration == "jira":
+        import re
+        if not url.hostname.endswith(".atlassian.net") or url.port not in (None,443) or url.path not in ("","/") or not re.fullmatch(r"[A-Z][A-Z0-9_]{1,30}",credentials["project"]):
+            raise ValueError("Invalid Jira site or project")
     return {"endpoint": endpoint, **credentials}

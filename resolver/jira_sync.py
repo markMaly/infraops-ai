@@ -132,3 +132,13 @@ class JiraHistory:
         if ((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")!="done":
             return "unverified"
         return "closed"
+
+
+def jira_probe(enrolled_endpoint, enrolled_project):
+    def probe(profile):
+        if profile["endpoint"].rstrip("/") != enrolled_endpoint.rstrip("/") or profile["project"] != enrolled_project:
+            return False
+        client=JiraHistory(enrolled_endpoint,enrolled_project,profile["email"],profile["token"])
+        project=client._read("/rest/api/3/project/"+enrolled_project)
+        return project.get("key")==enrolled_project
+    return probe
