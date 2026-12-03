@@ -6,7 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-RCA_REVIEW_KINDS=frozenset(("dns_path_failure","primary_wan_failure","storage_health_failure","integration_dependency_failure","origin_failure","public_dns_failure","tls_failure","physical_link_failure","administrative_link_state","upstream_dependency_failure","configuration_change_candidate","capacity_pressure","memory_pressure","process_crash","authentication_failure","dns_failure","storage_io"))
+RCA_REVIEW_KINDS=frozenset(("cpu_pressure","dns_path_failure","primary_wan_failure","storage_health_failure","integration_dependency_failure","origin_failure","public_dns_failure","tls_failure","physical_link_failure","administrative_link_state","upstream_dependency_failure","configuration_change_candidate","capacity_pressure","memory_pressure","process_crash","authentication_failure","dns_failure","storage_io"))
 RCA_VERDICTS=frozenset(("confirmed","refuted","inconclusive"))
 def rca_review_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS rca_reviews(seq INTEGER PRIMARY KEY,incident TEXT,generation INTEGER,digest TEXT,hypothesis TEXT,verdict TEXT,created REAL)")

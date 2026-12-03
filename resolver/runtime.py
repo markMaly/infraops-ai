@@ -1385,6 +1385,8 @@ def resolver_tick():
 				try:
 					if os.environ.get('INFRAOPS_LOG_CORRELATION_ENABLED')=='1':
 						context['log_evidence']=incident_log_evidence(labels.get('instance'),json.loads(os.environ.get('INFRAOPS_LOG_ENROLLMENT','{}')),c['started'])
+					if os.environ.get('INFRAOPS_METRIC_CORRELATION_ENABLED')=='1':
+						context['metric_evidence']=incident_metric_evidence(labels.get('instance'),json.loads(os.environ.get('INFRAOPS_METRIC_CORRELATION_ENROLLMENT','{}')),c['started'])
 					assessment=rca_assess(context,drift,resolver_recurrence(c['fingerprint'])['occurrences']>=3)
 					rca_store(DB,ident,generation,assessment)
 					context['rca_assessment']=assessment

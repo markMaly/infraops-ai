@@ -48,13 +48,28 @@ def rca_assess(context,drift,recurrence):
         for row in logs.get("patterns",[])[:8]:
             if isinstance(row,dict) and row.get("category") in mapping and type(row.get("before_onset")) is int and row["before_onset"]>0:
                 add(mapping[row["category"]],"loki_pattern",1)
+    metrics=context.get("metric_evidence",{})
+    temporal=[]
+    allowed={"cpu_pressure":"cpu_pressure","memory_pressure":"memory_pressure","storage_capacity":"capacity_pressure","storage_io":"storage_io","link_failure":"physical_link_failure","dns_failure":"dns_failure"}
+    if isinstance(metrics,dict) and metrics.get("status")=="observed":
+        for row in metrics.get("metrics",[])[:6]:
+            if not isinstance(row,dict) or row.get("category") not in allowed:
+                continue
+            kind=allowed[row["category"]]
+            if row.get("status")=="pre_onset_anomaly":
+                # Capacity and storage health gauges may share exporter evidence:
+                # cap the same metric source rather than artificially multiply scores.
+                add(kind,"capacity_metrics" if kind=="capacity_pressure" else "temporal_metric",2)
+                temporal.append({"hypothesis":kind,"relation":"preceded_observation"})
+            elif row.get("status")=="post_onset_anomaly":
+                temporal.append({"hypothesis":kind,"relation":"followed_observation"})
     # Repeated symptoms and successful repairs do not independently establish cause.
     history={"recurring":recurrence is True,"similar_episode_count":min(10,len(context.get("similar_incidents",[]))),"verified_repair_count":min(5,len(context.get("verified_repairs",[])))}
     result=[]
     for kind,evidence in candidates.items():
         score=sum(evidence.values())
         result.append({"hypothesis":kind,"evidence_sources":sorted(evidence),"score":score,"confidence":"supported_candidate" if score>=3 else "candidate","confirmed":False,"authority":"none"})
-    return {"hypotheses":sorted(result,key=lambda r:(-r["score"],r["hypothesis"]))[:10],"history":history,"authority":"none","automatic_write":False}
+    return {"hypotheses":sorted(result,key=lambda r:(-r["score"],r["hypothesis"]))[:10],"history":history,"temporal_evidence":temporal,"authority":"none","automatic_write":False}
 
 def rca_store(database,incident,generation,assessment,now=None):
     now=time.time() if now is None else now
