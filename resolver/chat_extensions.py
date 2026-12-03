@@ -65,7 +65,7 @@ def extract_operator_task(artifact_or_output, incident_id: Optional[str] = None)
 	if 'operator' not in artifact_or_output.lower() or 'task' not in artifact_or_output.lower():
 		return None
 	import re
-	match = re.search(r'operator.*?task[:=\\s]+([^\\n]+)', artifact_or_output, re.IGNORECASE)
+	match = re.search(r'operator.*?task[:=\s]+([^\n]+)', artifact_or_output, re.IGNORECASE)
 	if not match:
 		return None
 	return {
@@ -152,7 +152,7 @@ def wrap_response_with_knowledge_context(response: str, knowledge_context: Dict[
 		return response
 	lines = ['Learned from past repairs:']
 	lines.extend(f'- {suggestion}' for suggestion in suggestions[:3])
-	return response + '\\n\\n' + '\\n'.join(lines)
+	return response + '\n\n' + '\n'.join(lines)
 
 def demo_artifact() -> Dict[str, Any]:
 	"""Return a fresh example decision artifact for tests and demonstrations."""
