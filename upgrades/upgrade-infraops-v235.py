@@ -34,9 +34,16 @@ def patch_agent(source):
     result=''.join(lines)
     compile(result,'app.py','exec')
     return result
+def patch_executor(source):
+    guard=(ROOT/'resolver/executor_guard.py').read_text()
+    anchor="def decide(ident,action,source='manual'):"
+    source=once(source,anchor,guard+"\n"+anchor+"\n    if executor_stop_active():\n        return {'status':'blocked','error':'Executor emergency stop active'}")
+    compile(source,'executor.py','exec')
+    return source
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('agent',type=Path);p.add_argument('executor',type=Path);p.add_argument('output',type=Path);a=p.parse_args()
-    outputs={'app.py':patch_agent(a.agent.read_text()),'executor.py':a.executor.read_text()}
+    outputs={'app.py':patch_agent(a.agent.read_text()),'executor.py':patch_executor(a.executor.read_text())}
     compile(outputs['executor.py'],'executor.py','exec')
     a.output.mkdir(mode=0o700)
     for name,content in outputs.items():

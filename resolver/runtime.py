@@ -492,7 +492,7 @@ def resolver_tick():
 		resolver_move(ident, generation, 'escalated', 'Attempt limit reached.')
 		return
 	# Deterministic known runbook only; arbitrary model text is never dispatched.
-	if state.get('status') != 'exited' or not sample or sample[0] != 0:
+	if state.get('status') != 'exited' or not sample or sample[0] != 0 or not -5 <= time.time()-sample[1] <= 120:
 		resolver_move(ident, generation, 'resolving', 'Repair prerequisites not independently confirmed.', next_at=time.time() + 30)
 		return
 	# Reload policy immediately before dispatch; legacy clients preserve these fields.
@@ -505,6 +505,13 @@ def resolver_tick():
 	if not resolver_move(ident, generation, 'dispatching', 'Persisted before executor call; never blindly replay after a crash.', attempts=attempt, attempt_at=time.time()):
 		return
 	try:
+		# Preserve legacy executor authority. Do not silently enable a legacy automatic policy
+		# in Safe mode when this runbook has no enrolled/tested rollback.
+		if policy['auto_mode']=='safe':
+			legacy_policy=device_rpc({'_ui':'policy'})
+			if not isinstance(legacy_policy,dict) or legacy_policy.get('incident_auto') is not False:
+				resolver_move(ident,generation,'escalated','Safe mode requires legacy automatic writes disabled until rollback is validated.')
+				return
 		result = device_rpc({'_ui': 'incident_runbook', 'incident': aid, 'alertname': 'InfraOps Alloy stopped', 'action': 'start_alloy'})
 	except Exception:
 		resolver_move(ident, generation, 'escalated', 'Executor response unknown; inspect executor audit, no automatic replay.')
@@ -523,7 +530,7 @@ def resolver_tick():
 	next_phase = 'awaiting_approval' if status == 'pending' else 'verifying' if status == 'executed' else 'escalated'
 	with resolver_database.connect(DB) as db:
 		resolver_log(db, ident, 'executor_result', {'id': result.get('id'), 'status': status})
-		db.execute('UPDATE incidents SET proposal=? WHERE id=?', (json.dumps(result), ident))
+		db.execute('UPDATE incidents SET proposal=? WHERE id=?', (json.dumps({'id':result.get('id'),'status':status}), ident))
 	resolver_move(ident, generation, next_phase, 'Executor result: ' + str(status), operation=result.get('id'), next_at=time.time() + 15)
 
 

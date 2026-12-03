@@ -675,3 +675,23 @@ existing procedure.
 py -B -m unittest discover -s tests -v
 ```
 
+
+
+## V2.35 candidate — operational limitations
+
+This candidate is not a production-ready autonomous resolver. The deployed executor
+source is not present in this repository. Only the existing Alloy start RPC is
+known to be supported. Safe mode refuses dispatch when legacy incident auto
+execution is enabled and no tested rollback is registered. Full mode does not
+override the existing executor's approval requirements. The executor stop file
+blocks calls entering decide(), not already executing work or unverified bypass
+paths. It is separate from the resolver UI emergency stop.
+
+Install cryptography and paramiko in the actual agent runtime before enabling
+integrations. Keep INFRAOPS_CREDENTIAL_KEY and INFRAOPS_INTEGRATION_ADMIN_TOKEN
+outside Git; the latter must be at least 32 characters. Enroll exact endpoints
+and trust anchors using INFRAOPS_INTEGRATION_ENROLLMENT. Periodic checks require
+INFRAOPS_INTEGRATION_PERIODIC=1. Jira writes and closure are separate opt-ins.
+Never deploy this branch until the complete installed executor has been reviewed,
+the staging chain and CI pass, and a non-production environment verifies all
+write boundaries, rollback and health checks.

@@ -81,6 +81,12 @@ class ResolverTests(unittest.TestCase):
 		return self.env['resolver_case']('alert-1')
 
 	def tick(self):
+		# Explicitly select Full policy for legacy executor regression scenarios.
+		# New Safe-mode tests independently exercise the rollback gate.
+		with connect(self.db) as db:
+			row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
+			if row is None:
+				db.execute('INSERT INTO resolver_settings VALUES (1,?)',(json.dumps({**self.env['RESOLVER_DEFAULTS'],'auto_mode':'full'}),))
 		self.env['resolver_tick']()
 
 	def due(self):
@@ -257,6 +263,15 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(self.case()['attempts'], 1)
 		self.assertEqual(self.rows('resolver_memory'), [])
 		self.assertEqual(self.case()['operation'], 'op-auto')
+
+	def test_safe_mode_blocks_legacy_auto_without_rollback(self):
+		self.event()
+		self.phase('resolving')
+		self.env['resolver_config'](dict(self.env['RESOLVER_DEFAULTS']))
+		self.rpc.side_effect=lambda q: {'incident_auto':True} if q['_ui']=='policy' else {'running':False,'status':'exited'}
+		self.tick()
+		self.assertEqual(self.case()['phase'],'escalated')
+		self.assertFalse(any(c.args[0]['_ui']=='incident_runbook' for c in self.rpc.call_args_list))
 
 	def test_bad_event_batch_is_atomic(self):
 		path = self.inbox / 'bad.json'
