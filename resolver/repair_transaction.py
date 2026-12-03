@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 from .auto_policy import authorize_auto_write
 
-def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None):
+def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None):
     if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
         raise ValueError("Invalid dispatch ID")
     if stop is None or stop() is not False:
@@ -17,6 +17,16 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     checks["rollback_ready"]=checks.get("rollback_ready") is True and callable(rollback) and callable(verify_rollback)
     if not callable(apply) or not callable(verify):
         return "blocked"
+    if snapshot_store is not None or snapshot is not None:
+        if snapshot_store is None or snapshot is None:
+            return "blocked"
+        try:
+            # Persist and authenticate the baseline before any write is claimed.
+            snapshot_store.save(dispatch_id,snapshot)
+            if snapshot_store.load(dispatch_id,snapshot.target,snapshot.adapter_version)!=snapshot:
+                return "blocked"
+        except Exception:
+            return "blocked"
     if not authorize_auto_write(mode,operation,checks)[0]:
         return "blocked"
     with closing(sqlite3.connect(database)) as db,db:
