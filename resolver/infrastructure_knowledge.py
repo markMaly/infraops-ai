@@ -15,6 +15,14 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
         if {"resolver_memory","resolver_outcomes"}<=tables:
             rows=db.execute("SELECT m.runbook,m.created,m.evidence FROM resolver_memory m WHERE m.fingerprint=? AND EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=m.incident AND o.fingerprint=m.fingerprint AND o.outcome='verified_repair' AND m.id=o.incident||':'||o.generation) ORDER BY m.created DESC LIMIT 5",(fingerprint,))
             for runbook,stamp,raw in rows:
+                if runbook=="service_start":
+                    try:
+                        proof=json.loads(raw)
+                        if proof.get("independent_health") is True and proof.get("operation") and proof.get("kind") in ("ubuntu","technitium"):
+                            result["verified_repairs"].append({"runbook":runbook,"observed":stamp,"kind":proof["kind"],"independent_health":True})
+                    except (ValueError,TypeError,AttributeError):
+                        pass
+                    continue
                 if runbook!="alloy_start":
                     continue
                 try:

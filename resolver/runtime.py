@@ -583,12 +583,46 @@ def os_service_full_auto_enabled():
 	return os.environ.get('INFRAOPS_SERVICE_FULL_AUTO_ENABLED')=='1'
 
 
+def resolver_service_application(target,after):
+	import os
+	try:
+		probe=application_health_enrollment(json.loads(os.environ.get('INFRAOPS_APPLICATION_HEALTH_ENROLLMENT','[]'))).get(target['device'])
+		if probe:
+			return application_health(probe,after)
+	except (NameError,ValueError,TypeError):
+		pass
+	return {'status':'unknown'}
+
+
+def resolver_service_verified(c,target,observation):
+	ident,generation=c['id'],c['generation']
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		current=db.execute('SELECT generation,operation FROM resolver_cases WHERE id=?',(ident,)).fetchone()
+		if not current or current!=(generation,c['operation']):
+			return False
+		proof={'runbook':'service_start','device':target['device'],'kind':target['kind'],'operation':c['operation'],'independent_health':True,'observed':time.time()}
+		if observation.get('sample_time') is not None:
+			proof['sample_time']=observation['sample_time']
+		if c['operation']:
+			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],'service_start',json.dumps(proof),time.time()))
+		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
+		resolver_log(db,ident,'independent_service_health_verified',proof)
+	return resolver_move(ident,generation,'verification_review','Independent application health verified.',next_at=time.time())
+
+
 def resolver_service_tick(c,target,settings):
 	ident,generation,phase=c['id'],c['generation'],c['phase']
 	try:
 		observation=service_recovery_observe(target,device_rpc,dns_probe if target['kind']=='technitium' else None)
 	except Exception:
 		observation={'status':'unknown'}
+	if target['kind']=='ubuntu':
+		app=resolver_service_application(target,c['attempt_at'] or c['started'])
+		if observation['status']=='process_active' and app['status']=='healthy':
+			observation={'status':'healthy','sample_time':app['sample_time']}
+		elif observation['status']=='stopped' and app['status']!='unhealthy':
+			observation={'status':'unknown'}
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,ident,'service_recovery_observation',{'device':target['device'],'kind':target['kind'],'status':observation['status']})
 	if c['operation']:
@@ -597,25 +631,8 @@ def resolver_service_tick(c,target,settings):
 		except Exception:
 			op=None
 		if op and op.get('status')=='executed':
-			if target['kind']=='technitium' and observation['status']=='healthy':
-				with resolver_database.connect(DB) as db:
-					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair',c['attempts'],c['operation'],'Executor and direct DNS probe verified',time.time()))
-				resolver_move(ident,generation,'resolved','Executor and independent DNS health verified.')
-			elif target['kind']=='ubuntu':
-				resolver_move(ident,generation,'escalated','Service operation executed; independent application health adapter not enrolled.')
-			elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
-				resolver_move(ident,generation,'escalated','Independent DNS health unverified; no automatic replay.')
-			else:
-				resolver_move(ident,generation,'verifying','Waiting for independent DNS health.',next_at=time.time()+15)
-		elif op and op.get('status') not in ('pending','executing'):
-			resolver_move(ident,generation,'escalated','Service proposal rejected or ambiguous.')
-		else:
-			resolver_move(ident,generation,'awaiting_approval','Waiting for existing executor proposal.',next_at=time.time()+15)
-		return
-	if observation['status']=='healthy':
-		with resolver_database.connect(DB) as db:
-			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'observed_recovery',c['attempts'],None,'Independent DNS health observed without repair',time.time()))
-		resolver_move(ident,generation,'resolved','DNS health observed without repair.')
+			if observation['status']=='healthy':
+		resolver_service_verified(c,target,observation)
 		return
 	current=resolver_case(ident)
 	if not current or current['generation']!=generation:
@@ -633,7 +650,7 @@ def resolver_service_tick(c,target,settings):
 		if policy.get('emergency_stop') is not False:
 			resolver_move(ident,generation,'escalated','Emergency stop activated before dispatch.')
 			return
-		if policy.get('auto_mode')=='full' and target['kind']=='technitium' and os_service_full_auto_enabled():
+		if policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
 			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
 			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch})
 		else:
@@ -645,7 +662,7 @@ def resolver_service_tick(c,target,settings):
 	if status not in ('pending','executed') or not isinstance(result.get('id'),str):
 		resolver_move(ident,generation,'escalated','Service operation blocked or ambiguous; no replay.')
 		return
-	resolver_move(ident,generation,'verifying' if status=='executed' else 'awaiting_approval','Service start executed; independent DNS verification required.' if status=='executed' else 'Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
+	resolver_move(ident,generation,'verifying' if status=='executed' else 'awaiting_approval','Service start executed; independent application verification required.' if status=='executed' else 'Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
 
 
 def resolver_network_context(labels):

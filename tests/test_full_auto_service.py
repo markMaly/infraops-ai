@@ -46,3 +46,14 @@ class FullAutoServiceTests(unittest.TestCase):
         self.state.return_value=self.before
         self.assertEqual(mod.full_auto_service_dispatch(self.q)["status"],"blocked")
         self.ssh.assert_called_once()
+
+    def test_ambiguous_transaction_blocks_new_dispatch_after_cooldown(self):
+        import sqlite3
+        self.ssh.side_effect=TimeoutError
+        self.assertEqual(mod.full_auto_service_dispatch(self.q)["status"],"manual_review")
+        with sqlite3.connect(mod.BASE/"automatic-service.sqlite") as db:
+            db.execute("UPDATE auto_service_claims SET created=0")
+        self.state.side_effect=None
+        self.state.return_value=self.before
+        self.assertEqual(mod.full_auto_service_dispatch(dict(self.q,dispatch_id="b"*64))["status"],"blocked")
+        self.ssh.assert_called_once()

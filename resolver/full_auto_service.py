@@ -41,6 +41,12 @@ def full_auto_service_dispatch(q):
             db.execute("CREATE TABLE IF NOT EXISTS auto_service_claims (dispatch TEXT PRIMARY KEY,device TEXT,unit TEXT,created REAL)")
             if db.execute("SELECT 1 FROM auto_service_claims WHERE dispatch=? OR (device=? AND unit=? AND created>?)",(dispatch,device,unit,time.time()-3600)).fetchone():
                 return {"status":"blocked"}
+            # A previous ambiguous transaction blocks the target indefinitely until operator reconciliation.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
+                if db.execute("SELECT 1 FROM auto_service_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.unit=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked'))",(device,unit)).fetchone():
+                    return {"status":"blocked"}
+            elif db.execute("SELECT 1 FROM auto_service_claims WHERE device=? AND unit=?",(device,unit)).fetchone():
+                return {"status":"blocked"}
             db.execute("INSERT INTO auto_service_claims VALUES (?,?,?,?)",(dispatch,device,unit,time.time()))
         entry={"id":dispatch,"kind":"automatic_service_start","request":{"selector":device,"operation":"Start stopped systemd service","unit":unit},"before":{"ActiveState":before.get("ActiveState"),"InvocationID":before.get("InvocationID")},"created":time.time(),"status":"pending","approval_source":"full_auto"}
         save(entry)
