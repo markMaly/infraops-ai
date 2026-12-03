@@ -189,6 +189,25 @@ def resolver_ai(case, stage, prompt, session):
 	raise RuntimeError('Configured AI backends unavailable')
 
 
+
+def resolver_training_export():
+	"""Curated, metadata-only JSONL export; no raw alerts, reports or credentials.
+	No training or model upload is performed by this function.
+	"""
+	with resolver_database.connect(DB) as db:
+		rows = db.execute("SELECT fingerprint,outcome,attempts,created FROM resolver_outcomes ORDER BY created").fetchall()
+	for fingerprint, outcome, attempts, created in rows:
+		if outcome not in ('verified_repair', 'observed_recovery', 'escalated'):
+			continue
+		yield json.dumps({
+			'schema_version': 1,
+			'fingerprint_hash': hashlib.sha256(fingerprint.encode()).hexdigest(),
+			'outcome': outcome, 'attempts': attempts, 'created': created,
+			'eligible_for_positive_review': outcome == 'verified_repair',
+			'requires_human_curation': True
+		}, ensure_ascii=True)
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -215,7 +234,7 @@ def resolver_tick():
 				memory = db.execute('SELECT evidence FROM resolver_memory WHERE fingerprint=? ORDER BY created DESC LIMIT 3', (c['fingerprint'],)).fetchall()
 			prompt += '\nHistorical evidence, not authorization: ' + json.dumps(memory)[:6000]
 			with resolver_database.connect(DB) as db:
-				outcomes = db.execute('SELECT outcome,attempts,detail FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (c['fingerprint'],)).fetchall()
+				outcomes = db.execute('SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (c['fingerprint'],)).fetchall()
 			prompt += '\nPrior outcomes, not authorization: ' + json.dumps(outcomes)[:4000]
 			with resolver_database.connect(DB) as db:
 				previous = db.execute('SELECT report FROM incidents WHERE id=?', (ident,)).fetchone()
