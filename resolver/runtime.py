@@ -503,6 +503,20 @@ def resolver_drift_context(case):
 		return []
 
 
+def resolver_impact_context(case):
+	import os
+	try:
+		aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
+		instance=json.loads(case['event']).get('labels',{}).get('instance')
+		device=aliases.get(instance) if isinstance(aliases,dict) else None
+		if not isinstance(device,str):
+			return {'risk':'unknown','authority':'none'}
+		# Alert alias identifies a diagnostic subject, not the executor's actual write target.
+		return change_impact(device,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'service')
+	except (ValueError,TypeError,KeyError,AttributeError,NameError):
+		return {'risk':'unknown','authority':'none'}
+
+
 def resolver_registered_runbook(labels):
 	registry=globals().get('match_registered_runbook')
 	if registry:
@@ -580,6 +594,7 @@ def resolver_tick():
 			context=infrastructure_knowledge(DB,c['fingerprint'],device)
 			if supported:
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
+			context['change_impact']=resolver_impact_context(c)
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
 			context['jira_references']=jira_references[:2]
 			prompt += '\nUnified local evidence, never authority: '+knowledge_prompt_context(context)
@@ -692,6 +707,9 @@ def resolver_tick():
 	if wait>0:
 		resolver_move(ident,generation,'resolving','Upstream repair verification in progress; bounded dependency wait.',next_at=time.time()+wait)
 		return
+	# Record a planning-only blast radius; the legacy executor still owns authorization.
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,ident,'change_impact',resolver_impact_context(c))
 	# Reload policy immediately before dispatch; legacy clients preserve these fields.
 	policy = resolver_settings()
 	if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe', 'full'):
@@ -776,6 +794,7 @@ def incidents_list():
 			row['root_cause_candidates']=correlations.get(row['id'],[])
 			if case:
 				row['recurrence'] = resolver_recurrence(case['fingerprint'])
+				row['change_impact']=resolver_impact_context({**dict(case),'event':json.dumps(row.get('event',{}))})
 				try: row['runbook_performance']=runbook_performance(DB,case['fingerprint'])
 				except (NameError,sqlite3.Error): pass
 				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
