@@ -143,7 +143,44 @@ def resolver_case(ident):
 
 def resolver_ai(case, stage, prompt, session):
 	# Model output is advice only. It never selects an executable command or authorizes closure.
-	return chat(prompt, session, incident=True, resolver_stage=stage)
+	import os
+	import urllib.request
+	import urllib.parse
+	mode = os.environ.get('INFRAOPS_AI_MODE', 'local_first')
+	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
+	model = os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
+	if mode not in ('local_first', 'local_only', 'cloud_first'):
+		raise ValueError('Invalid AI routing mode')
+	def record(backend, outcome):
+		with resolver_database.connect(DB) as db:
+			resolver_log(db, case['id'], 'ai_backend', {'backend': backend, 'stage': stage, 'outcome': outcome})
+	def local():
+		url = urllib.parse.urlsplit(endpoint)
+		if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or url.query or url.fragment or not model:
+			raise ValueError('Local inference endpoint/model not configured')
+		payload = json.dumps({'model': model, 'messages': [{'role': 'user', 'content': prompt}], 'stream': False}).encode()
+		request = urllib.request.Request(endpoint.rstrip('/') + '/chat/completions', data=payload, headers={'Content-Type': 'application/json'})
+		with urllib.request.urlopen(request, timeout=20) as response:
+			data = json.loads(response.read(1048576))
+		report = data['choices'][0]['message']['content']
+		if not isinstance(report, str) or not report.strip():
+			raise ValueError('Empty local model response')
+		return report
+	def cloud():
+		report = chat(prompt, session, incident=True, resolver_stage=stage)
+		if not isinstance(report, str) or report.startswith('Diagnostika nedokončená:'):
+			raise RuntimeError('Cloud analysis incomplete')
+		return report
+	backends = [('local', local)] if mode == 'local_only' else [('cloud', cloud), ('local', local)] if mode == 'cloud_first' else [('local', local), ('cloud', cloud)]
+	for name, backend in backends:
+		try:
+			report = backend()
+		except Exception as exc:
+			record(name, type(exc).__name__)
+			continue
+		record(name, 'success')
+		return report
+	raise RuntimeError('Configured AI backends unavailable')
 
 
 def resolver_tick():
