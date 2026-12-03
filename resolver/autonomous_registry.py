@@ -9,9 +9,9 @@ _AUTONOMOUS_CATALOG={
         "verification":["container_running","fresh_prometheus_up","executor_execution_confirmed"],
         "risk":"service_recovery","rollback_tested":False,"rollback":None,
         "execution_status":"legacy_approval","automatic_executor_verified":False},
-    "technitium_service_recovery":{"kind":"write","execution_status":"planned","rollback_tested":False},
+    "technitium_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},
     "mikrotik_link_recovery":{"kind":"write","execution_status":"planned","rollback_tested":False},
-    "ubuntu_service_recovery":{"kind":"write","execution_status":"planned","rollback_tested":False},
+    "ubuntu_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"planned","rollback_tested":False},
 }
 def autonomous_catalog():

@@ -568,6 +568,69 @@ def resolver_registered_runbook(labels):
 	return 'alloy_start' if labels.get('alertname')=='InfraOps Alloy stopped' and labels.get('infraops_action')=='start_alloy' else None
 
 
+def resolver_service_target(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENABLED')!='1':
+			return None
+		return match_service_recovery(labels,service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))))
+	except (NameError,ValueError,TypeError,KeyError):
+		return None
+
+
+def resolver_service_tick(c,target,settings):
+	ident,generation,phase=c['id'],c['generation'],c['phase']
+	try:
+		observation=service_recovery_observe(target,device_rpc,dns_probe if target['kind']=='technitium' else None)
+	except Exception:
+		observation={'status':'unknown'}
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,ident,'service_recovery_observation',{'device':target['device'],'kind':target['kind'],'status':observation['status']})
+	if c['operation']:
+		try:
+			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
+		except Exception:
+			op=None
+		if op and op.get('status')=='executed':
+			if target['kind']=='technitium' and observation['status']=='healthy':
+				with resolver_database.connect(DB) as db:
+					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair',c['attempts'],c['operation'],'Executor and direct DNS probe verified',time.time()))
+				resolver_move(ident,generation,'resolved','Executor and independent DNS health verified.')
+			elif target['kind']=='ubuntu':
+				resolver_move(ident,generation,'escalated','Service operation executed; independent application health adapter not enrolled.')
+			elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+				resolver_move(ident,generation,'escalated','Independent DNS health unverified; no automatic replay.')
+			else:
+				resolver_move(ident,generation,'verifying','Waiting for independent DNS health.',next_at=time.time()+15)
+		elif op and op.get('status') not in ('pending','executing'):
+			resolver_move(ident,generation,'escalated','Service proposal rejected or ambiguous.')
+		else:
+			resolver_move(ident,generation,'awaiting_approval','Waiting for existing executor proposal.',next_at=time.time()+15)
+		return
+	if observation['status']=='healthy':
+		with resolver_database.connect(DB) as db:
+			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'observed_recovery',c['attempts'],None,'Independent DNS health observed without repair',time.time()))
+		resolver_move(ident,generation,'resolved','DNS health observed without repair.')
+		return
+	current=resolver_case(ident)
+	if not current or current['generation']!=generation:
+		return
+	if current['grafana']!='firing' or resolver_settings().get('emergency_stop') is not False or observation['status']!='stopped':
+		resolver_move(ident,generation,'resolving','Service recovery prerequisites unavailable; no proposal.',next_at=time.time()+30)
+		return
+	if c['attempts']>=1:
+		resolver_move(ident,generation,'escalated','Service proposal already attempted; no automatic replay.')
+		return
+	if not resolver_move(ident,generation,'dispatching','Persisted before manual service proposal.',attempts=1,attempt_at=time.time()):
+		return
+	try:
+		result=service_recovery_proposal(target,device_rpc)
+	except Exception:
+		resolver_move(ident,generation,'escalated','Service proposal response unknown; inspect executor audit.')
+		return
+	resolver_move(ident,generation,'awaiting_approval','Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -586,7 +649,8 @@ def resolver_tick():
 	event = json.loads(c['event'])
 	labels = event['labels']
 	runbook=resolver_registered_runbook(labels)
-	supported = runbook=='alloy_start'
+	service_target=resolver_service_target(labels)
+	supported = runbook=='alloy_start' or service_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
@@ -599,7 +663,7 @@ def resolver_tick():
 		jira_matches=resolver_jira_history(c)
 		jira_references=[item['historical_reference'] for item in jira_matches if item.get('done') and item.get('historical_reference')][:2]
 	# Learn only from independently verified evidence for the exact fingerprint.
-	if supported and phase == 'diagnosing' and c['grafana'] == 'firing':
+	if runbook=='alloy_start' and phase == 'diagnosing' and c['grafana'] == 'firing':
 		try:
 			performance=runbook_performance(DB,c['fingerprint'])
 		except (NameError,sqlite3.Error,ValueError,TypeError):
@@ -636,7 +700,7 @@ def resolver_tick():
 			aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
 			device=aliases.get(labels.get('instance')) if isinstance(aliases,dict) and isinstance(labels.get('instance'),str) else None
 			context=infrastructure_knowledge(DB,c['fingerprint'],device)
-			if supported:
+			if runbook=='alloy_start':
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['change_impact']=resolver_impact_context(c)
 			if 'retrieve_related_incidents' in globals():
@@ -670,10 +734,13 @@ def resolver_tick():
 				# Only the existing deterministic runbook may proceed without AI.
 				# Its independent prerequisites and executor approval remain mandatory.
 				with resolver_database.connect(DB) as db:
-					resolver_log(db, ident, 'offline_fallback', {'stage': stage, 'error_type': type(exc).__name__, 'runbook': 'alloy_start'})
+					resolver_log(db, ident, 'offline_fallback', {'stage': stage, 'error_type': type(exc).__name__, 'runbook': runbook or 'enrolled_service_recovery'})
 				resolver_move(ident, generation, 'resolving', 'AI unavailable; deterministic runbook checks only.', next_at=time.time())
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__)
+		return
+	if service_target is not None:
+		resolver_service_tick(c,service_target,settings)
 		return
 	if not supported:
 		resolver_move(ident, generation, 'escalated', 'No supported verification adapter.')

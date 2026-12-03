@@ -1,0 +1,70 @@
+"""Fixed service-recovery proposals for explicitly enrolled Linux/DNS hosts.
+
+Uses existing executor manual-approval contract. Does not grant autonomous write
+authority or accept arbitrary commands, service names or IP addresses from alerts.
+"""
+import json
+import re
+import ipaddress
+
+def service_recovery_enrollment(data):
+    if not isinstance(data,list) or len(data)>20:
+        raise ValueError("Invalid service recovery enrollment")
+    result={}
+    for entry in data:
+        if not isinstance(entry,dict) or set(entry)!={"instance","device","kind","dns_server","probe_domain","expected_address"}:
+            raise ValueError("Invalid service enrollment")
+        instance,device,kind,dns,domain,address=(entry[k] for k in ("instance","device","kind","dns_server","probe_domain","expected_address"))
+        if not isinstance(instance,str) or not re.fullmatch(r"[A-Za-z0-9_.:\[\]-]{1,128}",instance) or instance in result or not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device):
+            raise ValueError("Invalid enrolled identity")
+        if kind=="technitium":
+            if dns not in ("dns1","dns2") or not isinstance(domain,str) or not re.fullmatch(r"[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+",domain) or len(domain)>253:
+                raise ValueError("Invalid DNS probe enrollment")
+            if ipaddress.ip_address(address).version!=4:
+                raise ValueError("Expected IPv4 DNS answer")
+        elif kind=="ubuntu":
+            if any(v!="" for v in (dns,domain,address)):
+                raise ValueError("Unexpected DNS settings")
+        else:
+            raise ValueError("Unsupported recovery kind")
+        result[instance]=dict(entry)
+    return result
+
+def match_service_recovery(labels,enrollment):
+    if not isinstance(labels,dict) or not isinstance(labels.get("instance"),str):
+        return None
+    target=enrollment.get(labels["instance"])
+    if not target:
+        return None
+    if target["kind"]=="technitium" and labels.get("alertname")=="InfraOps Technitium stopped" and labels.get("infraops_action")=="recover_technitium":
+        return target
+    if target["kind"]=="ubuntu" and labels.get("alertname")=="InfraOps Linux service stopped" and labels.get("infraops_action")=="recover_linux_service":
+        return target
+    return None
+
+def service_recovery_observe(target,rpc,dns_reader):
+    reply=rpc({"_ui":"ssh_host_status","device":target["device"]})
+    if not isinstance(reply,dict) or reply.get("device")!=target["device"] or reply.get("exit_code")!=0:
+        return {"status":"unknown"}
+    state=reply.get("service")
+    if not isinstance(state,dict) or state.get("LoadState")!="loaded" or state.get("ActiveState") not in ("active","inactive","failed"):
+        return {"status":"unknown"}
+    active=state["ActiveState"]=="active"
+    if target["kind"]=="ubuntu":
+        # Systemd state alone is not independent application health.
+        return {"status":"process_active" if active else "stopped","independent_health":False}
+    response=dns_reader({"server":target["dns_server"],"domain":target["probe_domain"],"type":"A","transport":"udp"})
+    if not isinstance(response,dict) or response.get("server")!=target["dns_server"]:
+        return {"status":"unknown"}
+    if response.get("error"):
+        return {"status":"stopped" if not active and response["error"] in ("TimeoutError","ConnectionRefusedError") else "unknown","independent_health":False}
+    healthy=response.get("rcode")==0 and response.get("truncated") is False and target["expected_address"] in response.get("answers",[])
+    return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy)}
+
+def service_recovery_proposal(target,rpc):
+    # Existing executor validates the configured unit, permissions and before-state.
+    # This route always requires manual approval.
+    reply=rpc({"_ui":"propose_ssh_service_restart","device":target["device"]})
+    if not isinstance(reply,dict) or reply.get("status")!="pending" or not isinstance(reply.get("id"),str) or not reply["id"]:
+        raise RuntimeError("Unexpected proposal response")
+    return {"id":reply["id"],"status":"pending"}
