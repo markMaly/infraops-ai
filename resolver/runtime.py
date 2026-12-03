@@ -3,7 +3,7 @@
 RESOLVER_MODELS = ('gpt-4.1-mini', 'gpt-5.4-mini')
 RESOLVER_DEFAULTS = {'analysis_model': 'gpt-5.4-mini', 'resolution_model': 'gpt-5.4-mini',
 					 'verification_model': 'gpt-4.1-mini', 'max_attempts': 3,
-					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400}
+					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False}
 
 
 class ResolverConnection(sqlite3.Connection):
@@ -41,8 +41,11 @@ def resolver_settings():
 
 def resolver_config(body=None):
 	if body is not None:
-		if not isinstance(body, dict) or set(body) != set(RESOLVER_DEFAULTS):
+		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop'}).issubset(body):
 			raise ValueError('Invalid resolver settings fields')
+		body = {**resolver_settings(), **body}
+		if body['auto_mode'] not in ('safe', 'full') or type(body['emergency_stop']) is not bool:
+			raise ValueError('Invalid automatic repair policy')
 		for name in ('analysis_model', 'resolution_model', 'verification_model'):
 			if body[name] not in RESOLVER_MODELS:
 				raise ValueError('Model has no supported tariff/capability profile')
@@ -329,6 +332,11 @@ def resolver_tick():
 	# Deterministic known runbook only; arbitrary model text is never dispatched.
 	if state.get('status') != 'exited' or not sample or sample[0] != 0:
 		resolver_move(ident, generation, 'resolving', 'Repair prerequisites not independently confirmed.', next_at=time.time() + 30)
+		return
+	# Reload policy immediately before dispatch; legacy clients preserve these fields.
+	policy = resolver_settings()
+	if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe', 'full'):
+		resolver_move(ident, generation, 'resolving', 'Automatic dispatch blocked by emergency stop or invalid policy.', next_at=time.time() + 30)
 		return
 	attempt = c['attempts'] + 1
 	aid = hashlib.sha256((ident + ':v232:' + str(generation) + ':' + str(attempt)).encode()).hexdigest()
