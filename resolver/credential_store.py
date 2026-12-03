@@ -1,0 +1,54 @@
+"""Credential storage foundation. Requires cryptography and an externally provisioned Fernet key."""
+import json
+import sqlite3
+from contextlib import closing
+from cryptography.fernet import Fernet
+
+class CredentialStore:
+    def __init__(self, database, key):
+        self.database = database
+        self.cipher = Fernet(key)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS integration_credentials (
+                integration TEXT NOT NULL, device TEXT NOT NULL,
+                ciphertext BLOB NOT NULL, PRIMARY KEY(integration, device))""")
+
+    @staticmethod
+    def _identity(integration, device):
+        if not all(isinstance(v, str) and v.strip() and len(v) <= 256
+                   for v in (integration, device)):
+            raise ValueError("Invalid credential identity")
+        return integration, device
+
+    def put(self, integration, device, credentials):
+        identity = self._identity(integration, device)
+        if not isinstance(credentials, dict) or not credentials:
+            raise ValueError("Invalid credential profile")
+        payload = self.cipher.encrypt(json.dumps({
+            "identity": identity, "credentials": credentials
+        }).encode("utf-8"))
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("INSERT OR REPLACE INTO integration_credentials VALUES (?,?,?)",
+                       (*identity, payload))
+
+    def resolve(self, integration, device):
+        identity = self._identity(integration, device)
+        with closing(sqlite3.connect(self.database)) as db:
+            row = db.execute("SELECT ciphertext FROM integration_credentials WHERE integration=? AND device=?",
+                             identity).fetchone()
+        if row is None:
+            raise KeyError("Credential profile not configured")
+        data = json.loads(self.cipher.decrypt(row[0]))
+        if tuple(data["identity"]) != identity:
+            raise ValueError("Credential profile identity mismatch")
+        return data["credentials"]
+
+    def list_profiles(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return [{"integration": i, "device": d, "configured": True}
+                    for i, d in db.execute("SELECT integration,device FROM integration_credentials ORDER BY integration,device")]
+
+    def delete(self, integration, device):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DELETE FROM integration_credentials WHERE integration=? AND device=?",
+                       self._identity(integration, device))
