@@ -642,13 +642,21 @@ Unsupported incidents create **operator tasks**:
 - `alloy_start_confidence_threshold`: 0.0–1.0 (default 0.7)
 - Existing model, attempt, cooldown, verification and deadline settings retained
 
-### Staging from V2.31 or V2.32
+### Stage from V2.32
+
+Run the V2.33 staging script with the same argument order used by the deployment
+runner:
 
 ```
-py upgrades/upgrade-infraops-v233.py <output-dir> <v231-app-path> <v230-executor-path>
+python3 upgrades/upgrade-infraops-v233.py <installed-v232-app.py> <installed-v232-executor.py> <new-output-directory>
 ```
 
-Embeds kernel, adapters, knowledge bridge and chat extensions. Database schema extended with `resolver_strategies` and `resolver_knowledge` tables. No automatic deployment; review and deploy through existing procedure.
+The script compiles both outputs and writes them into a new private output
+directory without overwriting existing files. It embeds the kernel, adapters,
+knowledge bridge and chat extensions. The database schema adds
+`resolver_strategies` and `resolver_knowledge` tables. Staging does not deploy
+files, restart services, or contact devices; review outputs and deploy through the
+existing procedure.
 
 ### Known Limitations and Future Work
 
