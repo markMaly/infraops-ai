@@ -787,6 +787,57 @@ def resolver_docker_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
 
 
+def resolver_troubleshoot(c,labels,service_target,docker_target):
+	import os
+	if os.environ.get('INFRAOPS_TROUBLESHOOT_ENABLED')!='1':
+		return None
+	allowed=troubleshooting_enrollment(json.loads(os.environ.get('INFRAOPS_TROUBLESHOOT_ENROLLMENT','[]'))).get(labels.get('instance'),())
+	checks={}
+	def dns_check(transport):
+		target=service_target
+		reply=dns_probe({'server':target['dns_server'],'domain':target['probe_domain'],'type':'A','transport':transport})
+		if reply.get('server')!=target['dns_server'] or reply.get('transport')!=transport:
+			return {'status':'unknown'}
+		if reply.get('error'):
+			return {'status':'unhealthy' if reply['error'] in ('TimeoutError','ConnectionRefusedError') else 'unknown'}
+		return {'status':'healthy' if reply.get('rcode')==0 and reply.get('truncated') is False and target['expected_address'] in reply.get('answers',[]) else 'unhealthy'}
+	def docker_check():
+		state=device_rpc({'_ui':'docker_service_status','service':docker_target['service']})
+		if state.get('service')!=docker_target['service']:
+			return {'status':'unknown'}
+		return {'status':state.get('status'),'running':state.get('running')}
+	def monitor_check():
+		rows=incident_monitoring_evidence(DB,labels.get('instance'),json.loads(os.environ.get('INFRAOPS_MONITOR_BINDINGS','{}')),time.time())
+		return rows[0] if rows else {'status':'unknown'}
+	for name in allowed:
+		if name=='service_state' and service_target:
+			checks[name]=lambda:service_recovery_observe(service_target,device_rpc,dns_probe if service_target['kind']=='technitium' else None)
+		elif name in ('dns_udp','dns_dot','dns_doh') and service_target and service_target['kind']=='technitium':
+			checks[name]=lambda transport=name[4:]:dns_check(transport)
+		elif name=='application' and docker_target:
+			checks[name]=lambda:application_health(docker_target['probe'],time.time()-120)
+		elif name=='application' and service_target and service_target['kind']=='ubuntu':
+			checks[name]=lambda:resolver_service_application(service_target,time.time()-120)
+		elif name=='docker_state' and docker_target:
+			checks[name]=docker_check
+		elif name=='network_link':
+			checks[name]=lambda:resolver_network_context(labels) or {'status':'unknown'}
+		elif name=='monitoring':
+			checks[name]=monitor_check
+	if not checks:
+		return None
+	settings=resolver_settings()
+	endpoint=os.environ.get('INFRAOPS_LOCAL_AI_URL','')
+	model=settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
+	choose=None
+	if endpoint and model and settings.get('ai_mode')!='cloud_first' and RESOLVER_BACKEND_FAILURES.get('local',0)<=time.monotonic():
+		choose=lambda remaining,observations:diagnostic_local_choice(endpoint,model,remaining,observations)
+	result=diagnostic_loop(checks,choose)
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,c['id'],'troubleshooting',{'generation':c['generation'],**result})
+	return result
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -880,6 +931,13 @@ def resolver_tick():
 					with resolver_database.connect(DB) as db:
 						resolver_log(db,ident,'monitoring_evidence',{'generation':generation,'stage':stage,'observations':context['monitoring_evidence']})
 				except (ValueError,TypeError,sqlite3.Error):
+					pass
+			if stage=='analysis' and 'diagnostic_loop' in globals():
+				try:
+					troubleshooting=resolver_troubleshoot(c,labels,service_target,docker_target)
+					if troubleshooting:
+						context['troubleshooting']=troubleshooting
+				except (ValueError,TypeError,KeyError,sqlite3.Error):
 					pass
 			if stage=='analysis':
 				network=resolver_network_context(labels)
