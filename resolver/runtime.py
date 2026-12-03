@@ -819,6 +819,18 @@ def resolver_tick():
 	if phase == 'diagnosing':
 		jira_matches=resolver_jira_history(c)
 		jira_references=[item['historical_reference'] for item in jira_matches if item.get('done') and item.get('historical_reference')][:2]
+	strategy=None
+	if phase=='diagnosing' and (service_target is not None or docker_target is not None) and 'recovery_strategy' in globals():
+		target=service_target if service_target is not None else {'kind':'docker','device':docker_target['service']}
+		try:
+			strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,ident,'recovery_strategy',{'generation':generation,**strategy})
+			if recovery_strategy_fast_path(strategy,c,settings,correlations):
+				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())
+				return
+		except (ValueError,TypeError,sqlite3.Error,KeyError):
+			strategy=None
 	# Learn only from independently verified evidence for the exact fingerprint.
 	if runbook=='alloy_start' and phase == 'diagnosing' and c['grafana'] == 'firing':
 		try:
@@ -860,6 +872,8 @@ def resolver_tick():
 			if runbook=='alloy_start':
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['change_impact']=resolver_impact_context(c)
+			if strategy is not None:
+				context['recovery_strategy']=strategy
 			if 'incident_monitoring_evidence' in globals():
 				try:
 					context['monitoring_evidence']=incident_monitoring_evidence(DB,labels.get('instance'),json.loads(os.environ.get('INFRAOPS_MONITOR_BINDINGS','{}')),time.time())
