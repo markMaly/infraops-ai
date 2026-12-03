@@ -234,9 +234,12 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	model = resolver_settings().get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
 	if mode not in ('local_first', 'local_only', 'cloud_first', 'hybrid'):
 		raise ValueError('Invalid AI routing mode')
-	def record(backend, outcome):
+	def record(backend, outcome, latency_ms=0):
 		with resolver_database.connect(DB) as db:
 			resolver_log(db, case['id'], 'ai_backend', {'backend': backend, 'stage': stage, 'outcome': outcome})
+			if 'record_ai_attempt' in globals():
+				selected_model=model if backend=='local' else resolver_settings()[stage+'_model']
+				record_ai_attempt(db,case,backend,selected_model,stage,outcome if outcome in ('success','circuit_open') else 'failed',latency_ms)
 	def local():
 		url = urllib.parse.urlsplit(endpoint)
 		if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or url.query or url.fragment or not model:
@@ -310,6 +313,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		if RESOLVER_BACKEND_FAILURES.get(name, 0) > time.monotonic():
 			record(name, 'circuit_open')
 			continue
+		started_backend=time.monotonic()
 		try:
 			report = backend()
 			validator=globals().get('adaptive_report_valid')
@@ -317,10 +321,10 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 				raise ValueError('Incomplete model report')
 		except Exception as exc:
 			RESOLVER_BACKEND_FAILURES[name] = time.monotonic() + 60
-			record(name, type(exc).__name__)
+			record(name, type(exc).__name__,min(600000,max(0,int((time.monotonic()-started_backend)*1000))))
 			continue
 		RESOLVER_BACKEND_FAILURES.pop(name, None)
-		record(name, 'success')
+		record(name, 'success',min(600000,max(0,int((time.monotonic()-started_backend)*1000))))
 		return report
 	raise RuntimeError('Configured AI backends unavailable')
 

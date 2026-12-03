@@ -17,7 +17,7 @@ jobs:
       - run: pip install coverage
       - run: coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
-        run: coverage report -m --fail-under=68
+        run: coverage report -m --fail-under=70
       - if: always()
         run: coverage xml
       - if: always()
