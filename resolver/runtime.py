@@ -888,6 +888,27 @@ def resolver_docker_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
 
 
+def resolver_fibaro_context(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_FIBARO_HEALTH_ENABLED')!='1' or os.environ.get('INFRAOPS_FIBARO_RECOVERY_ENABLED')!='1':
+			return None
+		if labels.get('alertname')!='InfraOps Fibaro Quick App unhealthy':
+			return None
+		target=fibaro_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_FIBARO_RECOVERY_ENROLLMENT','[]'))).get(labels.get('instance'))
+		if not target or labels.get('quick_app_id')!=str(target['id']):
+			return None
+		specs=fibaro_health_enrollment(json.loads(os.environ.get('INFRAOPS_FIBARO_HEALTH_ENROLLMENT','[]')),json.loads(os.environ.get('INFRAOPS_INTEGRATION_ENROLLMENT','[]')))
+		if not any(s['device']==target['device'] and target['id'] in s['ids'] for s in specs):
+			return {'status':'quick_app_not_enrolled','authority':'none','automatic_write':False}
+		functional=application_health(target['functional_probe'],time.time()-120)
+		dependencies={p:application_health(p,time.time()-120) for p in target['dependency_probes']}
+		now=time.time()
+		return fibaro_recovery_diagnose(target,fibaro_health_snapshot(DB,now),functional,dependencies,now)
+	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+		return None
+
+
 def resolver_nas_context(labels):
 	import os
 	try:
@@ -1111,6 +1132,12 @@ def resolver_tick():
 						context['troubleshooting']=troubleshooting
 				except (ValueError,TypeError,KeyError,sqlite3.Error):
 					pass
+			if stage=='analysis' and 'fibaro_recovery_diagnose' in globals():
+				fibaro=resolver_fibaro_context(labels)
+				if fibaro:
+					context['fibaro_recovery']=fibaro
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'fibaro_recovery_evidence',{'generation':generation,**fibaro})
 			if stage=='analysis' and 'nas_recovery_diagnose' in globals():
 				nas=resolver_nas_context(labels)
 				if nas:
