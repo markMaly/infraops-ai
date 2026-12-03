@@ -82,11 +82,12 @@ def patch_agent(source_content):
 
 	# Wrap the resolver call using the indentation style of the installed app.
 	report_anchor = "report = resolver_ai(c, stage, prompt, c['session'])"
-	marker_pos = source_content.find(resolver_start_marker)
-	if marker_pos < 0:
-		raise ValueError('V2.32 resolver marker not found')
-	chat_prefix, resolver_suffix = source_content[:marker_pos], source_content[marker_pos:]
-	report_lines = chat_prefix.splitlines()
+	chat_start = source_content.find(new_chat_sig)
+	chat_end = source_content.find('# BEGIN V2.33 KERNEL', chat_start)
+	if chat_start < 0 or chat_end < 0:
+		raise ValueError('Unable to isolate chat() for resolver integration')
+	chat_source = source_content[chat_start:chat_end]
+	report_lines = chat_source.splitlines()
 	report_matches = [i for i, line in enumerate(report_lines) if line.lstrip() == report_anchor]
 	if len(report_matches) != 1:
 		raise ValueError('Expected exactly one resolver_ai call in chat()')
@@ -105,9 +106,9 @@ def patch_agent(source_content):
 		indent + unit * 2 + "except Exception as e:",
 		indent + unit * 3 + "report += f'{chr(10)}[Artifact routing failed: {e}]'",
 	]
-	trailing_newline = chr(10) if chat_prefix.endswith(chr(10)) else ''
-	updated_prefix = chr(10).join(report_lines[:match_index] + inserted_lines + report_lines[match_index + 1:]) + trailing_newline
-	source_content = updated_prefix + resolver_suffix
+	trailing_newline = chr(10) if chat_source.endswith(chr(10)) else ''
+	updated_chat = chr(10).join(report_lines[:match_index] + inserted_lines + report_lines[match_index + 1:]) + trailing_newline
+	source_content = source_content[:chat_start] + updated_chat + source_content[chat_end:]
 	# 6. Update /resolver endpoint to handle new routes
 	old_resolver_route = "if path == '/resolver':"
 	new_resolver_routes = """if path == '/resolver':
