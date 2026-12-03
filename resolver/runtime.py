@@ -28,6 +28,8 @@ def resolver_init():
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_cases (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, phase TEXT NOT NULL, generation INTEGER NOT NULL, attempts INTEGER NOT NULL, operation TEXT, next_at REAL NOT NULL, started REAL NOT NULL, attempt_at REAL, grafana TEXT NOT NULL, last_received REAL NOT NULL, detail TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_journal (seq INTEGER PRIMARY KEY, incident TEXT NOT NULL, ts REAL NOT NULL, phase TEXT NOT NULL, data TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_memory (id TEXT PRIMARY KEY, incident TEXT NOT NULL, fingerprint TEXT NOT NULL, runbook TEXT NOT NULL, evidence TEXT NOT NULL, created REAL NOT NULL)')
+		db.execute('CREATE TABLE IF NOT EXISTS resolver_episodes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, started REAL NOT NULL, ended REAL, outcome TEXT, PRIMARY KEY(incident,generation))')
+		db.execute("INSERT OR IGNORE INTO resolver_episodes SELECT id,generation,fingerprint,started,NULL,NULL FROM resolver_cases")
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
 		# A process may have died after dispatch. Never infer that a retry is safe.
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
@@ -75,6 +77,8 @@ def resolver_move(ident, generation, phase, detail, **values):
 							 (phase, str(detail)[:1000], *values.values(), ident, generation)).rowcount
 		if changed:
 			resolver_log(db, ident, phase, {'detail': str(detail)[:1000], **values})
+			if phase in ('resolved','escalated'):
+				db.execute('UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,?) WHERE incident=? AND generation=?', (time.time(),phase,ident,generation))
 			if phase == 'escalated':
 				case = db.execute('SELECT fingerprint,attempts,operation FROM resolver_cases WHERE id=?', (ident,)).fetchone()
 				if case:
@@ -128,11 +132,14 @@ def resolver_ingest():
 						resolver_log(db, ident, 'grafana_resolved', {'received': received})
 						continue
 					if row:
+						db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'superseded') WHERE incident=? AND generation=?", (now,ident,row[2]))
 						resolver_log(db, ident, 'previous_episode', {'generation': row[2], 'phase': row[1]})
 					db.execute('INSERT OR REPLACE INTO resolver_cases (id,fingerprint,phase,generation,attempts,operation,next_at,started,attempt_at,grafana,last_received,detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
 							   (ident, fingerprint, phase, generation, 0, None, now, now, None, event['status'], received, 'Webhook received'))
 					db.execute('INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?)',
 							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, str(uuid.uuid4()), '', ''))
+					if event['status'] == 'firing':
+						db.execute('INSERT OR IGNORE INTO resolver_episodes VALUES (?,?,?,?,NULL,NULL)', (ident,generation,fingerprint,now))
 					resolver_log(db, ident, phase, {'received': received, 'generation': generation})
 			path.unlink()
 		except sqlite3.OperationalError:
@@ -218,6 +225,12 @@ def resolver_ai(case, stage, prompt, session):
 
 
 
+def resolver_recurrence(fingerprint):
+	with resolver_database.connect(DB) as db:
+		row = db.execute("SELECT COUNT(*),MIN(started),MAX(started),SUM(CASE WHEN outcome='resolved' THEN 1 ELSE 0 END),SUM(CASE WHEN outcome='escalated' THEN 1 ELSE 0 END),AVG(CASE WHEN outcome='resolved' THEN ended-started END) FROM resolver_episodes WHERE fingerprint=?", (fingerprint,)).fetchone()
+	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
+
+
 def resolver_training_export():
 	"""Curated, metadata-only JSONL export; no raw alerts, reports or credentials.
 	No training or model upload is performed by this function.
@@ -274,6 +287,7 @@ def resolver_tick():
 			with resolver_database.connect(DB) as db:
 				outcomes = db.execute('SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (c['fingerprint'],)).fetchall()
 			prompt += '\nPrior outcomes, not authorization: ' + json.dumps(outcomes)[:4000]
+			prompt += '\nRecurrence statistics: ' + json.dumps(resolver_recurrence(c['fingerprint']))
 			with resolver_database.connect(DB) as db:
 				previous = db.execute('SELECT report FROM incidents WHERE id=?', (ident,)).fetchone()
 			prompt += '\nPrior stage findings, untrusted evidence: ' + str(previous[0] if previous else '')[:10000]
