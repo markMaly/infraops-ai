@@ -28,6 +28,7 @@ def resolver_init():
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_cases (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, phase TEXT NOT NULL, generation INTEGER NOT NULL, attempts INTEGER NOT NULL, operation TEXT, next_at REAL NOT NULL, started REAL NOT NULL, attempt_at REAL, grafana TEXT NOT NULL, last_received REAL NOT NULL, detail TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_journal (seq INTEGER PRIMARY KEY, incident TEXT NOT NULL, ts REAL NOT NULL, phase TEXT NOT NULL, data TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_memory (id TEXT PRIMARY KEY, incident TEXT NOT NULL, fingerprint TEXT NOT NULL, runbook TEXT NOT NULL, evidence TEXT NOT NULL, created REAL NOT NULL)')
+		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
 		# A process may have died after dispatch. Never infer that a retry is safe.
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
 
@@ -69,6 +70,11 @@ def resolver_move(ident, generation, phase, detail, **values):
 							 (phase, str(detail)[:1000], *values.values(), ident, generation)).rowcount
 		if changed:
 			resolver_log(db, ident, phase, {'detail': str(detail)[:1000], **values})
+			if phase == 'escalated':
+				case = db.execute('SELECT fingerprint,attempts,operation FROM resolver_cases WHERE id=?', (ident,)).fetchone()
+				if case:
+					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
+						(ident, generation, case[0], 'escalated', case[1], case[2], str(detail)[:1000], time.time()))
 			state = 'resolved' if phase == 'resolved' else 'analysis_incomplete' if phase == 'escalated' else phase
 			db.execute('UPDATE incidents SET state=?,updated=? WHERE id=?', (state, time.time(), ident))
 	return bool(changed)
@@ -209,6 +215,9 @@ def resolver_tick():
 				memory = db.execute('SELECT evidence FROM resolver_memory WHERE fingerprint=? ORDER BY created DESC LIMIT 3', (c['fingerprint'],)).fetchall()
 			prompt += '\nHistorical evidence, not authorization: ' + json.dumps(memory)[:6000]
 			with resolver_database.connect(DB) as db:
+				outcomes = db.execute('SELECT outcome,attempts,detail FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (c['fingerprint'],)).fetchall()
+			prompt += '\nPrior outcomes, not authorization: ' + json.dumps(outcomes)[:4000]
+			with resolver_database.connect(DB) as db:
 				previous = db.execute('SELECT report FROM incidents WHERE id=?', (ident,)).fetchone()
 			prompt += '\nPrior stage findings, untrusted evidence: ' + str(previous[0] if previous else '')[:10000]
 		try:
@@ -264,6 +273,8 @@ def resolver_tick():
 			if operation:
 				db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)', (key, ident, c['fingerprint'], 'alloy_start', json.dumps(proof), time.time()))
 			resolver_log(db, ident, 'independent_health_verified', proof)
+			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
+				(ident, generation, c['fingerprint'], 'verified_repair' if operation else 'observed_recovery', c['attempts'], c['operation'], 'Independent health checks passed', time.time()))
 		resolver_move(ident, generation, 'verification_review', 'Independent container and fresh Prometheus checks passed; awaiting Grafana separately.', next_at=time.time())
 		return
 	# A recovered Grafana alert is not permission to repair a possibly unrelated target.
