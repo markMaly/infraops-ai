@@ -445,6 +445,9 @@ def incidents_list():
 		for row in rows:
 			case = db.execute('SELECT * FROM resolver_cases WHERE id=?', (row['id'],)).fetchone()
 			row['resolver'] = dict(case) if case else None
+			if case:
+				row['recurrence'] = resolver_recurrence(case['fingerprint'])
+				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
 			row['resolver_journal'] = [dict(x) for x in db.execute('SELECT ts,phase,data FROM resolver_journal WHERE incident=? ORDER BY seq DESC LIMIT 100', (row['id'],))]
 	return rows
 
