@@ -245,6 +245,13 @@ class ResolverTests(unittest.TestCase):
 			with self.assertRaises(ValueError):
 				self.env['resolver_config']({**body, **change})
 
+	def test_local_model_settings_validation(self):
+		body=dict(self.env['RESOLVER_DEFAULTS'])
+		body['local_model']='qwen2.5:7b'
+		self.assertEqual(self.env['resolver_config'](body)['settings']['local_model'],'qwen2.5:7b')
+		with self.assertRaises(ValueError):
+			self.env['resolver_config']({**body,'local_model':'bad model\nname'})
+
 	def test_no_repair_after_grafana_recovered(self):
 		stamp = time.time() - 10
 		self.event(received=stamp)

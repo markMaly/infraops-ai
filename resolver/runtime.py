@@ -3,7 +3,7 @@
 RESOLVER_MODELS = ('gpt-4.1-mini', 'gpt-5.4-mini')
 RESOLVER_DEFAULTS = {'analysis_model': 'gpt-5.4-mini', 'resolution_model': 'gpt-5.4-mini',
 					 'verification_model': 'gpt-4.1-mini', 'max_attempts': 3,
-					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False, 'ai_mode': 'local_first'}
+					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False, 'ai_mode': 'local_first', 'local_model': ''}
 
 
 class ResolverConnection(sqlite3.Connection):
@@ -41,11 +41,23 @@ def resolver_settings():
 	return {**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
 
 
+def resolver_local_backend_status():
+	import os
+	settings=resolver_settings()
+	model=settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
+	configured=bool(os.environ.get('INFRAOPS_LOCAL_AI_URL') and model)
+	cooldown=max(0,int(globals().get('RESOLVER_BACKEND_FAILURES',{}).get('local',0)-time.monotonic()))
+	return {'configured':configured,'model':model,'status':'circuit_open' if cooldown else 'configured_unverified' if configured else 'not_configured','cooldown_seconds':cooldown}
+
+
 def resolver_config(body=None):
 	if body is not None:
-		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode'}).issubset(body):
+		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode', 'local_model'}).issubset(body):
 			raise ValueError('Invalid resolver settings fields')
 		body = {**resolver_settings(), **body}
+		import re
+		if not isinstance(body['local_model'],str) or (body['local_model'] and not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}',body['local_model'])):
+			raise ValueError('Invalid local model name')
 		if body['ai_mode'] not in ('local_first','local_only','cloud_first','hybrid'):
 			raise ValueError('Invalid AI routing mode')
 		if body['auto_mode'] not in ('safe', 'full') or type(body['emergency_stop']) is not bool:
@@ -59,6 +71,7 @@ def resolver_config(body=None):
 		with resolver_database.connect(DB) as db:
 			db.execute('INSERT OR REPLACE INTO resolver_settings VALUES (1,?)', (json.dumps(body),))
 	return {'settings': resolver_settings(), 'models': list(RESOLVER_MODELS),
+			'local_backend': resolver_local_backend_status(),
 			'runbook': 'alloy_start', 'note': 'Limits apply to Alloy only; other repairs require an operator.'}
 
 
@@ -168,7 +181,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	import urllib.parse
 	mode = resolver_settings().get('ai_mode', 'local_first')
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
-	model = os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
+	model = resolver_settings().get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
 	if mode not in ('local_first', 'local_only', 'cloud_first', 'hybrid'):
 		raise ValueError('Invalid AI routing mode')
 	def record(backend, outcome):
