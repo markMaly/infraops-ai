@@ -5,6 +5,7 @@ import sqlite3
 import time
 import re
 from contextlib import closing
+from .topology_memory import TopologyMemory
 
 INVENTORY_MENUS=("/ip/arp","/interface/bridge/host","/ip/neighbor","/interface/ethernet")
 

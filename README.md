@@ -721,3 +721,5 @@ projected RouterOS neighbor, ARP and FDB reads. The executor returns only
 allowlisted topology fields, never raw command output. Observations go into
 TopologyMemory. They do not automatically become directed dependencies or
 authorize writes. RouterOS terse output compatibility requires live validation.
+
+Topology graph: Settings → Infrastructure topology loads a bounded, authenticated snapshot of observations newer than one hour. Reciprocal neighbor observations are distinguished from single-sided sightings and ARP/FDB mappings; no automatic dependency inference. The current UI lists edges, not a graphical map.
