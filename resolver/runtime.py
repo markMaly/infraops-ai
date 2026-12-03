@@ -632,6 +632,17 @@ def resolver_service_tick(c,target,settings):
 			op=None
 		if op and op.get('status')=='executed':
 			if observation['status']=='healthy':
+				resolver_service_verified(c,target,observation)
+			elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+				resolver_move(ident,generation,'escalated','Independent application health unverified; no automatic replay.')
+			else:
+				resolver_move(ident,generation,'verifying','Waiting for independent application health.',next_at=time.time()+15)
+		elif op and op.get('status') not in ('pending','executing'):
+			resolver_move(ident,generation,'escalated','Service operation rejected or ambiguous.')
+		else:
+			resolver_move(ident,generation,'awaiting_approval','Waiting for existing executor operation.',next_at=time.time()+15)
+		return
+	if observation['status']=='healthy':
 		resolver_service_verified(c,target,observation)
 		return
 	current=resolver_case(ident)
@@ -682,6 +693,71 @@ def resolver_network_context(labels):
 		return None
 
 
+def resolver_docker_target(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_DOCKER_RECOVERY_ENABLED')!='1':
+			return None
+		return match_docker_recovery(labels,docker_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_DOCKER_RECOVERY_ENROLLMENT','[]'))))
+	except (NameError,ValueError,TypeError):
+		return None
+
+
+def resolver_docker_tick(c,target,settings):
+	ident,generation=c['id'],c['generation']
+	try:
+		state=device_rpc({'_ui':'docker_service_status','service':target['service']})
+		probe=application_health(target['probe'],c['attempt_at'] or c['started'])
+	except Exception:
+		state,probe={}, {'status':'unknown'}
+	if not isinstance(state,dict) or state.get('service')!=target['service']:
+		state={}
+	if c['operation']:
+		try:
+			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
+		except Exception:
+			op=None
+		if op and op.get('status')=='executed' and state.get('running') is True and probe['status']=='healthy' and op.get('before',{}).get('id')==state.get('id'):
+			resolver_service_verified(c,{'device':target['service'],'kind':'docker'},probe)
+		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+			resolver_move(ident,generation,'escalated','Container recovery unverified; no replay.')
+		else:
+			resolver_move(ident,generation,'verifying','Waiting for independent container application probe.',next_at=time.time()+15)
+		return
+	if state.get('running') is True and probe['status']=='healthy':
+		resolver_service_verified(c,{'device':target['service'],'kind':'docker'},probe)
+		return
+	if c['phase']!='resolving' or c['attempts']>=1:
+		resolver_move(ident,generation,'escalated','Interrupted or already attempted container recovery.')
+		return
+	current=resolver_case(ident)
+	policy=resolver_settings()
+	if not current or current['generation']!=generation:
+		return
+	if current['grafana']!='firing' or policy.get('emergency_stop') is not False or policy.get('auto_mode')!='full':
+		resolver_move(ident,generation,'escalated','Full Auto container repair not authorized.')
+		return
+	if state.get('status')!='exited' or state.get('running') is not False or probe['status']!='unhealthy':
+		resolver_move(ident,generation,'resolving','Container failure not independently confirmed.',next_at=time.time()+30)
+		return
+	dispatch=hashlib.sha256((ident+':docker:'+str(generation)).encode()).hexdigest()
+	if not resolver_move(ident,generation,'dispatching','Persisted before automatic Docker start.',attempts=1,attempt_at=time.time()):
+		return
+	try:
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False:
+			resolver_move(ident,generation,'escalated','Policy changed before container dispatch.')
+			return
+		result=device_rpc({'_ui':'full_auto_docker_start','service':target['service'],'dispatch_id':dispatch})
+		if result.get('status')!='executed' or result.get('id')!=dispatch:
+			raise ValueError('Unverified executor result')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Docker start blocked or ambiguous; no replay.')
+		return
+	resolver_move(ident,generation,'verifying','Container started; independent verification required.',operation=dispatch,next_at=time.time()+15)
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -701,7 +777,8 @@ def resolver_tick():
 	labels = event['labels']
 	runbook=resolver_registered_runbook(labels)
 	service_target=resolver_service_target(labels)
-	supported = runbook=='alloy_start' or service_target is not None
+	docker_target=resolver_docker_target(labels)
+	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
@@ -802,6 +879,9 @@ def resolver_tick():
 				resolver_move(ident, generation, 'resolving', 'AI unavailable; deterministic runbook checks only.', next_at=time.time())
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__)
+		return
+	if docker_target is not None:
+		resolver_docker_tick(c,docker_target,settings)
 		return
 	if service_target is not None:
 		resolver_service_tick(c,service_target,settings)

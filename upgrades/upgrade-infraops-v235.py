@@ -17,7 +17,7 @@ def patch_agent(source):
     source=source[:a]+(ROOT/'resolver/runtime.py').read_text().expandtabs(4)+'\n'+source[b:]
     source=once(source,"'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()","'bytes':p.stat().st_size,'modified':p.stat().st_mtime,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()")
     modules=[]
-    for name in ["credential_store","integration_profiles","integration_service","integration_checks","integration_http_adapters","integration_ssh_adapter","integration_registry","jira_sync","topology_memory","topology_inventory","local_ai_probe","worker_supervisor","root_cause","topology_graph","topology_changes","config_drift","infrastructure_knowledge","runbook_learning","adaptive_routing","autonomous_registry","change_impact","incident_retrieval","digital_twin","capacity_prediction","desired_state","recovery_readiness","ai_quality","service_recovery","network_recovery","wan_health","nas_health","fibaro_health","monitoring_evidence","application_health"]:
+    for name in ["credential_store","integration_profiles","integration_service","integration_checks","integration_http_adapters","integration_ssh_adapter","integration_registry","jira_sync","topology_memory","topology_inventory","local_ai_probe","worker_supervisor","root_cause","topology_graph","topology_changes","config_drift","infrastructure_knowledge","runbook_learning","adaptive_routing","autonomous_registry","change_impact","incident_retrieval","digital_twin","capacity_prediction","desired_state","recovery_readiness","ai_quality","service_recovery","network_recovery","wan_health","nas_health","fibaro_health","monitoring_evidence","application_health","docker_recovery"]:
         block=(ROOT/'resolver'/ (name+'.py')).read_text()
         modules.append('\n'.join(line for line in block.splitlines() if not line.startswith('from .')))
     globals_block="INTEGRATION_CHECKS = None\nINTEGRATION_CHECKS_LOCK = threading.Lock()\ndef integration_context():\n    global INTEGRATION_CHECKS\n    key = os.environ.get('INFRAOPS_CREDENTIAL_KEY')\n    if not key:\n        raise RuntimeError('Credential encryption key not configured')\n    with INTEGRATION_CHECKS_LOCK:\n        if INTEGRATION_CHECKS is None:\n            service = IntegrationService(DB, key.encode('ascii'))\n            enrollment = json.loads(os.environ.get('INFRAOPS_INTEGRATION_ENROLLMENT', '[]'))\n            INTEGRATION_CHECKS = build_connection_checks(service, enrollment)\n        return INTEGRATION_CHECKS.service, INTEGRATION_CHECKS\n\ndef integration_worker():\n    while True:\n        try:\n            if os.environ.get('INFRAOPS_INTEGRATION_PERIODIC') == '1':\n                _, checks = integration_context()\n                checks.check_all()\n        except Exception:\n            pass\n        time.sleep(300)\n\n"
@@ -49,10 +49,11 @@ def patch_executor(source):
     link_read=(ROOT/'resolver/routeros_link_read.py').read_text()
     source=once(source,anchor,link_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_link_read':\n        return routeros_link_dispatch(q)\n    if op == 'ssh_read':")
-    for name in ('auto_policy','repair_transaction','full_auto_service'):
+    for name in ('auto_policy','repair_transaction','full_auto_service','full_auto_docker'):
         block=(ROOT/'resolver'/(name+'.py')).read_text()
         source=once(source,anchor,'\n'.join(line for line in block.splitlines() if not line.startswith('from .'))+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_service_start':\n        return full_auto_service_dispatch(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_docker_start':\n        return full_auto_docker_dispatch(q)\n    if op == 'ssh_read':")
     compile(source,'executor.py','exec')
     return source
 
