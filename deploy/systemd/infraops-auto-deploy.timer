@@ -1,0 +1,10 @@
+[Unit]
+Description=Check InfraOps main for a signed deployment every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+Unit=infraops-auto-deploy.service
+
+[Install]
+WantedBy=timers.target
