@@ -26,7 +26,10 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
             return "duplicate"
     def persist(state):
         with closing(sqlite3.connect(database)) as db,db:
-            db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=?",(state,time.time(),dispatch_id))
+            db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+            stamp=time.time()
+            db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=?",(state,stamp,dispatch_id))
+            db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,?,?)",(dispatch_id,state,stamp))
         return state
     if stop() is not False:
         return persist("blocked")
