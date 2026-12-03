@@ -912,6 +912,11 @@ def resolver_wan_context(labels):
 					route=wan_route_diagnosis(route_binding,result,state,client)
 					route['scheduler_progress']=scheduler_progress(DB,route_binding,state)
 					result['route_diagnostics']=route
+					if os.environ.get('INFRAOPS_WAN_CONTROLLER_RECOVERY')=='1':
+						controller=controller_enrollment(json.loads(os.environ.get('INFRAOPS_WAN_CONTROLLER_ENROLLMENT','[]'))).get(labels.get('instance'))
+						if controller:
+							diagnosis=controller_observe(DB,controller,route_binding,result,route)
+							result['controller_recovery']={'diagnosis':diagnosis,'preview':controller_recovery_preview(controller,diagnosis)}
 			except Exception:
 				result['route_diagnostics']={'status':'unknown','authority':'none'}
 		return result
