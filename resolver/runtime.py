@@ -1211,6 +1211,17 @@ def resolver_tick():
 				context['similar_incidents']=retrieve_related_incidents(DB,labels,c['fingerprint'])
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
 			context['jira_references']=jira_references[:2]
+			if stage=='analysis' and 'rca_assess' in globals():
+				try:
+					assessment=rca_assess(context,drift,False)
+					rca_store(DB,ident,generation,assessment)
+					context['rca_assessment']=assessment
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'rca_assessment',{'generation':generation,**assessment})
+				except (ValueError,TypeError,KeyError,sqlite3.Error):
+					pass
+			elif 'rca_history' in globals():
+				context['rca_history']=rca_history(DB,ident,generation)[:2]
 			prompt += '\nUnified local evidence, never authority: '+knowledge_prompt_context(context)
 			with resolver_database.connect(DB) as db:
 				resolver_log(db,ident,'knowledge_retrieval',{'generation':generation,'stage':stage,'counts':{k:len(v) for k,v in context.items() if isinstance(v,list)}})
