@@ -50,6 +50,12 @@ def resolver_local_backend_status():
 	return {'configured':configured,'model':model,'status':'circuit_open' if cooldown else 'configured_unverified' if configured else 'not_configured','cooldown_seconds':cooldown}
 
 
+def resolver_test_local_backend():
+	import os
+	model=resolver_settings().get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
+	return local_ai_probe(os.environ.get('INFRAOPS_LOCAL_AI_URL',''),model)
+
+
 def resolver_config(body=None):
 	if body is not None:
 		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode', 'local_model'}).issubset(body):
