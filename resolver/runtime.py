@@ -251,6 +251,16 @@ def resolver_tick():
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
+	# Previously verified repairs can skip model inference, never the live safety gates.
+	if supported and phase == 'diagnosing' and c['grafana'] == 'firing':
+		with resolver_database.connect(DB) as db:
+			history = db.execute("SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 5", (c['fingerprint'],)).fetchall()
+			known = bool(history and history[0][0] == 'verified_repair' and all(row[0] != 'escalated' for row in history))
+			if known:
+				resolver_log(db, ident, 'memory_fast_path', {'runbook':'alloy_start','prior_verified':sum(row[0]=='verified_repair' for row in history)})
+		if known:
+			resolver_move(ident, generation, 'resolving', 'Known verified incident; live prerequisites still required.', next_at=time.time())
+			return
 	if phase in ('diagnosing', 'planning', 'verification_review'):
 		active = {'diagnosing': 'analysis_running', 'planning': 'planning_running', 'verification_review': 'review_running'}[phase]
 		if not resolver_move(ident, generation, active, 'AI stage started; writes disabled.'):
@@ -380,7 +390,7 @@ def resolver_tick():
 			'target_identity': state.get('id'), 'action': 'start_alloy',
 			'previous_status': state.get('status'), 'previous_running': state.get('running'),
 			'previous_sample': sample, 'status': result.get('status'),
-			'verification': 'pending', 'rollback': 'not_enrolled'
+			'verification': 'pending', 'rollback': 'not_enrolled', 'auto_mode': policy.get('auto_mode')
 		})
 	status = result.get('status')
 	next_phase = 'awaiting_approval' if status == 'pending' else 'verifying' if status == 'executed' else 'escalated'
