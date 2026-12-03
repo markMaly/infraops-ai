@@ -10,7 +10,7 @@ import time
 
 REPAIR_PLAN_VERSION=1
 PLAN_STEPS=("precheck","reserve","dispatch","verify","review")
-PLAN_KINDS=frozenset(("alloy","technitium","ubuntu","docker","network"))
+PLAN_KINDS=frozenset(("alloy","technitium","ubuntu","docker","network","maintenance"))
 
 def build_repair_plan(kind,target):
     if kind not in PLAN_KINDS or not isinstance(target,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",target):

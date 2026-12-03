@@ -1,0 +1,84 @@
+"""Fixed host-side maintenance protocol. Helpers are separately installed and accepted.
+
+No alert-provided executable or arguments. The helper is an operator-owned trust
+boundary, not an arbitrary command runner. No claims of native QPKG/ACME support
+until the corresponding helper has been installed and accepted on that host.
+"""
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+from contextlib import closing
+from .repair_transaction import execute_repair_transaction
+
+MAINTENANCE_COMMANDS={
+    "plex":"/usr/local/sbin/infraops-plex-recovery",
+    "certificate":"/usr/local/sbin/infraops-certificate-renewal",
+    "fibaro":"/usr/local/sbin/infraops-fibaro-recovery",
+    "wan":"/usr/local/sbin/infraops-wan-recovery",
+}
+
+def maintenance_executor_config(device,kind):
+    config=enrolled_devices().get(device)
+    if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("maintenance_kind")!=kind or config.get("maintenance_accepted") is not True or config.get("management_independent") is not True:
+        raise ValueError("Maintenance helper not accepted")
+    return config
+
+def maintenance_helper_state(config,kind):
+    code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" status")
+    if code or raw not in ("ready","healthy","blocked"):
+        return "unknown"
+    return raw
+
+def enrolled_maintenance_dispatch(q):
+    if not isinstance(q,dict) or set(q)!={"_ui","device","kind","dispatch_id"} or q["_ui"]!="full_auto_enrolled_maintenance":
+        raise ValueError("Invalid maintenance request")
+    device,kind,dispatch=(q[k] for k in ("device","kind","dispatch_id"))
+    if not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device) or not isinstance(kind,str) or kind not in MAINTENANCE_COMMANDS or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        raise ValueError("Invalid maintenance identity")
+    def stop():
+        return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_MAINTENANCE")!="1" or kind not in os.environ.get("INFRAOPS_EXECUTOR_MAINTENANCE_KINDS","").split(",")
+    if stop():
+        return {"status":"blocked"}
+    with LOCK:
+        config=maintenance_executor_config(device,kind)
+        if maintenance_helper_state(config,kind)!="ready":
+            return {"status":"blocked"}
+        path=Path(BASE)/"automatic-maintenance.sqlite"
+        if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
+            return {"status":"blocked"}
+        if not path.exists():
+            os.close(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600))
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS maintenance_claims(dispatch TEXT PRIMARY KEY,device TEXT,kind TEXT,created REAL)")
+            if db.execute("SELECT 1 FROM maintenance_claims WHERE dispatch=? OR (device=? AND kind=? AND created>?)",(dispatch,device,kind,time.time()-86400)).fetchone():
+                return {"status":"blocked"}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='repair_transactions' AND type='table'").fetchone():
+                if db.execute("SELECT 1 FROM maintenance_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.kind=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked'))",(device,kind)).fetchone():
+                    return {"status":"blocked"}
+            elif db.execute("SELECT 1 FROM maintenance_claims WHERE device=? AND kind=?",(device,kind)).fetchone():
+                return {"status":"blocked"}
+            db.execute("INSERT INTO maintenance_claims VALUES (?,?,?,?)",(dispatch,device,kind,time.time()))
+        entry={"id":dispatch,"kind":"automatic_enrolled_maintenance","request":{"selector":device,"maintenance_kind":kind,"operation":"Run fixed accepted maintenance helper"},"before":{"state":"ready"},"created":time.time(),"status":"pending","approval_source":"full_auto"}
+        save(entry)
+        record(dict(entry))
+        checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
+        checks["emergency_stop"]=False
+        def apply():
+            if stop() or maintenance_executor_config(device,kind)!=config or maintenance_helper_state(config,kind)!="ready":
+                return False
+            entry["status"]="executing"
+            save(entry)
+            record(dict(entry))
+            code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply")
+            return code==0 and raw=="applied"
+        def verify():
+            return maintenance_helper_state(config,kind)=="healthy"
+        state=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop)
+        entry["status"]="executed" if state=="verified" else "blocked" if state=="blocked" else "manual_review"
+        entry["results"]={"transaction_status":state,"helper_verified":state=="verified","application_verified":False}
+        save(entry)
+        record(dict(entry))
+        return {"id":dispatch,"status":entry["status"]}

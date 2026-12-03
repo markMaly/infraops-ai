@@ -1116,6 +1116,97 @@ def resolver_troubleshoot(c,labels,service_target,docker_target):
 	return result
 
 
+def resolver_maintenance_target(labels):
+	import os
+	try:
+		if os.environ.get('INFRAOPS_ENROLLED_MAINTENANCE_ENABLED')!='1':
+			return None
+		return match_maintenance_recovery(labels,maintenance_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_MAINTENANCE_RECOVERY_ENROLLMENT','[]'))))
+	except (NameError,ValueError,TypeError,KeyError):
+		return None
+
+
+def resolver_maintenance_observe(c,target):
+	import os
+	try:
+		labels=json.loads(c['event'])['labels']
+		kind=target['kind']
+		if kind=='plex':
+			spec=nas_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_NAS_RECOVERY_ENROLLMENT','[]'))).get(target['instance'])
+			if not spec or spec['service']!=target['resource'] or spec['service_probe']==target['probe'] or spec['management_probe']==target['probe']:
+				return {'status':'unknown'}
+			diagnosis=resolver_nas_context(labels)
+		elif kind=='fibaro':
+			spec=fibaro_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_FIBARO_RECOVERY_ENROLLMENT','[]'))).get(target['instance'])
+			if not spec or str(spec['id'])!=target['resource'] or target['probe'] in [spec['functional_probe'],*spec['dependency_probes']]:
+				return {'status':'unknown'}
+			diagnosis=resolver_fibaro_context(labels)
+		elif kind=='wan':
+			spec=wan_route_bindings(json.loads(os.environ.get('INFRAOPS_WAN_ROUTE_BINDINGS','[]'))).get(target['instance'])
+			if not spec or spec['profile']!=target['resource'] or spec['client_probe']==target['probe']:
+				return {'status':'unknown'}
+			wan=resolver_wan_context(labels) or {}
+			route=wan.get('route_diagnostics',{})
+			diagnosis=route if route.get('status')=='backup_route_and_client_health_observed' else route.get('controller_recovery',{}).get('diagnosis',{})
+		else:
+			if os.environ.get('INFRAOPS_CERTIFICATE_HEALTH_ENABLED')!='1':
+				return {'status':'unknown'}
+			spec=certificate_enrollment(json.loads(os.environ.get('INFRAOPS_CERTIFICATE_ENROLLMENT','[]'))).get(target['resource'])
+			if not spec:
+				return {'status':'unknown'}
+			diagnosis=certificate_observe(spec)
+		probe=application_health(target['probe'],c['attempt_at'] or c['started'])
+		return maintenance_recovery_observe(target,diagnosis or {},probe,c['attempt_at'] or c['started'],time.time())
+	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+		return {'status':'unknown'}
+
+
+def resolver_maintenance_tick(c,target,settings):
+	ident,generation=c['id'],c['generation']
+	observation=resolver_maintenance_observe(c,target)
+	with resolver_database.connect(DB) as db:
+		resolver_log(db,ident,'maintenance_recovery_observation',{'generation':generation,'kind':target['kind'],'status':observation['status']})
+	if c['operation']:
+		try:
+			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
+		except Exception:
+			op=None
+		if observation['status']=='healthy' and op and op.get('status')=='executed' and op.get('kind')=='automatic_enrolled_maintenance' and op.get('request',{}).get('selector')==target['device'] and op.get('request',{}).get('maintenance_kind')==target['kind']:
+			resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':'maintenance'},observation)
+		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+			resolver_move(ident,generation,'escalated','Maintenance recovery unverified; no replay.')
+		else:
+			resolver_move(ident,generation,'verifying','Waiting for independent maintenance verification.',next_at=time.time()+15)
+		return
+	if observation['status']=='healthy':
+		resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':'maintenance'},observation)
+		return
+	policy=resolver_settings()
+	if c['phase']!='resolving' or c['attempts'] or c['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False:
+		resolver_move(ident,generation,'escalated','Maintenance policy denied.')
+		return
+	if observation['status']!='repair_candidate':
+		resolver_move(ident,generation,'resolving','Maintenance prerequisites unconfirmed.',next_at=time.time()+30)
+		return
+	dispatch=hashlib.sha256((ident+':maintenance:'+str(generation)).encode()).hexdigest()
+	if not resolver_reserve_target(c,'maintenance',maintenance_target_key(target),dispatch):
+		return
+	if not resolver_move(ident,generation,'dispatching','Persisted before accepted maintenance helper.',attempts=1,attempt_at=time.time()):
+		return
+	try:
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_maintenance_target(json.loads(c['event'])['labels'])!=target:
+			raise ValueError('Maintenance policy changed')
+		result=device_rpc({'_ui':'full_auto_enrolled_maintenance','device':target['device'],'kind':target['kind'],'dispatch_id':dispatch})
+		if result.get('id')!=dispatch or result.get('status')!='executed':
+			raise ValueError('Maintenance execution unconfirmed')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Maintenance blocked or ambiguous; no replay.')
+		return
+	resolver_move(ident,generation,'verifying','Maintenance executed; independent checks required.',operation=dispatch,next_at=time.time()+15)
+
+
 def resolver_tick():
 	settings = resolver_settings()
 	with resolver_database.connect(DB) as db:
@@ -1138,13 +1229,14 @@ def resolver_tick():
 	docker_target=resolver_docker_target(labels)
 	network_target=resolver_network_auto_target(labels)
 	cloudflare_target=resolver_cloudflare_auto_target(labels)
-	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None
+	maintenance_target=resolver_maintenance_target(labels)
+	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None or maintenance_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
 	if supported and 'ensure_repair_plan' in globals():
 		try:
-			kind,target=('network',network_target_key(network_target)) if network_target else ('docker','cloudflared') if cloudflare_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
+			kind,target=('maintenance',maintenance_target_key(maintenance_target)) if maintenance_target else ('network',network_target_key(network_target)) if network_target else ('docker','cloudflared') if cloudflare_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				plan_stage=ensure_repair_plan(db,ident,generation,build_repair_plan(kind,target))
@@ -1335,6 +1427,9 @@ def resolver_tick():
 		if wait>0:
 			resolver_move(ident,generation,'resolving','Upstream incident active; bounded recovery coordination.',next_at=time.time()+wait)
 			return
+	if maintenance_target is not None:
+		resolver_maintenance_tick(c,maintenance_target,settings)
+		return
 	if cloudflare_target is not None:
 		resolver_cloudflare_auto_tick(c,cloudflare_target,settings)
 		return
