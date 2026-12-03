@@ -695,3 +695,5 @@ INFRAOPS_INTEGRATION_PERIODIC=1. Jira writes and closure are separate opt-ins.
 Never deploy this branch until the complete installed executor has been reviewed,
 the staging chain and CI pass, and a non-production environment verifies all
 write boundaries, rollback and health checks.
+
+TopologyMemory is a persistent evidence store only. It does not collect device observations automatically and must not be used as authorization. Actual collectors require the installed executor contract.
