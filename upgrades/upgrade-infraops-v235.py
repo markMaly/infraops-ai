@@ -38,6 +38,9 @@ def patch_executor(source):
     guard=(ROOT/'resolver/executor_guard.py').read_text()
     anchor="def decide(ident,action,source='manual'):"
     source=once(source,anchor,guard+"\n"+anchor+"\n    if executor_stop_active():\n        return {'status':'blocked','error':'Executor emergency stop active'}")
+    projection=(ROOT/'resolver/routeros_topology_read.py').read_text()
+    source=once(source,anchor,projection+"\n"+anchor)
+    source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_topology_read':\n        return routeros_topology_dispatch(q)\n    if op == 'ssh_read':")
     compile(source,'executor.py','exec')
     return source
 

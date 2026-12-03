@@ -712,3 +712,12 @@ cases. Verification and pending approval polling retain priority. A first downst
 write can be deferred for up to 120 seconds from incident onset only while an enrolled
 upstream incident is verifying a recorded operation. This is not alarm suppression;
 normal independent prerequisites and executor policy remain mandatory.
+
+
+### Read-only topology discovery
+With INFRAOPS_TOPOLOGY_ENABLED=1 and an enrolled JSON device list in
+INFRAOPS_TOPOLOGY_DEVICES, setting INFRAOPS_TOPOLOGY_DISCOVERY=1 enables
+projected RouterOS neighbor, ARP and FDB reads. The executor returns only
+allowlisted topology fields, never raw command output. Observations go into
+TopologyMemory. They do not automatically become directed dependencies or
+authorize writes. RouterOS terse output compatibility requires live validation.
