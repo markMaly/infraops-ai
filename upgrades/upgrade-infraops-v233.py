@@ -215,7 +215,7 @@ def embed_v233_html(source):
 		raise ValueError('V2.33 UI extension anchors were not inserted')
 	lines = source.splitlines(keepends=True)
 	node = nodes[0]
-	lines[node.lineno - 1:node.end_lineno] = ['HTML = ' + repr(html) + '\\n']
+	lines[node.lineno - 1:node.end_lineno] = ['HTML = ' + repr(html) + '\n']
 	result = ''.join(lines)
 	compile(result, 'app.py', 'exec')
 	return result
