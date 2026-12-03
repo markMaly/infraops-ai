@@ -855,6 +855,7 @@ def resolver_docker_target(labels):
 
 
 def resolver_docker_tick(c,target,settings):
+	import re
 	ident,generation=c['id'],c['generation']
 	try:
 		state=device_rpc({'_ui':'docker_service_status','service':target['service']})
@@ -868,7 +869,7 @@ def resolver_docker_tick(c,target,settings):
 			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
 		except Exception:
 			op=None
-		if op and op.get('status')=='executed' and state.get('running') is True and probe['status']=='healthy' and op.get('before',{}).get('id')==state.get('id'):
+		if op and op.get('status')=='executed' and op.get('kind')=='automatic_docker_start' and op.get('request',{}).get('selector')==target['service'] and state.get('running') is True and probe['status']=='healthy' and isinstance(state.get('id'),str) and op.get('before',{}).get('id')==state.get('id'):
 			resolver_service_verified(c,{'device':target['service'],'kind':'docker'},probe)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Container recovery unverified; no replay.')
@@ -888,7 +889,7 @@ def resolver_docker_tick(c,target,settings):
 	if current['grafana']!='firing' or policy.get('emergency_stop') is not False or policy.get('auto_mode')!='full':
 		resolver_move(ident,generation,'escalated','Full Auto container repair not authorized.')
 		return
-	if state.get('status')!='exited' or state.get('running') is not False or probe['status']!='unhealthy':
+	if state.get('status')!='exited' or state.get('running') is not False or probe['status']!='unhealthy' or not isinstance(state.get('id'),str) or not re.fullmatch(r'[a-f0-9]{64}',state['id']):
 		resolver_move(ident,generation,'resolving','Container failure not independently confirmed.',next_at=time.time()+30)
 		return
 	dispatch=hashlib.sha256((ident+':docker:'+str(generation)).encode()).hexdigest()
@@ -902,7 +903,7 @@ def resolver_docker_tick(c,target,settings):
 		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(c['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Policy changed before container dispatch.')
 			return
-		result=device_rpc({'_ui':'full_auto_docker_start','service':target['service'],'dispatch_id':dispatch})
+		result=device_rpc({'_ui':'full_auto_docker_start','service':target['service'],'dispatch_id':dispatch,'expected_id':state['id']})
 		if result.get('status')!='executed' or result.get('id')!=dispatch:
 			raise ValueError('Unverified executor result')
 	except Exception:
@@ -958,7 +959,7 @@ def resolver_cloudflare_auto_tick(c,target,settings):
 		policy=resolver_settings()
 		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(c['event'])['labels'])!=target:
 			raise ValueError('Connector policy changed')
-		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch})
+		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch,'expected_id':observation['id']})
 		if result.get('id')!=dispatch or result.get('status')!='executed':
 			raise ValueError('Connector start not confirmed')
 	except Exception:

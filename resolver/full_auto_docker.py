@@ -8,11 +8,14 @@ from contextlib import closing
 from .repair_transaction import execute_repair_transaction
 
 def full_auto_docker_dispatch(q):
-    if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id"} or q["_ui"]!="full_auto_docker_start":
+    if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id","expected_id"} or q["_ui"]!="full_auto_docker_start":
         raise ValueError("Invalid Docker recovery request")
     service,dispatch=q["service"],q["dispatch_id"]
     if not isinstance(service,str) or service not in ("alloy","loki","cadvisor","cloudflared") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid container identity")
+    expected=q["expected_id"]
+    if not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected):
+        raise ValueError("Invalid expected container identity")
     def stop():
         return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",") or (service=="cloudflared" and os.environ.get("INFRAOPS_EXECUTOR_CLOUDFLARED_START")!="1")
     if stop():
@@ -20,7 +23,7 @@ def full_auto_docker_dispatch(q):
     with LOCK:
         before=monitoring_container(service)
         ident=before.get("id")
-        if not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{64}",ident) or before.get("service")!=service or before.get("running") is not False or before.get("status")!="exited":
+        if ident!=expected or not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{64}",ident) or before.get("service")!=service or before.get("running") is not False or before.get("status")!="exited":
             return {"status":"blocked"}
         path=Path(BASE)/"automatic-docker.sqlite"
         if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
