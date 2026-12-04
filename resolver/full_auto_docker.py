@@ -37,7 +37,7 @@ def full_auto_docker_dispatch(q):
             if db.execute("SELECT 1 FROM docker_claims WHERE dispatch=? OR (service=? AND created>?)",(dispatch,service,time.time()-3600)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
-                if db.execute("SELECT 1 FROM docker_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.service=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked'))",(service,)).fetchone():
+                if db.execute("SELECT 1 FROM docker_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.service=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(service,)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM docker_claims WHERE service=?",(service,)).fetchone():
                 return {"status":"blocked"}
