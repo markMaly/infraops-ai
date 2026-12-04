@@ -313,10 +313,11 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		import urllib.request
 		with resolver_database.connect(DB) as db:
 			rows = db.execute('SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (case['fingerprint'],)).fetchall()
+		project=globals().get('cloud_diagnostic_prompt')
+		if not callable(project):
+			raise RuntimeError('Cloud privacy projection unavailable')
 		labels=json.loads(case.get('event','{}')).get('labels',{})
-		category = 'alloy_service_recovery' if labels.get('alertname')=='InfraOps Alloy stopped' and labels.get('infraops_action')=='start_alloy' else 'unclassified_infrastructure_incident'
-		metadata = [{'outcome': o, 'attempts': a} for o,a in rows if o in ('verified_repair','observed_recovery','escalated') and type(a) is int]
-		payload = {'model': resolver_settings()[stage+'_model'], 'input': 'Provide read-only diagnostic advice; no commands or authority to execute. Stage: '+stage+'. Category: '+category+'. Prior outcomes: '+json.dumps(metadata), 'store': False, 'max_output_tokens': 1000}
+		payload = {'model': resolver_settings()[stage+'_model'], 'input': project(stage,labels,rows), 'store': False, 'max_output_tokens': 1000}
 		request = urllib.request.Request('https://api.openai.com/v1/responses', data=json.dumps(payload).encode(), headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
 		class RejectRedirect(urllib.request.HTTPRedirectHandler):
 			def redirect_request(self, *args, **kwargs):
