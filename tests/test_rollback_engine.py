@@ -40,3 +40,46 @@ class RollbackTests(unittest.TestCase):
         self.restore.side_effect=None
         self.restore.return_value=True
         self.assertEqual(self.run_rollback(),"rollback_unverified")
+
+
+class StateBoundRepairTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from cryptography.fernet import Fernet
+        from resolver.rollback_snapshot_store import RollbackSnapshotStore
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=Path(tmp.name)/"db"
+        self.store=RollbackSnapshotStore(self.db,Fernet.generate_key())
+        self.state={"enabled":False}
+        self.checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available","rollback_ready"),True)
+        self.checks["emergency_stop"]=False
+        def compare(expected,desired):
+            if self.state!=expected:
+                return False
+            self.state=dict(desired)
+            return True
+        self.apply=Mock(side_effect=compare)
+        self.restore=Mock(side_effect=compare)
+    def execute(self,health,restored=lambda:True):
+        from resolver.rollback_engine import execute_state_bound_repair
+        return execute_state_bound_repair(self.db,"id","safe","device","v1",{"enabled":True},lambda:dict(self.state),self.apply,self.restore,health,restored,self.checks,self.store,lambda:False)
+    def test_verified(self):
+        self.assertEqual(self.execute(lambda:True),"verified")
+        self.restore.assert_not_called()
+    def test_failed_health_restores_authenticated_baseline(self):
+        self.assertEqual(self.execute(lambda:False),"rolled_back")
+        self.assertEqual(self.state,{"enabled":False})
+        self.restore.assert_called_once()
+    def test_unknown_health_never_restores(self):
+        self.assertEqual(self.execute(lambda:None),"verification_unknown")
+        self.restore.assert_not_called()
+    def test_external_change_blocks_restore(self):
+        def health():
+            self.state={"enabled":True,"external":True}
+            return False
+        self.assertEqual(self.execute(health),"rollback_uncertain")
+        self.restore.assert_not_called()
+    def test_restored_health_required(self):
+        self.assertEqual(self.execute(lambda:False,lambda:False),"rollback_unverified")
