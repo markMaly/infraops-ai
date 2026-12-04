@@ -63,6 +63,7 @@ def topology_inventory_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_TOPOLOGY_ENABLED")=="1":
+                dependency_memory_collect(DB)
                 devices=json.loads(os.environ.get("INFRAOPS_TOPOLOGY_DEVICES","[]"))
                 topology_inventory(DB,device_rpc,devices)
                 if os.environ.get('INFRAOPS_CONFIG_DRIFT_ENABLED')=='1':
