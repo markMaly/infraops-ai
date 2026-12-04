@@ -60,6 +60,7 @@ def impact_policy_gate(result, management_verified):
 
 def redundancy_enrollment(dependencies,groups):
     """AND of required parents and independently enrolled N-of-M groups."""
+    change_impact("validation-probe",dependencies,[],[],"service")
     if not isinstance(groups,dict) or len(groups)>200:
         raise ValueError("Invalid redundancy inventory")
     combined={k:list(v) for k,v in dependencies.items()}
