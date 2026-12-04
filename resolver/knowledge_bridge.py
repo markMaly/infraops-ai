@@ -6,6 +6,8 @@ Tracks provenance, confidence, TTL and contradiction detection.
 import json
 import time
 import hashlib
+import math
+import copy
 from typing import Dict, Any, List, Optional, Tuple
 from enum import Enum
 
@@ -29,7 +31,7 @@ class MemoryEntry:
 			raise ValueError(f"incident_fingerprint must be non-empty string, got {incident_fingerprint}")
 		if not runbook or not isinstance(runbook, str):
 			raise ValueError(f"runbook must be non-empty string, got {runbook}")
-		if not 1 <= strategy_index <= 3:
+		if type(strategy_index) is not int or not 1 <= strategy_index <= 3:
 			raise ValueError(f"strategy_index must be 1-3, got {strategy_index}")
 
 		self.repair_id = repair_id[:256]  # Truncate to prevent DB issues
@@ -68,7 +70,7 @@ class MemoryEntry:
 		"""Check if entry has exceeded TTL."""
 		if now is None:
 			now = time.time()
-		return (now - self.created_at) > self.ttl_seconds
+		return (now - self.created_at) >= self.ttl_seconds
 
 	def update_confidence_decayed(self, now: Optional[float] = None) -> float:
 		"""
@@ -132,7 +134,7 @@ class RecommendationSet:
 
 		scored = []
 		for entry in self.entries:
-			if entry.is_expired(now):
+			if entry.is_expired(now) or entry.chat_feedback == 'rejected':
 				continue  # Expired entries not recommended
 
 			# Base confidence
@@ -141,7 +143,7 @@ class RecommendationSet:
 			# Boost if approved by chat
 			if entry.chat_feedback == 'approved':
 				conf = min(1.0, conf + 0.2)
-				reason = f"Approved by user in session {entry.chat_session}"
+				reason = "Operator approval (advisory only)"
 			else:
 				reason = f"Resolver confidence {round(entry.resolver_confidence, 2)}"
 
@@ -174,12 +176,22 @@ class KnowledgeBridge:
 		Record a successful repair verified by resolver.
 		Called after independent health verification confirms repair worked.
 		"""
+		if type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0<=confidence<=1 or not isinstance(evidence,dict):
+			raise ValueError("Invalid repair evidence")
+		if not all(isinstance(v,str) and 0<len(v)<=limit for v,limit in ((repair_id,256),(incident_fingerprint,256),(runbook,128))):
+			raise ValueError("Invalid repair identity")
+		if repair_id in self.memory:
+			entry=self.memory[repair_id]
+			if (entry.incident_fingerprint,entry.runbook,entry.strategy_index,entry.resolver_confidence,entry.resolver_evidence)!=(incident_fingerprint,runbook,strategy_index,confidence,evidence):
+				raise ValueError("Conflicting repair identity")
+			return entry
 		entry = MemoryEntry(repair_id, incident_fingerprint, runbook, strategy_index)
 		entry.resolver_confidence = confidence
-		entry.resolver_evidence = evidence
+		entry.resolver_evidence = copy.deepcopy(evidence)
 		entry.resolver_serial = serial
 
 		self.memory[repair_id] = entry
+		self._invalidate_cache_for_fingerprint(incident_fingerprint)
 		if incident_fingerprint not in self.fingerprint_index:
 			self.fingerprint_index[incident_fingerprint] = []
 		self.fingerprint_index[incident_fingerprint].append(repair_id)
@@ -206,6 +218,7 @@ class KnowledgeBridge:
 			return  # Entry not found; ignore
 
 		entry.mark_approved_by_chat(chat_session, note)
+		self._invalidate_cache_for_fingerprint(entry.incident_fingerprint)
 
 		self.events.append({
 			'event_type': EventType.CHAT_OBSERVED_USER_APPROVAL.value,
@@ -225,6 +238,7 @@ class KnowledgeBridge:
 			return  # Entry not found; ignore
 
 		entry.mark_rejected_by_chat(chat_session, reason)
+		self._invalidate_cache_for_fingerprint(entry.incident_fingerprint)
 
 		self.events.append({
 			'event_type': EventType.CHAT_OBSERVED_USER_REJECTION.value,
@@ -234,7 +248,7 @@ class KnowledgeBridge:
 			'reason': reason
 		})
 
-	def get_recommendations_for_fingerprint(self, incident_fingerprint: str, now: Optional[float] = None) -> List[Tuple[MemoryEntry, float, str]]:
+	def get_recommendations_for_fingerprint(self, incident_fingerprint: str, now: Optional[float] = None, max_count: int = 3) -> List[Tuple[MemoryEntry, float, str]]:
 		"""
 		Get top recommendations for an incident fingerprint.
 		Used by resolver to find similar past incidents and suggest strategies.
@@ -246,7 +260,7 @@ class KnowledgeBridge:
 		for entry in entries:
 			rec_set.add_entry(entry)
 
-		return rec_set.get_top_recommendations(now, max_count=3)
+		return rec_set.get_top_recommendations(now, max_count=max_count)
 
 	def detect_contradictions_for_fingerprint(self, incident_fingerprint: str) -> Dict[str, Any]:
 		"""
@@ -275,13 +289,13 @@ class KnowledgeBridge:
 		cache_key = f"strategy_pred_{incident_fingerprint}"
 		cached = self.query_cache.get(cache_key)
 		if cached and time.time() - cached[1] < 60:
-			return cached[0]
+			return copy.deepcopy(cached[0])
 		repair_ids = self.fingerprint_index.get(incident_fingerprint, [])
 		strategy_stats: Dict[int, List[float]] = {1: [], 2: [], 3: []}
 		now = time.time()
 		for rid in repair_ids:
 			entry = self.memory.get(rid)
-			if entry and not entry.is_expired(now):
+			if entry and not entry.is_expired(now) and entry.chat_feedback!='rejected':
 				confidence = entry.update_confidence_decayed(now)
 				if entry.chat_feedback == 'approved':
 					confidence = min(1.0, confidence + 0.2)
@@ -299,9 +313,9 @@ class KnowledgeBridge:
 		}
 		if not strategy_scores:
 			result = {
-				'best_strategy_index': 1,
+				'best_strategy_index': None,
 				'confidence_per_strategy': {1: 0.5, 2: 0.5, 3: 0.5},
-				'recommendation': 'No history for this fingerprint; try strategy 1 (most reliable)'
+				'recommendation': 'No verified history; investigate independently'
 			}
 		else:
 			best_idx = max(strategy_scores, key=lambda index: strategy_scores[index]['avg_confidence'])
@@ -321,7 +335,8 @@ class KnowledgeBridge:
 				'recommendation': recommendation,
 				'strategy_stats': strategy_scores
 			}
-		self.query_cache[cache_key] = (result, time.time())
+		result['authority']='none'
+		self.query_cache[cache_key] = (copy.deepcopy(result), time.time())
 		return result
 	def batch_get_recommendations(self, fingerprints: List[str], max_count: int = 5) -> Dict[str, List[Tuple[str, float]]]:
 		"""
@@ -333,7 +348,7 @@ class KnowledgeBridge:
 
 		for fp in fingerprints:
 			# Check cache first (60s TTL)
-			cache_key = f"recs_{fp}"
+			cache_key = ("recs",fp,max_count)
 			if cache_key in self.query_cache:
 				cached_result, cached_time = self.query_cache[cache_key]
 				if now - cached_time < 60:
@@ -341,7 +356,7 @@ class KnowledgeBridge:
 					continue
 
 			# Fetch fresh
-			recs = self.get_recommendations_for_fingerprint(fp, max_count)
+			recs = self.get_recommendations_for_fingerprint(fp, now=now, max_count=max_count)
 			results[fp] = recs
 			self.query_cache[cache_key] = (recs, now)
 
@@ -371,7 +386,7 @@ class KnowledgeBridge:
 
 	def _invalidate_cache_for_fingerprint(self, fingerprint: str):
 		"""Invalidate cached recommendations and predictions for a fingerprint."""
-		keys_to_remove = [key for key in self.query_cache if fingerprint in key]
+		keys_to_remove = [key for key in self.query_cache if key==f"strategy_pred_{fingerprint}" or (isinstance(key,tuple) and key[1]==fingerprint)]
 		for key in keys_to_remove:
 			del self.query_cache[key]
 	def cleanup_expired(self) -> int:
@@ -390,6 +405,7 @@ class KnowledgeBridge:
 				if not self.fingerprint_index[fingerprint]:
 					del self.fingerprint_index[fingerprint]
 			del self.memory[rid]
+			self._invalidate_cache_for_fingerprint(fingerprint)
 
 		return len(to_remove)
 
@@ -429,123 +445,37 @@ class KnowledgeBridge:
 		return bridge
 
 	def compress_knowledge(self, keep_ratio: float = 0.8) -> Dict[str, Any]:
-		"""
-		Compress memory by keeping only high-confidence patterns and removing noise.
-		Returns statistics about compression (memory before/after, entries removed).
-		"""
-		now = time.time()
-		before_count = sum(len(entries) for entries in self.memory.values())
-
-		compressed = {}
-		removed_low_confidence = 0
-		removed_expired = 0
-
-		for fingerprint, entries in self.memory.items():
-			compressed_entries = []
-			for entry in entries:
-				# Remove entries that are:
-				# 1. Expired (past TTL)
-				age = now - entry.created_at
-				if age > entry.ttl_seconds:
-					removed_expired += 1
-					continue
-
-				# 2. Very low confidence and old (noise)
-				if entry.resolver_confidence < 0.3 and age > 86400:  # 24 hours
-					removed_low_confidence += 1
-					continue
-
-				# 3. Contradicted (we found better strategy later)
-				if entry in self.contradicted_entries.get(fingerprint, []):
-					removed_low_confidence += 1
-					continue
-
-				# Keep this entry
-				compressed_entries.append(entry)
-
-			if compressed_entries:
-				compressed[fingerprint] = compressed_entries
-
-		# Apply compression
-		self.memory = compressed
-		after_count = sum(len(entries) for entries in self.memory.values())
-
-		return {
-			'before': before_count,
-			'after': after_count,
-			'removed_expired': removed_expired,
-			'removed_low_confidence': removed_low_confidence,
-			'compression_ratio': after_count / max(1, before_count)
-		}
+		if type(keep_ratio) not in (int,float) or not math.isfinite(keep_ratio) or not 0<keep_ratio<=1:
+			raise ValueError("Invalid keep ratio")
+		before=len(self.memory)
+		expired=self.cleanup_expired()
+		# Never delete non-expired evidence solely because of an advisory score.
+		return {'before':before,'after':len(self.memory),'removed_expired':expired,
+			'removed_low_confidence':0,'compression_ratio':len(self.memory)/max(1,before)}
 
 	def age_and_decay_knowledge(self, max_age_boost_hours: int = 24) -> Dict[str, Any]:
-		"""
-		Reduce confidence of old entries gradually (time decay).
-		Entries older than max_age_boost_hours get confidence decay factor.
-		"""
-		now = time.time()
-		max_age_seconds = max_age_boost_hours * 3600
-		decay_stats = {
-			'entries_decayed': 0,
-			'avg_decay_factor': 0.0,
-			'total_decay': 0.0
-		}
-
-		total_decay = 0.0
-		for fingerprint, entries in self.memory.items():
-			for entry in entries:
-				age = now - entry.resolver_timestamp
-
-				# Linear decay: 1.0 at 0 hours, 0.7 at 24 hours, 0.5 at 48 hours
-				if age > max_age_seconds:
-					hours_old = age / 3600.0
-					decay_factor = max(0.3, 1.0 - (hours_old / (24.0 * 2)))  # Floor at 0.3
-
-					original_confidence = entry.resolver_confidence
-					entry.resolver_confidence = original_confidence * decay_factor
-
-					total_decay += (original_confidence - entry.resolver_confidence)
-					decay_stats['entries_decayed'] += 1
-
-		if decay_stats['entries_decayed'] > 0:
-			decay_stats['avg_decay_factor'] = 1.0 - (total_decay / (0.7 * decay_stats['entries_decayed']))
-			decay_stats['total_decay'] = total_decay
-
-		return decay_stats
+		if type(max_age_boost_hours) is not int or max_age_boost_hours<1:
+			raise ValueError("Invalid age threshold")
+		now=time.time()
+		factors=[]
+		total=0.0
+		for entry in self.memory.values():
+			if now-entry.created_at>max_age_boost_hours*3600:
+				score=entry.update_confidence_decayed(now)
+				total+=entry.resolver_confidence-score
+				factors.append(score/entry.resolver_confidence if entry.resolver_confidence else 0)
+		self.query_cache.clear()
+		return {'entries_decayed':len(factors),'avg_decay_factor':sum(factors)/max(1,len(factors)),'total_decay':total}
 
 	def get_knowledge_stats(self) -> Dict[str, Any]:
-		"""Get statistics about current knowledge store."""
-		now = time.time()
-		total_entries = 0
-		expired_entries = 0
-		high_confidence = 0
-		low_confidence = 0
-		recent_entries = 0
-
-		for fingerprint, entries in self.memory.items():
-			for entry in entries:
-				total_entries += 1
-				age = now - entry.created_at
-
-				if age > entry.ttl_seconds:
-					expired_entries += 1
-				if age < 3600:  # Less than 1 hour old
-					recent_entries += 1
-				if entry.resolver_confidence >= 0.7:
-					high_confidence += 1
-				else:
-					low_confidence += 1
-
-		return {
-			'total_entries': total_entries,
-			'fingerprints': len(self.memory),
-			'expired': expired_entries,
-			'recent': recent_entries,
-			'high_confidence': high_confidence,
-			'low_confidence': low_confidence,
-			'avg_age_hours': sum(now - e.created_at for fp, entries in self.memory.items() 
-								   for e in entries) / max(1, total_entries) / 3600
-		}
+		now=time.time()
+		entries=list(self.memory.values())
+		high=sum(e.update_confidence_decayed(now)>=.7 for e in entries)
+		return {'total_entries':len(entries),'fingerprints':len(self.fingerprint_index),
+			'expired':sum(e.is_expired(now) for e in entries),
+			'recent':sum(0<=now-e.created_at<3600 for e in entries),
+			'high_confidence':high,'low_confidence':len(entries)-high,
+			'avg_age_hours':sum(max(0,now-e.created_at) for e in entries)/max(1,len(entries))/3600}
 
 # Global instance
 _bridge = KnowledgeBridge()
