@@ -79,3 +79,84 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT operator,evidence FROM operator_reconciliation").fetchone(),("admin","INFRA-123"))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0],1)
         self.assertEqual(production_reconciliation_inventory(self.db.parent)[0]["state"],"operator_closed")
+
+
+class CoordinatedReleaseTests(unittest.TestCase):
+    def setUp(self):
+        from resolver.recovery_orchestration import recovery_reservation_schema
+        from resolver.transaction_recovery import operator_close_transaction
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base=Path(tmp.name)
+        self.ledger=self.base/"automatic-service.sqlite"
+        self.agent=self.base/"agent.sqlite"
+        self.dispatch="a"*64
+        self.target="service:dns1"
+        for path in (self.ledger,self.agent):
+            path.touch(mode=0o600)
+        with sqlite3.connect(self.ledger) as db:
+            db.execute("CREATE TABLE auto_service_claims(dispatch TEXT PRIMARY KEY,device TEXT,unit TEXT,created REAL)")
+            db.execute("INSERT INTO auto_service_claims VALUES (?,'dns1','dns.service',10)",(self.dispatch,))
+        with sqlite3.connect(self.agent) as db:
+            recovery_reservation_schema(db)
+            db.execute("CREATE TABLE resolver_cases(id TEXT,generation INTEGER,phase TEXT,grafana TEXT)")
+            db.execute("INSERT INTO resolver_cases VALUES ('incident',1,'escalated','firing')")
+            db.execute("INSERT INTO recovery_reservations VALUES (?,'incident',1,?,10,'quarantined')",(self.target,self.dispatch))
+            db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,'incident',1,?,'claimed',10)",(self.target,self.dispatch))
+        self.assertEqual(operator_close_transaction(self.base,"service",self.dispatch,"claim_without_transaction",10,"admin","INFRA-123",lambda:True,lambda:True),"operator_closed")
+    def release(self,**kwargs):
+        from resolver.transaction_recovery import operator_release_quarantine
+        params=dict(base=self.base,agent_database=self.agent,kind="service",dispatch=self.dispatch,expected_target=self.target,operator="admin",evidence="INFRA-123",quiescent=lambda:True,stopped=lambda:True)
+        params.update(kwargs)
+        return operator_release_quarantine(**params)
+    def state(self):
+        with sqlite3.connect(self.ledger) as db:
+            return db.execute("SELECT state FROM repair_transactions WHERE dispatch_id=?",(self.dispatch,)).fetchone()[0]
+    def test_release_preserves_history_and_no_success_learning(self):
+        self.assertEqual(self.release(),"operator_released")
+        self.assertEqual(self.state(),"operator_released")
+        self.assertEqual(self.release(),"not_closed")
+        with sqlite3.connect(self.agent) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT state FROM recovery_reservation_history ORDER BY seq").fetchall(),[("claimed",),("operator_released",)])
+        with sqlite3.connect(self.ledger) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT target,operator,evidence FROM operator_quarantine_release").fetchone(),(self.target,"admin","INFRA-123"))
+    def test_wrong_identity_or_evidence_never_releases(self):
+        self.assertEqual(self.release(expected_target="service:dns2"),"executor_target_unverified")
+        self.assertEqual(self.release(evidence="INFRA-456"),"closure_mismatch")
+        self.assertEqual(self.release(stopped=lambda:False),"blocked")
+        self.assertEqual(self.release(quiescent=lambda:False),"blocked")
+        self.assertEqual(self.state(),"operator_closed")
+    def test_invalid_input_and_untrusted_database(self):
+        for args in ({"kind":"bad"},{"dispatch":"bad"},{"operator":"bad name"},{"expected_target":"docker:dns1"}):
+            with self.subTest(args=args),self.assertRaises(ValueError):
+                self.release(**args)
+        self.agent.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.release()
+        self.assertEqual(self.state(),"operator_closed")
+    def test_active_case_and_wrong_reservation(self):
+        with sqlite3.connect(self.agent) as db:
+            db.execute("UPDATE resolver_cases SET phase='dispatching'")
+        self.assertEqual(self.release(),"case_active")
+        with sqlite3.connect(self.agent) as db:
+            db.execute("UPDATE resolver_cases SET phase='escalated'")
+            db.execute("UPDATE recovery_reservations SET state='claimed'")
+        self.assertEqual(self.release(),"reservation_mismatch")
+        with sqlite3.connect(self.agent) as db:
+            db.execute("DELETE FROM recovery_reservations")
+        self.assertEqual(self.release(),"reservation_missing")
+        self.assertEqual(self.state(),"operator_closed")
+    def test_interrupted_release_keeps_executor_quarantined_and_can_resume(self):
+        self.assertEqual(self.release(stopped=Mock(side_effect=[True,True,False])),"executor_still_quarantined")
+        self.assertEqual(self.state(),"operator_closed")
+        with sqlite3.connect(self.agent) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],0)
+        self.assertEqual(self.release(),"operator_released")
+        self.assertEqual(self.state(),"operator_released")
+    def test_stop_revoked_before_agent_commit(self):
+        self.assertEqual(self.release(stopped=Mock(side_effect=[True,False])),"blocked")
+        self.assertEqual(self.state(),"operator_closed")
+        with sqlite3.connect(self.agent) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],1)
