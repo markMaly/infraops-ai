@@ -38,6 +38,10 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
             self.assertEqual(guard.count('def cloudflare_diagnostics(q):'),1)
             self.assertIn('if executor_stop_active():',guard)
+            self.assertIn('class RollbackSnapshotStore:',guard)
+            self.assertIn('def execute_state_bound_repair(',guard)
+            self.assertIn('return production_reconciliation_dispatch(q)',guard)
+            self.assertNotIn('from .repair_transaction import',guard)
             self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
                 upgrade.patch_agent(staged)
