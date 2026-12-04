@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .auto_policy import authorize_auto_write
-from .repair_transaction import execute_repair_transaction
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 def full_auto_service_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","device","dispatch_id"} or q["_ui"]!="full_auto_service_start":
@@ -43,7 +43,9 @@ def full_auto_service_dispatch(q):
                 return {"status":"blocked"}
             # A previous ambiguous transaction blocks the target indefinitely until operator reconciliation.
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
-                if db.execute("SELECT 1 FROM auto_service_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.unit=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(device,unit)).fetchone():
+                for (prior,) in db.execute("SELECT c.dispatch FROM auto_service_claims c JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.unit=? AND t.state='process_verified'",(device,unit)).fetchall():
+                    reconcile_application_verification(db,prior,'service:'+device)
+                if db.execute("SELECT 1 FROM auto_service_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.unit=? AND (t.state IS NULL OR t.state NOT IN ('application_verified','blocked','operator_released'))",(device,unit)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM auto_service_claims WHERE device=? AND unit=?",(device,unit)).fetchone():
                 return {"status":"blocked"}
