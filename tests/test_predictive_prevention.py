@@ -184,3 +184,42 @@ class PredictivePreventionTests(unittest.TestCase):
             self.assertEqual(stats["24h"]["unknown"],1)
             self.assertEqual(stats["7d"]["unknown"],1)
             self.assertIsNone(stats["24h"]["precision"])
+
+
+    def test_recall_counts_crossings_not_repeated_high_samples(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_calibration_snapshot
+        now=20000
+        def observe(db,device,t,value,forecast=False):
+            prevention_calibration_update(db,device,"memory_pressure",{"sample_time":t,"current_median":value,"trend_status":"consistent_rise" if forecast else "not_consistently_rising","threshold_eta_seconds":1200 if forecast else None},t)
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            for device in ("missed","predicted"):
+                for offset in range(0,2100,300):
+                    observe(db,device,now+offset,70,device=="predicted" and offset==1200)
+                observe(db,device,now+2100,95)
+                observe(db,device,now+2400,95)
+            missed=prevention_calibration_snapshot(db,"missed","memory_pressure",now+2400)["30m"]
+            predicted=prevention_calibration_snapshot(db,"predicted","memory_pressure",now+2400)["30m"]
+            self.assertEqual(missed["crossings"]["false_negative"],1)
+            self.assertEqual(missed["recall"],0)
+            self.assertEqual(predicted["crossings"]["predicted"],1)
+            self.assertEqual(predicted["recall"],1)
+            self.assertEqual(missed["recall_evaluated"],1)
+            self.assertEqual(prevention_calibration_snapshot(db,"missed","memory_pressure",now+2400)["24h"]["crossings"]["unknown"],1)
+
+    def test_recall_censors_first_high_and_monitoring_gap(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_calibration_snapshot
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            def observe(t,value):
+                prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":t,"current_median":value},t)
+            observe(now,95)
+            observe(now+300,70)
+            observe(now+1200,95)
+            observe(now+1500,95)
+            stats=prevention_calibration_snapshot(db,"dns1","memory_pressure",now+1500)["30m"]
+            self.assertEqual(stats["crossings"],{"predicted":0,"false_negative":0,"unknown":2})
+            self.assertIsNone(stats["recall"])
