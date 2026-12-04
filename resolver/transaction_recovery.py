@@ -49,3 +49,45 @@ def reconciliation_history(database,dispatch_id):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_reconciliation'").fetchone():
             return []
         return [{"phase":p,"observation":o,"observed":t} for p,o,t in db.execute("SELECT phase,observation,observed FROM repair_reconciliation WHERE dispatch_id=? ORDER BY seq DESC LIMIT 50",(dispatch_id,))]
+
+
+def production_reconciliation_inventory(base):
+    """Fixed executor ledgers; no caller-selected paths or device mutations."""
+    import os
+    import stat
+    from pathlib import Path
+    result=[]
+    for kind in ("service","docker","access","maintenance"):
+        path=Path(base)/("automatic-"+kind+".sqlite")
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            result.append({"ledger":kind,"status":"unavailable","automatic_replay":False})
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+            result.append({"ledger":kind,"status":"untrusted","automatic_replay":False})
+            continue
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+                tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                claims={"service":"auto_service_claims","docker":"docker_claims","access":"access_claims","maintenance":"maintenance_claims"}[kind]
+                if claims not in tables:
+                    continue
+                if "repair_transactions" in tables:
+                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked') ORDER BY c.created LIMIT 101").fetchall()
+                else:
+                    rows=db.execute("SELECT dispatch,'claim_without_transaction',created FROM "+claims+" ORDER BY created LIMIT 101").fetchall()
+            result.extend({"ledger":kind,"dispatch_id":i,"state":state,"updated":stamp,"requires_operator_review":True,"automatic_replay":False} for i,state,stamp in rows[:100])
+            if len(rows)>100:
+                result.append({"ledger":kind,"status":"truncated","automatic_replay":False})
+        except (sqlite3.Error,OSError,ValueError):
+            result.append({"ledger":kind,"status":"unavailable","automatic_replay":False})
+    return result
+
+def production_reconciliation_dispatch(q):
+    if q!={"_ui":"repair_reconciliation_inventory"}:
+        raise ValueError("Invalid reconciliation request")
+    with LOCK:
+        return {"transactions":production_reconciliation_inventory(BASE),"authority":"none","automatic_replay":False}
