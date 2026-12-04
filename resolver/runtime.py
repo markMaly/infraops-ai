@@ -978,7 +978,7 @@ def resolver_docker_tick(c,target,settings):
 			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
 		except Exception:
 			op=None
-		if op and op.get('status')=='executed' and op.get('kind')=='automatic_docker_start' and op.get('request',{}).get('selector')==target['service'] and state.get('running') is True and probe['status']=='healthy' and isinstance(state.get('id'),str) and op.get('before',{}).get('id')==state.get('id'):
+		if docker_operation_matches(op,c,target['service'],state.get('id')) and state.get('running') is True and probe.get('status')=='healthy':
 			resolver_service_verified(c,{'device':target['service'],'kind':'docker'},probe)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Container recovery unverified; no replay.')
