@@ -12,11 +12,13 @@ def service_recovery_enrollment(data):
         raise ValueError("Invalid service recovery enrollment")
     result={}
     for entry in data:
-        if not isinstance(entry,dict) or set(entry)!={"instance","device","kind","dns_server","probe_domain","expected_address"}:
+        if not isinstance(entry,dict) or set(entry)!={"instance","device","kind","dns_server","probe_domain","expected_address","unit"}:
             raise ValueError("Invalid service enrollment")
         instance,device,kind,dns,domain,address=(entry[k] for k in ("instance","device","kind","dns_server","probe_domain","expected_address"))
         if not isinstance(instance,str) or not re.fullmatch(r"[A-Za-z0-9_.:\[\]-]{1,128}",instance) or instance in result or not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device):
             raise ValueError("Invalid enrolled identity")
+        if not isinstance(entry["unit"],str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,119}\.service",entry["unit"]):
+            raise ValueError("Explicit systemd service unit required")
         if kind=="technitium":
             if dns not in ("dns1","dns2") or not isinstance(domain,str) or not re.fullmatch(r"[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+",domain) or len(domain)>253:
                 raise ValueError("Invalid DNS probe enrollment")
@@ -50,7 +52,9 @@ def service_recovery_observe(target,rpc,dns_reader):
     if not isinstance(state,dict) or state.get("LoadState")!="loaded" or state.get("ActiveState") not in ("active","inactive","failed"):
         return {"status":"unknown"}
     unit=reply.get("unit")
-    identity={"unit":unit} if isinstance(unit,str) and re.fullmatch(r"[A-Za-z0-9_.@:-]{1,128}",unit) else {}
+    if not isinstance(unit,str) or unit!=target.get("unit"):
+        return {"status":"unknown"}
+    identity={"unit":unit}
     active=state["ActiveState"]=="active"
     if target["kind"]=="ubuntu":
         # Systemd state alone is not independent application health.
@@ -63,13 +67,15 @@ def service_recovery_observe(target,rpc,dns_reader):
         return {"status":"unknown",**identity}
     if response.get("error"):
         return {"status":"stopped" if not active and response["error"] in ("TimeoutError","ConnectionRefusedError") else "unknown","independent_health":False,**identity}
+    if not isinstance(response.get("answers"),list):
+        return {"status":"unknown",**identity}
     healthy=response.get("rcode")==0 and response.get("truncated") is False and target["expected_address"] in response.get("answers",[])
     return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy),**identity}
 
 def service_recovery_proposal(target,rpc):
     # Existing executor validates the configured unit, permissions and before-state.
     # This route always requires manual approval.
-    reply=rpc({"_ui":"propose_ssh_service_restart","device":target["device"]})
+    reply=rpc({"_ui":"propose_bound_ssh_service_restart","device":target["device"],"expected_unit":target["unit"]})
     if not isinstance(reply,dict) or reply.get("status")!="pending" or not isinstance(reply.get("id"),str) or not reply["id"]:
         raise RuntimeError("Unexpected proposal response")
     return {"id":reply["id"],"status":"pending"}
@@ -77,7 +83,7 @@ def service_recovery_proposal(target,rpc):
 
 def service_operation_matches(operation,target,operation_id,dispatch_id,unit):
     """Match the audited operation to the exact service currently observed."""
-    if not isinstance(operation,dict) or not isinstance(unit,str) or not re.fullmatch(r"[A-Za-z0-9_.@:-]{1,128}",unit):
+    if not isinstance(operation,dict) or not isinstance(unit,str) or unit!=target.get("unit") or not re.fullmatch(r"[A-Za-z0-9_.@:-]{1,128}",unit):
         return False
     request=operation.get("request")
     if not isinstance(request,dict) or operation.get("id")!=operation_id or request.get("selector")!=target["device"] or request.get("unit")!=unit:
