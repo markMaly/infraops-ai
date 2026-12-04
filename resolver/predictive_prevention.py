@@ -125,9 +125,32 @@ def prevention_long_term(db,device,kind,now):
 
 PREDICTION_HORIZONS={"30m":1800,"24h":86400,"7d":604800}
 
+def prevention_crossing_update(db,device,kind,result,now):
+    """Count observed below-to-above transitions once per threshold episode.
+    Require continuous monitoring over each horizon before declaring a miss.
+    """
+    threshold=CORRELATION_METRICS[kind][3]
+    stamp,value=result.get("sample_time"),result.get("current_median")
+    old=db.execute("SELECT sample,above,coverage_start,threshold FROM prevention_crossing_state WHERE device=? AND category=?",(device,kind)).fetchone()
+    if not all(type(v) in (float,int) and math.isfinite(v) for v in (stamp,value)) or not 0<=now-stamp<=60:
+        db.execute("DELETE FROM prevention_crossing_state WHERE device=? AND category=?",(device,kind))
+        return
+    if old and stamp<=old[0]:
+        return
+    above=int(value>=threshold)
+    continuous=bool(old and old[3]==threshold and 0<stamp-old[0]<=600)
+    coverage=old[2] if continuous else stamp
+    # An already-high first observation or a gap is censored, not a missed forecast.
+    if above and (not continuous or old[1]==0):
+        for horizon,maximum in PREDICTION_HORIZONS.items():
+            predicted=continuous and db.execute("""SELECT 1 FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND threshold=? AND issued>=? AND issued+600<=? AND due>=? AND (verdict='pending' OR (verdict='hit' AND crossed=?)) LIMIT 1""",(device,kind,horizon,threshold,stamp-maximum,stamp,stamp,stamp)).fetchone()
+            verdict="predicted" if predicted else "false_negative" if continuous and coverage<=stamp-maximum else "unknown"
+            db.execute("INSERT OR IGNORE INTO prevention_crossings VALUES (?,?,?,?,?,?,?)",(device,kind,horizon,stamp,threshold,verdict,coverage))
+    db.execute("INSERT OR REPLACE INTO prevention_crossing_state VALUES (?,?,?,?,?,?)",(device,kind,stamp,above,coverage,threshold))
+
+
 def prevention_calibration_update(db,device,kind,result,now):
-    """Score one outstanding forecast per series/horizon using future observed medians.
-    This measures conditional forecast precision, not incident prediction recall or causality.
+    """Score forecasts and observed threshold crossings; not incident causality.
     """
     threshold=CORRELATION_METRICS[kind][3]
     stamp=result.get("sample_time")
@@ -146,6 +169,7 @@ def prevention_calibration_update(db,device,kind,result,now):
             # Missing coverage is censored, not a false forecast.
             complete=count>=max(1,math.floor((due-issued-600)/300)) and max(max_gap,due-last_sample)<=960 and due-last_sample<=360
             db.execute("UPDATE prevention_forecasts SET verdict=?,settled=? WHERE device=? AND category=? AND horizon=? AND issued=? AND verdict='pending'",("miss" if complete else "unknown",now,device,kind,horizon,issued))
+    prevention_crossing_update(db,device,kind,result,now)
     if not fresh or value>=threshold:
         return
     candidates={"30m":{"status":result.get("trend_status"),"threshold_eta_seconds":result.get("threshold_eta_seconds")},**result.get("long_term",{})}
@@ -170,11 +194,18 @@ def prevention_calibration_snapshot(db,device,kind,now):
             if verdict=="hit":
                 lead=round(avg,1) if avg is not None else None
         total=counts["hit"]+counts["miss"]
-        output[horizon]={**counts,"evaluated":total,"precision":round(counts["hit"]/total,3) if total else None,"mean_early_crossing_seconds":lead,"authority":"none"}
+        crossings=dict.fromkeys(("predicted","false_negative","unknown"),0)
+        for verdict,count in db.execute("SELECT verdict,COUNT(*) FROM prevention_crossings WHERE device=? AND category=? AND horizon=? AND threshold=? AND crossed BETWEEN ? AND ? GROUP BY verdict",(device,kind,horizon,CORRELATION_METRICS[kind][3],now-30*86400,now)):
+            if verdict in crossings:
+                crossings[verdict]=count
+        evaluable=crossings["predicted"]+crossings["false_negative"]
+        output[horizon]={**counts,"evaluated":total,"precision":round(counts["hit"]/total,3) if total else None,"mean_early_crossing_seconds":lead,"crossings":crossings,"recall":round(crossings["predicted"]/evaluable,3) if evaluable else None,"recall_evaluated":evaluable,"authority":"none"}
     return output
 
 
 def prevention_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS prevention_crossing_state(device TEXT,category TEXT,sample REAL,above INTEGER,coverage_start REAL,threshold REAL,PRIMARY KEY(device,category))")
+    db.execute("CREATE TABLE IF NOT EXISTS prevention_crossings(device TEXT,category TEXT,horizon TEXT,crossed REAL,threshold REAL,verdict TEXT,coverage_start REAL,PRIMARY KEY(device,category,horizon,crossed))")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_forecasts(device TEXT,category TEXT,horizon TEXT,issued REAL,due REAL,last_sample REAL,max_gap REAL,observations INTEGER,verdict TEXT,settled REAL,crossed REAL,threshold REAL,PRIMARY KEY(device,category,horizon,issued))")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_history(device TEXT,category TEXT,bucket INTEGER,value REAL,PRIMARY KEY(device,category,bucket))")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_state(device TEXT,category TEXT,observed REAL,sample REAL,status TEXT,streak INTEGER,result TEXT,PRIMARY KEY(device,category))")
@@ -226,6 +257,10 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
             db.execute("INSERT OR REPLACE INTO prevention_state VALUES (?,?,?,?,?,?,?)",(device,kind,now,stamp,status,streak,json.dumps(result)))
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("DELETE FROM prevention_forecasts WHERE issued<?",(now-30*86400,))
+        db.execute("DELETE FROM prevention_crossings WHERE crossed<?",(now-30*86400,))
+        for device,kind in db.execute("SELECT device,category FROM prevention_crossing_state").fetchall():
+            if (device,kind) not in targets:
+                db.execute("DELETE FROM prevention_crossing_state WHERE device=? AND category=?",(device,kind))
         for device,kind in db.execute("SELECT DISTINCT device,category FROM prevention_forecasts WHERE verdict='pending'").fetchall():
             if (device,kind) not in targets:
                 db.execute("UPDATE prevention_forecasts SET verdict='unknown',settled=? WHERE device=? AND category=? AND verdict='pending'",(now,device,kind))
