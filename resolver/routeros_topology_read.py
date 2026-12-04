@@ -64,4 +64,4 @@ def routeros_topology_dispatch(q):
             raise ValueError("Unsafe output file")
         raw=stream.read(262145)
     rows=topology_parse(kind,raw.decode("utf-8",errors="strict"))
-    return {"status":"observed","device":q["device"],"kind":kind,"rows":rows}
+    return {"status":"observed","device":q["device"],"identity":identity,"kind":kind,"rows":rows}
