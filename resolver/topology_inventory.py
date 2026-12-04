@@ -44,18 +44,21 @@ def topology_discover(database,rpc,devices):
                 rows=result.get("rows")
                 if not isinstance(rows,list) or len(rows)>500:
                     continue
-                topology_track_snapshot(database,device,kind,rows)
+                stamp=time.time()
+                topology_track_snapshot(database,device,kind,rows,now=stamp)
                 if kind=="neighbors":
                     identity=result.get("identity")
                     if isinstance(identity,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",identity):
                         with closing(sqlite3.connect(database)) as db,db:
                             db.execute("CREATE TABLE IF NOT EXISTS topology_device_identities (alias TEXT PRIMARY KEY,identity TEXT NOT NULL,observed REAL NOT NULL)")
-                            db.execute("INSERT OR REPLACE INTO topology_device_identities VALUES (?,?,?)",(device,identity,time.time()))
+                            db.execute("CREATE TABLE IF NOT EXISTS topology_identity_epochs(alias TEXT PRIMARY KEY,identity TEXT NOT NULL,first_seen REAL NOT NULL,last_seen REAL NOT NULL)")
+                            db.execute("INSERT INTO topology_identity_epochs VALUES (?,?,?,?) ON CONFLICT(alias) DO UPDATE SET identity=excluded.identity,first_seen=CASE WHEN identity=excluded.identity AND excluded.last_seen-last_seen<=1800 THEN first_seen ELSE excluded.first_seen END,last_seen=excluded.last_seen WHERE excluded.last_seen>last_seen",(device,identity,stamp,stamp))
+                            db.execute("INSERT OR REPLACE INTO topology_device_identities VALUES (?,?,?)",(device,identity,stamp))
                 for row in rows:
                     if kind=="neighbors":
                         protocols=set(row.get("discovered-by","").lower().split(","))
                         for protocol in protocols.intersection({"lldp","cdp"}):
-                            memory.record(device,"neighbor",row["identity"],protocol)
+                            memory.record(device,"neighbor",row["identity"],protocol,observed=stamp)
                     elif kind=="arp":
                         memory.record(row["address"],"ip_to_mac",row["mac-address"],"arp")
                     elif kind=="fdb":
