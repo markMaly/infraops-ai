@@ -303,6 +303,8 @@ class ResolverTests(unittest.TestCase):
 		self.rpc.assert_not_called()
 
 	def test_cloud_budget_denial_prevents_network_request(self):
+		from resolver.cloud_prompt_privacy import cloud_diagnostic_prompt
+		self.env['cloud_diagnostic_prompt']=cloud_diagnostic_prompt
 		import os
 		self.event()
 		case=self.case()
