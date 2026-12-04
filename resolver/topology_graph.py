@@ -17,11 +17,32 @@ def topology_identity_map(database,now,max_age=1800):
         groups.setdefault(identity,[]).append((alias,stamp))
     return {identity:items[0][0] for identity,items in groups.items() if len(items)==1 and now-max_age<=items[0][1]<=now and (identity not in aliases or identity==items[0][0])}
 
-def build_topology_graph(rows,now,max_age=3600,identity_map=None):
+def topology_epoch_resolver(database,now,max_age=1800):
+    """Resolve only observations inside both current, continuous identity epochs."""
+    import math
+    identities=topology_identity_map(database,now,max_age)
+    with closing(sqlite3.connect(database)) as db:
+        exists=db.execute("SELECT 1 FROM sqlite_master WHERE name='topology_identity_epochs' AND type='table'").fetchone()
+        rows=db.execute("SELECT alias,identity,first_seen,last_seen FROM topology_identity_epochs").fetchall() if exists else []
+    epochs={a:(i,start,end) for a,i,start,end in rows if all(type(t) in (int,float) and math.isfinite(t) for t in (start,end)) and 0<start<=end<=now and now-end<=max_age}
+    def resolve(device,peer,stamp):
+        alias=identities.get(peer)
+        source=epochs.get(device)
+        dest=epochs.get(alias)
+        if not source or not dest or dest[0]!=peer or identities.get(source[0])!=device:
+            return None
+        if not max(source[1],dest[1])<=stamp<=min(source[2],dest[2]):
+            return None
+        return alias
+    return resolve
+
+def build_topology_graph(rows,now,max_age=3600,identity_map=None,epoch_resolver=None):
     links={}
     nodes=set()
     for device,relation,peer,source,observed in rows:
-        if relation=="neighbor" and identity_map is not None:
+        if relation=="neighbor" and epoch_resolver is not None:
+            peer=epoch_resolver(device,peer,observed) or "unresolved:"+peer
+        elif relation=="neighbor" and identity_map is not None:
             # Unresolved names must not collide with an enrolled alias.
             peer=identity_map.get(peer,"unresolved:"+peer)
         if not now-max_age<=observed<=now+5 or device==peer:
@@ -54,11 +75,12 @@ def topology_graph_snapshot(database):
         exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
         rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE observed>=? ORDER BY observed DESC LIMIT 2001",(now-3600,)).fetchall() if exists else []
     identities=topology_identity_map(database,now)
-    result=build_topology_graph(rows[:2000],now,identity_map=identities)
+    resolve=topology_epoch_resolver(database,now)
+    result=build_topology_graph(rows[:2000],now,epoch_resolver=resolve)
     result["identity_mapping"]=identities
     result["truncated"]=len(rows)>2000
     result["attachment_candidates"]=topology_attachment_candidates(database,now)
-    result["attachment_evidence"]=topology_port_evidence(database,result["attachment_candidates"],now,identity_map=identities)
+    result["attachment_evidence"]=topology_port_evidence(database,result["attachment_candidates"],now,epoch_resolver=resolve)
     result["changes"]=topology_change_history(database)
     result["configuration_changes"]=config_drift_history(database)
     return result
