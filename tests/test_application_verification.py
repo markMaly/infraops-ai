@@ -1,0 +1,56 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from resolver.repair_transaction import reconcile_application_verification
+
+class ApplicationVerificationTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.agent=Path(tmp.name)/"agent.sqlite"
+        self.dispatch="a"*64
+        self.db=sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE repair_transactions(dispatch_id TEXT PRIMARY KEY,state TEXT,updated REAL)")
+        self.db.execute("INSERT INTO repair_transactions VALUES (?,'process_verified',100)",(self.dispatch,))
+        with sqlite3.connect(self.agent) as db:
+            db.execute("CREATE TABLE resolver_outcomes(incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,operation TEXT,created REAL)")
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)")
+            db.execute("CREATE TABLE resolver_memory(id TEXT,incident TEXT,fingerprint TEXT,evidence TEXT,created REAL)")
+            db.execute("CREATE TABLE recovery_reservation_history(incident TEXT,generation INTEGER,dispatch TEXT,target TEXT,state TEXT)")
+            db.execute("INSERT INTO resolver_outcomes VALUES ('i',1,'fp','verified_repair',1,?,120)",(self.dispatch,))
+            db.execute("INSERT INTO resolver_episodes VALUES ('i',1,'fp',90,130,'resolved')")
+            db.execute("INSERT INTO resolver_memory VALUES ('i:1','i','fp',?,110)",(json.dumps({"operation":self.dispatch,"device":"dns1","kind":"technitium","independent_health":True}),))
+            db.execute("INSERT INTO recovery_reservation_history VALUES ('i',1,?,'service:dns1','verified')",(self.dispatch,))
+    def promote(self,target="service:dns1"):
+        return reconcile_application_verification(self.db,self.dispatch,target,self.agent,now=140)
+    def state(self):
+        return self.db.execute("SELECT state FROM repair_transactions").fetchone()[0]
+    def test_exact_terminal_proof_promotes_once(self):
+        self.assertTrue(self.promote())
+        self.assertEqual(self.state(),"application_verified")
+        self.assertFalse(self.promote())
+        self.assertEqual(self.db.execute("SELECT state FROM repair_transaction_journal").fetchall(),[("application_verified",)])
+    def test_wrong_target_and_missing_database(self):
+        self.assertFalse(self.promote("service:dns2"))
+        self.assertFalse(reconcile_application_verification(self.db,self.dispatch,"service:dns1",self.agent.parent/"missing",now=140))
+        self.assertEqual(self.state(),"process_verified")
+    def test_conflict_blocks_promotion(self):
+        with sqlite3.connect(self.agent) as db:
+            db.execute("INSERT INTO resolver_outcomes VALUES ('i',1,'fp','escalated',1,?,125)",(self.dispatch,))
+        self.assertFalse(self.promote())
+        self.assertEqual(self.state(),"process_verified")
+    def test_stale_and_nonterminal_proof(self):
+        with sqlite3.connect(self.agent) as db:
+            db.execute("UPDATE resolver_memory SET created=99")
+        self.assertFalse(self.promote())
+        with sqlite3.connect(self.agent) as db:
+            db.execute("UPDATE resolver_memory SET created=110")
+            db.execute("UPDATE resolver_episodes SET outcome=NULL,ended=NULL")
+        self.assertFalse(self.promote())
+        self.assertEqual(self.state(),"process_verified")
+    def test_legacy_verified_not_promoted(self):
+        self.db.execute("UPDATE repair_transactions SET state='verified'")
+        self.assertFalse(self.promote())
