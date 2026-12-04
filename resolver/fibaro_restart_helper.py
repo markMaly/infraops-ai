@@ -24,6 +24,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 def stopped():
+    from resolver.distributed_stop import distributed_stop_active
     for path in STOPS:
         try:
             os.lstat(path)
@@ -32,7 +33,7 @@ def stopped():
             continue
         except OSError:
             return True
-    return False
+    return distributed_stop_active("fibaro")
 
 def private_config(path=CONFIG):
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
