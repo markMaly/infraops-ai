@@ -23,7 +23,7 @@ class FullAutoServiceTests(unittest.TestCase):
         for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"enrolled_devices":lambda:{"dns1":self.config},"enrolled_unit":lambda c:"dns.service","enrolled_service_state":self.state,"enrolled_ssh":self.ssh,"save":self.saved,"record":Mock(),"executor_stop_active":self.stop}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE":"1"});p.start();self.addCleanup(p.stop)
-        self.q={"_ui":"full_auto_service_start","device":"dns1","dispatch_id":"a"*64}
+        self.q={"_ui":"full_auto_service_start","device":"dns1","dispatch_id":"a"*64,"expected_unit":"dns.service"}
     def test_start_stopped_only_and_no_replay(self):
         self.assertEqual(mod.full_auto_service_dispatch(self.q)["status"],"executed")
         self.ssh.assert_called_once_with(self.config,"sudo -n /usr/bin/systemctl start dns.service")
@@ -73,4 +73,10 @@ class FullAutoServiceTests(unittest.TestCase):
                 self.stop.return_value=True
         self.saved.side_effect=save
         self.assertEqual(mod.full_auto_service_dispatch(self.q)["status"],"manual_review")
+        self.ssh.assert_not_called()
+
+
+    def test_wrong_expected_unit_blocks_before_observation(self):
+        self.assertEqual(mod.full_auto_service_dispatch(dict(self.q,expected_unit="other.service"))["status"],"blocked")
+        self.state.assert_not_called()
         self.ssh.assert_not_called()
