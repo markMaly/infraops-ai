@@ -43,7 +43,7 @@ def full_auto_service_dispatch(q):
                 return {"status":"blocked"}
             # A previous ambiguous transaction blocks the target indefinitely until operator reconciliation.
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
-                if db.execute("SELECT 1 FROM auto_service_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.unit=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked'))",(device,unit)).fetchone():
+                if db.execute("SELECT 1 FROM auto_service_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.unit=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(device,unit)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM auto_service_claims WHERE device=? AND unit=?",(device,unit)).fetchone():
                 return {"status":"blocked"}
