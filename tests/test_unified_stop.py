@@ -13,6 +13,7 @@ class UnifiedStopTests(unittest.TestCase):
             self.assertTrue(unified_agent_stop_active(db))
             with sqlite3.connect(db) as c:
                 c.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+            db.chmod(0o600)
             self.assertTrue(unified_agent_stop_active(db))
             for value,expected in [(False,False),(True,True),(0,True),(None,True),("false",True)]:
                 with sqlite3.connect(db) as c:
@@ -32,3 +33,21 @@ class UnifiedStopTests(unittest.TestCase):
     def test_missing_enrollment_blocks(self):
         with patch.dict("os.environ",{"INFRAOPS_AGENT_STOP_DATABASE":""}):
             self.assertTrue(unified_agent_stop_active())
+
+    def test_untrusted_database_and_sidecar_deny_permission(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"agent.sqlite"
+            with sqlite3.connect(db) as c:
+                c.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+                c.execute("INSERT INTO resolver_settings VALUES (1,?)",(json.dumps({"emergency_stop":False}),))
+            db.chmod(0o600)
+            self.assertFalse(unified_agent_stop_active(db))
+            db.chmod(0o644)
+            self.assertTrue(unified_agent_stop_active(db))
+            db.chmod(0o600)
+            sidecar=Path(str(db)+"-wal")
+            sidecar.symlink_to(db)
+            self.assertTrue(unified_agent_stop_active(db))
+            sidecar.unlink()
+            with patch.dict("os.environ",{"INFRAOPS_AGENT_DATABASE_UID":"invalid"}):
+                self.assertTrue(unified_agent_stop_active(db))
