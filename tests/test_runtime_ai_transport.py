@@ -87,3 +87,67 @@ class RuntimeTransportTests(unittest.TestCase):
             cloud_diagnostic_prompt("private-stage",{},[])
         with self.assertRaises(ValueError):
             cloud_diagnostic_prompt("analysis",{},[("verified_repair",1)]*11)
+
+
+    def test_hybrid_routes_known_runbook_and_verification_locally(self):
+        self.settings["ai_mode"]="hybrid"
+        self.case["event"]=json.dumps({"labels":{"alertname":"InfraOps Alloy stopped","infraops_action":"start_alloy"}})
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local diagnostic evidence requires independent verification."}}]})
+        self.ai(self.case,"analysis","private","session")
+        self.assertIn("localhost",self.opener.open.call_args.args[0].full_url)
+        self.env["reserve_cost"].assert_not_called()
+        self.case["event"]=json.dumps({"labels":{"alertname":"unknown"}})
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local verification evidence is incomplete."}}]})
+        self.ai(self.case,"verification","private","session")
+        self.assertIn("localhost",self.opener.open.call_args.args[0].full_url)
+
+    def test_cloud_failure_keeps_budget_reservation_and_falls_back(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.opener.open.side_effect=[TimeoutError(),self.response({"choices":[{"message":{"content":"Local fallback diagnostic advice."}}]})]
+        self.assertIn("fallback",self.ai(self.case,"resolution","private","session"))
+        self.env["reserve_cost"].assert_called_once()
+        self.env["settle_cost"].assert_not_called()
+        self.assertIn("cloud",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.assertEqual(self.opener.open.call_count,2)
+
+    def test_cloud_budget_denied_falls_back_without_cloud_request(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.env["reserve_cost"].side_effect=RuntimeError("budget exhausted")
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local budget-safe diagnostic advice."}}]})
+        self.assertIn("budget-safe",self.ai(self.case,"analysis","private","session"))
+        self.opener.open.assert_called_once()
+        self.assertIn("localhost",self.opener.open.call_args.args[0].full_url)
+        self.env["settle_cost"].assert_not_called()
+
+    def test_invalid_local_endpoint_never_transmits_private_evidence(self):
+        self.settings["ai_mode"]="local_only"
+        for endpoint in ("file:///tmp/model","http://user:pass@localhost/v1","http://localhost/v1?x=1","http://localhost/v1#x"):
+            with self.subTest(endpoint=endpoint),patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":endpoint}):
+                self.env["RESOLVER_BACKEND_FAILURES"].clear()
+                with self.assertRaises(RuntimeError):
+                    self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_not_called()
+        self.env["reserve_cost"].assert_not_called()
+
+    def test_local_circuit_recovers_after_cooldown(self):
+        self.settings["ai_mode"]="local_only"
+        self.env["RESOLVER_BACKEND_FAILURES"]["local"]=100
+        with patch("time.monotonic",return_value=99):
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_not_called()
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local diagnostic backend recovered."}}]})
+        with patch("time.monotonic",return_value=101):
+            self.assertIn("recovered",self.ai(self.case,"analysis","private","session"))
+        self.assertNotIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+
+    def test_cloud_incomplete_response_cannot_be_accepted(self):
+        self.settings["ai_mode"]="cloud_first"
+        with patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"","INFRAOPS_LOCAL_AI_MODEL":""}):
+            for response in ({"output":[]},{"output":[{"type":"message","content":[{"type":"output_text","text":"Diagnostika nedokončená: unavailable"}]}]}):
+                self.env["RESOLVER_BACKEND_FAILURES"].clear()
+                self.opener.open.return_value=self.response(response)
+                with self.assertRaises(RuntimeError):
+                    self.ai(self.case,"verification","private","session")
+        self.assertEqual(self.env["reserve_cost"].call_count,2)
+        self.assertEqual(self.env["settle_cost"].call_count,2)
