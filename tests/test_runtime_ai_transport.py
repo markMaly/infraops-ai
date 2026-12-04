@@ -6,6 +6,7 @@ from unittest.mock import patch,Mock
 import test_upgrade_v232 as legacy
 from resolver.adaptive_routing import adaptive_route,adaptive_report_valid
 from resolver.runbook_learning import runbook_performance
+from resolver.cloud_prompt_privacy import cloud_diagnostic_prompt
 
 class RuntimeTransportTests(unittest.TestCase):
     def setUp(self):
@@ -15,7 +16,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.env=self.fixture.env
         # The original function is recovered from the same runtime source, not a fake implementation.
         exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
-        self.env.update(adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
+        self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
         self.fixture.event()
         self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
         self.ai=self.env["resolver_ai"]
