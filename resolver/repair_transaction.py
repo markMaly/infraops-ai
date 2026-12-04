@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 from .auto_policy import authorize_auto_write
 
-def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None):
+def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None,application_verification_required=False):
     if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
         raise ValueError("Invalid dispatch ID")
     def stopped():
@@ -63,7 +63,7 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     except Exception:
         return persist("verification_unknown")
     if result is True:
-        return persist("verified")
+        return persist("process_verified" if application_verification_required else "verified")
     if result is not False:
         return persist("verification_unknown")
     if operation.get("rollback_tested") is not True or not checks["rollback_ready"] or stopped():
