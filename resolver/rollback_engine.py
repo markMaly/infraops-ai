@@ -111,3 +111,60 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
     def verify_rollback():
         return canonical_state(read_state())==authenticated().before and restored_health() is True
     return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot)
+
+
+# Production registration is deliberately empty until a specific adapter has
+# passed isolated device tests. An acceptance document cannot register code.
+PRODUCTION_ROLLBACK_ADAPTERS = {}
+
+def production_rollback_acceptance(target,version,contract_sha256,*,path="/etc/infraops/rollback-acceptance.json",now=None):
+    """Check root-owned, time-limited acceptance of a specific compiled contract."""
+    import os
+    import stat
+    import re
+    import math
+    import time
+    from pathlib import Path
+    try:
+        if not isinstance(contract_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",contract_sha256):
+            return False
+        p=Path(path)
+        if not p.is_absolute() or p.resolve()!=p:
+            return False
+        for parent in p.parents:
+            info=parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
+                return False
+        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            info=os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:
+                return False
+            raw=stream.read(32769)
+        if len(raw)>32768:
+            return False
+        records=json.loads(raw)
+        if not isinstance(records,list) or len(records)>64:
+            return False
+        matching=[r for r in records if isinstance(r,dict) and r.get("target")==target and r.get("version")==version]
+        if len(matching)!=1:
+            return False
+        r=matching[0]
+        if set(r)!={"target","version","contract_sha256","accepted_at","expires_at","atomic_apply_restore","independent_health","crash_tests","evidence"}:
+            return False
+        now=time.time() if now is None else now
+        start,end=r["accepted_at"],r["expires_at"]
+        return (r["contract_sha256"]==contract_sha256 and all(r[k] is True for k in ("atomic_apply_restore","independent_health","crash_tests"))
+                and isinstance(r["evidence"],str) and bool(re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",r["evidence"]))
+                and all(type(v) in (int,float) and math.isfinite(v) for v in (start,end,now))
+                and start<=now<end and 0<end-start<=86400)
+    except Exception:
+        return False
+
+def production_rollback_ready(target,version):
+    """No caller-provided callback or acceptance file can enroll an adapter."""
+    try:
+        contract=PRODUCTION_ROLLBACK_ADAPTERS.get((target,version))
+        return isinstance(contract,str) and production_rollback_acceptance(target,version,contract)
+    except Exception:
+        return False
