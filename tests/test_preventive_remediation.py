@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 import tempfile
 from pathlib import Path
-from resolver.preventive_remediation import preventive_enqueue,preventive_authorized,preventive_certificate_bindings,preventive_mark_verified
+from resolver.preventive_remediation import preventive_enqueue,preventive_authorized,preventive_certificate_bindings,preventive_mark_verified,preventive_prediction_enqueue,preventive_prediction_authorized,preventive_prediction_bindings
 from resolver.preventive_maintenance import maintenance_update
 
 class PreventiveRemediationTests(unittest.TestCase):
@@ -73,3 +73,31 @@ class PreventiveRemediationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as c:
             c.execute("UPDATE certificate_health SET result='[]'")
         self.assertEqual(self.enqueue(),[])
+
+    def test_prediction_requires_confirmed_fresh_evidence_and_binding(self):
+        spec={"device":"dns1","category":"dns_failure","instance":"dns1","kind":"technitium","resource":"dns1"}
+        with sqlite3.connect(self.db) as c:
+            c.execute("CREATE TABLE prevention_state(device TEXT,category TEXT,observed REAL,sample REAL,status TEXT,streak INTEGER,result TEXT)")
+            c.execute("INSERT INTO prevention_state VALUES (?,?,?,?,?,?,?)",("dns1","dns_failure",self.now,self.now,"sustained_pressure",1,"{}"))
+        maintenance_update(self.db,[{"source":"prediction","target":"dns1:dns_failure","status":"sustained_pressure","observed":self.now,"risk":("high","investigate_sustained_resource_pressure")}],self.now)
+        service=lambda labels:{"kind":"technitium","device":"dns1"}
+        docker=lambda labels:None
+        enqueue=lambda:preventive_prediction_enqueue(self.db,[spec],service,docker,self.settings,self.now)
+        self.assertEqual(enqueue(),[])
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE prevention_state SET streak=2")
+        self.assertEqual(len(enqueue()),1)
+        self.assertEqual(enqueue(),[])
+        with sqlite3.connect(self.db) as c:
+            event=json.loads(c.execute("SELECT event FROM incidents").fetchone()[0])
+        self.assertTrue(preventive_prediction_authorized(self.db,event,[spec],service,docker,self.now))
+        self.assertFalse(preventive_prediction_authorized(self.db,event,[spec],service,docker,self.now+901))
+        self.assertFalse(preventive_prediction_authorized(self.db,event,[],service,docker,self.now))
+        self.assertFalse(preventive_prediction_authorized(self.db,event,[spec],lambda labels:None,docker,self.now))
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE prevention_state SET status='observed_normal'")
+        self.assertFalse(preventive_prediction_authorized(self.db,event,[spec],service,docker,self.now))
+    def test_prediction_rejects_storage_and_link_writes(self):
+        for category in ("storage_io","storage_capacity","link_failure"):
+            with self.assertRaises(ValueError):
+                preventive_prediction_bindings([{"device":"nuc","category":category,"instance":"nuc","kind":"ubuntu","resource":"nuc"}])
