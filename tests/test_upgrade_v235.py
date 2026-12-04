@@ -31,6 +31,8 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('"version":"2.35"',staged)
             self.assertIn('def resolver_test_local_backend()',staged)
             self.assertIn('class WorkerSupervisor:',staged)
+            self.assertIn('heartbeat=resolver_supervisor_heartbeat_age',staged)
+            self.assertIn("globals()['RESOLVER_SUPERVISOR_HEALTH']=supervisor.snapshot",staged)
             self.assertIn('def certificate_health_worker():',staged)
             self.assertIn('def preventive_maintenance_worker():',staged)
             self.assertIn("if self.path=='/maintenance':",staged)
