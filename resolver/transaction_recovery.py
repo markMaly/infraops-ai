@@ -76,7 +76,7 @@ def production_reconciliation_inventory(base):
                 if claims not in tables:
                     continue
                 if "repair_transactions" in tables:
-                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked') ORDER BY c.created LIMIT 101").fetchall()
+                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_closed') ORDER BY c.created LIMIT 101").fetchall()
                 else:
                     rows=db.execute("SELECT dispatch,'claim_without_transaction',created FROM "+claims+" ORDER BY created LIMIT 101").fetchall()
             result.extend({"ledger":kind,"dispatch_id":i,"state":state,"updated":stamp,"requires_operator_review":True,"automatic_replay":False} for i,state,stamp in rows[:100])
@@ -91,3 +91,42 @@ def production_reconciliation_dispatch(q):
         raise ValueError("Invalid reconciliation request")
     with LOCK:
         return {"transactions":production_reconciliation_inventory(BASE),"authority":"none","automatic_replay":False}
+
+
+def operator_close_transaction(base,kind,dispatch,expected_state,expected_updated,operator,evidence,quiescent,stopped):
+    """Offline operator disposition, not repair success or permission to replay."""
+    import os
+    import stat
+    import re
+    import math
+    from pathlib import Path
+    claims={"service":"auto_service_claims","docker":"docker_claims","access":"access_claims","maintenance":"maintenance_claims"}
+    if kind not in claims or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or expected_state not in RECOVERABLE_STATES|{"claim_without_transaction"} or type(expected_updated) not in (int,float) or not math.isfinite(expected_updated):
+        raise ValueError("Invalid reconciliation identity")
+    if not isinstance(operator,str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}",operator) or not isinstance(evidence,str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",evidence):
+        raise ValueError("Operator and external evidence reference required")
+    if stopped() is not True or quiescent() is not True:
+        return "blocked"
+    path=Path(base)/("automatic-"+kind+".sqlite")
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+        raise ValueError("Untrusted ledger")
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        claim=db.execute("SELECT created FROM "+claims[kind]+" WHERE dispatch=?",(dispatch,)).fetchone()
+        if claim is None:
+            return "not_pending"
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
+        row=db.execute("SELECT state,updated FROM repair_transactions WHERE dispatch_id=?",(dispatch,)).fetchone()
+        current=row or ("claim_without_transaction",claim[0])
+        if current!=(expected_state,expected_updated):
+            return "transaction_changed"
+        if stopped() is not True or quiescent() is not True:
+            return "blocked"
+        stamp=time.time()
+        db.execute("CREATE TABLE IF NOT EXISTS operator_reconciliation (dispatch_id TEXT PRIMARY KEY,previous_state TEXT NOT NULL,previous_updated REAL NOT NULL,operator TEXT NOT NULL,evidence TEXT NOT NULL,closed REAL NOT NULL)")
+        db.execute("INSERT INTO operator_reconciliation VALUES (?,?,?,?,?,?)",(dispatch,*current,operator,evidence,stamp))
+        db.execute("INSERT INTO repair_transactions VALUES (?,'operator_closed',?) ON CONFLICT(dispatch_id) DO UPDATE SET state=excluded.state,updated=excluded.updated",(dispatch,stamp))
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'operator_closed',?)",(dispatch,stamp))
+    return "operator_closed"
