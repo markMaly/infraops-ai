@@ -8,7 +8,7 @@ import test_upgrade_v232 as legacy
 from resolver.cloudflare_auto import cloudflare_auto_enrollment,match_cloudflare_auto,cloudflare_auto_observe
 from resolver.cloudflare_recovery import cloudflare_recovery_enrollment
 from resolver.repair_planner import build_repair_plan,ensure_repair_plan,repair_plan_transition,advance_repair_plan
-from resolver.recovery_orchestration import recovery_target,reserve_recovery_target,settle_recovery_reservation
+from resolver.recovery_orchestration import recovery_target,reserve_recovery_target,settle_recovery_reservation,recovery_reservation_schema,acknowledge_recovery_reservation
 
 class CloudflareRuntimeTests(unittest.TestCase):
     def setUp(self):
@@ -40,6 +40,10 @@ class CloudflareRuntimeTests(unittest.TestCase):
             return {"id":self.dispatch,"status":"executed"}
         if q["_ui"]=="list":
             return [{"id":self.dispatch,"status":"executed","kind":"automatic_docker_start","request":{"selector":"cloudflared"},"before":{"id":"a"*64}}]
+        if q['_ui']=='repair_application_ack':
+            self.assertEqual(q['dispatch_id'],self.dispatch)
+            self.assertEqual(q['target'],'docker:cloudflared')
+            return {'status':'application_verified','target':q['target'],'dispatch_id':q['dispatch_id']}
         raise AssertionError(q)
     def prepare(self):
         self.f.event(labels=self.labels,received=time.time()-5)
@@ -53,10 +57,13 @@ class CloudflareRuntimeTests(unittest.TestCase):
         self.f.tick()
         self.assertEqual(self.f.case()["phase"],"verification_review")
         self.assertEqual(len(self.f.rows("resolver_memory")),1)
-        self.assertEqual(self.f.rows("recovery_reservations"),[])
+        self.assertEqual(self.f.rows("recovery_reservations")[0][-1],"awaiting_executor_ack")
         self.f.due()
         self.f.tick()
         self.assertEqual(self.f.case()["phase"],"resolved")
+        self.assertEqual(self.f.rows("recovery_reservations")[0][-1],"awaiting_executor_ack")
+        self.f.tick()
+        self.assertEqual(self.f.rows("recovery_reservations"),[])
         self.assertEqual(sum(call.args[0]["_ui"]=="full_auto_docker_start" for call in self.f.rpc.call_args_list),1)
     def test_safe_mode_no_write(self):
         self.prepare()
