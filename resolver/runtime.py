@@ -539,7 +539,7 @@ def resolver_jira_history(case):
 		return []
 
 
-def resolver_training_export():
+def resolver_training_rows_internal():
 	"""Curated, metadata-only JSONL export; no raw alerts, reports or credentials.
 	No training or model upload is performed by this function.
 	"""
@@ -568,6 +568,17 @@ def resolver_training_export():
 	if 'rca_training_rows' in globals():
 		for reviewed in rca_training_rows(DB):
 			yield json.dumps(reviewed,ensure_ascii=True)
+
+
+def resolver_training_export():
+	"""Fail closed unless the privacy module and private export key are available."""
+	loader=globals().get('training_export_key')
+	project=globals().get('training_private_row')
+	if not callable(loader) or not callable(project):
+		raise RuntimeError('Training privacy module unavailable')
+	key=loader()
+	for line in resolver_training_rows_internal():
+		yield json.dumps(project(json.loads(line),key),ensure_ascii=True)
 
 
 def resolver_export_file(destination):
