@@ -10,6 +10,10 @@ class DockerRecoveryTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        from cryptography.fernet import Fernet
+        key=Path(tmp.name)/'rollback.key'
+        key.write_bytes(Fernet.generate_key())
+        key.chmod(0o600)
         self.before={"service":"loki","id":"a"*64,"running":False,"status":"exited"}
         self.active=dict(self.before,running=True,status="running")
         self.read=Mock(side_effect=[self.before,self.before,self.active])
