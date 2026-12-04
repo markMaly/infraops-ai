@@ -123,7 +123,59 @@ def prevention_long_term(db,device,kind,now):
     return output
 
 
+PREDICTION_HORIZONS={"30m":1800,"24h":86400,"7d":604800}
+
+def prevention_calibration_update(db,device,kind,result,now):
+    """Score one outstanding forecast per series/horizon using future observed medians.
+    This measures conditional forecast precision, not incident prediction recall or causality.
+    """
+    threshold=CORRELATION_METRICS[kind][3]
+    stamp=result.get("sample_time")
+    value=result.get("current_median")
+    fresh=all(type(v) in (float,int) and math.isfinite(v) for v in (stamp,value)) and 0<=now-stamp<=60
+    pending=db.execute("SELECT horizon,issued,due,last_sample,max_gap,observations FROM prevention_forecasts WHERE device=? AND category=? AND verdict='pending'",(device,kind)).fetchall()
+    for horizon,issued,due,last_sample,max_gap,count in pending:
+        if fresh and issued+600<=stamp<=due and stamp>last_sample:
+            gap=max(max_gap,stamp-last_sample)
+            verdict="hit" if value>=threshold else "pending"
+            db.execute("UPDATE prevention_forecasts SET last_sample=?,max_gap=?,observations=?,verdict=?,settled=?,crossed=? WHERE device=? AND category=? AND horizon=? AND issued=?",(stamp,gap,count+1,verdict,now if verdict=="hit" else None,stamp if verdict=="hit" else None,device,kind,horizon,issued))
+            last_sample,max_gap,count=stamp,gap,count+1
+            if verdict=="hit":
+                continue
+        if now>=due+60:
+            # Missing coverage is censored, not a false forecast.
+            complete=count>=max(1,math.floor((due-issued-600)/300)) and max(max_gap,due-last_sample)<=960 and due-last_sample<=360
+            db.execute("UPDATE prevention_forecasts SET verdict=?,settled=? WHERE device=? AND category=? AND horizon=? AND issued=? AND verdict='pending'",("miss" if complete else "unknown",now,device,kind,horizon,issued))
+    if not fresh or value>=threshold:
+        return
+    candidates={"30m":{"status":result.get("trend_status"),"threshold_eta_seconds":result.get("threshold_eta_seconds")},**result.get("long_term",{})}
+    for horizon,maximum in PREDICTION_HORIZONS.items():
+        forecast=candidates.get(horizon,{})
+        eta=forecast.get("threshold_eta_seconds")
+        if forecast.get("status")!="consistent_rise" or type(eta) is not int or not 900<=eta<=maximum:
+            continue
+        if db.execute("SELECT 1 FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND (verdict='pending' OR issued>?)",(device,kind,horizon,now-maximum)).fetchone():
+            continue
+        db.execute("INSERT OR IGNORE INTO prevention_forecasts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",(device,kind,horizon,now,now+eta,stamp,0,0,"pending",None,None,threshold))
+
+def prevention_calibration_snapshot(db,device,kind,now):
+    output={}
+    for horizon in PREDICTION_HORIZONS:
+        rows=db.execute("SELECT verdict,COUNT(*),AVG(CASE WHEN verdict='hit' THEN due-crossed END) FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND issued BETWEEN ? AND ? GROUP BY verdict",(device,kind,horizon,now-30*86400,now)).fetchall()
+        counts=dict.fromkeys(("hit","miss","unknown","pending"),0)
+        lead=None
+        for verdict,count,avg in rows:
+            if verdict in counts:
+                counts[verdict]=count
+            if verdict=="hit":
+                lead=round(avg,1) if avg is not None else None
+        total=counts["hit"]+counts["miss"]
+        output[horizon]={**counts,"evaluated":total,"precision":round(counts["hit"]/total,3) if total else None,"mean_early_crossing_seconds":lead,"authority":"none"}
+    return output
+
+
 def prevention_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS prevention_forecasts(device TEXT,category TEXT,horizon TEXT,issued REAL,due REAL,last_sample REAL,max_gap REAL,observations INTEGER,verdict TEXT,settled REAL,crossed REAL,threshold REAL,PRIMARY KEY(device,category,horizon,issued))")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_history(device TEXT,category TEXT,bucket INTEGER,value REAL,PRIMARY KEY(device,category,bucket))")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_state(device TEXT,category TEXT,observed REAL,sample REAL,status TEXT,streak INTEGER,result TEXT,PRIMARY KEY(device,category))")
 
@@ -156,8 +208,13 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
             if stamp is not None and type(result.get("current_median")) in (int,float) and 0<=now-stamp<=60:
                 db.execute("INSERT OR IGNORE INTO prevention_history VALUES (?,?,?,?)",(device,kind,int(stamp//300)*300,result["current_median"]))
             result["long_term"]=prevention_long_term(db,device,kind,now)
+            prevention_calibration_update(db,device,kind,result,now)
             db.execute("INSERT OR REPLACE INTO prevention_state VALUES (?,?,?,?,?,?,?)",(device,kind,now,stamp,status,streak,json.dumps(result)))
     with closing(sqlite3.connect(database)) as db,db:
+        db.execute("DELETE FROM prevention_forecasts WHERE issued<?",(now-30*86400,))
+        for device,kind in db.execute("SELECT DISTINCT device,category FROM prevention_forecasts WHERE verdict='pending'").fetchall():
+            if (device,kind) not in targets:
+                db.execute("UPDATE prevention_forecasts SET verdict='unknown',settled=? WHERE device=? AND category=? AND verdict='pending'",(now,device,kind))
         db.execute("DELETE FROM prevention_history WHERE bucket<?",(int(now//3600)*3600-7*86400,))
         for device,kind in db.execute("SELECT DISTINCT device,category FROM prevention_history").fetchall():
             if (device,kind) not in targets:
@@ -171,11 +228,12 @@ def prevention_snapshot(database,now=None):
     with closing(sqlite3.connect(database)) as db,db:
         prevention_schema(db)
         rows=db.execute("SELECT device,category,observed,sample,status,streak,result FROM prevention_state ORDER BY device,category LIMIT 24").fetchall()
+        calibration={(r[0],r[1]):prevention_calibration_snapshot(db,r[0],r[1],now) for r in rows}
     result=[]
     for device,category,observed,sample,status,streak,raw in rows:
         fresh=sample is not None and 0<=now-sample<=900 and 0<=now-observed<=900
         value=json.loads(raw) if fresh else {"status":"stale","authority":"none"}
-        result.append({**value,"device":device,"category":category,"observed":observed,"sample_time":sample if fresh else None,"confirmations":streak if fresh else 0,"authority":"none"})
+        result.append({**value,"device":device,"category":category,"observed":observed,"sample_time":sample if fresh else None,"confirmations":streak if fresh else 0,"calibration":calibration[(device,category)],"authority":"none"})
     return result
 
 def prevention_maintenance_signals(database,now):
