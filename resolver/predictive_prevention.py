@@ -83,7 +83,48 @@ def prevention_projection(kind,samples,now):
         status="uncertain"
     return {**base,"status":status,"sample_time":recent[-1][0],"baseline_median":round(baseline,2),"current_median":round(current,2),"threshold":threshold,**prevention_trend(ordered,threshold,delta)}
 
+def prevention_long_term(db,device,kind,now):
+    """Advisory 24-hour and seven-day trends from completed hourly buckets."""
+    from statistics import median
+    _,low,high,threshold,delta,_=CORRELATION_METRICS[kind]
+    boundary=int(now//3600)*3600
+    rows=db.execute("SELECT bucket,value FROM prevention_history WHERE device=? AND category=? AND bucket>=? AND bucket<? ORDER BY bucket",(device,kind,boundary-7*86400,boundary)).fetchall()
+    hours={}
+    for bucket,value in rows:
+        if type(value) in (float,int) and math.isfinite(value) and low<=value<=high:
+            hours.setdefault(bucket//3600*3600,[]).append(value)
+    points=[(hour+1800,median(values)) for hour,values in sorted(hours.items()) if len(values)>=9]
+    output={}
+    for name,duration in (("24h",86400),("7d",7*86400)):
+        series=[p for p in points if p[0]>=boundary-duration]
+        expected=duration//3600
+        base={"status":"insufficient_evidence","covered_hours":len(series),"expected_hours":expected,"threshold_eta_seconds":None,"authority":"none"}
+        if len(series)<math.ceil(expected*.9) or series[0][0]>boundary-duration+5400 or series[-1][0]<boundary-5400 or any(b[0]-a[0]>7200 for a,b in zip(series,series[1:])):
+            output[name]=base
+            continue
+        groups=[[p for p in series if min(2,int(3*(p[0]-(boundary-duration))/duration))==i] for i in range(3)]
+        if any(len(g)<4 for g in groups):
+            output[name]=base
+            continue
+        centers=[(median(t for t,v in g),median(v for t,v in g)) for g in groups]
+        slopes=[(b[1]-a[1])/(b[0]-a[0]) for a,b in zip(centers,centers[1:])]
+        slope=median(slopes)
+        residual=[abs(v-(centers[1][1]+slope*(t-centers[1][0]))) for t,v in series]
+        latest=median(v for t,v in series[-3:])
+        if min(slopes)<=0 or min(slopes)<max(slopes)*.5 or centers[-1][1]-centers[0][1]<delta:
+            output[name]={**base,"status":"not_consistently_rising"}
+            continue
+        if median(residual)>delta/4 or sum(r<=delta/2 for r in residual)/len(residual)<.8:
+            output[name]={**base,"status":"noisy"}
+            continue
+        eta=(threshold-latest)/slope-(now-median(t for t,v in series[-3:]))
+        estimate=int(math.ceil(eta/3600)*3600) if eta>0 else None
+        output[name]={**base,"status":"threshold_already_reached" if latest>=threshold else "consistent_rise","slope_per_hour":round(slope*3600,4),"threshold_eta_seconds":estimate if estimate is not None and estimate<=duration else None}
+    return output
+
+
 def prevention_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS prevention_history(device TEXT,category TEXT,bucket INTEGER,value REAL,PRIMARY KEY(device,category,bucket))")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_state(device TEXT,category TEXT,observed REAL,sample REAL,status TEXT,streak INTEGER,result TEXT,PRIMARY KEY(device,category))")
 
 def prevention_collect(database,enrollment,now=None,reader=correlation_metric_read):
@@ -112,8 +153,15 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
                     # Re-evaluating the same scrape must not create another confirmation.
                     continue
                 streak=old[3]+1 if old and old[2]==status and old[1] is not None and 240<=stamp-old[1]<=900 else 1
+            if stamp is not None and type(result.get("current_median")) in (int,float) and 0<=now-stamp<=60:
+                db.execute("INSERT OR IGNORE INTO prevention_history VALUES (?,?,?,?)",(device,kind,int(stamp//300)*300,result["current_median"]))
+            result["long_term"]=prevention_long_term(db,device,kind,now)
             db.execute("INSERT OR REPLACE INTO prevention_state VALUES (?,?,?,?,?,?,?)",(device,kind,now,stamp,status,streak,json.dumps(result)))
     with closing(sqlite3.connect(database)) as db,db:
+        db.execute("DELETE FROM prevention_history WHERE bucket<?",(int(now//3600)*3600-7*86400,))
+        for device,kind in db.execute("SELECT DISTINCT device,category FROM prevention_history").fetchall():
+            if (device,kind) not in targets:
+                db.execute("DELETE FROM prevention_history WHERE device=? AND category=?",(device,kind))
         for device,kind in db.execute("SELECT device,category FROM prevention_state").fetchall():
             if (device,kind) not in targets:
                 db.execute("DELETE FROM prevention_state WHERE device=? AND category=? AND observed<=?",(device,kind,now))
