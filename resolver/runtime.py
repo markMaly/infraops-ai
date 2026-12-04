@@ -821,6 +821,7 @@ def resolver_service_tick(c,target,settings):
 			return
 		if policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
 			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
+			resolver_prediction_intervention(c,dispatch)
 			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch})
 		else:
 			result=service_recovery_proposal(target,device_rpc)
@@ -998,6 +999,7 @@ def resolver_docker_tick(c,target,settings):
 			return
 		if not resolver_preventive_guard(c):
 			raise ValueError('Preventive evidence no longer authorizes container dispatch')
+		resolver_prediction_intervention(c,dispatch)
 		result=device_rpc({'_ui':'full_auto_docker_start','service':target['service'],'dispatch_id':dispatch,'expected_id':state['id']})
 		if result.get('status')!='executed' or result.get('id')!=dispatch:
 			raise ValueError('Unverified executor result')
@@ -1254,6 +1256,23 @@ def resolver_maintenance_observe(c,target):
 		return maintenance_recovery_observe(target,diagnosis or {},probe,c['attempt_at'] or c['started'],time.time())
 	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
 		return {'status':'unknown'}
+
+
+def resolver_prediction_intervention(c,dispatch):
+	# Record possible intervention before sending a write, even if the response
+	# is lost. No claim is made that the intervention prevented an incident.
+	event=json.loads(c['event'])
+	if event.get('origin')!='preventive_maintenance' or 'prediction_binding' not in event:
+		return
+	spec=event['prediction_binding']
+	if not resolver_preventive_guard(c):
+		raise ValueError('Prediction binding no longer authorized')
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		current=db.execute('SELECT generation,phase,attempts,operation FROM resolver_cases WHERE id=?',(c['id'],)).fetchone()
+		if current!=(c['generation'],'dispatching',1,None):
+			raise ValueError('Prediction dispatch no longer current')
+		prevention_record_intervention(db,spec['device'],spec['category'],dispatch,time.time())
 
 
 def resolver_preventive_guard(c):
