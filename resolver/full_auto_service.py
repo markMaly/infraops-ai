@@ -70,6 +70,10 @@ def full_auto_service_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
+            # Audit persistence and remote observation can take time. Revalidate
+            # immediately before issuing the fixed write, not just before audit.
+            if stop() or enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
+                return False
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
         def verify():
