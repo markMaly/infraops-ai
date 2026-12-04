@@ -64,7 +64,7 @@ def enrolled_maintenance_dispatch(q):
             if db.execute("SELECT 1 FROM maintenance_claims WHERE dispatch=? OR (device=? AND kind=? AND created>?)",(dispatch,device,kind,time.time()-86400)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='repair_transactions' AND type='table'").fetchone():
-                if db.execute("SELECT 1 FROM maintenance_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.kind=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked'))",(device,kind)).fetchone():
+                if db.execute("SELECT 1 FROM maintenance_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.kind=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(device,kind)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM maintenance_claims WHERE device=? AND kind=?",(device,kind)).fetchone():
                 return {"status":"blocked"}
