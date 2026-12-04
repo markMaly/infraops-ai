@@ -5,6 +5,7 @@ import math
 import os
 import re
 import stat
+from .rca_review import RCA_REVIEW_KINDS,RCA_VERDICTS
 
 TRAINING_KEY_PATH="/etc/infraops/training-export.key"
 
@@ -67,7 +68,6 @@ def training_private_row(row,key):
                 raise ValueError("Invalid boolean metadata")
         elif field in ("hypothesis","operator_verdict"):
             # Only reviewed taxonomy constants from the RCA module, not free text.
-            from .rca_review import RCA_REVIEW_KINDS,RCA_VERDICTS
             if not isinstance(value,str) or value not in (RCA_REVIEW_KINDS if field=="hypothesis" else RCA_VERDICTS):
                 raise ValueError("Invalid RCA taxonomy")
         result[field]=value
