@@ -8,6 +8,9 @@ import sys
 import time
 import fcntl
 import socket
+import http.client
+import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 CONFIG="/etc/infraops/plex-recovery.json"
@@ -32,8 +35,10 @@ def plex_config(path=CONFIG):
     p=trusted_file(path,True)
     with p.open() as f:
         data=json.loads(f.read(4097))
-    if not isinstance(data,dict) or set(data)!={"enabled","accepted","install_path","script","script_sha256","storage_check","storage_check_sha256"} or data["enabled"] is not True or data["accepted"] is not True:
+    if not isinstance(data,dict) or set(data)!={"enabled","accepted","install_path","script","script_sha256","storage_check","storage_check_sha256","machine_identifier"} or data["enabled"] is not True or data["accepted"] is not True:
         raise ValueError("Plex recovery not accepted")
+    if not isinstance(data["machine_identifier"],str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}",data["machine_identifier"]):
+        raise ValueError("Invalid Plex identity")
     for field in ("script","storage_check"):
         p=trusted_file(data[field])
         if not os.access(p,os.X_OK) or hashlib.sha256(p.read_bytes()).hexdigest()!=data[field+"_sha256"]:
@@ -63,6 +68,26 @@ def run(args,timeout=5):
 def qpkg_value(key):
     return run(["/sbin/getcfg","-f","/etc/config/qpkg.conf","PlexMediaServer",key])
 
+def plex_application_healthy(config,connection=http.client.HTTPConnection):
+    """Fixed local read-only identity endpoint. Never follow redirects or use tokens."""
+    conn=None
+    try:
+        conn=connection("127.0.0.1",32400,timeout=3)
+        conn.request("GET","/identity",headers={"Accept":"application/xml","Connection":"close"})
+        reply=conn.getresponse()
+        if reply.status!=200:
+            return False
+        raw=reply.read(8193)
+        if len(raw)>8192 or b"<!" in raw:
+            return False
+        root=ET.fromstring(raw)
+        return root.tag=="MediaContainer" and root.get("machineIdentifier")==config["machine_identifier"] and bool(root.get("version"))
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
 def plex_observe(config):
     if stopped() or plex_config()!=config:
         return "blocked"
@@ -72,6 +97,7 @@ def plex_observe(config):
         return "blocked"
     expected=Path(config["install_path"])/"Plex Media Server"
     # Exact executable identity; unreadable process entries fail closed.
+    matches=0
     for p in Path("/proc").iterdir():
         if not p.name.isdigit():
             continue
@@ -82,9 +108,12 @@ def plex_observe(config):
         except OSError:
             return "blocked"
         if target==str(expected):
-            return "healthy"
+            matches+=1
+            continue
         if Path(target).name in ("Plex Media Server","Plex Media Server (deleted)"):
             return "blocked"
+    if matches:
+        return "healthy" if matches==1 and plex_application_healthy(config) else "blocked"
     # An occupied or ambiguous local endpoint must not trigger a start.
     try:
         with socket.create_connection(("127.0.0.1",32400),timeout=2):
@@ -99,6 +128,8 @@ def plex_apply(config,observe=plex_observe,runner=run,stop=stopped,sleep=time.sl
         return False
     runner([config["script"],"start"],timeout=30)
     for i in range(5):
+        if stop():
+            return False
         if observe(config)=="healthy":
             return True
         if i<4:
