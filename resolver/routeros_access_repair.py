@@ -9,7 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
-from .repair_transaction import execute_repair_transaction
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 def access_enable_command(identity,port,object_id):
     if not isinstance(identity,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",identity) or not isinstance(port,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",port) or not isinstance(object_id,str) or not re.fullmatch(r"\*[A-Fa-f0-9]{1,16}",object_id):
@@ -57,7 +57,9 @@ def routeros_access_repair_dispatch(q):
             if db.execute("SELECT 1 FROM access_claims WHERE dispatch=? OR (device=? AND port=? AND created>?)",(dispatch,device,port,time.time()-3600)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
-                if db.execute("SELECT 1 FROM access_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.port=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(device,port)).fetchone():
+                for (prior,) in db.execute("SELECT c.dispatch FROM access_claims c JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.port=? AND t.state='process_verified'",(device,port)).fetchall():
+                    reconcile_application_verification(db,prior,'network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest())
+                if db.execute("SELECT 1 FROM access_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.port=? AND (t.state IS NULL OR t.state NOT IN ('application_verified','blocked','operator_released'))",(device,port)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM access_claims WHERE device=? AND port=?",(device,port)).fetchone():
                 return {"status":"blocked"}
