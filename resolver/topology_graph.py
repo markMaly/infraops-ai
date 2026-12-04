@@ -2,7 +2,7 @@
 import sqlite3
 import time
 from contextlib import closing
-from .topology_changes import topology_change_history,topology_attachment_candidates
+from .topology_changes import topology_change_history,topology_attachment_candidates,topology_port_evidence
 from .config_drift import config_drift_history
 
 def build_topology_graph(rows,now,max_age=3600):
@@ -41,6 +41,7 @@ def topology_graph_snapshot(database):
     result=build_topology_graph(rows[:2000],now)
     result["truncated"]=len(rows)>2000
     result["attachment_candidates"]=topology_attachment_candidates(database,now)
+    result["attachment_evidence"]=topology_port_evidence(database,result["attachment_candidates"],now)
     result["changes"]=topology_change_history(database)
     result["configuration_changes"]=config_drift_history(database)
     return result
