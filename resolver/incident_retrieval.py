@@ -122,3 +122,43 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
         verified=outcome=="verified_repair" and terminal=="resolved" and attempts==1 and key not in conflicts
         results.append({"concepts":sorted(shared),"similarity":round(score,3),"outcome":outcome,"attempts":attempts,"observed":stamp,"same_target":key in matches,"terminal_verified":verified,"conflicting_outcomes":key in conflicts,"authority":"none"})
     return sorted(results,key=lambda r:(not r["same_target"],-r["similarity"],not r["terminal_verified"],-r["observed"]))[:limit]
+
+
+def incident_retrieval_backfill(database,now=None,limit=100):
+    """Bounded, resumable indexing of only the currently stored episode.
+    Older generations lack immutable event labels and cannot safely be inferred.
+    No outcome, incident, or episode records are modified.
+    """
+    now=time.time() if now is None else now
+    if type(limit) is not int or not 1<=limit<=500:
+        raise ValueError("Invalid backfill limit")
+    stats={"examined":0,"indexed":0,"skipped":0}
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"incidents","resolver_cases","resolver_episodes","resolver_outcomes"}<=tables:
+            return stats
+        db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_backfill (incident TEXT,generation INTEGER,status TEXT NOT NULL,PRIMARY KEY(incident,generation))")
+        db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_targets (incident TEXT,generation INTEGER,target_hash TEXT NOT NULL,PRIMARY KEY(incident,generation))")
+        rows=db.execute("""SELECT c.id,c.generation,c.fingerprint,i.event
+          FROM resolver_cases c JOIN incidents i ON i.id=c.id
+          JOIN resolver_episodes e ON e.incident=c.id AND e.generation=c.generation AND e.fingerprint=c.fingerprint
+          WHERE e.ended BETWEEN ? AND ? AND e.outcome IN ('resolved','escalated','superseded')
+          AND EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=c.id AND o.generation=c.generation AND o.fingerprint=c.fingerprint)
+          AND NOT EXISTS (SELECT 1 FROM incident_retrieval_targets t WHERE t.incident=c.id AND t.generation=c.generation)
+          AND NOT EXISTS (SELECT 1 FROM incident_retrieval_backfill b WHERE b.incident=c.id AND b.generation=c.generation)
+          ORDER BY e.ended DESC,c.id LIMIT ?""",(now-90*86400,now,limit)).fetchall()
+        for incident,generation,fingerprint,raw in rows:
+            stats["examined"]+=1
+            status="skipped"
+            try:
+                event=json.loads(raw)
+                labels=event.get("labels")
+                if event.get("id")==incident and event.get("fingerprint")==fingerprint and retrieval_target_hash(labels):
+                    record_incident_concepts(db,incident,generation,labels)
+                    status="indexed"
+            except (ValueError,TypeError,AttributeError):
+                pass
+            db.execute("INSERT INTO incident_retrieval_backfill VALUES (?,?,?)",(incident,generation,status))
+            stats[status]+=1
+    return stats
