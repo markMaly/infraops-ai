@@ -64,7 +64,7 @@ class StateBoundRepairTests(unittest.TestCase):
         self.restore=Mock(side_effect=compare)
     def execute(self,health,restored=lambda:True):
         from resolver.rollback_engine import execute_state_bound_repair
-        return execute_state_bound_repair(self.db,"id","safe","device","v1",{"enabled":True},lambda:dict(self.state),self.apply,self.restore,health,restored,self.checks,self.store,lambda:False)
+        return execute_state_bound_repair(self.db,"id","safe","device","v1",{"enabled":True},lambda:dict(self.state),self.apply,self.restore,health,restored,self.checks,self.store,lambda:False,accepted_adapters={'device':'v1'})
     def test_verified(self):
         self.assertEqual(self.execute(lambda:True),"verified")
         self.restore.assert_not_called()
@@ -83,3 +83,8 @@ class StateBoundRepairTests(unittest.TestCase):
         self.restore.assert_not_called()
     def test_restored_health_required(self):
         self.assertEqual(self.execute(lambda:False,lambda:False),"rollback_unverified")
+
+    def test_unaccepted_adapter_never_writes(self):
+        from resolver.rollback_engine import execute_state_bound_repair
+        self.assertEqual(execute_state_bound_repair(self.db,"id","safe","device","v1",{"enabled":True},lambda:dict(self.state),self.apply,self.restore,lambda:True,lambda:True,self.checks,self.store,lambda:False,accepted_adapters={"device":"v2"}),"blocked")
+        self.apply.assert_not_called()
