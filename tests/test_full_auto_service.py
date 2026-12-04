@@ -16,7 +16,7 @@ class FullAutoServiceTests(unittest.TestCase):
         self.config={"type":"ssh","allow_auto_start":True,"independent_health_enrolled":True,"management_independent":True}
         self.before={"ActiveState":"failed","InvocationID":"old"}
         self.active={"ActiveState":"active","InvocationID":"new"}
-        self.state=Mock(side_effect=[self.before,self.before,self.active])
+        self.state=Mock(side_effect=[self.before,self.before,self.before,self.active])
         self.ssh=Mock(return_value=(0,""))
         self.saved=Mock()
         self.stop=Mock(return_value=False)
@@ -61,3 +61,16 @@ class FullAutoServiceTests(unittest.TestCase):
         self.state.return_value=self.before
         self.assertEqual(mod.full_auto_service_dispatch(dict(self.q,dispatch_id="b"*64))["status"],"blocked")
         self.ssh.assert_called_once()
+
+    def test_state_change_after_executing_audit_blocks_ssh(self):
+        self.state.side_effect=[self.before,self.before,self.active]
+        self.assertEqual(mod.full_auto_service_dispatch(self.q)["status"],"manual_review")
+        self.ssh.assert_not_called()
+
+    def test_stop_after_executing_audit_blocks_ssh(self):
+        def save(entry):
+            if entry["status"]=="executing":
+                self.stop.return_value=True
+        self.saved.side_effect=save
+        self.assertEqual(mod.full_auto_service_dispatch(self.q)["status"],"manual_review")
+        self.ssh.assert_not_called()
