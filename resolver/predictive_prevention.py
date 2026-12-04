@@ -10,6 +10,39 @@ import time
 from contextlib import closing
 from .metric_correlation import metric_correlation_enrollment,correlation_metric_read,CORRELATION_METRICS
 
+def prevention_trend(points,threshold,delta):
+    """Conservative short-horizon threshold estimate, not time to incident.
+    Require positive slopes across three independent time segments and reject
+    noisy or plateaued series. Units are the underlying gauge units per minute.
+    """
+    from statistics import median
+    if len(points)<16 or points[-1][0]-points[0][0]<900:
+        return {"trend_status":"insufficient_evidence","threshold_eta_seconds":None}
+    if any(b[0]-a[0]>120 for a,b in zip(points,points[1:])):
+        return {"trend_status":"insufficient_evidence","threshold_eta_seconds":None}
+    start,end=points[0][0],points[-1][0]
+    span=end-start
+    groups=[[p for p in points if min(2,int(3*(p[0]-start)/span))==i] for i in range(3)]
+    if any(len(g)<4 for g in groups):
+        return {"trend_status":"insufficient_evidence","threshold_eta_seconds":None}
+    centers=[(median(t for t,v in g),median(v for t,v in g)) for g in groups]
+    slopes=[(b[1]-a[1])/(b[0]-a[0]) for a,b in zip(centers,centers[1:])]
+    if slopes[0]<=0 or slopes[1]<=0 or min(slopes)<max(slopes)*.5 or centers[-1][1]-centers[0][1]<delta:
+        return {"trend_status":"not_consistently_rising","threshold_eta_seconds":None}
+    slope=median(slopes)
+    residuals=[abs(v-(centers[1][1]+slope*(t-centers[1][0]))) for t,v in points]
+    if median(residuals)>delta/4 or sum(r<=delta/2 for r in residuals)/len(residuals)<.8:
+        return {"trend_status":"noisy","threshold_eta_seconds":None}
+    latest=median(v for _,v in points[-3:])
+    result={"trend_status":"consistent_rise","slope_per_minute":round(slope*60,4),"threshold_eta_seconds":None}
+    if latest>=threshold:
+        return {**result,"trend_status":"threshold_already_reached"}
+    eta=(threshold-latest)/slope
+    # Do not extrapolate further than the measured time span or claim a failure time.
+    if 0<eta<=span:
+        result["threshold_eta_seconds"]=int(math.ceil(eta/60)*60)
+    return result
+
 def prevention_projection(kind,samples,now):
     if kind not in CORRELATION_METRICS:
         raise ValueError("Unknown prevention metric")
@@ -48,7 +81,7 @@ def prevention_projection(kind,samples,now):
         status="observed_normal"
     else:
         status="uncertain"
-    return {**base,"status":status,"sample_time":recent[-1][0],"baseline_median":round(baseline,2),"current_median":round(current,2),"threshold":threshold}
+    return {**base,"status":status,"sample_time":recent[-1][0],"baseline_median":round(baseline,2),"current_median":round(current,2),"threshold":threshold,**prevention_trend(ordered,threshold,delta)}
 
 def prevention_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS prevention_state(device TEXT,category TEXT,observed REAL,sample REAL,status TEXT,streak INTEGER,result TEXT,PRIMARY KEY(device,category))")
