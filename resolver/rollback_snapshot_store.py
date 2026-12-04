@@ -55,3 +55,34 @@ def interrupted_repair_inventory(database):
             return []
         rows=db.execute("SELECT dispatch_id,state,updated FROM repair_transactions WHERE state IN ('claimed','applying','verifying','rolling_back','uncertain','rollback_uncertain','rollback_unverified','verification_unknown','verification_failed') ORDER BY updated LIMIT 100").fetchall()
         return [{"dispatch_id":i,"state":s,"updated":t,"requires_reconciliation":True,"automatic_replay":False} for i,s,t in rows]
+
+
+def production_snapshot_store(base):
+    """Executor-owned authenticated baseline storage. No automatic restore authority."""
+    import os
+    import stat
+    from pathlib import Path
+    base=Path(base)
+    if not base.is_absolute() or base.resolve()!=base:
+        raise ValueError("Canonical executor state directory required")
+    info=base.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o022:
+        raise ValueError("Untrusted executor state directory")
+    fd=os.open(base/"rollback.key",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+            raise ValueError("Private rollback key required")
+        key=stream.read(45)
+    if len(key)!=44:
+        raise ValueError("Invalid rollback key")
+    path=base/"rollback-snapshots.sqlite"
+    try:
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        os.close(fd)
+    except FileExistsError:
+        pass
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+        raise ValueError("Private rollback database required")
+    return RollbackSnapshotStore(path,key)
