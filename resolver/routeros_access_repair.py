@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
+from .rollback_snapshot_store import production_snapshot_store
+from .rollback_engine import capture_rollback
 
 def access_write_contract(device,identity,port,config,before):
     import hashlib
@@ -77,6 +79,11 @@ def routeros_access_repair_dispatch(q):
         contract=access_write_contract(device,identity,port,config,before)
         if not access_write_accepted(contract):
             return {"status":"blocked"}
+        try:
+            snapshot_store=production_snapshot_store(BASE)
+            snapshot=capture_rollback("network:"+__import__("hashlib").sha256((device+":"+port).encode()).hexdigest(),"access-enable-evidence-v1",lambda:{"identity":identity,"object_id":before["object_id"],"disabled":True},{"identity":identity,"object_id":before["object_id"],"disabled":False})
+        except Exception:
+            return {"status":"blocked"}
         path=Path(BASE)/"automatic-access.sqlite"
         if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
             return {"status":"blocked"}
@@ -114,7 +121,7 @@ def routeros_access_repair_dispatch(q):
         def verify():
             current=routeros_link_dispatch(query)
             return current.get("status")=="observed" and current.get("object_id")==before["object_id"] and current.get("disabled") is False
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"configuration_verified":status=="process_verified","application_verified":False}
         save(entry)
