@@ -49,6 +49,7 @@ def plex_config(path=CONFIG):
     return data
 
 def stopped():
+    from resolver.distributed_stop import distributed_stop_active
     for path in (STOP,"/run/infraops-plex-stop"):
         try:
             os.lstat(path)
@@ -57,7 +58,7 @@ def stopped():
             continue
         except OSError:
             return True
-    return False
+    return distributed_stop_active("plex")
 
 def run(args,timeout=5):
     r=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,env=ENV,check=True)
