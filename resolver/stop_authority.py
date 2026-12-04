@@ -9,7 +9,7 @@ import re
 import stat
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
-from resolver.executor_guard import executor_stop_active
+from resolver.executor_guard import unified_executor_stop_active as executor_stop_active
 
 CONFIG="/etc/infraops/stop-authority-server.json"
 ALLOW="/run/infraops-executor/distributed-allow"
