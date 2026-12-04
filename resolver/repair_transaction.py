@@ -77,3 +77,57 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
         return persist("rolled_back" if verify_rollback() is True else "rollback_unverified")
     except Exception:
         return persist("rollback_uncertain")
+
+
+def reconcile_application_verification(db,dispatch,target,agent_database=None,now=None):
+    """Promote only an exact terminal agent proof from the shared live database.
+    Called under the executor ledger write transaction; never accepts proof via RPC.
+    A failure or unavailable database leaves the process-verified claim quarantined.
+    """
+    import os
+    import json
+    import math
+    import re
+    from pathlib import Path
+    if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return False
+    now=time.time() if now is None else now
+    try:
+        row=db.execute("SELECT state,updated FROM repair_transactions WHERE dispatch_id=?",(dispatch,)).fetchone()
+        if not row or row[0]!="process_verified":
+            return False
+        path=Path(agent_database if agent_database is not None else os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not path.is_absolute() or path.resolve()!=path or not path.is_file():
+            return False
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as agent:
+            proofs=agent.execute("""SELECT m.evidence,m.created,e.ended,o.created
+                FROM resolver_outcomes o JOIN resolver_episodes e
+                  ON e.incident=o.incident AND e.generation=o.generation AND e.fingerprint=o.fingerprint
+                JOIN resolver_memory m ON m.id=o.incident||':'||o.generation AND m.incident=o.incident AND m.fingerprint=o.fingerprint
+                JOIN recovery_reservation_history h ON h.incident=o.incident AND h.generation=o.generation AND h.dispatch=o.operation
+                WHERE o.operation=? AND o.outcome='verified_repair' AND o.attempts=1
+                  AND e.outcome='resolved' AND h.target=? AND h.state='verified'
+                  AND m.created BETWEEN e.started AND e.ended
+                  AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
+                    AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
+                LIMIT 2""",(dispatch,target)).fetchall()
+        if len(proofs)!=1:
+            return False
+        raw,created,ended,outcome_created=proofs[0]
+        if not all(type(v) in (int,float) and math.isfinite(v) for v in (row[1],created,ended,outcome_created,now)) or not row[1]<=created<=outcome_created<=ended<=now:
+            return False
+        proof=json.loads(raw)
+        if not isinstance(proof,dict) or proof.get("operation")!=dispatch or proof.get("independent_health") is not True:
+            return False
+        kind,alias=target.split(":",1)
+        allowed={"service":("ubuntu","technitium"),"docker":("docker","cloudflared"),"network":("network",),"maintenance":("plex","certificate","fibaro","wan")}
+        if proof.get("device")!=alias or proof.get("kind") not in allowed.get(kind,()):
+            return False
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        changed=db.execute("UPDATE repair_transactions SET state='application_verified',updated=? WHERE dispatch_id=? AND state='process_verified' AND updated=?",(now,dispatch,row[1])).rowcount
+        if changed!=1:
+            return False
+        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'application_verified',?)",(dispatch,now))
+        return True
+    except (OSError,ValueError,TypeError,AttributeError,sqlite3.Error):
+        return False
