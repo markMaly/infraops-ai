@@ -12,6 +12,7 @@ MAINTENANCE_RULES={
     "capacity":({"threshold_exceeded":("high","review_capacity"),"projected_threshold":("medium","plan_capacity_increase")},set()),
     "backup":({"insufficient_copies":("high","review_backup_copies"),"stale_backup":("high","review_backup_schedule"),"freshness_unknown":("medium","verify_backup_metadata")},{"metadata_ready_restore_unverified"}),
     "nas":({"health_warning":("high","inspect_storage_health"),"capacity_warning":("high","review_storage_capacity")},{"observed_normal"}),
+    "prediction":({"sustained_pressure":("high","investigate_sustained_resource_pressure"),"rising_pressure":("medium","investigate_rising_resource_pressure")},{"observed_normal"}),
     "recurrence":({"repeated_incident":("medium","investigate_recurring_root_cause")},set()),
 }
 
@@ -110,7 +111,10 @@ def preventive_maintenance_worker():
             if os.environ.get("INFRAOPS_MAINTENANCE_ENABLED")=="1":
                 enabled={k for k,v in flags.items() if os.environ.get(v)=="1"}
                 now=time.time()
-                maintenance_update(DB,maintenance_collect_signals(DB,enabled,now),now)
+                signals=maintenance_collect_signals(DB,enabled,now)
+                if os.environ.get("INFRAOPS_PREDICTIVE_PREVENTION_ENABLED")=="1":
+                    signals.extend(prevention_maintenance_signals(DB,now))
+                maintenance_update(DB,signals,now)
         except Exception as exc:
             print("Preventive maintenance:",type(exc).__name__,flush=True)
         time.sleep(600)
