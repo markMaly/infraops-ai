@@ -41,3 +41,21 @@ class TwinTests(unittest.TestCase):
             self.assertEqual(digital_twin_snapshot(self.db)["dependency_status"],"invalid")
             with self.assertRaises(ValueError):
                 simulate_twin_change("a","service")
+
+    def test_dependency_history_is_versioned_and_advisory(self):
+        from resolver.digital_twin import dependency_memory_record,dependency_memory_history
+        self.assertTrue(dependency_memory_record(self.db,{"dns":["switch","core"]},["dns"],["core"],100))
+        self.assertFalse(dependency_memory_record(self.db,{"dns":["core","switch","core"]},["dns"],["core"],200))
+        self.assertTrue(dependency_memory_record(self.db,{},[],[],300))
+        self.assertFalse(dependency_memory_record(self.db,{"dns":["switch"]},[],[],250))
+        rows=dependency_memory_history(self.db)
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[1]["last_seen"],200)
+        self.assertEqual(rows[0]["enrollment"]["dependencies"],{})
+        self.assertEqual(rows[1]["authority"],"none")
+    def test_invalid_revision_does_not_replace_valid_history(self):
+        from resolver.digital_twin import dependency_memory_record,dependency_memory_history
+        dependency_memory_record(self.db,{"dns":["core"]},[],[],100)
+        with self.assertRaises(ValueError):
+            dependency_memory_record(self.db,{"a":["b"],"b":["a"]},[],[],200)
+        self.assertEqual(len(dependency_memory_history(self.db)),1)
