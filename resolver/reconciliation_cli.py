@@ -50,19 +50,58 @@ def local_stop_confirmed():
     except OSError:
         return False
 
-def units_quiescent(units,runner=subprocess.run):
+def cgroup_tree_empty(root=Path("/sys/fs/cgroup"),unit=None,control_group=""):
+    """Inspect cgroup v2 recursively via the kernel's populated bit.
+    Search the full hierarchy for the enrolled unit even when systemd has
+    cleared its ControlGroup property after stopping it.
+    """
+    try:
+        if not (root/"cgroup.controllers").is_file() or not unit or "/" in unit:
+            return False
+        if control_group and (not control_group.startswith("/") or ".." in Path(control_group).parts or Path(control_group).name!=unit):
+            return False
+        seen=0
+        matches=set()
+        def fail(exc):
+            raise exc
+        for directory,children,files in os.walk(root,followlinks=False,onerror=fail):
+            seen+=1
+            if seen>20000 or any((Path(directory)/child).is_symlink() for child in children):
+                return False
+            if Path(directory).name==unit:
+                matches.add(Path(directory))
+        if control_group:
+            expected=root/control_group.lstrip("/")
+            if expected.exists():
+                matches.add(expected)
+        for group in matches:
+            raw=(group/"cgroup.events").read_text()
+            pairs=[line.split() for line in raw.splitlines()]
+            if any(len(pair)!=2 for pair in pairs):
+                return False
+            values=dict(pairs)
+            if len(values)!=len(pairs) or values.get("populated")!="0":
+                return False
+        return True
+    except (OSError,ValueError,TypeError):
+        return False
+
+def units_quiescent(units,runner=subprocess.run,cgroup_check=cgroup_tree_empty):
     """Require persistent masks, loaded unit identity, inactive state and empty PID slots.
     Operator must separately establish that all remote commands have finished.
     """
     try:
         for unit in units.values():
-            r=runner(["/usr/bin/systemctl","show","--no-pager","--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,ControlPID,Job","--",unit],capture_output=True,text=True,timeout=5,check=True)
+            r=runner(["/usr/bin/systemctl","show","--no-pager","--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,ControlPID,Job,ControlGroup","--",unit],capture_output=True,text=True,timeout=5,check=True)
             pairs=[line.split("=",1) for line in r.stdout.splitlines() if "=" in line]
             v=dict(pairs)
             if len(v)!=len(pairs) or v.get("Id")!=unit or v.get("LoadState")!="masked" or v.get("UnitFileState")!="masked" or v.get("ActiveState")!="inactive" or v.get("SubState")!="dead" or v.get("Job") not in ("","0"):
                 return False
-            if unit.endswith(".service") and (v.get("MainPID")!="0" or v.get("ControlPID")!="0"):
-                return False
+            if unit.endswith(".service"):
+                if v.get("MainPID")!="0" or v.get("ControlPID")!="0" or "ControlGroup" not in v:
+                    return False
+                if cgroup_check(unit=unit,control_group=v["ControlGroup"]) is not True:
+                    return False
         return True
     except Exception:
         return False
