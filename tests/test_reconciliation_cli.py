@@ -12,10 +12,10 @@ class ReconciliationCLITests(unittest.TestCase):
         self.units={"agent":"agent.service","executor":"executor.service","watchdog":"watchdog.service","watchdog_timer":"watchdog.timer","authority":"authority.service"}
     def runner(self,args,**kwargs):
         unit=args[-1]
-        return SimpleNamespace(stdout="Id="+unit+"\nLoadState=masked\nActiveState=inactive\nSubState=dead\nUnitFileState=masked\nMainPID=0\nControlPID=0\nJob=0\n")
+        return SimpleNamespace(stdout="Id="+unit+"\nLoadState=masked\nActiveState=inactive\nSubState=dead\nUnitFileState=masked\nMainPID=0\nControlPID=0\nJob=0\nControlGroup=/system.slice/"+unit+"\n")
     def test_requires_all_writers_masked_and_inactive(self):
         runner=Mock(side_effect=self.runner)
-        self.assertTrue(cli.units_quiescent(self.units,runner))
+        self.assertTrue(cli.units_quiescent(self.units,runner,cgroup_check=lambda **kw:True))
         self.assertEqual(runner.call_count,5)
         for old,new in (("LoadState=masked","LoadState=loaded"),("UnitFileState=masked","UnitFileState=masked-runtime"),("ActiveState=inactive","ActiveState=active"),("SubState=dead","SubState=running"),("MainPID=0","MainPID=123"),("ControlPID=0","ControlPID=123"),("Job=0","Job=42"),("Id=agent.service","Id=other.service")):
             def bad(args,**kwargs):
@@ -23,7 +23,7 @@ class ReconciliationCLITests(unittest.TestCase):
                 r.stdout=r.stdout.replace(old,new)
                 return r
             with self.subTest(field=old):
-                self.assertFalse(cli.units_quiescent(self.units,bad))
+                self.assertFalse(cli.units_quiescent(self.units,bad,cgroup_check=lambda **kw:True))
         self.assertFalse(cli.units_quiescent(self.units,Mock(side_effect=TimeoutError)))
     def test_local_stop_requires_marker_and_revoked_allow(self):
         with patch.object(cli,"STOP") as stop,patch.object(cli,"ALLOW") as allow:
@@ -65,3 +65,22 @@ class ReconciliationCLITests(unittest.TestCase):
         with patch("sys.argv",["cli","inventory"]),patch("os.geteuid",return_value=0),patch("sys.stdin.isatty",return_value=False):
             with self.assertRaises(ValueError):
                 cli.main()
+
+
+    def test_cgroup_recursive_population_and_missing_property(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/"cgroup.controllers").touch()
+            group=root/"system.slice"/"agent.service"
+            child=group/"child"
+            child.mkdir(parents=True)
+            (group/"cgroup.events").write_text("populated 1\nfrozen 0\n")
+            self.assertFalse(cli.cgroup_tree_empty(root,"agent.service",""))
+            (group/"cgroup.events").write_text("populated 0\nfrozen 0\n")
+            self.assertTrue(cli.cgroup_tree_empty(root,"agent.service","/system.slice/agent.service"))
+            (group/"cgroup.events").unlink()
+            self.assertFalse(cli.cgroup_tree_empty(root,"agent.service",""))
+            self.assertFalse(cli.cgroup_tree_empty(root,"agent.service","/other.service"))
+            (root/"cgroup.controllers").unlink()
+            self.assertFalse(cli.cgroup_tree_empty(root,"agent.service",""))
+        self.assertFalse(cli.units_quiescent(self.units,self.runner,cgroup_check=lambda **kw:False))
