@@ -331,6 +331,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	except NameError:
 		# Compatibility with standalone V2.32 regression fixture.
 		decision={'backends':['local'] if mode=='local_only' else ['cloud','local'] if mode=='cloud_first' else ['local','cloud'],'reason':'legacy_route'}
+	if os.environ.get('INFRAOPS_CONTINUOUS_LEARNING_ENABLED')=='1':
+		decision=feedback_route(DB,decision,stage,{'local':model,'cloud':resolver_settings()[stage+'_model']})
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,**decision})
 	providers={'local':local,'cloud':cloud}
@@ -542,6 +544,10 @@ def resolver_training_export():
 	if 'learning_curated_outcomes' in globals():
 		for curated in learning_curated_outcomes(DB):
 			yield json.dumps(curated,ensure_ascii=True)
+
+	if 'feedback_training_rows' in globals():
+		for reviewed in feedback_training_rows(DB):
+			yield json.dumps(reviewed,ensure_ascii=True)
 
 	if 'rca_training_rows' in globals():
 		for reviewed in rca_training_rows(DB):
