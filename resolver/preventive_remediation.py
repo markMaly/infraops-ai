@@ -246,3 +246,35 @@ def preventive_prediction_authorized(database,event,entries,service_target,docke
         if not candidate or candidate!=(event.get("maintenance_item"),event.get("maintenance_occurrence")) or event.get("id")!=preventive_case_id(*candidate):
             return False
         return bool(db.execute("SELECT 1 FROM preventive_deliveries WHERE item=? AND occurrence=? AND incident=?",(*candidate,event["id"])).fetchone())
+
+
+def preventive_advisory_snapshot(database,now=None):
+    """Explicit operator actions for risks without an accepted preventive write.
+    Never infer a device repair from resource pressure or missing telemetry.
+    """
+    now=time.time() if now is None else now
+    actions={
+        "storage_io":("inspect_storage_latency","Inspect pool and disk health; review workload and backup readiness."),
+        "storage_capacity":("plan_storage_capacity","Review capacity and retention; do not delete data automatically."),
+        "link_failure":("verify_redundant_connectivity","Verify primary, backup, client and independent management paths."),
+        "cpu_pressure":("inspect_cpu_workload","Review sustained workload before changing running services."),
+        "memory_pressure":("inspect_memory_workload","Review memory usage before changing running services."),
+        "dns_failure":("verify_dns_redundancy","Check each enrolled DNS endpoint independently."),
+    }
+    output=[]
+    with closing(sqlite3.connect(database)) as db:
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"maintenance_items","prevention_state"}<=tables:
+            return []
+        rows=db.execute("""SELECT m.id,m.occurrences,p.device,p.category,m.last_evidence,p.observed,p.sample,p.status,p.streak
+          FROM maintenance_items m JOIN prevention_state p ON m.target=p.device||':'||p.category
+          WHERE m.source='prediction' AND m.state='open' AND m.status=p.status
+          AND p.status IN ('rising_pressure','sustained_pressure') ORDER BY p.observed DESC LIMIT 100""").fetchall()
+    for item,occurrence,device,category,evidence,observed,sample,status,streak in rows:
+        if category not in actions or type(streak) is not int or streak<2 or type(occurrence) is not int or occurrence<1:
+            continue
+        if not all(type(v) in (float,int) and math.isfinite(v) and 0<=now-v<=900 for v in (evidence,observed,sample)) or not evidence<=sample<=observed:
+            continue
+        action,detail=actions[category]
+        output.append({"item":item,"occurrence":occurrence,"device":device,"category":category,"status":status,"sample_time":sample,"action":action,"detail":detail,"authority":"none","automatic_write":False,"requires_operator_review":True})
+    return output
