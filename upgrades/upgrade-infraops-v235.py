@@ -38,6 +38,9 @@ def patch_agent(source):
     return result
 def patch_executor(source):
     guard=(ROOT/'resolver/executor_guard.py').read_text()
+    # Keep the original local guard available, but make all executor callers use both gates.
+    guard=guard.replace('def executor_stop_active():','def executor_local_stop_active():').replace('return executor_stop_active() or unified_agent_stop_active()','return executor_local_stop_active() or unified_agent_stop_active()')
+    guard+='\nexecutor_stop_active=unified_executor_stop_active\n'
     anchor="def decide(ident,action,source='manual'):"
     source=once(source,anchor,guard+"\n"+anchor+"\n    if executor_stop_active():\n        return {'status':'blocked','error':'Executor emergency stop active'}")
     projection=(ROOT/'resolver/routeros_topology_read.py').read_text()
