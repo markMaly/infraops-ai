@@ -55,7 +55,7 @@ class ServiceRecoveryTests(unittest.TestCase):
     def test_manual_restart_is_distinct_from_automatic_start(self):
         from resolver.service_recovery import service_operation_matches
         ident="a"*64
-        operation={"id":ident,"kind":"bound_service_restart","status":"executed","approval_source":"manual","results":{"process_verified":True},"request":{"selector":"dns1","unit":"dns.service","operation":"Restart systemd service"}}
+        operation={"id":ident,"kind":"bound_service_restart","status":"executed","approval_source":"manual","results":{"process_verified":True,"transaction_status":"process_verified"},"request":{"selector":"dns1","unit":"dns.service","operation":"Restart systemd service"}}
         self.assertTrue(service_operation_matches(operation,self.target,ident,"a"*64,"dns.service"))
         self.assertFalse(service_operation_matches(dict(operation,request=dict(operation["request"],operation="Set Fibaro switch")),self.target,ident,"a"*64,"dns.service"))
     def test_unit_projection_preserved(self):
@@ -89,3 +89,11 @@ class ServiceRecoveryTests(unittest.TestCase):
         del target["unit"]
         with self.assertRaises(ValueError):
             service_recovery_enrollment([target])
+
+    def test_executed_operation_requires_durable_process_verification(self):
+        from resolver.service_recovery import service_operation_identity
+        ident="a"*64
+        op={"id":ident,"kind":"automatic_service_start","approval_source":"full_auto","status":"executed","request":{"selector":"dns1","unit":"dns.service","operation":"Start stopped systemd service"}}
+        for results in (None,{},{"process_verified":True},{"process_verified":True,"transaction_status":"uncertain"}):
+            self.assertEqual(service_operation_identity(dict(op,results=results),self.target,ident,ident,"dns.service"),"mismatch")
+        self.assertEqual(service_operation_identity(dict(op,results={"process_verified":True,"transaction_status":"process_verified"}),self.target,ident,ident,"dns.service"),"matched")
