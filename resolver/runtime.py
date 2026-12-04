@@ -907,7 +907,7 @@ def resolver_network_auto_tick(c,target,settings):
 		except Exception:
 			op=None
 		dispatch=hashlib.sha256((ident+':network:'+str(generation)).encode()).hexdigest()
-		if c['operation']==dispatch and observation['status']=='healthy' and network_operation_matches(target,observation,op,dispatch):
+		if c['attempts']==1 and c['operation']==dispatch and observation['status']=='healthy' and network_operation_matches(target,observation,op,dispatch):
 			resolver_service_verified(c,{'kind':'network','device':network_target_key(target)},observation)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Access repair not independently verified; no replay.')
@@ -1323,7 +1323,10 @@ def resolver_maintenance_tick(c,target,settings):
 			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
 		except Exception:
 			op=None
-		if observation['status']=='healthy' and op and op.get('status')=='executed' and op.get('kind')=='automatic_enrolled_maintenance' and op.get('request',{}).get('selector')==target['device'] and op.get('request',{}).get('maintenance_kind')==target['kind'] and op.get('request',{}).get('resource')==target['resource']:
+		dispatch=hashlib.sha256((ident+':maintenance:'+str(generation)).encode()).hexdigest()
+		request=op.get('request') if isinstance(op,dict) else None
+		results=op.get('results') if isinstance(op,dict) else None
+		if observation['status']=='healthy' and c['attempts']==1 and c['operation']==dispatch and isinstance(op,dict) and op.get('id')==dispatch and op.get('status')=='executed' and op.get('kind')=='automatic_enrolled_maintenance' and op.get('approval_source')=='full_auto' and isinstance(results,dict) and results.get('transaction_status')=='process_verified' and results.get('helper_verified') is True and isinstance(request,dict) and request.get('operation')=='Run fixed accepted maintenance helper' and request.get('selector')==target['device'] and request.get('maintenance_kind')==target['kind'] and request.get('resource')==target['resource']:
 			resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':target['kind']},observation)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Maintenance recovery unverified; no replay.')
