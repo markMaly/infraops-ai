@@ -208,3 +208,42 @@ def operator_release_quarantine(base,agent_database,kind,dispatch,expected_targe
         ex.execute("UPDATE repair_transactions SET state='operator_released',updated=? WHERE dispatch_id=?",(stamp,dispatch))
         ex.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'operator_released',?)",(dispatch,stamp))
     return "operator_released"
+
+
+def production_application_ack(q):
+    """Fixed ledger-only RPC; no device writes, paths or caller-provided proof."""
+    import os
+    import stat
+    import re
+    import hashlib
+    from pathlib import Path
+    if set(q)!={"_ui","target","dispatch_id"} or q["_ui"]!="repair_application_ack":
+        raise ValueError("Invalid acknowledgement request")
+    target,dispatch=q["target"],q["dispatch_id"]
+    if not isinstance(target,str) or not re.fullmatch(r"(service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        raise ValueError("Invalid acknowledgement identity")
+    kind=target.split(":")[0]
+    ledger={"service":"service","docker":"docker","network":"access","maintenance":"maintenance"}[kind]
+    path=Path(BASE)/("automatic-"+ledger+".sqlite")
+    try:
+        with LOCK:
+            info=path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+                return {"status":"unavailable"}
+            with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True,timeout=1)) as db,db:
+                db.execute("BEGIN IMMEDIATE")
+                query={"service":"SELECT device FROM auto_service_claims WHERE dispatch=?","docker":"SELECT service FROM docker_claims WHERE dispatch=?","network":"SELECT device,port FROM access_claims WHERE dispatch=?","maintenance":"SELECT kind,device,resource FROM maintenance_claims WHERE dispatch=?"}[kind]
+                claim=db.execute(query,(dispatch,)).fetchone()
+                if not claim or not all(isinstance(v,str) and v for v in claim):
+                    return {"status":"unavailable"}
+                bound=kind+":"+(claim[0] if kind in ("service","docker") else hashlib.sha256(":".join(claim).encode()).hexdigest())
+                if bound!=target:
+                    return {"status":"unavailable"}
+                state=db.execute("SELECT state FROM repair_transactions WHERE dispatch_id=?",(dispatch,)).fetchone()
+                if state!=("application_verified",) and not reconcile_application_verification(db,dispatch,target):
+                    return {"status":"unavailable"}
+                if not db.execute("SELECT 1 FROM repair_transaction_journal WHERE dispatch_id=? AND state='application_verified'",(dispatch,)).fetchone():
+                    return {"status":"unavailable"}
+            return {"status":"application_verified","target":target,"dispatch_id":dispatch}
+    except (OSError,ValueError,TypeError,sqlite3.Error):
+        return {"status":"unavailable"}
