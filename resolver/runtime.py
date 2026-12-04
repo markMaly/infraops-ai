@@ -559,8 +559,22 @@ def resolver_training_rows_internal():
 	No training or model upload is performed by this function.
 	"""
 	with resolver_database.connect(DB) as db:
-		rows = db.execute("SELECT o.fingerprint,o.outcome,o.attempts,o.created,e.started,e.ended FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation ORDER BY o.created").fetchall()
-	for fingerprint, outcome, attempts, created, started, ended in rows:
+		tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+		ack_sql="0"
+		if 'recovery_reservation_history' in tables:
+			ack_sql="""EXISTS (SELECT 1 FROM recovery_reservation_history h
+				WHERE h.incident=o.incident AND h.generation=o.generation AND h.dispatch=o.operation
+				AND h.state='verified' AND h.observed>=e.ended AND h.observed<=?)"""
+		params=(time.time(),) if ack_sql!="0" else ()
+		rows = db.execute("""SELECT o.fingerprint,o.outcome,o.attempts,o.created,e.started,e.ended,
+			(o.outcome='verified_repair' AND o.attempts=1 AND e.outcome='resolved'
+			AND o.operation IS NOT NULL AND e.fingerprint=o.fingerprint
+			AND o.created BETWEEN e.started AND e.ended
+			AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
+				AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
+			AND """+ack_sql+""") AS eligible
+			FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation ORDER BY o.created""",params).fetchall()
+	for fingerprint, outcome, attempts, created, started, ended, eligible in rows:
 		if outcome not in ('verified_repair', 'observed_recovery', 'escalated'):
 			continue
 		yield json.dumps({
@@ -568,7 +582,7 @@ def resolver_training_rows_internal():
 			'recovery_seconds': round(ended-started,3) if started is not None and ended is not None and ended>=started else None,
 			'fingerprint_hash': hashlib.sha256(fingerprint.encode()).hexdigest(),
 			'outcome': outcome, 'attempts': attempts, 'created': created,
-			'eligible_for_positive_review': outcome == 'verified_repair',
+			'eligible_for_positive_review': bool(eligible),
 			'requires_human_curation': True
 		}, ensure_ascii=True)
 
