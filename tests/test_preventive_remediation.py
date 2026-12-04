@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 import tempfile
 from pathlib import Path
-from resolver.preventive_remediation import preventive_enqueue,preventive_authorized,preventive_certificate_bindings
+from resolver.preventive_remediation import preventive_enqueue,preventive_authorized,preventive_certificate_bindings,preventive_mark_verified
 from resolver.preventive_maintenance import maintenance_update
 
 class PreventiveRemediationTests(unittest.TestCase):
@@ -50,3 +50,26 @@ class PreventiveRemediationTests(unittest.TestCase):
         self.assertEqual(preventive_enqueue(self.db,self.bindings,lambda l:None,self.settings,self.now),[])
     def test_duplicate_enrollment(self):
         with self.assertRaises(ValueError):preventive_certificate_bindings(self.bindings*2)
+
+    def test_verified_synthetic_lifecycle_only(self):
+        ident=self.enqueue()[0]
+        with sqlite3.connect(self.db) as c:
+            self.assertFalse(preventive_mark_verified(c,ident,2))
+            self.assertTrue(preventive_mark_verified(c,ident,1))
+            self.assertEqual(c.execute("SELECT grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()[0],"resolved")
+            event=json.loads(c.execute("SELECT event FROM incidents WHERE id=?",(ident,)).fetchone()[0])
+            event.pop("origin")
+            c.execute("UPDATE incidents SET event=? WHERE id=?",(json.dumps(event),ident))
+            c.execute("UPDATE resolver_cases SET grafana='firing' WHERE id=?",(ident,))
+            self.assertFalse(preventive_mark_verified(c,ident,1))
+            self.assertEqual(c.execute("SELECT grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()[0],"firing")
+    def test_wrong_alert_denied(self):
+        self.enqueue()
+        with sqlite3.connect(self.db) as c:
+            event=json.loads(c.execute("SELECT event FROM incidents").fetchone()[0])
+        event["labels"]["alertname"]="Other alert"
+        self.assertFalse(preventive_authorized(self.db,event,self.bindings,self.now))
+    def test_malformed_certificate_evidence(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE certificate_health SET result='[]'")
+        self.assertEqual(self.enqueue(),[])
