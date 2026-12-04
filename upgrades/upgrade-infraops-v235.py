@@ -59,6 +59,7 @@ def patch_executor(source):
     route_read=(ROOT/'resolver/routeros_wan_route_read.py').read_text()
     source=once(source,anchor,route_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_wan_route_read':\n        return routeros_wan_route_dispatch(q)\n    if op == 'ssh_read':")
+    source=once(source,"            result['service'] = enrolled_service_state(config)","            result['unit'] = enrolled_unit(config)\n            result['service'] = enrolled_service_state(config)")
     compile(source,'executor.py','exec')
     return source
 
