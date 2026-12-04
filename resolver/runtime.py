@@ -764,7 +764,7 @@ def resolver_service_tick(c,target,settings):
 		if observation['status']=='process_active' and app['status']=='healthy':
 			observation={'status':'healthy','sample_time':app['sample_time'],'unit':observation.get('unit')}
 		elif observation['status']=='stopped' and app['status']!='unhealthy':
-			observation={'status':'unknown'}
+			observation={**observation,'status':'unknown'}
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,ident,'service_recovery_observation',{'device':target['device'],'kind':target['kind'],'status':observation['status']})
 	if c['operation']:
@@ -773,18 +773,28 @@ def resolver_service_tick(c,target,settings):
 		except Exception:
 			op=None
 		dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
-		if op and not service_operation_matches(op,target,c['operation'],dispatch,observation.get('unit')):
-			resolver_move(ident,generation,'escalated','Service operation identity unverified; no automatic replay.')
+		identity=service_operation_identity(op,target,c['operation'],dispatch,observation.get('unit'))
+		if identity=='mismatch':
+			resolver_move(ident,generation,'escalated','Service operation identity mismatch; no automatic replay.')
+			return
+		if op and op.get('status') not in ('pending','executing','executed'):
+			resolver_move(ident,generation,'escalated','Service operation rejected or ambiguous.')
 			return
 		if op and op.get('status')=='executed':
-			if observation['status']=='healthy':
+			# Start the application verification budget when execution is first observed.
+			if phase=='awaiting_approval':
+				resolver_move(ident,generation,'verifying','Execution observed; waiting for fresh independent evidence.',attempt_at=time.time(),next_at=time.time()+15)
+			elif identity=='matched' and observation['status']=='healthy':
 				resolver_service_verified(c,target,observation)
 			elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
-				resolver_move(ident,generation,'escalated','Independent application health unverified; no automatic replay.')
+				resolver_move(ident,generation,'escalated','Independent application health or identity unverified; no automatic replay.')
 			else:
-				resolver_move(ident,generation,'verifying','Waiting for independent application health.',next_at=time.time()+15)
-		elif op and op.get('status') not in ('pending','executing'):
-			resolver_move(ident,generation,'escalated','Service operation rejected or ambiguous.')
+				resolver_move(ident,generation,'verifying','Waiting for independent application health and identity.',next_at=time.time()+15)
+		elif phase=='verifying':
+			if time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
+				resolver_move(ident,generation,'escalated','Executor audit unavailable after dispatch; no automatic replay.')
+			else:
+				resolver_move(ident,generation,'verifying','Waiting for existing executor audit.',next_at=time.time()+15)
 		else:
 			resolver_move(ident,generation,'awaiting_approval','Waiting for existing executor operation.',next_at=time.time()+15)
 		return
