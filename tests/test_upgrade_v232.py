@@ -170,10 +170,38 @@ class ResolverTests(unittest.TestCase):
 		self.tick()
 		self.assertEqual(self.rpc.call_count, 2)
 
+	def alloy_audit(self):
+		c=self.case()
+		dispatch=hashlib.sha256((c['id']+':v232:'+str(c['generation'])+':'+str(c['attempts'])).encode()).hexdigest()
+		with connect(self.db) as db:
+			self.env['resolver_log'](db,c['id'],'operation_audit',{'generation':c['generation'],'dispatch_id':dispatch,'operation_id':c['operation'],'target_identity':'container-1','action':'start_alloy','runbook':'alloy_start','previous_status':'exited','previous_running':False})
+		return {'id':c['operation'],'status':'executed','kind':'incident_runbook','request':{'incident':dispatch,'action':'start_alloy','alertname':'InfraOps Alloy stopped'},'before':{'id':'container-1','running':False,'status':'exited'}}
+
+	def test_alloy_identity_rejects_wrong_dispatch_and_container(self):
+		self.event()
+		self.phase('verifying',operation='op-1',attempts=1,attempt_at=time.time()-20)
+		operation=self.alloy_audit()
+		match=self.env['resolver_alloy_operation_matches']
+		c=self.case()
+		state={'id':'container-1','running':True}
+		self.assertTrue(match(c,state,operation))
+		for bad in (dict(operation,kind='unrelated'),dict(operation,request=dict(operation['request'],incident='bad')),dict(operation,before=dict(operation['before'],id='other')),dict(operation,id='other')):
+			self.assertFalse(match(c,state,bad))
+		self.assertFalse(match(c,dict(state,id='replacement'),operation))
+		with connect(self.db) as db:
+			db.execute("DELETE FROM resolver_journal WHERE phase='operation_audit'")
+		self.assertFalse(match(c,state,operation))
+		self.rpc.side_effect=lambda q:state if q['_ui']=='runbook_check' else [operation]
+		self.sample.return_value=(1,time.time())
+		self.tick()
+		self.assertEqual(self.case()['phase'],'escalated')
+		self.assertEqual(self.rows('resolver_memory'),[])
+
 	def test_health_verified_records_success_and_optional_review(self):
 		self.event()
 		self.phase('verifying', operation='op-1', attempts=1, attempt_at=time.time() - 20)
-		self.rpc.side_effect = lambda q: {'running': True, 'id': 'container-1'} if q['_ui'] == 'runbook_check' else [{'id': 'op-1', 'status': 'executed'}]
+		operation=self.alloy_audit()
+		self.rpc.side_effect = lambda q: {'running': True, 'id': 'container-1'} if q['_ui'] == 'runbook_check' else [operation]
 		self.sample.return_value = (1, time.time())
 		self.tick()
 		self.assertEqual(self.case()['phase'], 'verification_review')
