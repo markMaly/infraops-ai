@@ -8,6 +8,7 @@ import sqlite3
 import time
 from contextlib import closing
 from .rollback_engine import canonical_state
+from .repair_transaction import reconcile_application_verification
 
 RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown","verification_failed","process_verified","verified"))
 
