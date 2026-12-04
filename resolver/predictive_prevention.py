@@ -169,7 +169,10 @@ def prevention_calibration_update(db,device,kind,result,now):
     stamp=result.get("sample_time")
     value=result.get("current_median")
     fresh=all(type(v) in (float,int) and math.isfinite(v) for v in (stamp,value)) and 0<=now-stamp<=60
-    pending=db.execute("SELECT horizon,issued,due,last_sample,max_gap,observations FROM prevention_forecasts WHERE device=? AND category=? AND verdict='pending'",(device,kind)).fetchall()
+    # A threshold change censors outstanding forecasts rather than scoring
+    # their original prediction against the replacement threshold.
+    db.execute("UPDATE prevention_forecasts SET verdict='unknown',settled=? WHERE device=? AND category=? AND verdict='pending' AND (threshold IS NULL OR threshold<>?)",(now,device,kind,threshold))
+    pending=db.execute("SELECT horizon,issued,due,last_sample,max_gap,observations FROM prevention_forecasts WHERE device=? AND category=? AND verdict='pending' AND threshold=?",(device,kind,threshold)).fetchall()
     for horizon,issued,due,last_sample,max_gap,count in pending:
         if db.execute("SELECT 1 FROM prevention_interventions WHERE device=? AND category=? AND observed BETWEEN ? AND ? LIMIT 1",(device,kind,issued,min(now,due))).fetchone():
             db.execute("UPDATE prevention_forecasts SET verdict='intervened',settled=? WHERE device=? AND category=? AND horizon=? AND issued=?",(now,device,kind,horizon,issued))
@@ -196,14 +199,14 @@ def prevention_calibration_update(db,device,kind,result,now):
             continue
         if db.execute("SELECT 1 FROM prevention_interventions WHERE device=? AND category=? AND observed BETWEEN ? AND ? LIMIT 1",(device,kind,now-maximum,now)).fetchone():
             continue
-        if db.execute("SELECT 1 FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND (verdict='pending' OR issued>?)",(device,kind,horizon,now-maximum)).fetchone():
+        if db.execute("SELECT 1 FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND threshold=? AND (verdict='pending' OR issued>?)",(device,kind,horizon,threshold,now-maximum)).fetchone():
             continue
         db.execute("INSERT OR IGNORE INTO prevention_forecasts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",(device,kind,horizon,now,now+eta,stamp,0,0,"pending",None,None,threshold))
 
 def prevention_calibration_snapshot(db,device,kind,now):
     output={}
     for horizon in PREDICTION_HORIZONS:
-        rows=db.execute("SELECT verdict,COUNT(*),AVG(CASE WHEN verdict='hit' THEN due-crossed END) FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND issued BETWEEN ? AND ? GROUP BY verdict",(device,kind,horizon,now-30*86400,now)).fetchall()
+        rows=db.execute("SELECT verdict,COUNT(*),AVG(CASE WHEN verdict='hit' THEN due-crossed END) FROM prevention_forecasts WHERE device=? AND category=? AND horizon=? AND threshold=? AND issued BETWEEN ? AND ? GROUP BY verdict",(device,kind,horizon,CORRELATION_METRICS[kind][3],now-30*86400,now)).fetchall()
         counts=dict.fromkeys(("hit","miss","unknown","pending","intervened"),0)
         lead=None
         for verdict,count,avg in rows:
@@ -217,7 +220,7 @@ def prevention_calibration_snapshot(db,device,kind,now):
             if verdict in crossings:
                 crossings[verdict]=count
         evaluable=crossings["predicted"]+crossings["false_negative"]
-        output[horizon]={**counts,"evaluated":total,"precision":round(counts["hit"]/total,3) if total else None,"mean_early_crossing_seconds":lead,"crossings":crossings,"recall":round(crossings["predicted"]/evaluable,3) if evaluable else None,"recall_evaluated":evaluable,"authority":"none"}
+        output[horizon]={**counts,"threshold":CORRELATION_METRICS[kind][3],"evaluated":total,"precision":round(counts["hit"]/total,3) if total else None,"mean_early_crossing_seconds":lead,"crossings":crossings,"recall":round(crossings["predicted"]/evaluable,3) if evaluable else None,"recall_evaluated":evaluable,"authority":"none"}
     return output
 
 
@@ -262,7 +265,7 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
                 if old and old[2]==status and old[3]>0:
                     previous=json.loads(old[4])
                     boundary=previous.get("confirmation_window_end")
-                    if type(boundary) in (int,float) and math.isfinite(boundary) and old[1] is not None and 0<=stamp-old[1]<=900:
+                    if previous.get("threshold")==result["threshold"] and type(boundary) in (int,float) and math.isfinite(boundary) and old[1] is not None and 0<=stamp-old[1]<=900:
                         if result["evidence_start"]>boundary:
                             streak=old[3]+1
                         else:
@@ -301,8 +304,9 @@ def prevention_snapshot(database,now=None):
         calibration={(r[0],r[1]):prevention_calibration_snapshot(db,r[0],r[1],now) for r in rows}
     result=[]
     for device,category,observed,sample,status,streak,raw in rows:
-        fresh=sample is not None and 0<=now-sample<=900 and 0<=now-observed<=900
-        value=json.loads(raw) if fresh else {"status":"stale","authority":"none"}
+        stored=json.loads(raw)
+        fresh=sample is not None and category in CORRELATION_METRICS and stored.get("threshold")==CORRELATION_METRICS[category][3] and 0<=now-sample<=900 and 0<=now-observed<=900
+        value=stored if fresh else {"status":"stale","authority":"none"}
         result.append({**value,"device":device,"category":category,"observed":observed,"sample_time":sample if fresh else None,"confirmations":streak if fresh else 0,"calibration":calibration[(device,category)],"authority":"none"})
     return result
 
