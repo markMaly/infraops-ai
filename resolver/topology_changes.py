@@ -51,3 +51,39 @@ def topology_change_history(database):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_change_events'").fetchone():
             return []
         return [dict(row) for row in db.execute("SELECT * FROM topology_change_events ORDER BY seq DESC LIMIT 100")]
+
+
+def topology_attachment_candidates(database,now=None,max_age=1800):
+    """Correlate fresh FDB and ARP observations without inferring physical ports.
+    Multiple observed ports may be uplinks; never elect one without evidence.
+    """
+    now=time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_snapshot_entries'").fetchone():
+            return []
+        rows=db.execute("""SELECT e.device,e.kind,e.identity,e.value,e.last_seen,s.last_success
+            FROM topology_snapshot_entries e JOIN topology_snapshot_state s
+            ON s.device=e.device AND s.kind=e.kind
+            WHERE e.kind IN ('arp','fdb') AND e.last_seen=s.last_success
+            AND e.last_seen BETWEEN ? AND ? ORDER BY e.last_seen DESC LIMIT 2001""",(now-max_age,now)).fetchall()
+    if len(rows)>2000:
+        return []
+    candidates={}
+    for device,kind,raw_key,raw_value,stamp,_ in rows:
+        try:
+            key=json.loads(raw_key)
+            value=json.loads(raw_value)
+            mac=(value["mac"] if kind=="arp" else key[0]).upper()
+            import re
+            if not re.fullmatch(r"[0-9A-F]{2}(?::[0-9A-F]{2}){5}",mac):
+                continue
+            entry=candidates.setdefault(mac,{"mac":mac,"addresses":set(),"ports":set(),"last_seen":0})
+            if kind=="arp":
+                import ipaddress
+                entry["addresses"].add(str(ipaddress.ip_address(key[0])))
+            else:
+                entry["ports"].add((device,value["port"]))
+            entry["last_seen"]=max(entry["last_seen"],stamp)
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+            continue
+    return [{"mac":v["mac"],"addresses":sorted(v["addresses"]),"ports":[{"device":d,"port":p} for d,p in sorted(v["ports"])],"last_seen":v["last_seen"],"confidence":"multiple_observed_ports" if len(v["ports"])>1 else "single_observed_port" if v["ports"] else "address_only","physical_attachment_verified":False,"authority":"none"} for _,v in sorted(candidates.items()) if v["addresses"] or v["ports"]]
