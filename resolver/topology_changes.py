@@ -12,7 +12,7 @@ def topology_track_snapshot(database,device,kind,rows,now=None):
     for row in rows:
         if kind=="neighbors":
             key=(row["mac-address"].upper(),row["interface"])
-            value={"identity":row["identity"],"interface":row["interface"]}
+            value={"identity":row["identity"],"interface":row["interface"],"protocols":row.get("discovered-by","")}
         elif kind=="arp":
             key=(row["address"],row.get("interface",""))
             value={"mac":row["mac-address"].upper()}
@@ -87,3 +87,51 @@ def topology_attachment_candidates(database,now=None,max_age=1800):
         except (ValueError,TypeError,KeyError,IndexError,AttributeError):
             continue
     return [{"mac":v["mac"],"addresses":sorted(v["addresses"]),"ports":[{"device":d,"port":p} for d,p in sorted(v["ports"])],"last_seen":v["last_seen"],"confidence":"multiple_observed_ports" if len(v["ports"])>1 else "single_observed_port" if v["ports"] else "address_only","physical_attachment_verified":False,"authority":"none"} for _,v in sorted(candidates.items()) if v["addresses"] or v["ports"]]
+
+
+def topology_port_evidence(database,candidates,now=None,max_age=1800):
+    """Classify observed FDB ports using positive neighbor evidence only.
+    A non-uplink candidate is not proof of a physical endpoint.
+    """
+    now=time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='topology_snapshot_state' AND type='table'").fetchone():
+            return []
+        rows=db.execute("""SELECT e.device,e.value,e.last_seen FROM topology_snapshot_entries e
+            JOIN topology_snapshot_state s ON e.device=s.device AND e.kind=s.kind
+            WHERE e.kind='neighbors' AND e.last_seen=s.last_success
+            AND e.last_seen BETWEEN ? AND ? LIMIT 2001""",(now-max_age,now)).fetchall()
+        snapshots=db.execute("SELECT device,last_success FROM topology_snapshot_state WHERE kind='neighbors' AND last_success BETWEEN ? AND ?",(now-max_age,now)).fetchall()
+    if len(rows)>2000:
+        return []
+    import math
+    switches={device for device,_ in snapshots}
+    fresh=dict(snapshots)
+    neighbors={}
+    for device,raw,stamp in rows:
+        try:
+            v=json.loads(raw)
+            protocols=set(v.get("protocols","").lower().split(","))
+            if not protocols.intersection({"lldp","cdp"}):
+                continue
+            peer,port=v["identity"],v["interface"]
+            if peer in switches and peer!=device and isinstance(port,str) and port:
+                neighbors.setdefault((device,port),set()).add(peer)
+        except (ValueError,TypeError,KeyError,AttributeError):
+            continue
+    output=[]
+    for c in candidates:
+        ports=[]
+        for p in c["ports"]:
+            device,port=p["device"],p["port"]
+            peers=neighbors.get((device,port),set())
+            # Positive reciprocal observations identify a likely switch link,
+            # not a verified physical wire or a safe management path.
+            reciprocal=sorted(peer for peer in peers if any(d==peer and device in targets for (d,_),targets in neighbors.items()))
+            status="observed_switch_uplink" if reciprocal else "possible_switch_uplink" if peers else "no_switch_neighbor_observed" if device in fresh else "neighbor_evidence_unavailable"
+            ports.append({**p,"role":status,"switch_neighbors":sorted(peers),"reciprocal_neighbors":reciprocal})
+        remaining=[p for p in ports if p["role"]=="no_switch_neighbor_observed"]
+        # Never elect a port when another port has unknown or one-sided evidence.
+        candidate=remaining[0] if len(remaining)==1 and all(p["role"] in ("observed_switch_uplink","no_switch_neighbor_observed") for p in ports) else None
+        output.append({"mac":c["mac"],"addresses":c["addresses"],"ports":ports,"likely_attachment":candidate,"physical_attachment_verified":False,"authority":"none"})
+    return output
