@@ -137,6 +137,34 @@ def prevention_record_intervention(db,device,kind,dispatch,now):
     db.execute("UPDATE prevention_forecasts SET verdict='intervened',settled=? WHERE device=? AND category=? AND verdict='pending' AND issued<=? AND due>=?",(now,device,kind,now,now))
     db.execute("DELETE FROM prevention_crossing_state WHERE device=? AND category=?",(device,kind))
 
+def prevention_record_external_intervention(db,device,kind,event_id,observed,now):
+    """Trusted local operator evidence only; retrospective censoring, not repair proof."""
+    import hashlib
+    import re
+    if not isinstance(event_id,str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",event_id) or not all(type(v) in (int,float) and math.isfinite(v) for v in (observed,now)) or not 0<=now-observed<=30*86400:
+        raise ValueError("Invalid external intervention")
+    prevention_schema(db)
+    dispatch=hashlib.sha256(json.dumps(["external-v1",device,kind,event_id],separators=(",",":")).encode()).hexdigest()
+    prior=db.execute("SELECT observed FROM prevention_interventions WHERE dispatch=?",(dispatch,)).fetchone()
+    if prior:
+        if prior!=(observed,):
+            raise ValueError("External intervention timestamp conflict")
+        return False
+    prevention_record_intervention(db,device,kind,dispatch,observed)
+    db.execute("INSERT INTO prevention_external_interventions VALUES (?,?,?,?,?,?)",(dispatch,device,kind,event_id,observed,now))
+    # A late report can invalidate an already scored forecast. Do not censor
+    # a hit if its actual crossing preceded the intervention.
+    db.execute("""UPDATE prevention_forecasts SET verdict='intervened',settled=?
+      WHERE device=? AND category=? AND issued<=? AND due>=?
+      AND verdict IN ('hit','miss','unknown','pending') AND (crossed IS NULL OR crossed>=?)""",(now,device,kind,observed,observed,observed))
+    for horizon,maximum in PREDICTION_HORIZONS.items():
+        db.execute("""UPDATE prevention_crossings SET verdict='intervened'
+          WHERE device=? AND category=? AND horizon=? AND crossed BETWEEN ? AND ?""",(device,kind,horizon,observed,observed+maximum))
+    # Do not let pre-intervention confirmation windows authorize prevention.
+    db.execute("DELETE FROM prevention_state WHERE device=? AND category=?",(device,kind))
+    return True
+
+
 def prevention_crossing_update(db,device,kind,result,now):
     """Count observed below-to-above transitions once per threshold episode.
     Require continuous monitoring over each horizon before declaring a miss.
@@ -225,6 +253,7 @@ def prevention_calibration_snapshot(db,device,kind,now):
 
 
 def prevention_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS prevention_external_interventions(dispatch TEXT PRIMARY KEY,device TEXT,category TEXT,event_id TEXT,observed REAL,recorded REAL)")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_interventions(device TEXT,category TEXT,dispatch TEXT PRIMARY KEY,observed REAL NOT NULL)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_prevention_interventions_series ON prevention_interventions(device,category,observed)")
     db.execute("CREATE TABLE IF NOT EXISTS prevention_crossing_state(device TEXT,category TEXT,sample REAL,above INTEGER,coverage_start REAL,threshold REAL,PRIMARY KEY(device,category))")
@@ -282,6 +311,7 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
         db.execute("DELETE FROM prevention_forecasts WHERE issued<?",(now-30*86400,))
         db.execute("DELETE FROM prevention_crossings WHERE crossed<?",(now-30*86400,))
         db.execute("DELETE FROM prevention_interventions WHERE observed<?",(now-37*86400,))
+        db.execute("DELETE FROM prevention_external_interventions WHERE observed<?",(now-37*86400,))
         for device,kind in db.execute("SELECT device,category FROM prevention_crossing_state").fetchall():
             if (device,kind) not in targets:
                 db.execute("DELETE FROM prevention_crossing_state WHERE device=? AND category=?",(device,kind))
