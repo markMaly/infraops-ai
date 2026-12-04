@@ -9,6 +9,10 @@ class FullAutoServiceTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        from cryptography.fernet import Fernet
+        key=Path(tmp.name)/'rollback.key'
+        key.write_bytes(Fernet.generate_key())
+        key.chmod(0o600)
         self.config={"type":"ssh","allow_auto_start":True,"independent_health_enrolled":True,"management_independent":True}
         self.before={"ActiveState":"failed","InvocationID":"old"}
         self.active={"ActiveState":"active","InvocationID":"new"}
