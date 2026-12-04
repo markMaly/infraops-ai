@@ -10,7 +10,12 @@ from .auto_policy import authorize_auto_write
 def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None):
     if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
         raise ValueError("Invalid dispatch ID")
-    if stop is None or stop() is not False:
+    def stopped():
+        try:
+            return stop is None or stop() is not False
+        except Exception:
+            return True
+    if stopped():
         return "blocked"
     # Caller supplies independent evidence; rollback availability is checked here too.
     checks=dict(checks)
@@ -41,9 +46,11 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
             db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=?",(state,stamp,dispatch_id))
             db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,?,?)",(dispatch_id,state,stamp))
         return state
-    if stop() is not False:
+    if stopped():
         return persist("blocked")
     persist("applying")
+    if stopped():
+        return persist("blocked")
     try:
         # Only explicit applied=True establishes completed execution.
         if apply() is not True:
@@ -59,9 +66,11 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
         return persist("verified")
     if result is not False:
         return persist("verification_unknown")
-    if operation.get("rollback_tested") is not True or not checks["rollback_ready"] or stop() is not False:
+    if operation.get("rollback_tested") is not True or not checks["rollback_ready"] or stopped():
         return persist("verification_failed")
     persist("rolling_back")
+    if stopped():
+        return persist("verification_failed")
     try:
         if rollback() is not True:
             return persist("rollback_uncertain")
