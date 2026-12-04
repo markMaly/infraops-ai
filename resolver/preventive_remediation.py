@@ -1,8 +1,7 @@
 """Bridge confirmed certificate maintenance findings into existing recovery lifecycle.
 
-Only certificate renewal is supported. Resource pressure, backups, storage and
-network predictions are advisory; they never create executable work. No new
-executor authority is introduced.
+Certificate renewal and explicitly bound predictive recovery checks are supported.
+Predictions alone never authorize writes. No new executor authority is introduced.
 """
 import hashlib
 import json
@@ -135,3 +134,115 @@ def preventive_mark_verified(db,incident,generation):
         raise ValueError("Unrecognized preventive lifecycle")
     db.execute("UPDATE resolver_cases SET grafana='resolved' WHERE id=? AND generation=?",(incident,generation))
     return True
+
+
+def preventive_prediction_bindings(entries):
+    """Fixed mapping to existing service/container start contracts, never restart."""
+    if not isinstance(entries,list) or len(entries)>20:
+        raise ValueError("Invalid prediction bindings")
+    result={}
+    identities=set()
+    allowed={"cpu_pressure","memory_pressure","dns_failure","link_failure","storage_io","storage_capacity"}
+    for e in entries:
+        if not isinstance(e,dict) or set(e)!={"device","category","instance","kind","resource"}:
+            raise ValueError("Invalid prediction binding")
+        if not all(isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",v) for v in e.values()):
+            raise ValueError("Invalid prediction identity")
+        key=(e["device"],e["category"])
+        identity=(e["kind"],e["instance"])
+        if e["category"] not in allowed or e["kind"] not in ("ubuntu","technitium","docker") or key in result or identity in identities:
+            raise ValueError("Unsupported or duplicate prediction binding")
+        if e["kind"]=="technitium" and e["category"]!="dns_failure":
+            raise ValueError("DNS binding requires DNS evidence")
+        if e["category"] in ("storage_io","storage_capacity","link_failure"):
+            raise ValueError("Storage and link pressure remain advisory")
+        if e["kind"]!="technitium" and e["category"]=="dns_failure":
+            raise ValueError("DNS evidence requires DNS binding")
+        result[key]=dict(e)
+        identities.add(identity)
+    return result
+
+def preventive_prediction_labels(spec):
+    kind=spec["kind"]
+    if kind=="docker":
+        return {"alertname":"InfraOps monitoring container stopped","infraops_action":"recover_container","instance":spec["instance"],"service":spec["resource"]}
+    return {"alertname":"InfraOps Technitium stopped" if kind=="technitium" else "InfraOps Linux service stopped","infraops_action":"recover_technitium" if kind=="technitium" else "recover_linux_service","instance":spec["instance"]}
+
+def preventive_prediction_candidate(db,spec,now):
+    row=db.execute("""SELECT m.id,m.occurrences,m.last_evidence,p.observed,p.sample,p.status,p.streak
+      FROM maintenance_items m JOIN prevention_state p ON m.target=p.device||':'||p.category
+      WHERE m.source='prediction' AND m.state='open' AND p.device=? AND p.category=?
+      AND m.status=p.status AND p.status IN ('rising_pressure','sustained_pressure')""",(spec["device"],spec["category"])).fetchone()
+    if not row:
+        return None
+    item,occurrence,evidence,observed,sample,status,streak=row
+    if type(occurrence) is not int or occurrence<1 or type(streak) is not int or streak<2:
+        return None
+    if not all(type(v) in (float,int) and math.isfinite(v) and 0<=now-v<=900 for v in (evidence,observed,sample)) or evidence>sample or sample>observed:
+        return None
+    return item,occurrence
+
+def preventive_prediction_target(spec,service_target,docker_target):
+    labels=preventive_prediction_labels(spec)
+    target=docker_target(labels) if spec["kind"]=="docker" else service_target(labels)
+    if not isinstance(target,dict):
+        return False
+    if spec["kind"]=="docker":
+        return target.get("service")==spec["resource"]
+    return target.get("kind")==spec["kind"] and target.get("device")==spec["resource"] and spec["device"]==spec["resource"]
+
+def preventive_prediction_enqueue(database,entries,service_target,docker_target,settings,now=None):
+    now=time.time() if now is None else now
+    if settings.get("auto_mode")!="full" or settings.get("emergency_stop") is not False:
+        return []
+    created=[]
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        preventive_schema(db)
+        tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"maintenance_items","prevention_state","resolver_cases","incidents","resolver_episodes"}<=tables:
+            return []
+        for spec in preventive_prediction_bindings(entries).values():
+            if not preventive_prediction_target(spec,service_target,docker_target):
+                continue
+            candidate=preventive_prediction_candidate(db,spec,now)
+            if not candidate:
+                continue
+            item,occurrence=candidate
+            if db.execute("SELECT 1 FROM preventive_deliveries WHERE item=? AND occurrence=?",(item,occurrence)).fetchone():
+                continue
+            labels=preventive_prediction_labels(spec)
+            active=False
+            for raw, in db.execute("SELECT i.event FROM incidents i JOIN resolver_cases c ON c.id=i.id WHERE c.phase NOT IN ('resolved','escalated','observing')"):
+                other=json.loads(raw).get("labels",{})
+                if all(other.get(k)==v for k,v in labels.items()):
+                    active=True
+                    break
+            if active:
+                continue
+            incident=preventive_case_id(item,occurrence)
+            fingerprint=hashlib.sha256(("preventive-prediction:"+item).encode()).hexdigest()
+            event={"id":incident,"fingerprint":fingerprint,"received":now,"status":"firing","labels":labels,"origin":"preventive_maintenance","maintenance_item":item,"maintenance_occurrence":occurrence,"prediction_binding":spec}
+            if db.execute("SELECT 1 FROM resolver_cases WHERE id=?",(incident,)).fetchone():
+                continue
+            db.execute("INSERT INTO resolver_cases(id,fingerprint,phase,generation,attempts,operation,next_at,started,attempt_at,grafana,last_received,detail) VALUES (?,?,'diagnosing',1,0,NULL,?,?,NULL,'firing',?,'Predictive recovery assessment; independent failure required')",(incident,fingerprint,now,now,now))
+            db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)",(incident,json.dumps(event),"queued",now,now,str(uuid.uuid4()),"",""))
+            db.execute("INSERT INTO resolver_episodes VALUES (?,?,?, ?,NULL,NULL)",(incident,1,fingerprint,now))
+            db.execute("INSERT INTO preventive_deliveries VALUES (?,?,?,?)",(item,occurrence,incident,now))
+            created.append(incident)
+    return created
+
+def preventive_prediction_authorized(database,event,entries,service_target,docker_target,now=None):
+    now=time.time() if now is None else now
+    spec=event.get("prediction_binding")
+    if event.get("origin")!="preventive_maintenance" or not isinstance(spec,dict):
+        return False
+    if preventive_prediction_bindings(entries).get((spec.get("device"),spec.get("category")))!=spec:
+        return False
+    if event.get("labels")!=preventive_prediction_labels(spec) or not preventive_prediction_target(spec,service_target,docker_target):
+        return False
+    with closing(sqlite3.connect(database)) as db:
+        candidate=preventive_prediction_candidate(db,spec,now)
+        if not candidate or candidate!=(event.get("maintenance_item"),event.get("maintenance_occurrence")) or event.get("id")!=preventive_case_id(*candidate):
+            return False
+        return bool(db.execute("SELECT 1 FROM preventive_deliveries WHERE item=? AND occurrence=? AND incident=?",(*candidate,event["id"])).fetchone())
