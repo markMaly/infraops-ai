@@ -572,29 +572,38 @@ def resolver_training_rows_internal():
 
 
 def resolver_training_export():
-	"""Fail closed unless the privacy module and private export key are available."""
+	"""One key epoch per export; manifest footer binds the exact JSONL bytes."""
 	loader=globals().get('training_export_key')
 	project=globals().get('training_private_row')
-	if not callable(loader) or not callable(project):
+	manifest=globals().get('training_export_manifest')
+	if not all(callable(fn) for fn in (loader,project,manifest)):
 		raise RuntimeError('Training privacy module unavailable')
 	key=loader()
+	digest=hashlib.sha256()
+	count=0
 	for line in resolver_training_rows_internal():
-		yield json.dumps(project(json.loads(line),key),ensure_ascii=True)
+		encoded=json.dumps(project(json.loads(line),key),ensure_ascii=True)
+		digest.update((encoded+chr(10)).encode('utf-8'))
+		count+=1
+		yield encoded
+	yield json.dumps(manifest(key,count,digest.hexdigest()),ensure_ascii=True)
 
 
 def resolver_export_file(destination):
-	"""Write a private, local, non-overwriting JSONL export; no upload."""
+	"""Publish a complete private export atomically without overwriting."""
 	import os
-	fd=os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+	import tempfile
+	destination=os.path.abspath(destination)
+	fd,temporary=tempfile.mkstemp(prefix='.training-export-',dir=os.path.dirname(destination))
 	try:
-		with os.fdopen(fd,'w',encoding='utf-8') as output:
+		with os.fdopen(fd,'w',encoding='utf-8',newline=chr(10)) as output:
 			for line in resolver_training_export():
 				output.write(line+chr(10))
 			output.flush()
 			os.fsync(output.fileno())
-	except Exception:
-		os.unlink(destination)
-		raise
+		os.link(temporary,destination)
+	finally:
+		os.unlink(temporary)
 
 
 def resolver_correlations():
