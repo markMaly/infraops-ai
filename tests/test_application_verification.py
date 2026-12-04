@@ -19,11 +19,12 @@ class ApplicationVerificationTests(unittest.TestCase):
             db.execute("CREATE TABLE resolver_outcomes(incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,operation TEXT,created REAL)")
             db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)")
             db.execute("CREATE TABLE resolver_memory(id TEXT,incident TEXT,fingerprint TEXT,evidence TEXT,created REAL)")
-            db.execute("CREATE TABLE recovery_reservation_history(incident TEXT,generation INTEGER,dispatch TEXT,target TEXT,state TEXT)")
+            db.execute("CREATE TABLE recovery_reservations(incident TEXT,generation INTEGER,dispatch TEXT,target TEXT,state TEXT)")
             db.execute("INSERT INTO resolver_outcomes VALUES ('i',1,'fp','verified_repair',1,?,120)",(self.dispatch,))
             db.execute("INSERT INTO resolver_episodes VALUES ('i',1,'fp',90,130,'resolved')")
             db.execute("INSERT INTO resolver_memory VALUES ('i:1','i','fp',?,110)",(json.dumps({"operation":self.dispatch,"device":"dns1","kind":"technitium","independent_health":True}),))
-            db.execute("INSERT INTO recovery_reservation_history VALUES ('i',1,?,'service:dns1','verified')",(self.dispatch,))
+            db.execute("INSERT INTO recovery_reservations VALUES ('i',1,?,'service:dns1','awaiting_executor_ack')",(self.dispatch,))
+        self.agent.chmod(0o600)
     def promote(self,target="service:dns1"):
         return reconcile_application_verification(self.db,self.dispatch,target,self.agent,now=140)
     def state(self):
@@ -54,3 +55,11 @@ class ApplicationVerificationTests(unittest.TestCase):
     def test_legacy_verified_not_promoted(self):
         self.db.execute("UPDATE repair_transactions SET state='verified'")
         self.assertFalse(self.promote())
+
+
+    def test_journal_failure_rolls_back_promotion(self):
+        self.db.execute("CREATE TABLE repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        self.db.execute("CREATE TRIGGER reject_journal BEFORE INSERT ON repair_transaction_journal BEGIN SELECT RAISE(ABORT,'journal failure'); END")
+        self.assertFalse(self.promote())
+        self.db.commit()
+        self.assertEqual(self.state(),"process_verified")
