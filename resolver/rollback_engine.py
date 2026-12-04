@@ -70,3 +70,42 @@ def guarded_rollback(snapshot,target,adapter_version,read_state,compare_and_rest
         return "rolled_back" if canonical_state(read_state())==snapshot.before else "rollback_unverified"
     except Exception:
         return "rollback_unverified"
+
+
+def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,desired_state,read_state,compare_and_apply,compare_and_restore,independent_health,restored_health,checks,store,stop):
+    """Trusted adapter entrypoint: persist baseline, compare-and-apply, verify,
+    and conditionally restore the same authenticated state. Both compare
+    callbacks MUST be atomic against external writers. Never expose as a
+    generic RPC accepting model-provided commands.
+    """
+    from .repair_transaction import execute_repair_transaction
+    try:
+        if stop() is not False or store is None or checks.get("rollback_ready") is not True:
+            return "blocked"
+        if not all(callable(fn) for fn in (read_state,compare_and_apply,compare_and_restore,independent_health,restored_health)):
+            return "blocked"
+        snapshot=capture_rollback(target,adapter_version,read_state,desired_state)
+    except Exception:
+        return "blocked"
+    def authenticated():
+        loaded=store.load(dispatch_id,target,adapter_version)
+        if loaded!=snapshot:
+            raise ValueError("Rollback baseline changed")
+        return loaded
+    def apply():
+        baseline=authenticated()
+        if stop() is not False or canonical_state(read_state())!=baseline.before:
+            return False
+        return compare_and_apply(json.loads(baseline.before),json.loads(baseline.expected_after)) is True
+    def verify():
+        if canonical_state(read_state())!=authenticated().expected_after:
+            return None
+        return independent_health()
+    def rollback():
+        baseline=authenticated()
+        if stop() is not False:
+            return False
+        return guarded_rollback(baseline,target,adapter_version,read_state,compare_and_restore,stop) in ("rolled_back","already_restored")
+    def verify_rollback():
+        return canonical_state(read_state())==authenticated().before and restored_health() is True
+    return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot)
