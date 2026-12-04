@@ -849,12 +849,12 @@ def resolver_service_tick(c,target,settings):
 			resolver_prediction_intervention(c,dispatch)
 			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch,'expected_unit':target['unit']})
 		else:
-			result=service_recovery_proposal(target,device_rpc)
+			result=service_recovery_proposal(target,device_rpc,dispatch)
 	except Exception:
 		resolver_move(ident,generation,'escalated','Service proposal response unknown; inspect executor audit.')
 		return
 	status=result.get('status')
-	if status not in ('pending','executed') or not isinstance(result.get('id'),str):
+	if status not in ('pending','executed') or result.get('id')!=dispatch:
 		resolver_move(ident,generation,'escalated','Service operation blocked or ambiguous; no replay.')
 		return
 	resolver_move(ident,generation,'verifying' if status=='executed' else 'awaiting_approval','Service start executed; independent application verification required.' if status=='executed' else 'Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
