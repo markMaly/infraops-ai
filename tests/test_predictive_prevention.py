@@ -279,3 +279,34 @@ class PredictivePreventionTests(unittest.TestCase):
                 self.assertEqual(prevention_calibration_snapshot(db,"pending","memory_pressure",now+900)["30m"]["pending"],1)
                 self.assertIsNone(prevention_calibration_snapshot(db,"hit","memory_pressure",now+900)["30m"]["precision"])
             self.assertEqual(prevention_calibration_snapshot(db,"hit","memory_pressure",now+900)["30m"]["precision"],1)
+
+
+    def test_external_intervention_retroactive_censoring_and_idempotency(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_record_external_intervention,prevention_calibration_snapshot
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            forecast={"sample_time":now,"current_median":80,"trend_status":"consistent_rise","threshold_eta_seconds":1200}
+            for device in ("dns1","dns2"):
+                prevention_calibration_update(db,device,"memory_pressure",forecast,now)
+                prevention_calibration_update(db,device,"memory_pressure",{"sample_time":now+900,"current_median":95},now+900)
+            self.assertTrue(prevention_record_external_intervention(db,"dns1","memory_pressure","operator-1",now+600,now+1000))
+            self.assertFalse(prevention_record_external_intervention(db,"dns1","memory_pressure","operator-1",now+600,now+1000))
+            self.assertEqual(prevention_calibration_snapshot(db,"dns1","memory_pressure",now+1000)["30m"]["intervened"],1)
+            self.assertEqual(prevention_calibration_snapshot(db,"dns2","memory_pressure",now+1000)["30m"]["hit"],1)
+            with self.assertRaises(ValueError):
+                prevention_record_external_intervention(db,"dns1","memory_pressure","operator-1",now+700,now+1000)
+            with self.assertRaises(ValueError):
+                prevention_record_external_intervention(db,"dns1","memory_pressure","future",now+2000,now+1000)
+
+    def test_external_intervention_preserves_hit_before_action(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_record_external_intervention,prevention_calibration_snapshot
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now,"current_median":80,"trend_status":"consistent_rise","threshold_eta_seconds":1200},now)
+            prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now+600,"current_median":95},now+600)
+            prevention_record_external_intervention(db,"dns1","memory_pressure","later-action",now+900,now+1000)
+            self.assertEqual(prevention_calibration_snapshot(db,"dns1","memory_pressure",now+1000)["30m"]["hit"],1)
