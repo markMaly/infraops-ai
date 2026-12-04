@@ -40,3 +40,25 @@ class ServiceRecoveryTests(unittest.TestCase):
         dns=Mock()
         self.assertEqual(service_recovery_observe(target,rpc,dns),{"status":"process_active","independent_health":False})
         dns.assert_not_called()
+
+    def test_operation_identity_matches_exact_service(self):
+        from resolver.service_recovery import service_operation_matches
+        ident="a"*64
+        unit="dns.service"
+        operation={"id":ident,"kind":"automatic_service_start","approval_source":"full_auto","request":{"selector":"dns1","unit":unit,"operation":"Start stopped systemd service"}}
+        self.assertTrue(service_operation_matches(operation,self.target,ident,ident,unit))
+        self.assertFalse(service_operation_matches(operation,self.target,ident,"b"*64,unit))
+        self.assertFalse(service_operation_matches(operation,self.target,ident,ident,"other.service"))
+        self.assertFalse(service_operation_matches(operation,dict(self.target,device="dns2"),ident,ident,unit))
+        self.assertFalse(service_operation_matches(dict(operation,kind="other"),self.target,ident,ident,unit))
+        self.assertFalse(service_operation_matches(operation,self.target,ident,ident,None))
+    def test_manual_restart_is_distinct_from_automatic_start(self):
+        from resolver.service_recovery import service_operation_matches
+        ident="c"*24
+        operation={"id":ident,"kind":"enrolled_device_change","request":{"selector":"dns1","unit":"dns.service","operation":"Restart systemd service"}}
+        self.assertTrue(service_operation_matches(operation,self.target,ident,"a"*64,"dns.service"))
+        self.assertFalse(service_operation_matches(dict(operation,request=dict(operation["request"],operation="Set Fibaro switch")),self.target,ident,"a"*64,"dns.service"))
+    def test_unit_projection_preserved(self):
+        rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
+        dns=Mock(return_value={"server":"dns1","rcode":0,"truncated":False,"answers":["192.168.7.36"]})
+        self.assertEqual(service_recovery_observe(self.target,rpc,dns)["unit"],"dns.service")
