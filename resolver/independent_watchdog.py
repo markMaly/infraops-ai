@@ -68,7 +68,10 @@ def watchdog_inspect(service):
     return ident,status,running=="true"
 
 def watchdog_stopped():
-    from resolver.distributed_stop import distributed_stop_active
+    try:
+        from resolver.distributed_stop import distributed_stop_active
+    except ImportError:
+        return True
     for name in {str(STOP),os.environ.get("INFRAOPS_EXECUTOR_STOP_FILE",str(STOP))}:
         try:
             path=Path(name)
