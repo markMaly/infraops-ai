@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from resolver.predictive_prevention import prevention_projection,prevention_collect,prevention_snapshot,prevention_maintenance_signals
+from resolver.predictive_prevention import prevention_trend,prevention_projection,prevention_collect,prevention_snapshot,prevention_maintenance_signals
 from resolver.preventive_maintenance import maintenance_update,maintenance_snapshot
 
 class PredictivePreventionTests(unittest.TestCase):
@@ -49,3 +49,26 @@ class PredictivePreventionTests(unittest.TestCase):
         self.collect(self.now)
         self.collect(self.now+300)
         self.assertEqual(prevention_maintenance_signals(self.db,self.now+1500),[])
+
+    def test_consistent_trend_estimates_threshold(self):
+        points=[(t,50+t/60) for t in range(0,1801,30)]
+        result=prevention_trend(points,90,10)
+        self.assertEqual(result["trend_status"],"consistent_rise")
+        self.assertEqual(result["slope_per_minute"],1)
+        self.assertEqual(result["threshold_eta_seconds"],660)
+    def test_plateau_and_noisy_trend_do_not_forecast(self):
+        plateau=[(t,50 if t<600 else 85) for t in range(0,1801,30)]
+        self.assertIsNone(prevention_trend(plateau,90,10)["threshold_eta_seconds"])
+        noisy=[(t,50+t/60+(-1)**(t//30)*12) for t in range(0,1801,30)]
+        self.assertIsNone(prevention_trend(noisy,95,10)["threshold_eta_seconds"])
+    def test_gaps_and_long_horizon_are_rejected(self):
+        points=[(t,50+t/60) for t in range(0,1801,30) if not 600<=t<=900]
+        self.assertEqual(prevention_trend(points,90,10)["trend_status"],"insufficient_evidence")
+        points=[(t,50+t/60) for t in range(0,1801,30)]
+        self.assertIsNone(prevention_trend(points,120,10)["threshold_eta_seconds"])
+        self.assertEqual(prevention_trend(points,70,10)["trend_status"],"threshold_already_reached")
+    def test_projection_preserves_existing_status_and_authority(self):
+        result=prevention_projection("memory_pressure",self.samples(self.now),self.now)
+        self.assertEqual(result["status"],"sustained_pressure")
+        self.assertEqual(result["authority"],"none")
+        self.assertIn("trend_status",result)
