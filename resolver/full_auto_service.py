@@ -16,7 +16,7 @@ from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
 def full_auto_service_dispatch(q):
-    if not isinstance(q,dict) or set(q)!={"_ui","device","dispatch_id"} or q["_ui"]!="full_auto_service_start":
+    if not isinstance(q,dict) or set(q)!={"_ui","device","dispatch_id","expected_unit"} or q["_ui"]!="full_auto_service_start":
         raise ValueError("Invalid automatic service request")
     device,dispatch=q["device"],q["dispatch_id"]
     if not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
@@ -28,6 +28,8 @@ def full_auto_service_dispatch(q):
         if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("allow_auto_start") is not True or config.get("independent_health_enrolled") is not True or config.get("management_independent") is not True:
             return {"status":"blocked"}
         unit=enrolled_unit(config)
+        if not isinstance(q["expected_unit"],str) or q["expected_unit"]!=unit:
+            return {"status":"blocked"}
         before=enrolled_service_state(config)
         if before.get("ActiveState") not in ("failed","inactive"):
             return {"status":"blocked"}
