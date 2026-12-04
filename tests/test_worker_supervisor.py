@@ -23,3 +23,45 @@ class SupervisorTests(unittest.TestCase):
             supervisor.tick()
             self.assertEqual(thread.call_count,2)
             callback.assert_called_once_with("incident")
+
+    def test_stalled_live_worker_is_reported_once_and_never_replaced(self):
+        now=[0]
+        age=[None]
+        stale=Mock()
+        restart=Mock()
+        with patch("resolver.worker_supervisor.threading.Thread") as thread:
+            first,second=Mock(),Mock()
+            first.is_alive.return_value=True
+            thread.side_effect=[first,second]
+            supervisor=WorkerSupervisor({"incident":lambda:None},restart,lambda:now[0],heartbeat=lambda _:age[0],limits={"incident":600},on_stale=stale)
+            supervisor.tick()
+            now[0]=599
+            supervisor.tick()
+            stale.assert_not_called()
+            now[0]=601
+            supervisor.tick()
+            supervisor.tick()
+            stale.assert_called_once_with("incident")
+            self.assertEqual(thread.call_count,1)
+            restart.assert_not_called()
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"stalled_or_unobservable")
+            age[0]=1
+            supervisor.tick()
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"responsive")
+            age[0]=700
+            supervisor.tick()
+            self.assertEqual(stale.call_count,2)
+            first.is_alive.return_value=False
+            supervisor.tick()
+            self.assertEqual(thread.call_count,2)
+            restart.assert_called_once_with("incident")
+    def test_heartbeat_reader_failure_is_observable(self):
+        now=[0]
+        with patch("resolver.worker_supervisor.threading.Thread") as thread:
+            thread.return_value.is_alive.return_value=True
+            supervisor=WorkerSupervisor({"jira":lambda:None},clock=lambda:now[0],heartbeat=Mock(side_effect=RuntimeError),limits={"jira":60})
+            supervisor.tick()
+            now[0]=61
+            supervisor.tick()
+            self.assertEqual(supervisor.snapshot()["jira"]["status"],"stalled_or_unobservable")
+            self.assertEqual(thread.call_count,1)
