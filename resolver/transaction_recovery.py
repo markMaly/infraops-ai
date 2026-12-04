@@ -9,7 +9,7 @@ import time
 from contextlib import closing
 from .rollback_engine import canonical_state
 
-RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown","verification_failed","process_verified"))
+RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown","verification_failed","process_verified","verified"))
 
 def reconcile_transaction(database,store,dispatch_id,target,version,read_state,quiescent):
     with closing(sqlite3.connect(database)) as db:
@@ -76,7 +76,7 @@ def production_reconciliation_inventory(base):
                 if claims not in tables:
                     continue
                 if "repair_transactions" in tables:
-                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released') ORDER BY c.created LIMIT 101").fetchall()
+                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('application_verified','blocked','operator_released') ORDER BY c.created LIMIT 101").fetchall()
                 else:
                     rows=db.execute("SELECT dispatch,'claim_without_transaction',created FROM "+claims+" ORDER BY created LIMIT 101").fetchall()
             result.extend({"ledger":kind,"dispatch_id":i,"state":state,"updated":stamp,"requires_operator_review":state!="operator_closed","automatic_replay":False} for i,state,stamp in rows[:100])
