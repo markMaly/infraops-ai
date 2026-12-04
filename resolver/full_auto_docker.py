@@ -59,9 +59,9 @@ def full_auto_docker_dispatch(q):
         def verify():
             current=monitoring_container(service)
             return current.get("id")==ident and current.get("running") is True
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop)
-        entry["status"]="executed" if status=="verified" else "blocked" if status=="blocked" else "manual_review"
-        entry["results"]={"transaction_status":status,"process_verified":status=="verified","application_verified":False}
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
+        entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)
         record(dict(entry))
         return {"id":dispatch,"status":entry["status"]}
