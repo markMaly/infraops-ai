@@ -23,3 +23,21 @@ def match_docker_recovery(labels,enrollment):
         return None
     target=enrollment.get(labels["instance"])
     return target if target and labels.get("service")==target["service"] else None
+
+
+def docker_operation_matches(operation,case,service,container_id,scope="docker"):
+    """Exact dispatch and executor audit binding, never infer from a healthy container."""
+    import hashlib
+    if scope not in ("docker","cloudflared") or (scope=="cloudflared" and service!="cloudflared"):
+        return False
+    if not isinstance(operation,dict) or not isinstance(case,dict) or type(case.get("generation")) is not int or case["generation"]<1 or type(case.get("attempts")) is not int or case["attempts"]!=1 or not isinstance(case.get("id"),str):
+        return False
+    expected=hashlib.sha256((case["id"]+":"+scope+":"+str(case["generation"])).encode()).hexdigest()
+    request,before,results=(operation.get(k) for k in ("request","before","results"))
+    return (case.get("operation")==expected==operation.get("id")
+            and operation.get("kind")=="automatic_docker_start" and operation.get("status")=="executed"
+            and operation.get("approval_source")=="full_auto"
+            and isinstance(request,dict) and request.get("selector")==service and request.get("operation")=="Start stopped container"
+            and isinstance(container_id,str) and bool(re.fullmatch(r"[a-f0-9]{64}",container_id))
+            and isinstance(before,dict) and before.get("id")==container_id and before.get("status")=="exited" and before.get("running") is False
+            and isinstance(results,dict) and results.get("transaction_status")=="process_verified" and results.get("process_verified") is True)
