@@ -161,6 +161,23 @@ def operator_release_quarantine(base,agent_database,kind,dispatch,expected_targe
         row=ex.execute("SELECT state FROM repair_transactions WHERE dispatch_id=?",(dispatch,)).fetchone()
         if row!=("operator_closed",):
             return "not_closed"
+        # Bind the agent target to the original executor claim, not just a caller assertion.
+        import hashlib
+        if kind=="service":
+            claim=ex.execute("SELECT device FROM auto_service_claims WHERE dispatch=?",(dispatch,)).fetchone()
+            bound="service:"+claim[0] if claim else None
+        elif kind=="docker":
+            claim=ex.execute("SELECT service FROM docker_claims WHERE dispatch=?",(dispatch,)).fetchone()
+            bound="docker:"+claim[0] if claim else None
+        elif kind=="access":
+            claim=ex.execute("SELECT device,port FROM access_claims WHERE dispatch=?",(dispatch,)).fetchone()
+            # Exact network key contract must be confirmed before release.
+            bound=None
+        else:
+            # Older claims lack the resource identifier. Do not infer identity.
+            bound=None
+        if bound!=expected_target:
+            return "executor_target_unverified"
         closure=ex.execute("SELECT 1 FROM operator_reconciliation WHERE dispatch_id=? AND operator=? AND evidence=?",(dispatch,operator,evidence)).fetchone()
         if not closure:
             return "closure_mismatch"
