@@ -123,11 +123,22 @@ def reconcile_application_verification(db,dispatch,target,agent_database=None,no
         allowed={"service":("ubuntu","technitium"),"docker":("docker","cloudflared"),"network":("network",),"maintenance":("plex","certificate","fibaro","wan")}
         if proof.get("device")!=alias or proof.get("kind") not in allowed.get(kind,()):
             return False
-        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
-        changed=db.execute("UPDATE repair_transactions SET state='application_verified',updated=? WHERE dispatch_id=? AND state='process_verified' AND updated=?",(now,dispatch,row[1])).rowcount
-        if changed!=1:
-            return False
-        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'application_verified',?)",(dispatch,now))
+        # A caller may deliberately catch a reconciliation failure and commit
+        # unrelated changes. Never leave a promoted ledger row without its audit.
+        db.execute("SAVEPOINT application_verification")
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+            changed=db.execute("UPDATE repair_transactions SET state='application_verified',updated=? WHERE dispatch_id=? AND state='process_verified' AND updated=?",(now,dispatch,row[1])).rowcount
+            if changed!=1:
+                db.execute("ROLLBACK TO application_verification")
+                db.execute("RELEASE application_verification")
+                return False
+            db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'application_verified',?)",(dispatch,now))
+        except BaseException:
+            db.execute("ROLLBACK TO application_verification")
+            db.execute("RELEASE application_verification")
+            raise
+        db.execute("RELEASE application_verification")
         return True
     except (OSError,ValueError,TypeError,AttributeError,sqlite3.Error):
         return False
