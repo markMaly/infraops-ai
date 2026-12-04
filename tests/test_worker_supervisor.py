@@ -102,3 +102,57 @@ class SupervisorTests(unittest.TestCase):
         for limit in (0,-1,float("nan"),float("inf"),True):
             with self.assertRaises(ValueError):
                 WorkerSupervisor({"incident":lambda:None},limits={"incident":limit})
+
+
+    def test_concurrent_ticks_never_replace_live_worker(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        entered=threading.Event()
+        release=threading.Event()
+        starts=[]
+        now=[0]
+        def target():
+            starts.append(threading.get_ident())
+            entered.set()
+            release.wait(5)
+        supervisor=WorkerSupervisor({"incident":target},clock=lambda:now[0],heartbeat=lambda _:None,limits={"incident":60})
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda _:supervisor.tick(),range(32)))
+            self.assertTrue(entered.wait(2))
+            now[0]=61
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda _:supervisor.tick(),range(32)))
+            self.assertEqual(len(starts),1)
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"stalled_or_unobservable")
+        finally:
+            release.set()
+            if "incident" in supervisor.threads:
+                supervisor.threads["incident"].join(2)
+
+    def test_restart_reconciliation_failure_prevents_replacement(self):
+        now=[0]
+        restart=Mock(side_effect=RuntimeError("database unavailable"))
+        with patch("resolver.worker_supervisor.threading.Thread") as thread:
+            first,second=Mock(),Mock()
+            first.is_alive.return_value=False
+            thread.side_effect=[first,second]
+            supervisor=WorkerSupervisor({"incident":lambda:None},restart,lambda:now[0])
+            supervisor.tick()
+            now[0]=61
+            with self.assertRaises(RuntimeError):
+                supervisor.tick()
+            self.assertIs(supervisor.threads["incident"],first)
+            self.assertEqual(thread.call_count,1)
+            restart.side_effect=None
+            supervisor.tick()
+            self.assertIs(supervisor.threads["incident"],second)
+            second.start.assert_called_once()
+
+    def test_snapshot_is_independent_of_internal_health(self):
+        with patch("resolver.worker_supervisor.threading.Thread"):
+            supervisor=WorkerSupervisor({"incident":lambda:None})
+            supervisor.tick()
+            snapshot=supervisor.snapshot()
+            snapshot["incident"]["status"]="tampered"
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"starting")
