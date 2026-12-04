@@ -76,9 +76,11 @@ def certbot_helper_apply(config,reader=certbot_helper_expiry,runner=subprocess.r
 
 def certbot_helper_main():
     try:
-        if os.geteuid()!=0 or len(sys.argv)!=2 or sys.argv[1] not in ("status","apply"):
+        if os.geteuid()!=0 or len(sys.argv)!=3 or sys.argv[1] not in ("status","apply"):
             return 1
         config=certbot_helper_config()
+        if sys.argv[2]!=config["lineage"]:
+            return 1
         if sys.argv[1]=="status":
             print("blocked" if certbot_helper_stopped() else certbot_helper_status(config))
             return 0
