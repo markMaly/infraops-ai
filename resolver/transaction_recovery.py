@@ -171,11 +171,12 @@ def operator_release_quarantine(base,agent_database,kind,dispatch,expected_targe
             bound="docker:"+claim[0] if claim else None
         elif kind=="access":
             claim=ex.execute("SELECT device,port FROM access_claims WHERE dispatch=?",(dispatch,)).fetchone()
-            # Exact network key contract must be confirmed before release.
-            bound=None
+            bound="network:"+hashlib.sha256((claim[0]+":"+claim[1]).encode()).hexdigest() if claim else None
         else:
-            # Older claims lack the resource identifier. Do not infer identity.
-            bound=None
+            columns={r[1] for r in ex.execute("PRAGMA table_info(maintenance_claims)")}
+            claim=ex.execute("SELECT kind,device,resource FROM maintenance_claims WHERE dispatch=?",(dispatch,)).fetchone() if "resource" in columns else None
+            # Legacy rows without resource remain quarantined.
+            bound="maintenance:"+hashlib.sha256(":".join(claim).encode()).hexdigest() if claim and all(isinstance(v,str) and v for v in claim) else None
         if bound!=expected_target:
             return "executor_target_unverified"
         closure=ex.execute("SELECT 1 FROM operator_reconciliation WHERE dispatch_id=? AND operator=? AND evidence=?",(dispatch,operator,evidence)).fetchone()
