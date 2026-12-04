@@ -68,13 +68,18 @@ def watchdog_inspect(service):
     return ident,status,running=="true"
 
 def watchdog_stopped():
-    try:
-        STOP.lstat()
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
+    for name in {str(STOP),os.environ.get("INFRAOPS_EXECUTOR_STOP_FILE",str(STOP))}:
+        try:
+            path=Path(name)
+            if not path.is_absolute():
+                return True
+            path.lstat()
+            return True
+        except FileNotFoundError:
+            continue
+        except (OSError,ValueError):
+            return True
+    return False
 
 def watchdog_tick(database,config,inspect=watchdog_inspect,probe=watchdog_probe,start=None,stop=watchdog_stopped,clock=time.time,sleep=time.sleep):
     config=watchdog_config(config)
