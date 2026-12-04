@@ -66,9 +66,9 @@ def full_auto_service_dispatch(q):
         def verify():
             state=enrolled_service_state(config)
             return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop)
-        entry["status"]="executed" if status=="verified" else "blocked" if status=="blocked" else "manual_review"
-        entry["results"]={"transaction_status":status,"process_verified":status=="verified","application_verified":False}
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
+        entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)
         record(dict(entry))
         return {"id":dispatch,"status":entry["status"]}
