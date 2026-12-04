@@ -4,6 +4,21 @@ import time
 import json
 from contextlib import closing
 
+REPAIR_RUNBOOKS={
+    "ubuntu":"linux_service_start",
+    "technitium":"technitium_service_start",
+    "docker":"docker_container_start",
+    "network":"routeros_access_port_enable",
+    "plex":"plex_start",
+    "certificate":"certificate_renewal",
+    "fibaro":"fibaro_quick_app_restart",
+    "wan":"wan_controller_enable",
+    "cloudflared":"cloudflared_container_start",
+}
+
+def repair_runbook_classification(kind):
+    return REPAIR_RUNBOOKS.get(kind,"unclassified") if isinstance(kind,str) else "unclassified"
+
 def infrastructure_knowledge(database,fingerprint,device=None,now=None):
     now=time.time() if now is None else now
     result={"schema_version":1,"authority":"none","outcomes":[],"verified_repairs":[],"topology":[],"configuration_changes":[]}
@@ -34,10 +49,14 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
                         if not isinstance(proof,dict) or proof.get("operation")!=operation or proof.get("runbook")!=runbook:
                             continue
                         entry={"runbook":runbook,"observed":stamp,"terminal_verified":True,"attempts":1,"authority":"none"}
-                        if runbook=="service_start":
-                            if proof.get("independent_health") is not True or proof.get("kind") not in ("ubuntu","technitium","docker","network","maintenance"):
+                        if runbook=="service_start" or runbook in REPAIR_RUNBOOKS.values():
+                            kind=proof.get("kind")
+                            classification=repair_runbook_classification(kind)
+                            if proof.get("independent_health") is not True or (classification=="unclassified" and kind!="maintenance"):
                                 continue
-                            entry.update(kind=proof["kind"],independent_health=True)
+                            if runbook!="service_start" and runbook!=classification:
+                                continue
+                            entry.update(kind=kind,independent_health=True,runbook=classification,classification_status="legacy_unclassified" if classification=="unclassified" else "classified")
                         elif runbook=="alloy_start":
                             sample=proof.get("sample")
                             if proof.get("running") is not True or not isinstance(sample,list) or len(sample)<2 or type(sample[0]) not in (int,float) or sample[0]!=1 or type(sample[1]) not in (int,float) or not started<=sample[1]<=ended:
