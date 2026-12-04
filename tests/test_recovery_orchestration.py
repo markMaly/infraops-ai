@@ -28,6 +28,17 @@ class OrchestrationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",('a'*64,))
             settle_recovery_reservation(db,"one",1,"verification_review",200)
+        self.assertEqual(self.reserve("two","b"*64),"busy")
+        from resolver.recovery_orchestration import acknowledge_recovery_reservation
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,outcome TEXT)")
+            db.execute("INSERT INTO resolver_episodes VALUES ('one',1,'resolved')")
+            db.execute("UPDATE resolver_cases SET phase='resolved' WHERE id='one'")
+            settle_recovery_reservation(db,"one",1,"resolved",210)
+            quarantine_orphaned_reservations(db,220)
+            self.assertFalse(acknowledge_recovery_reservation(db,"docker:alloy","one",1,"b"*64,230))
+            self.assertTrue(acknowledge_recovery_reservation(db,"docker:alloy","one",1,"a"*64,230))
+            self.assertFalse(acknowledge_recovery_reservation(db,"docker:alloy","one",1,"a"*64,240))
         self.assertEqual(self.reserve("two","b"*64),"claimed")
     def test_mismatched_operation_quarantines(self):
         self.reserve()
