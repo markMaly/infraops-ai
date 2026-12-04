@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
-from .repair_transaction import execute_repair_transaction
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 MAINTENANCE_COMMANDS={
     "plex":"/usr/local/sbin/infraops-plex-recovery",
@@ -66,7 +66,9 @@ def enrolled_maintenance_dispatch(q):
             if db.execute("SELECT 1 FROM maintenance_claims WHERE dispatch=? OR (device=? AND kind=? AND created>?)",(dispatch,device,kind,time.time()-86400)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='repair_transactions' AND type='table'").fetchone():
-                if db.execute("SELECT 1 FROM maintenance_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.kind=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(device,kind)).fetchone():
+                for (prior,) in db.execute("SELECT c.dispatch FROM maintenance_claims c JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.kind=? AND c.resource=? AND t.state='process_verified'",(device,kind,resource)).fetchall():
+                    reconcile_application_verification(db,prior,'maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest())
+                if db.execute("SELECT 1 FROM maintenance_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.kind=? AND (t.state IS NULL OR t.state NOT IN ('application_verified','blocked','operator_released'))",(device,kind)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM maintenance_claims WHERE device=? AND kind=?",(device,kind)).fetchone():
                 return {"status":"blocked"}
