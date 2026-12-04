@@ -76,10 +76,10 @@ def production_reconciliation_inventory(base):
                 if claims not in tables:
                     continue
                 if "repair_transactions" in tables:
-                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_closed') ORDER BY c.created LIMIT 101").fetchall()
+                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked') ORDER BY c.created LIMIT 101").fetchall()
                 else:
                     rows=db.execute("SELECT dispatch,'claim_without_transaction',created FROM "+claims+" ORDER BY created LIMIT 101").fetchall()
-            result.extend({"ledger":kind,"dispatch_id":i,"state":state,"updated":stamp,"requires_operator_review":True,"automatic_replay":False} for i,state,stamp in rows[:100])
+            result.extend({"ledger":kind,"dispatch_id":i,"state":state,"updated":stamp,"requires_operator_review":state!="operator_closed","automatic_replay":False} for i,state,stamp in rows[:100])
             if len(rows)>100:
                 result.append({"ledger":kind,"status":"truncated","automatic_replay":False})
         except (sqlite3.Error,OSError,ValueError):
