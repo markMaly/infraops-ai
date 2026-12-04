@@ -61,3 +61,42 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(self.f.case()["attempts"],0)
         self.assertEqual(self.f.rows("repair_plans")[0][4],"halted")
         self.f.rpc.assert_not_called()
+
+
+    def test_dead_worker_releases_only_pre_dispatch_reservation(self):
+        self.f.event()
+        self.f.phase("resolving")
+        with sqlite3.connect(self.f.db) as db:
+            planner.ensure_repair_plan(db,"alert-1",1,planner.build_repair_plan("docker","alloy"))
+        self.assertEqual(recovery.reserve_recovery_target(self.f.db,"docker:alloy","alert-1",1,"a"*64,plan_advance=planner.advance_repair_plan,staged=True),"claimed")
+        self.env["resolver_worker_heartbeat"]("incident","running")
+        self.env["resolver_worker_restarted"]("incident")
+        self.assertEqual(self.f.case()["phase"],"escalated")
+        self.assertEqual(self.f.rows("recovery_reservations"),[])
+        self.assertEqual(self.f.rows("recovery_reservation_history")[-1][5],"released_undispatched")
+        self.assertEqual(self.f.rows("resolver_outcomes")[0][3],"escalated")
+        self.assertEqual(self.f.rows("repair_plans")[0][4],"halted")
+        self.assertEqual(self.env["resolver_worker_health"]()["incident"]["status"],"unobservable")
+        self.f.rpc.assert_not_called()
+
+    def test_nonincident_restart_preserves_active_repair(self):
+        self.f.event()
+        self.f.phase("dispatching",attempts=1)
+        self.env["resolver_worker_heartbeat"]("jira","running")
+        self.env["resolver_worker_restarted"]("jira")
+        self.assertEqual(self.f.case()["phase"],"dispatching")
+        self.assertEqual(self.f.rows("resolver_outcomes"),[])
+        self.assertEqual(self.env["resolver_worker_health"]()["jira"]["status"],"unobservable")
+        self.f.rpc.assert_not_called()
+
+    def test_stalled_worker_notification_never_mutates_case(self):
+        from unittest.mock import patch
+        self.f.event()
+        self.f.phase("dispatching",attempts=1)
+        before=self.f.case()
+        with patch("builtins.print") as log:
+            self.env["resolver_worker_stalled"]("incident")
+            log.assert_called_once()
+        self.assertEqual(self.f.case(),before)
+        self.assertEqual(self.f.rows("resolver_outcomes"),[])
+        self.f.rpc.assert_not_called()
