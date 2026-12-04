@@ -20,6 +20,19 @@ def training_export_key(path=TRAINING_KEY_PATH):
         raise ValueError("Expected 32 random key bytes")
     return key
 
+def training_key_id(key):
+    """Opaque key epoch; domain separated from fingerprint pseudonyms."""
+    if not isinstance(key,bytes) or len(key)!=32:
+        raise ValueError("Invalid training key")
+    return hmac.new(key,b"infraops:training:key-id:v1",hashlib.sha256).hexdigest()
+
+def training_export_manifest(key,count,digest):
+    if type(count) is not int or count<0 or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+        raise ValueError("Invalid export manifest")
+    return {"record_type":"training_export_manifest","manifest_version":1,"row_schema_version":7,
+            "key_id":training_key_id(key),"pseudonym_algorithm":"hmac-sha256-v1",
+            "row_count":count,"rows_sha256":digest,"requires_human_curation":True}
+
 def training_private_row(row,key):
     """Project fixed metadata only; HMAC legacy digests consistently across schemas."""
     if not isinstance(key,bytes) or len(key)!=32:
@@ -35,7 +48,7 @@ def training_private_row(row,key):
     }
     if type(version) is not int or version not in fields:
         raise ValueError("Unsupported training schema")
-    result={"schema_version":6,"source_schema":version,"requires_human_curation":True}
+    result={"schema_version":7,"source_schema":version,"key_id":training_key_id(key),"requires_human_curation":True}
     if version!=5:
         digest=row.get("fingerprint_hash")
         if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
