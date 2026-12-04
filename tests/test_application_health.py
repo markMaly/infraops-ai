@@ -55,3 +55,37 @@ class ApplicationHealthTests(unittest.TestCase):
         def unavailable(probe):
             raise TimeoutError()
         self.assertEqual(application_health("app",900,1000,unavailable),{"status":"unknown"})
+
+
+    def test_prometheus_transport_and_exact_identity(self):
+        import json
+        import urllib.parse
+        from unittest.mock import patch,MagicMock
+        from resolver.application_health import application_probe_sample
+        opener=MagicMock()
+        response=opener.open.return_value.__enter__.return_value
+        rows=[{"metric":{"job":"infraops-application","instance":"app","infraops_sample":kind},"value":[1000,value]} for kind,value in (("value","1"),("timestamp","999"))]
+        def payload(rows):
+            return json.dumps({"status":"success","data":{"resultType":"vector","result":rows}}).encode()
+        with patch("urllib.request.build_opener",return_value=opener) as build:
+            response.read.return_value=payload(rows)
+            self.assertEqual(application_probe_sample("app"),(1,999))
+            request=opener.open.call_args.args[0]
+            self.assertEqual(urllib.parse.urlsplit(request.full_url).netloc,"prometheus:9090")
+            self.assertIn('instance="app"',urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)["query"][0])
+            self.assertEqual(opener.open.call_args.kwargs["timeout"],8)
+            self.assertIsNone(build.call_args.args[1].redirect_request())
+            for bad in (b"x"*65537,b'{"status":"error"}',payload(rows[:1]),payload([rows[0],rows[0]]),payload([rows[0],dict(rows[1],metric=dict(rows[1]["metric"],instance="other"))])):
+                response.read.return_value=bad
+                with self.assertRaises(ValueError):
+                    application_probe_sample("app")
+            opener.open.reset_mock()
+            with self.assertRaises(ValueError):
+                application_probe_sample('bad"')
+            opener.open.assert_not_called()
+
+    def test_transport_failure_and_enrollment_bounds(self):
+        self.assertEqual(application_health("app",900,1000,lambda _: (_ for _ in ()).throw(TimeoutError())),{"status":"unknown"})
+        for rows in (None,[{}],[{"device":"bad name","probe":"app"}],[{"device":"nuc","probe":"app","extra":1}],[{"device":str(i),"probe":str(i)} for i in range(31)]):
+            with self.assertRaises(ValueError):
+                application_health_enrollment(rows)
