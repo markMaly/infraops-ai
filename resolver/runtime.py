@@ -472,6 +472,9 @@ def resolver_jira_problems():
 		problem_link(DB,client,os.environ['INFRAOPS_JIRA_PROBLEM_LINK_TYPE_ID'])
 	if os.environ.get('INFRAOPS_JIRA_RCA_ENABLED')=='1':
 		jira_rca_publish(DB,client)
+	if os.environ.get('INFRAOPS_JIRA_PROBLEM_LIFECYCLE_ENABLED')=='1':
+		transition=os.environ.get('INFRAOPS_JIRA_PROBLEM_CLOSE_TRANSITION_ID') if os.environ.get('INFRAOPS_JIRA_PROBLEM_AUTO_CLOSE')=='1' else None
+		problem_lifecycle_sync(DB,client,issue_type,transition)
 
 
 def resolver_jira_worker():

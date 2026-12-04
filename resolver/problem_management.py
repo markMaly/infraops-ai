@@ -32,7 +32,7 @@ def problem_search(client,ident,issue_type):
     return client._validate_key(row.get("key"))
 
 def problem_create(client,ident,issue_type,source):
-    if source not in ("certificate","capacity","backup","nas","recurrence") or not re.fullmatch(r"[0-9]{1,20}",issue_type):
+    if source not in ("certificate","capacity","backup","nas","recurrence","prediction") or not re.fullmatch(r"[0-9]{1,20}",issue_type):
         raise ValueError("Invalid problem metadata")
     label=problem_label(ident)
     response=client._write("/rest/api/3/issue",{"fields":{"project":{"key":client.project},"issuetype":{"id":issue_type},"summary":"InfraOps problem: "+source+" "+ident[:12],"labels":[label],"description":client.document("Investigate underlying cause of an enrolled maintenance risk. Problem identity: "+ident+". Incident recovery does not prove root cause removal.")}})
