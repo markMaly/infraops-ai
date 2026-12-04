@@ -6,6 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 from .auto_policy import authorize_auto_write
+from .executor_guard import trusted_agent_database
 
 def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None,application_verification_required=False):
     if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
@@ -80,7 +81,7 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
 
 
 def reconcile_application_verification(db,dispatch,target,agent_database=None,now=None):
-    """Promote only an exact terminal agent proof from the shared live database.
+    """Promote only an exact agent proof from the shared live database.
     Called under the executor ledger write transaction; never accepts proof via RPC.
     A failure or unavailable database leaves the process-verified claim quarantined.
     """
@@ -97,17 +98,17 @@ def reconcile_application_verification(db,dispatch,target,agent_database=None,no
         if not row or row[0]!="process_verified":
             return False
         path=Path(agent_database if agent_database is not None else os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
-        if not path.is_absolute() or path.resolve()!=path or not path.is_file():
+        if not trusted_agent_database(path):
             return False
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as agent:
             proofs=agent.execute("""SELECT m.evidence,m.created,e.ended,o.created
                 FROM resolver_outcomes o JOIN resolver_episodes e
                   ON e.incident=o.incident AND e.generation=o.generation AND e.fingerprint=o.fingerprint
                 JOIN resolver_memory m ON m.id=o.incident||':'||o.generation AND m.incident=o.incident AND m.fingerprint=o.fingerprint
-                JOIN recovery_reservation_history h ON h.incident=o.incident AND h.generation=o.generation AND h.dispatch=o.operation
+                JOIN recovery_reservations h ON h.incident=o.incident AND h.generation=o.generation AND h.dispatch=o.operation
                 WHERE o.operation=? AND o.outcome='verified_repair' AND o.attempts=1
-                  AND e.outcome='resolved' AND h.target=? AND h.state='verified'
-                  AND m.created BETWEEN e.started AND e.ended
+                  AND h.target=? AND h.state='awaiting_executor_ack'
+                  AND e.outcome='resolved' AND m.created BETWEEN e.started AND e.ended
                   AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
                     AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
                 LIMIT 2""",(dispatch,target)).fetchall()
