@@ -677,11 +677,12 @@ def resolver_service_verified(c,target,observation):
 		current=db.execute('SELECT generation,operation FROM resolver_cases WHERE id=?',(ident,)).fetchone()
 		if not current or current!=(generation,c['operation']):
 			return False
-		proof={'runbook':'service_start','device':target['device'],'kind':target['kind'],'operation':c['operation'],'independent_health':True,'observed':time.time()}
+		runbook=repair_runbook_classification(target['kind'])
+		proof={'runbook':runbook,'device':target['device'],'kind':target['kind'],'operation':c['operation'],'independent_health':True,'observed':time.time()}
 		if observation.get('sample_time') is not None:
 			proof['sample_time']=observation['sample_time']
 		if c['operation']:
-			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],'service_start',json.dumps(proof),time.time()))
+			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],runbook,json.dumps(proof),time.time()))
 		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
 		resolver_log(db,ident,'independent_service_health_verified',proof)
 		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
@@ -973,14 +974,14 @@ def resolver_cloudflare_auto_tick(c,target,settings):
 		except Exception:
 			op=None
 		if observation['status']=='healthy' and op and op.get('status')=='executed' and op.get('kind')=='automatic_docker_start' and op.get('request',{}).get('selector')=='cloudflared' and op.get('before',{}).get('id')==observation['id']:
-			resolver_service_verified(c,{'device':'cloudflared','kind':'docker'},observation)
+			resolver_service_verified(c,{'device':'cloudflared','kind':'cloudflared'},observation)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Cloudflare connector recovery unverified; no replay.')
 		else:
 			resolver_move(ident,generation,'verifying','Waiting for same connector, tunnel and public application health.',next_at=time.time()+15)
 		return
 	if observation['status']=='healthy':
-		resolver_service_verified(c,{'device':'cloudflared','kind':'docker'},observation)
+		resolver_service_verified(c,{'device':'cloudflared','kind':'cloudflared'},observation)
 		return
 	policy=resolver_settings()
 	if c['phase']!='resolving' or c['attempts'] or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or c['grafana']!='firing':
@@ -1225,14 +1226,14 @@ def resolver_maintenance_tick(c,target,settings):
 		except Exception:
 			op=None
 		if observation['status']=='healthy' and op and op.get('status')=='executed' and op.get('kind')=='automatic_enrolled_maintenance' and op.get('request',{}).get('selector')==target['device'] and op.get('request',{}).get('maintenance_kind')==target['kind'] and op.get('request',{}).get('resource')==target['resource']:
-			resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':'maintenance'},observation)
+			resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':target['kind']},observation)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Maintenance recovery unverified; no replay.')
 		else:
 			resolver_move(ident,generation,'verifying','Waiting for independent maintenance verification.',next_at=time.time()+15)
 		return
 	if observation['status']=='healthy':
-		resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':'maintenance'},observation)
+		resolver_service_verified(c,{'device':maintenance_target_key(target),'kind':target['kind']},observation)
 		return
 	policy=resolver_settings()
 	if c['phase']!='resolving' or c['attempts'] or c['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False:
