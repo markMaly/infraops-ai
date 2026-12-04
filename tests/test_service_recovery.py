@@ -28,12 +28,12 @@ class ServiceRecoveryTests(unittest.TestCase):
         dns.return_value={"server":"dns2","error":"TimeoutError"}
         self.assertEqual(service_recovery_observe(self.target,rpc,dns)["status"],"unknown")
     def test_manual_proposal_only(self):
-        rpc=Mock(return_value={"id":"operation","status":"pending"})
-        self.assertEqual(service_recovery_proposal(self.target,rpc)["status"],"pending")
-        rpc.assert_called_once_with({"_ui":"propose_bound_ssh_service_restart","device":"dns1","expected_unit":"dns.service"})
+        rpc=Mock(return_value={"id":"a"*64,"status":"pending"})
+        self.assertEqual(service_recovery_proposal(self.target,rpc,"a"*64)["status"],"pending")
+        rpc.assert_called_once_with({"_ui":"propose_bound_ssh_service_restart","device":"dns1","expected_unit":"dns.service","dispatch_id":"a"*64})
         rpc.return_value={"id":"operation","status":"executed"}
         with self.assertRaises(RuntimeError):
-            service_recovery_proposal(self.target,rpc)
+            service_recovery_proposal(self.target,rpc,"a"*64)
     def test_linux_process_not_independent_health(self):
         target=dict(self.target,kind="ubuntu",dns_server="",probe_domain="",expected_address="")
         rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
@@ -54,8 +54,8 @@ class ServiceRecoveryTests(unittest.TestCase):
         self.assertFalse(service_operation_matches(operation,self.target,ident,ident,None))
     def test_manual_restart_is_distinct_from_automatic_start(self):
         from resolver.service_recovery import service_operation_matches
-        ident="c"*24
-        operation={"id":ident,"kind":"enrolled_device_change","request":{"selector":"dns1","unit":"dns.service","operation":"Restart systemd service"}}
+        ident="a"*64
+        operation={"id":ident,"kind":"bound_service_restart","status":"executed","approval_source":"manual","results":{"process_verified":True},"request":{"selector":"dns1","unit":"dns.service","operation":"Restart systemd service"}}
         self.assertTrue(service_operation_matches(operation,self.target,ident,"a"*64,"dns.service"))
         self.assertFalse(service_operation_matches(dict(operation,request=dict(operation["request"],operation="Set Fibaro switch")),self.target,ident,"a"*64,"dns.service"))
     def test_unit_projection_preserved(self):
