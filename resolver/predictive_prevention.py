@@ -81,7 +81,7 @@ def prevention_projection(kind,samples,now):
         status="observed_normal"
     else:
         status="uncertain"
-    return {**base,"status":status,"sample_time":recent[-1][0],"baseline_median":round(baseline,2),"current_median":round(current,2),"threshold":threshold,**prevention_trend(ordered,threshold,delta)}
+    return {**base,"status":status,"sample_time":recent[-1][0],"evidence_start":ordered[0][0],"evidence_end":ordered[-1][0],"baseline_median":round(baseline,2),"current_median":round(current,2),"threshold":threshold,**prevention_trend(ordered,threshold,delta)}
 
 def prevention_long_term(db,device,kind,now):
     """Advisory 24-hour and seven-day trends from completed hourly buckets."""
@@ -194,7 +194,7 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
             result={"category":kind,"status":"unknown","authority":"none"}
         with closing(sqlite3.connect(database)) as db,db:
             db.execute("BEGIN IMMEDIATE")
-            old=db.execute("SELECT observed,sample,status,streak FROM prevention_state WHERE device=? AND category=?",(device,kind)).fetchone()
+            old=db.execute("SELECT observed,sample,status,streak,result FROM prevention_state WHERE device=? AND category=?",(device,kind)).fetchone()
             if old and now<=old[0]:
                 continue
             stamp=result.get("sample_time")
@@ -204,7 +204,21 @@ def prevention_collect(database,enrollment,now=None,reader=correlation_metric_re
                 if old and old[1] is not None and stamp<=old[1]:
                     # Re-evaluating the same scrape must not create another confirmation.
                     continue
-                streak=old[3]+1 if old and old[2]==status and old[1] is not None and 240<=stamp-old[1]<=900 else 1
+                # Count disjoint full evidence windows, not successive overlapping
+                # evaluations. Persist the last counted boundary across worker restarts.
+                streak=1
+                counted_end=result["evidence_end"]
+                if old and old[2]==status and old[3]>0:
+                    previous=json.loads(old[4])
+                    boundary=previous.get("confirmation_window_end")
+                    if type(boundary) in (int,float) and math.isfinite(boundary) and old[1] is not None and 0<=stamp-old[1]<=900:
+                        if result["evidence_start"]>boundary:
+                            streak=old[3]+1
+                        else:
+                            streak=old[3]
+                            counted_end=boundary
+                result["confirmation_window_end"]=counted_end
+                result["confirmation_window_version"]=2
             if stamp is not None and type(result.get("current_median")) in (int,float) and 0<=now-stamp<=60:
                 db.execute("INSERT OR IGNORE INTO prevention_history VALUES (?,?,?,?)",(device,kind,int(stamp//300)*300,result["current_median"]))
             result["long_term"]=prevention_long_term(db,device,kind,now)
