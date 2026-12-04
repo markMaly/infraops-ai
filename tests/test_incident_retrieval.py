@@ -68,3 +68,38 @@ class RetrievalTests(unittest.TestCase):
         self.record("a","old",{"alertname":"DNS down","instance":"host","service":"dns1"})
         rows=retrieve_related_incidents(self.db,{"alertname":"DNS down","instance":"host","service":"dns2"},"new",now=200)
         self.assertFalse(rows[0]["same_target"])
+
+
+    def test_backfill_only_matching_current_terminal_generation(self):
+        import json
+        from resolver.incident_retrieval import incident_retrieval_backfill,retrieval_target_hash
+        labels={"alertname":"DNS down","instance":"dns1"}
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE incidents(id TEXT PRIMARY KEY,event TEXT)")
+            db.execute("CREATE TABLE resolver_cases(id TEXT PRIMARY KEY,generation INTEGER,fingerprint TEXT)")
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,fingerprint TEXT,ended REAL,outcome TEXT)")
+            for ident,fp,event_fp,outcome,ended in [
+                ("a","old","old","resolved",150),
+                ("b","other","wrong","resolved",140),
+                ("c","third","third",None,None),
+                ("d","fourth","fourth","escalated",130),
+            ]:
+                db.execute("INSERT INTO incidents VALUES (?,?)",(ident,json.dumps({"id":ident,"fingerprint":event_fp,"labels":labels})))
+                db.execute("INSERT INTO resolver_cases VALUES (?,2,?)",(ident,fp))
+                db.execute("INSERT INTO resolver_episodes VALUES (?,2,?,?,?)",(ident,fp,ended,outcome))
+                db.execute("INSERT INTO resolver_outcomes VALUES (?,2,?,'verified_repair',1,100)",(ident,fp))
+            db.execute("INSERT INTO resolver_episodes VALUES ('a',1,'older',90,'resolved')")
+            db.execute("INSERT INTO resolver_outcomes VALUES ('a',1,'older','verified_repair',1,80)")
+        self.assertEqual(incident_retrieval_backfill(self.db,200,limit=1),{"examined":1,"indexed":1,"skipped":0})
+        self.assertEqual(incident_retrieval_backfill(self.db,200),{"examined":2,"indexed":1,"skipped":1})
+        self.assertEqual(incident_retrieval_backfill(self.db,200),{"examined":0,"indexed":0,"skipped":0})
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT incident,generation,target_hash FROM incident_retrieval_targets ORDER BY incident").fetchall(),[(i,2,retrieval_target_hash(labels)) for i in ("a","d")])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM resolver_outcomes").fetchone()[0],5)
+        rows=retrieve_related_incidents(self.db,labels,"new",200)
+        self.assertTrue(rows[0]["same_target"])
+    def test_backfill_missing_schema_and_invalid_limit(self):
+        from resolver.incident_retrieval import incident_retrieval_backfill
+        self.assertEqual(incident_retrieval_backfill(self.db,200),{"examined":0,"indexed":0,"skipped":0})
+        with self.assertRaises(ValueError):
+            incident_retrieval_backfill(self.db,200,limit=0)
