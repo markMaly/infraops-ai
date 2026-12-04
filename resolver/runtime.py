@@ -734,6 +734,8 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 		proof={'runbook':runbook,'device':target['device'],'kind':target['kind'],'operation':c['operation'],'independent_health':True,'observed':time.time()}
 		if service_action in ('start','restart') and target['kind'] in ('ubuntu','technitium'):
 			proof['service_action']=service_action
+		if target['kind'] in ('ubuntu','technitium'):
+			proof['unit']=target.get('unit')
 		if observation.get('sample_time') is not None:
 			proof['sample_time']=observation['sample_time']
 		if c['operation']:
@@ -835,7 +837,7 @@ def resolver_service_tick(c,target,settings):
 		if policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
 			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
 			resolver_prediction_intervention(c,dispatch)
-			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch})
+			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch,'expected_unit':target['unit']})
 		else:
 			result=service_recovery_proposal(target,device_rpc)
 	except Exception:
