@@ -29,3 +29,7 @@ Install resolver/wan_controller_helper.py on a trusted Linux management host as 
 ## Mandatory resource-bound helper protocol
 
 Executor enrollment must include maintenance_resource matching the agent's resource exactly. All helper invocations now require status RESOURCE or apply RESOURCE. For Plex the resource is plex; for Certbot it is the exact lineage; for Fibaro it is the decimal Quick App ID; for WAN it is the exact scheduler name (agent profile must use that name). Update fixed sudoers rules and enrollment together before enabling any helper. Old one-argument helpers are incompatible and fail closed. No wildcard sudo command permissions. Reaccept every helper on its actual host.
+
+## WAN write acceptance gate
+
+WAN writes additionally require root-owned mode 0600 /etc/infraops/wan-write-acceptance.json with contract_sha256 (SHA-256 of canonical JSON of the entire validated helper config, sorted keys, compact separators), accepted_at and expires_at (Unix seconds, maximum 24-hour validity), isolated_test_passed=true and exclusive_change_window=true. Do not generate acceptance automatically. Remove acceptance when the approved change window ends or any competing administrator is active. The gate is not proof of atomic remote compare-and-swap. Both independent health checks immediately before mutation must include out-of-band management connectivity; unknown or changed evidence blocks the write. Leave disabled until actual lab validation.
