@@ -72,11 +72,11 @@ def service_recovery_observe(target,rpc,dns_reader):
     healthy=response.get("rcode")==0 and response.get("truncated") is False and target["expected_address"] in response.get("answers",[])
     return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy),**identity}
 
-def service_recovery_proposal(target,rpc):
+def service_recovery_proposal(target,rpc,dispatch):
     # Existing executor validates the configured unit, permissions and before-state.
     # This route always requires manual approval.
-    reply=rpc({"_ui":"propose_bound_ssh_service_restart","device":target["device"],"expected_unit":target["unit"]})
-    if not isinstance(reply,dict) or reply.get("status")!="pending" or not isinstance(reply.get("id"),str) or not reply["id"]:
+    reply=rpc({"_ui":"propose_bound_ssh_service_restart","device":target["device"],"expected_unit":target["unit"],"dispatch_id":dispatch})
+    if not isinstance(reply,dict) or reply.get("status")!="pending" or reply.get("id")!=dispatch:
         raise RuntimeError("Unexpected proposal response")
     return {"id":reply["id"],"status":"pending"}
 
@@ -90,7 +90,7 @@ def service_operation_matches(operation,target,operation_id,dispatch_id,unit):
         return False
     if operation.get("kind")=="automatic_service_start":
         return operation_id==dispatch_id and request.get("operation")=="Start stopped systemd service" and operation.get("approval_source")=="full_auto"
-    return operation.get("kind")=="enrolled_device_change" and request.get("operation")=="Restart systemd service" and isinstance(operation_id,str) and bool(re.fullmatch(r"[a-f0-9]{24}",operation_id))
+    return operation.get("kind")=="bound_service_restart" and operation_id==dispatch_id and request.get("operation")=="Restart systemd service" and (operation.get("status")=="pending" or (operation.get("approval_source")=="manual" and isinstance(operation.get("results"),dict) and operation["results"].get("process_verified") is True))
 
 
 def service_operation_identity(operation,target,operation_id,dispatch_id,unit):
