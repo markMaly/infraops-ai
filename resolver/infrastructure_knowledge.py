@@ -12,29 +12,44 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
         if "resolver_outcomes" in tables:
             rows=db.execute("SELECT outcome,attempts,created FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10",(fingerprint,))
             result["outcomes"]=[{"outcome":o,"attempts":a,"observed":t} for o,a,t in rows if o in ("verified_repair","observed_recovery","escalated")]
-        if {"resolver_memory","resolver_outcomes"}<=tables:
-            rows=db.execute("SELECT m.runbook,m.created,m.evidence FROM resolver_memory m WHERE m.fingerprint=? AND EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=m.incident AND o.fingerprint=m.fingerprint AND o.outcome='verified_repair' AND m.id=o.incident||':'||o.generation) ORDER BY m.created DESC LIMIT 5",(fingerprint,))
-            for runbook,stamp,raw in rows:
-                if runbook=="service_start":
+        if {"resolver_memory","resolver_outcomes","resolver_episodes"}<=tables:
+            # Only terminal, single-attempt, nonconflicting repairs with matching
+            # operation proof are eligible. Never expose raw device or operation IDs.
+            columns={r[1] for r in db.execute("PRAGMA table_info(resolver_outcomes)")}
+            if "operation" in columns:
+                rows=db.execute("""SELECT m.runbook,m.created,m.evidence,o.operation,e.started,e.ended
+                    FROM resolver_memory m JOIN resolver_outcomes o
+                    ON o.incident=m.incident AND o.fingerprint=m.fingerprint AND m.id=o.incident||':'||o.generation
+                    JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation AND e.fingerprint=o.fingerprint
+                    WHERE m.fingerprint=? AND o.outcome='verified_repair' AND o.attempts=1
+                    AND o.operation IS NOT NULL AND o.operation<>'' AND e.outcome='resolved'
+                    AND e.ended IS NOT NULL AND m.created BETWEEN e.started AND e.ended
+                    AND e.ended BETWEEN ? AND ?
+                    AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
+                    AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
+                    ORDER BY m.created DESC LIMIT 50""",(fingerprint,now-90*86400,now)).fetchall()
+                for runbook,stamp,raw,operation,started,ended in rows:
                     try:
                         proof=json.loads(raw)
-                        if proof.get("independent_health") is True and proof.get("operation") and proof.get("kind") in ("ubuntu","technitium","docker","network"):
-                            result["verified_repairs"].append({"runbook":runbook,"observed":stamp,"kind":proof["kind"],"independent_health":True})
+                        if not isinstance(proof,dict) or proof.get("operation")!=operation or proof.get("runbook")!=runbook:
+                            continue
+                        entry={"runbook":runbook,"observed":stamp,"terminal_verified":True,"attempts":1,"authority":"none"}
+                        if runbook=="service_start":
+                            if proof.get("independent_health") is not True or proof.get("kind") not in ("ubuntu","technitium","docker","network","maintenance"):
+                                continue
+                            entry.update(kind=proof["kind"],independent_health=True)
+                        elif runbook=="alloy_start":
+                            sample=proof.get("sample")
+                            if proof.get("running") is not True or not isinstance(sample,list) or len(sample)<2 or type(sample[0]) not in (int,float) or sample[0]!=1 or type(sample[1]) not in (int,float) or not started<=sample[1]<=ended:
+                                continue
+                            entry.update(running=True,prometheus_healthy=True)
+                        else:
+                            continue
+                        result["verified_repairs"].append(entry)
+                        if len(result["verified_repairs"])>=5:
+                            break
                     except (ValueError,TypeError,AttributeError):
-                        pass
-                    continue
-                if runbook!="alloy_start":
-                    continue
-                try:
-                    proof=json.loads(raw)
-                    if proof.get("running") is not True:
                         continue
-                    sample=proof.get("sample")
-                    if not isinstance(sample,list) or len(sample)<2 or sample[0]!=1:
-                        continue
-                except (ValueError,TypeError,AttributeError):
-                    continue
-                result["verified_repairs"].append({"runbook":runbook,"observed":stamp,"running":True,"prometheus_healthy":True})
         if isinstance(device,str) and 0<len(device)<=128:
             if "topology_observations" in tables:
                 rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE (device=? OR peer=? OR substr(device,1,length(?)+1)=?||'/') AND observed BETWEEN ? AND ? ORDER BY observed DESC LIMIT 20",(device,device,device,device,now-3600,now+5))
