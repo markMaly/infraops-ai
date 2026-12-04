@@ -677,7 +677,8 @@ def resolver_service_verified(c,target,observation):
 		current=db.execute('SELECT generation,operation FROM resolver_cases WHERE id=?',(ident,)).fetchone()
 		if not current or current!=(generation,c['operation']):
 			return False
-		runbook=repair_runbook_classification(target['kind'])
+		classifier=globals().get('repair_runbook_classification')
+		runbook=classifier(target['kind']) if classifier else 'unclassified'
 		proof={'runbook':runbook,'device':target['device'],'kind':target['kind'],'operation':c['operation'],'independent_health':True,'observed':time.time()}
 		if observation.get('sample_time') is not None:
 			proof['sample_time']=observation['sample_time']
