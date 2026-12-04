@@ -1,0 +1,63 @@
+import json
+import sqlite3
+import time
+import unittest
+from unittest.mock import Mock
+import test_upgrade_v232 as legacy
+from resolver import recovery_orchestration as recovery
+from resolver import repair_planner as planner
+
+class RuntimeLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.f=legacy.ResolverTests("test_firing_analysis_then_planning_models_are_separate")
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+        self.env=self.f.env
+        for module,names in ((recovery,("reserve_recovery_target","recovery_target","release_undispatched_reservations","quarantine_orphaned_reservations","mark_recovery_dispatch","settle_recovery_reservation")),(planner,("repair_plan_transition","advance_repair_plan","halt_interrupted_plans"))):
+            for name in names:
+                self.env[name]=getattr(module,name)
+        self.env["resolver_init"]()
+    def test_fresh_startup_creates_schema(self):
+        self.assertEqual(self.f.rows("recovery_reservations"),[])
+        self.assertEqual(self.f.rows("repair_plans"),[])
+    def test_invalid_batch_rolls_back(self):
+        good={"id":"a","fingerprint":"fp","received":time.time(),"status":"firing","labels":{}}
+        path=self.f.inbox/"bad.json"
+        path.write_text(json.dumps([good,dict(good,id="b",received=True)]))
+        self.env["resolver_ingest"]()
+        self.assertTrue(path.with_suffix(".bad").exists())
+        self.assertEqual(self.f.rows("resolver_cases"),[])
+    def test_generation_supersession_quarantines_previous_claim(self):
+        now=time.time()-10
+        self.f.event(received=now)
+        self.f.phase("resolving")
+        self.assertEqual(recovery.reserve_recovery_target(self.f.db,"docker:alloy","alert-1",1,"a"*64),"claimed")
+        self.f.event("resolved",received=now+1)
+        self.f.event(received=now+2)
+        self.assertEqual(self.f.case()["generation"],2)
+        self.assertEqual(self.f.rows("recovery_reservations")[0][-1],"quarantined")
+        self.assertFalse(self.env["resolver_move"]("alert-1",1,"resolved","stale"))
+        self.f.rpc.assert_not_called()
+    def test_dispatch_plan_and_reservation_commit_together(self):
+        self.f.event()
+        self.f.phase("resolving")
+        with sqlite3.connect(self.f.db) as db:
+            planner.ensure_repair_plan(db,"alert-1",1,planner.build_repair_plan("docker","alloy"))
+        self.assertEqual(recovery.reserve_recovery_target(self.f.db,"docker:alloy","alert-1",1,"a"*64,plan_advance=planner.advance_repair_plan,staged=True),"claimed")
+        self.assertTrue(self.env["resolver_move"]("alert-1",1,"dispatching","boundary",attempts=1,attempt_at=time.time()))
+        self.assertEqual(self.f.rows("recovery_reservations")[0][-1],"claimed")
+        self.assertEqual(self.f.rows("repair_plans")[0][4],"dispatch")
+        self.env["resolver_worker_restarted"]("incident")
+        self.assertEqual(self.f.case()["phase"],"escalated")
+        self.assertEqual(self.f.rows("recovery_reservations")[0][-1],"quarantined")
+        self.f.rpc.assert_not_called()
+    def test_out_of_order_plan_transition_never_dispatches(self):
+        self.f.event()
+        self.f.phase("resolving")
+        with sqlite3.connect(self.f.db) as db:
+            planner.ensure_repair_plan(db,"alert-1",1,planner.build_repair_plan("docker","alloy"))
+        self.assertFalse(self.env["resolver_move"]("alert-1",1,"dispatching","denied",attempts=1))
+        self.assertEqual(self.f.case()["phase"],"escalated")
+        self.assertEqual(self.f.case()["attempts"],0)
+        self.assertEqual(self.f.rows("repair_plans")[0][4],"halted")
+        self.f.rpc.assert_not_called()
