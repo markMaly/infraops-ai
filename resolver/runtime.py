@@ -877,7 +877,8 @@ def resolver_network_auto_tick(c,target,settings):
 			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
 		except Exception:
 			op=None
-		if observation['status']=='healthy' and network_operation_matches(target,observation,op,c['operation']):
+		dispatch=hashlib.sha256((ident+':network:'+str(generation)).encode()).hexdigest()
+		if c['operation']==dispatch and observation['status']=='healthy' and network_operation_matches(target,observation,op,dispatch):
 			resolver_service_verified(c,{'kind':'network','device':network_target_key(target)},observation)
 		elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 			resolver_move(ident,generation,'escalated','Access repair not independently verified; no replay.')
@@ -894,7 +895,7 @@ def resolver_network_auto_tick(c,target,settings):
 	policy=resolver_settings()
 	if not current or current['generation']!=generation:
 		return
-	if current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
+	if current['phase']!='resolving' or current['attempts']!=0 or current['operation'] is not None or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
 		resolver_move(ident,generation,'escalated','Network policy or topology does not authorize access repair.')
 		return
 	if observation['status']=='physical_link_down':
@@ -911,10 +912,19 @@ def resolver_network_auto_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['attempts']!=1 or current['operation'] is not None or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
 			raise ValueError('Network policy changed')
-		if resolver_network_auto_target(json.loads(c['event'])['labels'])!=target:
+		if resolver_network_auto_target(json.loads(current['event'])['labels'])!=target:
 			raise ValueError('Enrollment changed')
+		latest=network_auto_observe(target,device_rpc,lambda:application_health(target['probe'],current['started']))
+		if latest.get('status')!='repair_candidate' or latest.get('object_id')!=observation.get('object_id'):
+			raise ValueError('Network evidence changed')
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['attempts']!=1 or current['operation'] is not None or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or not resolver_network_auto_impact(target):
+			raise ValueError('Network lifecycle changed before dispatch')
+		if resolver_network_auto_target(json.loads(current['event'])['labels'])!=target:
+			raise ValueError('Enrollment changed before dispatch')
 		result=device_rpc({'_ui':'full_auto_access_enable','device':target['device'],'interface':target['interface'],'dispatch_id':dispatch})
 		if result.get('status')!='executed' or result.get('id')!=dispatch:
 			raise ValueError('Unverified executor response')
