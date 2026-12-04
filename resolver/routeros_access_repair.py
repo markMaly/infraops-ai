@@ -11,6 +11,35 @@ from pathlib import Path
 from contextlib import closing
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
+def access_write_contract(device,identity,port,config,before):
+    import hashlib
+    import json
+    payload={"version":"access-enable-v1","device":device,"identity":identity,"port":port,"config":config,"before":before}
+    return hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+
+def access_write_accepted(contract,path="/etc/infraops/access-write-acceptance.json",now=None):
+    """Short-lived operator attestation, not an atomic distributed lock."""
+    import json
+    import stat
+    import math
+    try:
+        now=time.time() if now is None else now
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"r") as stream:
+            info=os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:
+                return False
+            raw=stream.read(4097)
+        if len(raw)>4096:
+            return False
+        a=json.loads(raw)
+        return (isinstance(a,dict) and set(a)=={"contract_sha256","accepted_at","expires_at","isolated_test_passed","exclusive_change_window"}
+                and a["contract_sha256"]==contract and a["isolated_test_passed"] is True and a["exclusive_change_window"] is True
+                and all(type(a[k]) in (int,float) and math.isfinite(a[k]) for k in ("accepted_at","expires_at"))
+                and a["accepted_at"]<=now<a["expires_at"]<=a["accepted_at"]+900)
+    except Exception:
+        return False
+
 def access_enable_command(identity,port,object_id):
     if not isinstance(identity,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",identity) or not isinstance(port,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",port) or not isinstance(object_id,str) or not re.fullmatch(r"\*[A-Fa-f0-9]{1,16}",object_id):
         raise ValueError("Invalid fixed RouterOS selector")
@@ -45,6 +74,9 @@ def routeros_access_repair_dispatch(q):
         if before.get("status")!="observed" or before.get("device")!=device or before.get("interface")!=port or before.get("disabled") is not True or before.get("running") is not False:
             return {"status":"blocked"}
         command=access_enable_command(identity,port,before.get("object_id"))
+        contract=access_write_contract(device,identity,port,config,before)
+        if not access_write_accepted(contract):
+            return {"status":"blocked"}
         path=Path(BASE)/"automatic-access.sqlite"
         if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
             return {"status":"blocked"}
@@ -75,6 +107,8 @@ def routeros_access_repair_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
+            if stop() or not access_write_accepted(contract) or routeros_cli_identity(config).get("identity")!=identity or routeros_cli_config(device,write=True)!=config or routeros_link_dispatch(query)!=before or stop() or not access_write_accepted(contract):
+                return False
             result=routeros_cli_run(config,command)
             return result.get("exit_code")==0 and result.get("timed_out") is False
         def verify():
