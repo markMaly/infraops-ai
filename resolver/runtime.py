@@ -1264,8 +1264,18 @@ def resolver_maintenance_tick(c,target,settings):
 	resolver_move(ident,generation,'verifying','Maintenance executed; independent checks required.',operation=dispatch,next_at=time.time()+15)
 
 
+RESOLVER_BACKFILL_NEXT = 0
+
+
 def resolver_tick():
 	import os
+	global RESOLVER_BACKFILL_NEXT
+	if time.monotonic()>=RESOLVER_BACKFILL_NEXT:
+		RESOLVER_BACKFILL_NEXT=time.monotonic()+300
+		try:
+			incident_retrieval_backfill(DB)
+		except (NameError,ValueError,TypeError,sqlite3.Error):
+			print('Incident retrieval backfill unavailable',flush=True)
 	settings = resolver_settings()
 	if all(os.environ.get(flag)=='1' for flag in ('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED','INFRAOPS_MAINTENANCE_ENABLED','INFRAOPS_PREDICTIVE_PREVENTION_ENABLED')):
 		try:
