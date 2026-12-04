@@ -59,5 +59,5 @@ def network_auto_observe(target,rpc,probe):
 def network_operation_matches(target,observation,operation,dispatch):
     if not isinstance(operation,dict) or operation.get("id")!=dispatch or operation.get("kind")!="automatic_access_enable" or operation.get("status")!="executed":
         return False
-    request,before=operation.get("request"),operation.get("before")
-    return isinstance(request,dict) and isinstance(before,dict) and request.get("selector")==target["device"] and request.get("interface")==target["interface"] and before.get("object_id")==observation.get("object_id") and before.get("disabled") is True
+    request,before,results=operation.get("request"),operation.get("before"),operation.get("results")
+    return operation.get("approval_source")=="full_auto" and isinstance(results,dict) and results.get("transaction_status")=="process_verified" and results.get("configuration_verified") is True and isinstance(request,dict) and request.get("operation")=="Enable enrolled access port" and isinstance(before,dict) and request.get("selector")==target["device"] and request.get("interface")==target["interface"] and before.get("object_id")==observation.get("object_id") and before.get("disabled") is True
