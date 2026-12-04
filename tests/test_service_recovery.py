@@ -62,3 +62,19 @@ class ServiceRecoveryTests(unittest.TestCase):
         rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
         dns=Mock(return_value={"server":"dns1","rcode":0,"truncated":False,"answers":["192.168.7.36"]})
         self.assertEqual(service_recovery_observe(self.target,rpc,dns)["unit"],"dns.service")
+
+
+    def test_dns_failure_preserves_unit_identity(self):
+        rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"failed"}})
+        for dns in (Mock(side_effect=TimeoutError),Mock(return_value={"server":"dns2"}),Mock(return_value={"server":"dns1","error":"TimeoutError"})):
+            self.assertEqual(service_recovery_observe(self.target,rpc,dns)["unit"],"dns.service")
+
+    def test_identity_unavailable_is_not_mismatch(self):
+        from resolver.service_recovery import service_operation_identity
+        ident="a"*64
+        op={"id":ident,"kind":"automatic_service_start","approval_source":"full_auto","request":{"selector":"dns1","unit":"dns.service","operation":"Start stopped systemd service"}}
+        self.assertEqual(service_operation_identity(None,self.target,ident,ident,None),"unavailable")
+        self.assertEqual(service_operation_identity(op,self.target,ident,ident,None),"unavailable")
+        self.assertEqual(service_operation_identity(op,self.target,ident,ident,"dns.service"),"matched")
+        self.assertEqual(service_operation_identity(op,self.target,ident,ident,"other.service"),"mismatch")
+        self.assertEqual(service_operation_identity(dict(op,kind="other"),self.target,ident,ident,None),"mismatch")
