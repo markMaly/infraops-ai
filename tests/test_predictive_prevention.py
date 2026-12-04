@@ -21,34 +21,40 @@ class PredictivePreventionTests(unittest.TestCase):
     def test_stale_data(self):
         points=[(t,t-90,v) for t,_,v in self.samples(self.now)]
         self.assertEqual(prevention_projection("memory_pressure",points,self.now)["status"],"unknown")
+    def confirm(self,now,recent=95,older=40):
+        for offset in range(0,2101,300):
+            self.collect(now+offset,recent,older)
+        return now+2100
     def test_two_separated_samples_create_backlog(self):
         self.collect(self.now)
-        self.assertEqual(prevention_maintenance_signals(self.db,self.now),[])
-        self.collect(self.now+300)
-        signals=prevention_maintenance_signals(self.db,self.now+300)
+        for offset in range(300,1801,300):
+            self.collect(self.now+offset)
+            self.assertEqual(prevention_snapshot(self.db,self.now+offset)[0]["confirmations"],1)
+            self.assertEqual(prevention_maintenance_signals(self.db,self.now+offset),[])
+        end=self.now+2100
+        self.collect(end)
+        signals=prevention_maintenance_signals(self.db,end)
         self.assertEqual(len(signals),1)
-        maintenance_update(self.db,signals,self.now+300)
-        self.assertEqual(maintenance_snapshot(self.db,self.now+300)[0]["state"],"open")
+        maintenance_update(self.db,signals,end)
+        self.assertEqual(maintenance_snapshot(self.db,end)[0]["state"],"open")
     def test_duplicate_scrape_not_counted(self):
         self.collect(self.now)
         prevention_collect(self.db,self.enrollment,self.now+30,lambda *a:self.samples(self.now))
         self.assertEqual(prevention_snapshot(self.db,self.now+30)[0]["confirmations"],1)
     def test_missing_data_does_not_clear_and_normal_requires_confirmation(self):
-        self.collect(self.now)
-        self.collect(self.now+300)
-        maintenance_update(self.db,prevention_maintenance_signals(self.db,self.now+300),self.now+300)
-        prevention_collect(self.db,self.enrollment,self.now+600,lambda *a:[])
-        maintenance_update(self.db,prevention_maintenance_signals(self.db,self.now+600),self.now+600)
-        self.assertEqual(maintenance_snapshot(self.db,self.now+600)[0]["state"],"open")
-        self.collect(self.now+900,40)
-        self.assertEqual(prevention_maintenance_signals(self.db,self.now+900),[])
-        self.collect(self.now+1200,40)
-        maintenance_update(self.db,prevention_maintenance_signals(self.db,self.now+1200),self.now+1200)
-        self.assertEqual(maintenance_snapshot(self.db,self.now+1200)[0]["state"],"cleared_observed")
+        end=self.confirm(self.now)
+        maintenance_update(self.db,prevention_maintenance_signals(self.db,end),end)
+        prevention_collect(self.db,self.enrollment,end+300,lambda *a:[])
+        maintenance_update(self.db,prevention_maintenance_signals(self.db,end+300),end+300)
+        self.assertEqual(maintenance_snapshot(self.db,end+300)[0]["state"],"open")
+        self.collect(end+600,40)
+        self.assertEqual(prevention_maintenance_signals(self.db,end+600),[])
+        normal_end=self.confirm(end+600,40)
+        maintenance_update(self.db,prevention_maintenance_signals(self.db,normal_end),normal_end)
+        self.assertEqual(maintenance_snapshot(self.db,normal_end)[0]["state"],"cleared_observed")
     def test_stale_risk_no_new_signal(self):
-        self.collect(self.now)
-        self.collect(self.now+300)
-        self.assertEqual(prevention_maintenance_signals(self.db,self.now+1500),[])
+        end=self.confirm(self.now)
+        self.assertEqual(prevention_maintenance_signals(self.db,end+1500),[])
 
     def test_consistent_trend_estimates_threshold(self):
         points=[(t,50+t/60) for t in range(0,1801,30)]
