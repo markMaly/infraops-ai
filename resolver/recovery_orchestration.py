@@ -17,7 +17,7 @@ def recovery_reservation_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservations (target TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,dispatch TEXT UNIQUE NOT NULL,created REAL NOT NULL,state TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservation_history (seq INTEGER PRIMARY KEY,target TEXT,incident TEXT,generation INTEGER,dispatch TEXT,state TEXT,observed REAL)")
 
-def reserve_recovery_target(database,target,incident,generation,dispatch,now=None):
+def reserve_recovery_target(database,target,incident,generation,dispatch,now=None,*,plan_advance=None):
     if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
         raise ValueError("Invalid recovery reservation")
     now=time.time() if now is None else now
@@ -33,6 +33,15 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
             return "quarantined" if row[3]=="quarantined" else "busy"
         if db.execute("SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,)).fetchone():
             return "duplicate"
+        if plan_advance is not None:
+            if not callable(plan_advance):
+                raise ValueError("Invalid plan transition callback")
+            db.execute("SAVEPOINT reservation_plan")
+            if plan_advance(db,incident,generation,"reserve") is not True:
+                db.execute("ROLLBACK TO reservation_plan")
+                db.execute("RELEASE reservation_plan")
+                return "plan_conflict"
+            db.execute("RELEASE reservation_plan")
         db.execute("INSERT INTO recovery_reservations VALUES (?,?,?,?,?,'claimed')",(target,incident,generation,dispatch,now))
         db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"claimed",now))
     return "claimed"
