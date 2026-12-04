@@ -60,6 +60,7 @@ def patch_executor(source):
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_access_enable':\n        return routeros_access_repair_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_enrolled_maintenance':\n        return enrolled_maintenance_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'repair_reconciliation_inventory':\n        return production_reconciliation_dispatch(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'repair_application_ack':\n        return production_application_ack(q)\n    if op == 'ssh_read':")
     route_read=(ROOT/'resolver/routeros_wan_route_read.py').read_text()
     source=once(source,anchor,route_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_wan_route_read':\n        return routeros_wan_route_dispatch(q)\n    if op == 'ssh_read':")
