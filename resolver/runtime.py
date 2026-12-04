@@ -708,7 +708,7 @@ def resolver_alloy_operation_matches(c,state,operation):
 		return False
 
 
-def resolver_service_verified(c,target,observation):
+def resolver_service_verified(c,target,observation,*,service_action=None):
 	ident,generation=c['id'],c['generation']
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -716,8 +716,10 @@ def resolver_service_verified(c,target,observation):
 		if not current or current!=(generation,c['operation']):
 			return False
 		classifier=globals().get('repair_runbook_classification')
-		runbook=classifier(target['kind']) if classifier else 'unclassified'
+		runbook=classifier(target['kind'],service_action) if classifier else 'unclassified'
 		proof={'runbook':runbook,'device':target['device'],'kind':target['kind'],'operation':c['operation'],'independent_health':True,'observed':time.time()}
+		if service_action in ('start','restart') and target['kind'] in ('ubuntu','technitium'):
+			proof['service_action']=service_action
 		if observation.get('sample_time') is not None:
 			proof['sample_time']=observation['sample_time']
 		if c['operation']:
@@ -777,7 +779,7 @@ def resolver_service_tick(c,target,settings):
 			if phase=='awaiting_approval':
 				resolver_move(ident,generation,'verifying','Execution observed; waiting for fresh independent evidence.',attempt_at=time.time(),next_at=time.time()+15)
 			elif identity=='matched' and observation['status']=='healthy':
-				resolver_service_verified(c,target,observation)
+				resolver_service_verified(c,target,observation,service_action='start' if op['kind']=='automatic_service_start' else 'restart')
 			elif time.time()-(c['attempt_at'] or c['started'])>=settings['verify_seconds']:
 				resolver_move(ident,generation,'escalated','Independent application health or identity unverified; no automatic replay.')
 			else:
