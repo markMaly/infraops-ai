@@ -138,3 +138,24 @@ class RetrievalTests(unittest.TestCase):
         self.assertTrue(any(r["outcome"]=="escalated" for r in rows))
         self.assertTrue(any(r["conflicting_outcomes"] for r in rows))
         self.assertFalse(any(r["terminal_verified"] for r in rows))
+
+
+    def test_tunnel_identity_and_legacy_hash(self):
+        import hashlib
+        import json
+        from resolver.incident_retrieval import retrieval_target_hash
+        labels={"alertname":"InfraOps Cloudflare tunnel unhealthy","instance":"shared","tunnel_id":"12345678-1234-1234-1234-123456789abc"}
+        self.assertNotEqual(retrieval_target_hash(labels),retrieval_target_hash(dict(labels,tunnel_id="22345678-1234-1234-1234-123456789abc")))
+        self.assertEqual(retrieval_target_hash(labels),retrieval_target_hash(dict(labels,tunnel_id=labels["tunnel_id"].upper())))
+        self.assertIsNone(retrieval_target_hash(dict(labels,tunnel_id="invalid")))
+        self.assertIsNone(retrieval_target_hash({k:v for k,v in labels.items() if k!="tunnel_id"}))
+        self.record("a","old",{"alertname":"DNS down","instance":"shared"})
+        legacy=hashlib.sha256(json.dumps(["shared",{}],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE incident_retrieval_targets SET target_hash=?",(legacy,))
+        self.assertFalse(retrieve_related_incidents(self.db,{"alertname":"DNS down","instance":"shared"},"new",now=200)[0]["same_target"])
+
+    def test_port_and_unit_selectors_distinguish_resources(self):
+        from resolver.incident_retrieval import retrieval_target_hash
+        for selector in ("device","interface","unit","resource"):
+            self.assertNotEqual(retrieval_target_hash({"instance":"shared",selector:"a"}),retrieval_target_hash({"instance":"shared",selector:"b"}))
