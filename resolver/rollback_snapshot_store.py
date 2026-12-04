@@ -53,5 +53,5 @@ def interrupted_repair_inventory(database):
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "repair_transactions" not in tables:
             return []
-        rows=db.execute("SELECT dispatch_id,state,updated FROM repair_transactions WHERE state IN ('claimed','applying','verifying','rolling_back','uncertain','rollback_uncertain','rollback_unverified','verification_unknown') ORDER BY updated LIMIT 100").fetchall()
+        rows=db.execute("SELECT dispatch_id,state,updated FROM repair_transactions WHERE state IN ('claimed','applying','verifying','rolling_back','uncertain','rollback_uncertain','rollback_unverified','verification_unknown','verification_failed') ORDER BY updated LIMIT 100").fetchall()
         return [{"dispatch_id":i,"state":s,"updated":t,"requires_reconciliation":True,"automatic_replay":False} for i,s,t in rows]
