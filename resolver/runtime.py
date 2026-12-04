@@ -681,6 +681,33 @@ def resolver_service_application(target,after):
 	return {'status':'unknown'}
 
 
+def resolver_alloy_operation_matches(c,state,operation):
+	"""Require original dispatch evidence and exact executor audit binding.
+	Unknown legacy audit formats are not proof of a successful repair.
+	"""
+	try:
+		if not isinstance(operation,dict) or operation.get('id')!=c['operation'] or c['attempts']!=1:
+			return False
+		dispatch=hashlib.sha256((c['id']+':v232:'+str(c['generation'])+':'+str(c['attempts'])).encode()).hexdigest()
+		request=operation.get('request')
+		before=operation.get('before')
+		if not isinstance(request,dict) or not isinstance(before,dict) or operation.get('kind')!='incident_runbook':
+			return False
+		if request.get('incident')!=dispatch or request.get('action')!='start_alloy' or request.get('alertname')!='InfraOps Alloy stopped':
+			return False
+		target=state.get('id')
+		if not isinstance(target,str) or not target or before.get('id')!=target or before.get('running') is not False or before.get('status')!='exited':
+			return False
+		with resolver_database.connect(DB) as db:
+			rows=db.execute("SELECT data FROM resolver_journal WHERE incident=? AND phase='operation_audit' AND json_extract(data,'$.generation')=? AND json_extract(data,'$.dispatch_id')=? LIMIT 2",(c['id'],c['generation'],dispatch)).fetchall()
+		if len(rows)!=1:
+			return False
+		audit=json.loads(rows[0][0])
+		return audit.get('operation_id')==c['operation'] and audit.get('target_identity')==target and audit.get('action')=='start_alloy' and audit.get('runbook')=='alloy_start' and audit.get('previous_status')=='exited' and audit.get('previous_running') is False
+	except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error):
+		return False
+
+
 def resolver_service_verified(c,target,observation):
 	ident,generation=c['id'],c['generation']
 	with resolver_database.connect(DB) as db:
@@ -1565,13 +1592,13 @@ def resolver_tick():
 		operation = None
 		if c['operation']:
 			operation = next((x for x in device_rpc({'_ui': 'list'}) if x.get('id') == c['operation']), None)
-			if not operation or operation.get('status') != 'executed':
+			if not resolver_alloy_operation_matches(c,state,operation) or operation.get('status') != 'executed':
 				resolver_move(ident, generation, 'escalated', 'Health recovered but operation execution is unverified; inspect audit.')
 				return
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
-			current = db.execute('SELECT generation FROM resolver_cases WHERE id=?', (ident,)).fetchone()
-			if not current or current[0] != generation:
+			current = db.execute('SELECT generation,operation FROM resolver_cases WHERE id=?', (ident,)).fetchone()
+			if not current or current!=(generation,c['operation']):
 				return
 			key = ident + ':' + str(generation)
 			if operation:
@@ -1590,6 +1617,9 @@ def resolver_tick():
 		return
 	if phase == 'awaiting_approval':
 		operation = next((x for x in device_rpc({'_ui': 'list'}) if x.get('id') == c['operation']), None)
+		if operation and not resolver_alloy_operation_matches(c,state,operation):
+			resolver_move(ident,generation,'escalated','Alloy operation identity unverified; inspect audit.')
+			return
 		if not operation or operation.get('status') in ('pending', 'executing'):
 			resolver_move(ident, generation, phase, 'Waiting for operator decision/execution.', next_at=time.time() + 15)
 		elif operation.get('status') == 'executed':
