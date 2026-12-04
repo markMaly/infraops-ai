@@ -10,15 +10,19 @@ class MaintenanceExecutorTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.config={"type":"ssh","maintenance_kind":"plex","maintenance_accepted":True,"management_independent":True}
+        self.config={"type":"ssh","maintenance_kind":"plex","maintenance_resource":"plex","maintenance_accepted":True,"management_independent":True}
         self.ssh=Mock(side_effect=[(0,"ready"),(0,"ready"),(0,"applied"),(0,"healthy")])
         for k,v in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"enrolled_devices":lambda:{"helper":self.config},"enrolled_ssh":self.ssh,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,k,v,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_MAINTENANCE":"1","INFRAOPS_EXECUTOR_MAINTENANCE_KINDS":"plex"});p.start();self.addCleanup(p.stop)
-        self.q={"_ui":"full_auto_enrolled_maintenance","device":"helper","kind":"plex","dispatch_id":"a"*64}
+        self.q={"_ui":"full_auto_enrolled_maintenance","device":"helper","kind":"plex","resource":"plex","dispatch_id":"a"*64}
     def test_fixed_command_and_verification(self):
         self.assertEqual(mod.enrolled_maintenance_dispatch(self.q)["status"],"executed")
-        self.ssh.assert_any_call(self.config,"sudo -n /usr/local/sbin/infraops-plex-recovery apply")
+        self.ssh.assert_any_call(self.config,"sudo -n /usr/local/sbin/infraops-plex-recovery apply plex")
+    def test_resource_mismatch_blocks_before_ssh(self):
+        with self.assertRaises(ValueError):
+            mod.enrolled_maintenance_dispatch(dict(self.q,resource="other"))
+        self.ssh.assert_not_called()
     def test_unaccepted_helper(self):
         self.config["maintenance_accepted"]=False
         with self.assertRaises(ValueError):mod.enrolled_maintenance_dispatch(self.q)
