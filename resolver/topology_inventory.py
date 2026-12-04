@@ -45,6 +45,12 @@ def topology_discover(database,rpc,devices):
                 if not isinstance(rows,list) or len(rows)>500:
                     continue
                 topology_track_snapshot(database,device,kind,rows)
+                if kind=="neighbors":
+                    identity=result.get("identity")
+                    if isinstance(identity,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",identity):
+                        with closing(sqlite3.connect(database)) as db,db:
+                            db.execute("CREATE TABLE IF NOT EXISTS topology_device_identities (alias TEXT PRIMARY KEY,identity TEXT NOT NULL,observed REAL NOT NULL)")
+                            db.execute("INSERT OR REPLACE INTO topology_device_identities VALUES (?,?,?)",(device,identity,time.time()))
                 for row in rows:
                     if kind=="neighbors":
                         protocols=set(row.get("discovered-by","").lower().split(","))
