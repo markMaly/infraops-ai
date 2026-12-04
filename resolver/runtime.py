@@ -58,7 +58,8 @@ def resolver_worker_restarted(worker):
 					settle_recovery_reservation(db,ident,generation,'escalated',time.time())
 			if 'halt_interrupted_plans' in globals():
 				halt_interrupted_plans(db,time.time())
-	resolver_worker_heartbeat(worker,'running')
+	# A restart notification is not a heartbeat from the replacement worker.
+	RESOLVER_MONOTONIC_HEARTBEATS.pop(worker,None)
 
 
 RESOLVER_MONOTONIC_HEARTBEATS = {}
@@ -93,8 +94,11 @@ def resolver_worker_health():
 			result[worker]={'status':'not_observed'}
 			continue
 		status,stamp,errors=rows[worker]
-		age=max(0,round(time.time()-stamp))
-		result[worker]={'status':'stale' if age>limit else status,'age_seconds':age,'consecutive_errors':errors}
+		age=resolver_supervisor_heartbeat_age(worker)
+		if type(age) not in (int,float) or not math.isfinite(age) or age<0 or type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp>time.time()+5 or status not in ('running','ok','error') or type(errors) is not int or errors<0:
+			result[worker]={'status':'unobservable'}
+			continue
+		result[worker]={'status':'stale' if age>limit else status,'age_seconds':round(age),'consecutive_errors':errors}
 	for worker,supervision in globals().get('RESOLVER_SUPERVISOR_HEALTH',lambda:{})().items():
 		result.setdefault(worker,{})['supervision']=supervision
 	return result
