@@ -78,9 +78,9 @@ def routeros_access_repair_dispatch(q):
         def verify():
             current=routeros_link_dispatch(query)
             return current.get("status")=="observed" and current.get("object_id")==before["object_id"] and current.get("disabled") is False
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop)
-        entry["status"]="executed" if status=="verified" else "blocked" if status=="blocked" else "manual_review"
-        entry["results"]={"transaction_status":status,"configuration_verified":status=="verified","application_verified":False}
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
+        entry["results"]={"transaction_status":status,"configuration_verified":status=="process_verified","application_verified":False}
         save(entry)
         record(dict(entry))
         return {"id":dispatch,"status":entry["status"]}
