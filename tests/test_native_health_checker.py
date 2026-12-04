@@ -1,4 +1,7 @@
 import unittest
+import json
+from unittest.mock import Mock,patch
+from urllib.parse import urlsplit,parse_qs
 from resolver.native_health_checker import classify,validate,check
 
 def profile(kind,roles):
@@ -36,3 +39,80 @@ class NativeCheckerTests(unittest.TestCase):
         def fail(*args):
             raise TimeoutError()
         self.assertEqual(check(c,fail,lambda:110),"blocked")
+
+    def test_exact_prometheus_query_and_response(self):
+        from resolver.native_health_checker import read_series
+        spec=profile("fibaro",["dependency","application"])["series"][0]
+        labels=spec["labels"]
+        rows=[{"metric":dict(labels,infraops_sample=tag),"value":[110,value]} for tag,value in (("value","1"),("timestamp","100"))]
+        payload={"status":"success","data":{"resultType":"vector","result":rows}}
+        response=Mock()
+        response.__enter__=Mock(return_value=response)
+        response.__exit__=Mock(return_value=False)
+        response.read.return_value=json.dumps(payload).encode()
+        with patch("urllib.request.build_opener") as factory:
+            opener=factory.return_value
+            opener.open.return_value=response
+            self.assertEqual(read_series("https://metrics.example",spec,110),(1,100))
+            url=urlsplit(opener.open.call_args.args[0])
+            self.assertEqual(url.path,"/api/v1/query")
+            query=parse_qs(url.query)
+            self.assertIn('probe_success{instance="0",job="health"}',query["query"][0])
+            self.assertIn("timestamp(",query["query"][0])
+            self.assertEqual(query["time"],["110"])
+            for bad in ({"status":"error"}, {"status":"success","data":{"resultType":"matrix","result":rows}}, {"status":"success","data":{"resultType":"vector","result":rows[:1]}}, {"status":"success","data":{"resultType":"vector","result":[rows[0],rows[0]]}}, {"status":"success","data":{"resultType":"vector","result":[dict(rows[0],metric=dict(rows[0]["metric"],instance="wrong")),rows[1]]}}):
+                response.read.return_value=json.dumps(bad).encode()
+                with self.assertRaises(ValueError):
+                    read_series("https://metrics.example",spec,110)
+            response.read.return_value=b"x"*32769
+            with self.assertRaises(ValueError):
+                read_series("https://metrics.example",spec,110)
+    def test_invalid_profiles_are_rejected(self):
+        c=profile("fibaro",["dependency","application"])
+        for bad in ({},dict(c,accepted=False),dict(c,origin="http://metrics.example"),dict(c,origin="https://metrics.example/path"),dict(c,origin="https://user:pw@metrics.example"),dict(c,kind="other"),dict(c,series=[]),dict(c,capacity_limit=90),dict(c,series=[{"role":"invalid","labels":{}}]),dict(c,series=[{"role":"dependency","labels":{"job":"bad job","instance":"a"}}]),profile("fibaro",["dependency","application","application"]),profile("wan",["primary","backup","client","management","backup_route"])):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                validate(bad)
+        c=profile("plex",["pool","capacity","disk"])
+        c["series"][0]["labels"]["job"]="wrong"
+        with self.assertRaises(ValueError):
+            validate(c)
+        c=profile("plex",["pool","capacity","disk"])
+        c["series"][1]["labels"]["resource"]="different"
+        with self.assertRaises(ValueError):
+            validate(c)
+    def test_nonfinite_future_and_nonbinary_samples_block(self):
+        c=profile("fibaro",["dependency","application"])
+        for samples in ([],[None,(0,100)],[(True,100),(0,100)],[(1,111),(0,100)],[(1,float("nan")),(0,100)],[(2,100),(0,100)]):
+            self.assertEqual(classify(c,samples,110),"blocked")
+        self.assertEqual(check(c,lambda origin,s,now:(1,now),lambda:110),"healthy")
+    def test_private_configuration_and_cli(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from resolver.native_health_checker import load_config,main
+        c=profile("fibaro",["dependency","application"])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"config"
+            p.write_text(json.dumps(c))
+            p.chmod(0o600)
+            real=os.fstat
+            def owned(fd):
+                return SimpleNamespace(st_mode=real(fd).st_mode,st_uid=0)
+            with patch("os.fstat",side_effect=owned):
+                self.assertEqual(load_config(p),c)
+                p.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    load_config(p)
+            link=Path(d)/"link"
+            link.symlink_to(p)
+            with self.assertRaises(OSError):
+                load_config(link)
+        with patch("os.geteuid",return_value=0),patch("sys.argv",["checker"]),patch("resolver.native_health_checker.load_config",return_value=c),patch("resolver.native_health_checker.check",return_value="healthy"),patch("builtins.print") as output:
+            self.assertEqual(main(),0)
+            output.assert_called_once_with("healthy")
+        with patch("os.geteuid",return_value=0),patch("sys.argv",["checker"]),patch("resolver.native_health_checker.load_config",side_effect=ValueError),patch("builtins.print") as output:
+            self.assertEqual(main(),1)
+            output.assert_called_once_with("blocked")
+        with patch("os.geteuid",return_value=1000):
+            self.assertEqual(main(),1)
