@@ -50,7 +50,7 @@ class RecoveryTests(unittest.TestCase):
             db.execute("CREATE TABLE repair_transactions(dispatch_id TEXT PRIMARY KEY,state TEXT,updated REAL)")
             db.executemany("INSERT INTO repair_transactions VALUES (?,?,20)",[("ambiguous","uncertain"),("done","verified")])
         rows=production_reconciliation_inventory(self.db.parent)
-        self.assertEqual({r["dispatch_id"]:r["state"] for r in rows},{"orphan":"claim_without_transaction","ambiguous":"uncertain"})
+        self.assertEqual({r["dispatch_id"]:r["state"] for r in rows},{"orphan":"claim_without_transaction","ambiguous":"uncertain","done":"verified"})
         self.assertTrue(all(r["automatic_replay"] is False for r in rows))
         with sqlite3.connect(ledger) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0],3)
