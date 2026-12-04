@@ -9,7 +9,7 @@ import time
 from contextlib import closing
 from .rollback_engine import canonical_state
 
-RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown","verification_failed"))
+RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown","verification_failed","process_verified"))
 
 def reconcile_transaction(database,store,dispatch_id,target,version,read_state,quiescent):
     with closing(sqlite3.connect(database)) as db:
