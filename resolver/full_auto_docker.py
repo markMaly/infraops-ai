@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
+from .rollback_snapshot_store import production_snapshot_store
+from .rollback_engine import capture_rollback
 
 def full_auto_docker_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id","expected_id"} or q["_ui"]!="full_auto_docker_start":
@@ -24,6 +26,11 @@ def full_auto_docker_dispatch(q):
         before=monitoring_container(service)
         ident=before.get("id")
         if ident!=expected or not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{64}",ident) or before.get("service")!=service or before.get("running") is not False or before.get("status")!="exited":
+            return {"status":"blocked"}
+        try:
+            snapshot_store=production_snapshot_store(BASE)
+            snapshot=capture_rollback("docker:"+service,"docker-start-evidence-v1",lambda:{"id":ident,"running":False},{"id":ident,"running":True})
+        except Exception:
             return {"status":"blocked"}
         path=Path(BASE)/"automatic-docker.sqlite"
         if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
@@ -61,7 +68,7 @@ def full_auto_docker_dispatch(q):
         def verify():
             current=monitoring_container(service)
             return current.get("id")==ident and current.get("running") is True
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)
