@@ -58,3 +58,24 @@ class RecoveryTests(unittest.TestCase):
         from resolver.transaction_recovery import production_reconciliation_inventory
         (self.db.parent/"automatic-docker.sqlite").symlink_to(self.db)
         self.assertEqual(production_reconciliation_inventory(self.db.parent),[{"ledger":"docker","status":"untrusted","automatic_replay":False}])
+
+    def test_operator_close_requires_stop_and_exact_state(self):
+        from resolver.transaction_recovery import operator_close_transaction,production_reconciliation_inventory
+        ledger=self.db.parent/"automatic-service.sqlite"
+        ledger.touch(mode=0o600)
+        dispatch="a"*64
+        with sqlite3.connect(ledger) as db:
+            db.execute("CREATE TABLE auto_service_claims(dispatch TEXT PRIMARY KEY,device TEXT,unit TEXT,created REAL)")
+            db.execute("INSERT INTO auto_service_claims VALUES (?,'dns1','dns.service',10)",(dispatch,))
+        def close(state="claim_without_transaction",stamp=10,stop=True,idle=True):
+            return operator_close_transaction(self.db.parent,"service",dispatch,state,stamp,"admin","INFRA-123",lambda:idle,lambda:stop)
+        self.assertEqual(close(stop=False),"blocked")
+        self.assertEqual(close(idle=False),"blocked")
+        self.assertEqual(close(stamp=11),"transaction_changed")
+        self.assertEqual(close(),"operator_closed")
+        self.assertEqual(close(),"transaction_changed")
+        with sqlite3.connect(ledger) as db:
+            self.assertEqual(db.execute("SELECT state FROM repair_transactions").fetchone()[0],"operator_closed")
+            self.assertEqual(db.execute("SELECT operator,evidence FROM operator_reconciliation").fetchone(),("admin","INFRA-123"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0],1)
+        self.assertEqual(production_reconciliation_inventory(self.db.parent)[0]["state"],"operator_closed")
