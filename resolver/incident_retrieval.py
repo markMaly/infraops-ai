@@ -42,6 +42,7 @@ def record_incident_concepts(db,incident,generation,labels):
     target=retrieval_target_hash(labels)
     if target:
         db.execute("INSERT OR IGNORE INTO incident_retrieval_targets VALUES (?,?,?)",(incident,generation,target))
+        # Never replace immutable episode identity with later mutable labels.
     for concept in symptom_concepts(labels):
         db.execute("INSERT OR IGNORE INTO incident_concepts VALUES (?,?,?)",(incident,generation,concept))
 
@@ -52,13 +53,19 @@ def retrieval_target_hash(labels):
     if not isinstance(instance,str) or not instance or len(instance)>128:
         return None
     selectors={}
-    for k in ("service","certificate_id","quick_app_id","controller_profile","infraops_action"):
+    if labels.get("alertname")=="InfraOps Cloudflare tunnel unhealthy" and "tunnel_id" not in labels:
+        return None
+    for k in ("service","certificate_id","quick_app_id","controller_profile","infraops_action","tunnel_id","device","interface","resource","unit"):
         if k in labels:
             v=labels[k]
             if not isinstance(v,str) or not v or len(v)>128:
                 return None
+            if k=="tunnel_id":
+                if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",v):
+                    return None
+                v=v.lower()
             selectors[k]=v
-    return hashlib.sha256(json.dumps([instance,selectors],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(["resource-v2",instance,selectors],sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
     now=time.time() if now is None else now
