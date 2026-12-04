@@ -16,8 +16,17 @@ REPAIR_RUNBOOKS={
     "cloudflared":"cloudflared_container_start",
 }
 
-def repair_runbook_classification(kind):
-    return REPAIR_RUNBOOKS.get(kind,"unclassified") if isinstance(kind,str) else "unclassified"
+REPAIR_RESTART_RUNBOOKS={"ubuntu":"linux_service_restart","technitium":"technitium_service_restart"}
+
+def repair_runbook_classification(kind,action=None):
+    if not isinstance(kind,str):
+        return "unclassified"
+    if kind in REPAIR_RESTART_RUNBOOKS:
+        if action=="restart":
+            return REPAIR_RESTART_RUNBOOKS[kind]
+        if action!="start":
+            return "unclassified"
+    return REPAIR_RUNBOOKS.get(kind,"unclassified")
 
 def infrastructure_knowledge(database,fingerprint,device=None,now=None):
     now=time.time() if now is None else now
@@ -49,12 +58,16 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
                         if not isinstance(proof,dict) or proof.get("operation")!=operation or proof.get("runbook")!=runbook:
                             continue
                         entry={"runbook":runbook,"observed":stamp,"terminal_verified":True,"attempts":1,"authority":"none"}
-                        if runbook=="service_start" or runbook in REPAIR_RUNBOOKS.values():
+                        if runbook=="service_start" or runbook in REPAIR_RUNBOOKS.values() or runbook in REPAIR_RESTART_RUNBOOKS.values() or runbook=="unclassified":
                             kind=proof.get("kind")
-                            classification=repair_runbook_classification(kind)
-                            if proof.get("independent_health") is not True or (classification=="unclassified" and kind!="maintenance"):
+                            classification=repair_runbook_classification(kind,proof.get("service_action"))
+                            if proof.get("independent_health") is not True or not isinstance(kind,str) or kind not in set(REPAIR_RUNBOOKS)|{"maintenance"}:
                                 continue
-                            if runbook!="service_start" and runbook!=classification:
+                            # Old service rows were classified by device kind alone; do not infer start or restart.
+                            legacy_service=kind in REPAIR_RESTART_RUNBOOKS and proof.get("service_action") is None and runbook in ("service_start",REPAIR_RUNBOOKS[kind],"unclassified")
+                            if not legacy_service and runbook!="service_start" and runbook!=classification:
+                                continue
+                            if kind in REPAIR_RESTART_RUNBOOKS and proof.get("service_action") not in (None,"start","restart"):
                                 continue
                             entry.update(kind=kind,independent_health=True,runbook=classification,classification_status="legacy_unclassified" if classification=="unclassified" else "classified")
                         elif runbook=="alloy_start":
