@@ -160,3 +160,35 @@ class CoordinatedReleaseTests(unittest.TestCase):
         self.assertEqual(self.state(),"operator_closed")
         with sqlite3.connect(self.agent) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],1)
+
+    def test_exact_network_and_maintenance_binding(self):
+        import hashlib
+        from resolver.transaction_recovery import operator_close_transaction
+        for kind,prefix,schema,values,identity in [
+            ("access","network","access_claims(dispatch TEXT PRIMARY KEY,device TEXT,port TEXT,created REAL)",(self.dispatch,"core","ether5",10),"core:ether5"),
+            ("maintenance","maintenance","maintenance_claims(dispatch TEXT PRIMARY KEY,device TEXT,kind TEXT,created REAL,resource TEXT)",(self.dispatch,"nas","plex",10,"plex"),"plex:nas:plex"),
+        ]:
+            with self.subTest(kind=kind):
+                ledger=self.base/("automatic-"+kind+".sqlite")
+                ledger.touch(mode=0o600)
+                table=schema.split("(")[0]
+                with sqlite3.connect(ledger) as db:
+                    db.execute("CREATE TABLE "+schema)
+                    db.execute("INSERT INTO "+table+" VALUES ("+",".join("?" for _ in values)+")",values)
+                target=prefix+":"+hashlib.sha256(identity.encode()).hexdigest()
+                with sqlite3.connect(self.agent) as db:
+                    db.execute("DELETE FROM recovery_reservations")
+                    db.execute("INSERT INTO recovery_reservations VALUES (?,'incident',1,?,10,'quarantined')",(target,self.dispatch))
+                self.assertEqual(operator_close_transaction(self.base,kind,self.dispatch,"claim_without_transaction",10,"admin","INFRA-123",lambda:True,lambda:True),"operator_closed")
+                self.assertEqual(self.release(kind=kind,expected_target=prefix+":"+"0"*64),"executor_target_unverified")
+                self.assertEqual(self.release(kind=kind,expected_target=target),"operator_released")
+
+    def test_legacy_maintenance_claim_without_resource_stays_quarantined(self):
+        from resolver.transaction_recovery import operator_close_transaction
+        ledger=self.base/"automatic-maintenance.sqlite"
+        ledger.touch(mode=0o600)
+        with sqlite3.connect(ledger) as db:
+            db.execute("CREATE TABLE maintenance_claims(dispatch TEXT PRIMARY KEY,device TEXT,kind TEXT,created REAL)")
+            db.execute("INSERT INTO maintenance_claims VALUES (?,'nas','plex',10)",(self.dispatch,))
+        self.assertEqual(operator_close_transaction(self.base,"maintenance",self.dispatch,"claim_without_transaction",10,"admin","INFRA-123",lambda:True,lambda:True),"operator_closed")
+        self.assertEqual(self.release(kind="maintenance",expected_target="maintenance:"+"0"*64),"executor_target_unverified")
