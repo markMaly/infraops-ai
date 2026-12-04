@@ -130,3 +130,40 @@ class DistributedStopTests(unittest.TestCase):
         self.assertIsNone(permit({},"",enrollment))
         self.assertIsNone(permit(dict(body,nonce="bad"),"",enrollment))
         self.assertFalse(permit(body,"Bearer "+"a"*64,enrollment,Mock(side_effect=RuntimeError))["allow"])
+
+
+    def test_bounded_server_rejects_excess_connections(self):
+        from resolver.stop_authority import BoundedStopServer,Handler
+        with BoundedStopServer(("127.0.0.1",0),Handler,max_workers=1) as server:
+            self.assertTrue(server.slots.acquire(blocking=False))
+            with patch.object(server,"shutdown_request") as close:
+                server.process_request(Mock(),("127.0.0.1",1))
+                close.assert_called_once()
+            server.slots.release()
+            self.assertTrue(server.slots.acquire(blocking=False))
+            server.slots.release()
+
+    def test_rate_limit_and_thread_start_failure_release_slot(self):
+        from resolver.stop_authority import BoundedStopServer,Handler
+        from http.server import ThreadingHTTPServer
+        with BoundedStopServer(("127.0.0.1",0),Handler,max_workers=1,requests_per_second=1,burst=1) as server:
+            with patch.object(server,"shutdown_request") as close,patch("resolver.stop_authority.time.monotonic",return_value=server.last_refill),patch.object(ThreadingHTTPServer,"process_request",side_effect=RuntimeError("thread unavailable")):
+                with self.assertRaises(RuntimeError):
+                    server.process_request(Mock(),("127.0.0.1",1))
+                server.process_request(Mock(),("127.0.0.1",1))
+                self.assertEqual(close.call_count,2)
+                self.assertTrue(server.slots.acquire(blocking=False))
+                server.slots.release()
+
+    def test_expired_request_never_returns_permit(self):
+        from resolver.stop_authority import Handler
+        h=object.__new__(Handler)
+        h.path="/v1/permit"
+        h.headers={"Content-Length":"2"}
+        h.rfile=io.BytesIO(b"{}")
+        h.deadline=0
+        h.send_response=Mock()
+        with patch("resolver.stop_authority.clients",return_value={}),patch("resolver.stop_authority.permit",return_value={"allow":True}):
+            h.do_POST()
+        h.send_response.assert_not_called()
+        self.assertTrue(h.close_connection)
