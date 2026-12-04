@@ -65,3 +65,25 @@ class RuntimeTransportTests(unittest.TestCase):
             self.opener.open.return_value=response
             with self.assertRaises(RuntimeError):
                 self.ai(self.case,"analysis","private","session")
+
+
+    def test_missing_privacy_projection_denies_cloud_transport(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.env.pop("cloud_diagnostic_prompt")
+        with patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"","INFRAOPS_LOCAL_AI_MODEL":""}):
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private topology","session")
+        self.opener.open.assert_not_called()
+        self.env["reserve_cost"].assert_not_called()
+
+    def test_cloud_taxonomy_and_coarse_counts(self):
+        prompt=cloud_diagnostic_prompt("analysis",{"alertname":"InfraOps Technitium stopped","infraops_action":"recover_technitium","instance":"192.168.7.36","password":"private-token"},[("verified_repair",1),("verified_repair",2),("escalated",1),("private-value",1)])
+        self.assertIn("dns_service_recovery",prompt)
+        self.assertIn('"verified_repair": "multiple"',prompt)
+        self.assertIn('"escalated": "one"',prompt)
+        for secret in ("192.168.7.36","private-token","private-value"):
+            self.assertNotIn(secret,prompt)
+        with self.assertRaises(ValueError):
+            cloud_diagnostic_prompt("private-stage",{},[])
+        with self.assertRaises(ValueError):
+            cloud_diagnostic_prompt("analysis",{},[("verified_repair",1)]*11)
