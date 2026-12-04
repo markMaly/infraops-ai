@@ -76,7 +76,7 @@ def production_reconciliation_inventory(base):
                 if claims not in tables:
                     continue
                 if "repair_transactions" in tables:
-                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked') ORDER BY c.created LIMIT 101").fetchall()
+                    rows=db.execute("SELECT c.dispatch,COALESCE(t.state,'claim_without_transaction'),COALESCE(t.updated,c.created) FROM "+claims+" c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released') ORDER BY c.created LIMIT 101").fetchall()
                 else:
                     rows=db.execute("SELECT dispatch,'claim_without_transaction',created FROM "+claims+" ORDER BY created LIMIT 101").fetchall()
             result.extend({"ledger":kind,"dispatch_id":i,"state":state,"updated":stamp,"requires_operator_review":state!="operator_closed","automatic_replay":False} for i,state,stamp in rows[:100])
@@ -130,3 +130,63 @@ def operator_close_transaction(base,kind,dispatch,expected_state,expected_update
         db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
         db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'operator_closed',?)",(dispatch,stamp))
     return "operator_closed"
+
+
+def operator_release_quarantine(base,agent_database,kind,dispatch,expected_target,operator,evidence,quiescent,stopped):
+    """Offline coordinated release. Keep all original claims and history.
+    Agent reservation is removed first; executor quarantine stays until the
+    final commit. A crash between databases remains blocked at the executor.
+    """
+    import os
+    import stat
+    import re
+    from pathlib import Path
+    mapping={"service":"service","docker":"docker","access":"network","maintenance":"maintenance"}
+    if kind not in mapping or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(expected_target,str) or not re.fullmatch(mapping[kind]+r":[A-Za-z0-9_.-]{1,128}",expected_target):
+        raise ValueError("Invalid release identity")
+    if not isinstance(operator,str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}",operator) or not isinstance(evidence,str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",evidence):
+        raise ValueError("Invalid operator evidence")
+    def safe():
+        return stopped() is True and quiescent() is True
+    if not safe():
+        return "blocked"
+    ledger=Path(base)/("automatic-"+kind+".sqlite")
+    agent=Path(agent_database)
+    for path in (ledger,agent):
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+            raise ValueError("Untrusted reconciliation database")
+    with closing(sqlite3.connect(ledger.resolve().as_uri()+"?mode=rw",uri=True)) as ex,ex:
+        ex.execute("BEGIN IMMEDIATE")
+        row=ex.execute("SELECT state FROM repair_transactions WHERE dispatch_id=?",(dispatch,)).fetchone()
+        if row!=("operator_closed",):
+            return "not_closed"
+        closure=ex.execute("SELECT 1 FROM operator_reconciliation WHERE dispatch_id=? AND operator=? AND evidence=?",(dispatch,operator,evidence)).fetchone()
+        if not closure:
+            return "closure_mismatch"
+        with closing(sqlite3.connect(agent.resolve().as_uri()+"?mode=rw",uri=True)) as ag,ag:
+            ag.execute("BEGIN IMMEDIATE")
+            reservation=ag.execute("SELECT target,incident,generation,state FROM recovery_reservations WHERE dispatch=?",(dispatch,)).fetchone()
+            if reservation is None:
+                prior=ag.execute("SELECT 1 FROM recovery_reservation_history WHERE dispatch=? AND target=? AND state='operator_released'",(dispatch,expected_target)).fetchone()
+                if not prior:
+                    return "reservation_missing"
+            else:
+                target,incident,generation,state=reservation
+                if target!=expected_target or state!="quarantined":
+                    return "reservation_mismatch"
+                case=ag.execute("SELECT generation,phase FROM resolver_cases WHERE id=?",(incident,)).fetchone()
+                if case is not None and (case[0]<generation or (case[0]==generation and case[1] not in ("escalated","resolved"))):
+                    return "case_active"
+                if not safe():
+                    return "blocked"
+                ag.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"operator_released",time.time()))
+                ag.execute("DELETE FROM recovery_reservations WHERE dispatch=? AND state='quarantined'",(dispatch,))
+        if not safe():
+            return "executor_still_quarantined"
+        stamp=time.time()
+        ex.execute("CREATE TABLE IF NOT EXISTS operator_quarantine_release(dispatch_id TEXT PRIMARY KEY,target TEXT,operator TEXT,evidence TEXT,released REAL)")
+        ex.execute("INSERT INTO operator_quarantine_release VALUES (?,?,?,?,?)",(dispatch,expected_target,operator,evidence,stamp))
+        ex.execute("UPDATE repair_transactions SET state='operator_released',updated=? WHERE dispatch_id=?",(stamp,dispatch))
+        ex.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'operator_released',?)",(dispatch,stamp))
+    return "operator_released"
