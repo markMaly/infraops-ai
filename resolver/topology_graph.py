@@ -5,10 +5,25 @@ from contextlib import closing
 from .topology_changes import topology_change_history,topology_attachment_candidates,topology_port_evidence
 from .config_drift import config_drift_history
 
-def build_topology_graph(rows,now,max_age=3600):
+def topology_identity_map(database,now,max_age=1800):
+    """Only unique fresh self identities map to enrolled aliases; no name guessing."""
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='topology_device_identities' AND type='table'").fetchone():
+            return {}
+        rows=db.execute("SELECT alias,identity,observed FROM topology_device_identities").fetchall()
+    groups={}
+    aliases={a for a,_,_ in rows}
+    for alias,identity,stamp in rows:
+        groups.setdefault(identity,[]).append((alias,stamp))
+    return {identity:items[0][0] for identity,items in groups.items() if len(items)==1 and now-max_age<=items[0][1]<=now and (identity not in aliases or identity==items[0][0])}
+
+def build_topology_graph(rows,now,max_age=3600,identity_map=None):
     links={}
     nodes=set()
     for device,relation,peer,source,observed in rows:
+        if relation=="neighbor" and identity_map is not None:
+            # Unresolved names must not collide with an enrolled alias.
+            peer=identity_map.get(peer,"unresolved:"+peer)
         if not now-max_age<=observed<=now+5 or device==peer:
             continue
         if relation=="neighbor" and source in ("lldp","cdp"):
@@ -38,10 +53,12 @@ def topology_graph_snapshot(database):
     with closing(sqlite3.connect(database)) as db:
         exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
         rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE observed>=? ORDER BY observed DESC LIMIT 2001",(now-3600,)).fetchall() if exists else []
-    result=build_topology_graph(rows[:2000],now)
+    identities=topology_identity_map(database,now)
+    result=build_topology_graph(rows[:2000],now,identity_map=identities)
+    result["identity_mapping"]=identities
     result["truncated"]=len(rows)>2000
     result["attachment_candidates"]=topology_attachment_candidates(database,now)
-    result["attachment_evidence"]=topology_port_evidence(database,result["attachment_candidates"],now)
+    result["attachment_evidence"]=topology_port_evidence(database,result["attachment_candidates"],now,identity_map=identities)
     result["changes"]=topology_change_history(database)
     result["configuration_changes"]=config_drift_history(database)
     return result
