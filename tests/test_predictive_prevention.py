@@ -123,3 +123,58 @@ class PredictivePreventionTests(unittest.TestCase):
         prevention_collect(self.db,{},now+600)
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_history").fetchone()[0],0)
+
+
+    def test_calibration_hit_miss_and_unknown(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_calibration_snapshot
+        now=20000
+        def observation(t,value,forecast=False):
+            return {"sample_time":t,"current_median":value,"trend_status":"consistent_rise" if forecast else "not_consistently_rising","threshold_eta_seconds":1200 if forecast else None}
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            for device in ("hit","miss","unknown"):
+                prevention_calibration_update(db,device,"memory_pressure",observation(now,80,True),now)
+                prevention_calibration_update(db,device,"memory_pressure",observation(now+300,80,True),now+300)
+            prevention_calibration_update(db,"hit","memory_pressure",observation(now+900,95),now+900)
+            for t in (600,900,1200):
+                prevention_calibration_update(db,"miss","memory_pressure",observation(now+t,80),now+t)
+            for device in ("miss","unknown"):
+                prevention_calibration_update(db,device,"memory_pressure",{},now+1260)
+            for device,verdict,precision in (("hit","hit",1),("miss","miss",0),("unknown","unknown",None)):
+                stats=prevention_calibration_snapshot(db,device,"memory_pressure",now+1260)["30m"]
+                self.assertEqual(stats[verdict],1)
+                self.assertEqual(stats["precision"],precision)
+                self.assertEqual(stats["authority"],"none")
+                self.assertEqual(stats["pending"],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_forecasts").fetchone()[0],3)
+
+    def test_calibration_excludes_stale_and_preissue_window(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            forecast={"sample_time":now,"current_median":80,"trend_status":"consistent_rise","threshold_eta_seconds":1200}
+            prevention_calibration_update(db,"dns1","memory_pressure",forecast,now+61)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_forecasts").fetchone()[0],0)
+            prevention_calibration_update(db,"dns1","memory_pressure",forecast,now)
+            prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now+300,"current_median":95},now+300)
+            self.assertEqual(db.execute("SELECT verdict FROM prevention_forecasts").fetchone()[0],"pending")
+            prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now+600,"current_median":95},now+661)
+            self.assertEqual(db.execute("SELECT verdict FROM prevention_forecasts").fetchone()[0],"pending")
+
+    def test_calibration_long_horizons_and_removed_target(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_calibration_snapshot
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now,"current_median":80,"long_term":{"24h":{"status":"consistent_rise","threshold_eta_seconds":7200},"7d":{"status":"consistent_rise","threshold_eta_seconds":86400}}},now)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_forecasts").fetchone()[0],2)
+        prevention_collect(self.db,{},now+300)
+        with sqlite3.connect(self.db) as db:
+            stats=prevention_calibration_snapshot(db,"dns1","memory_pressure",now+300)
+            self.assertEqual(stats["24h"]["unknown"],1)
+            self.assertEqual(stats["7d"]["unknown"],1)
+            self.assertIsNone(stats["24h"]["precision"])
