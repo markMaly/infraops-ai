@@ -103,3 +103,38 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(incident_retrieval_backfill(self.db,200),{"examined":0,"indexed":0,"skipped":0})
         with self.assertRaises(ValueError):
             incident_retrieval_backfill(self.db,200,limit=0)
+
+
+    def test_bulk_retrieval_has_constant_statement_count_and_full_history(self):
+        from unittest.mock import patch
+        labels={"alertname":"DNS down","instance":"dns1"}
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,outcome TEXT)")
+            for i in range(1100):
+                ident="history-"+str(i)
+                record_incident_concepts(db,ident,1,labels)
+                db.execute("INSERT INTO resolver_outcomes VALUES (?,1,?,'verified_repair',1,?)",(ident,ident,200+i))
+                db.execute("INSERT INTO resolver_episodes VALUES (?,1,'resolved')",(ident,))
+            # Contradictory outcome outside the recent 1000 candidate rows.
+            db.execute("INSERT INTO resolver_outcomes VALUES ('history-1099',1,'history-1099','escalated',1,1)")
+            db.execute("INSERT INTO resolver_outcomes VALUES ('history-1098',1,'history-1098','observed_recovery',1,2)")
+        real_connect=sqlite3.connect
+        statements=[]
+        def traced(*args,**kwargs):
+            db=real_connect(*args,**kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+        with patch("resolver.incident_retrieval.sqlite3.connect",side_effect=traced):
+            rows=retrieve_related_incidents(self.db,labels,"new",now=1500,limit=10)
+        self.assertEqual(len(rows),10)
+        self.assertEqual(len(statements),2)
+        self.assertTrue(all(r["same_target"] for r in rows))
+        self.assertTrue(all(r["terminal_verified"] for r in rows))
+        # Isolate the two contradictory candidates to inspect their classifications.
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM resolver_outcomes WHERE incident NOT IN ('history-1099','history-1098')")
+        rows=retrieve_related_incidents(self.db,labels,"new",now=1500)
+        self.assertEqual(len(rows),2)
+        self.assertTrue(any(r["outcome"]=="escalated" for r in rows))
+        self.assertTrue(any(r["conflicting_outcomes"] for r in rows))
+        self.assertFalse(any(r["terminal_verified"] for r in rows))
