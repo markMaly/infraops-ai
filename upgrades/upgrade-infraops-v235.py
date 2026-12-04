@@ -52,10 +52,12 @@ def patch_executor(source):
     link_read=(ROOT/'resolver/routeros_link_read.py').read_text()
     source=once(source,anchor,link_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_link_read':\n        return routeros_link_dispatch(q)\n    if op == 'ssh_read':")
-    for name in ('auto_policy','repair_transaction','rollback_engine','rollback_snapshot_store','transaction_recovery','full_auto_service','full_auto_docker','routeros_access_repair','enrolled_maintenance'):
+    for name in ('auto_policy','repair_transaction','rollback_engine','rollback_snapshot_store','transaction_recovery','full_auto_service','bound_service_approval','full_auto_docker','routeros_access_repair','enrolled_maintenance'):
         block=(ROOT/'resolver'/(name+'.py')).read_text()
         source=once(source,anchor,'\n'.join(line for line in block.splitlines() if not line.lstrip().startswith('from .'))+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_service_start':\n        return full_auto_service_dispatch(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'propose_bound_ssh_service_restart':\n        return bound_service_propose(q)\n    if op == 'ssh_read':")
+    source=once(source,"        if e.get('kind') == 'enrolled_device_change':","        if e.get('kind') == 'bound_service_restart':\n            return bound_service_decide(e, action, source)\n        if e.get('kind') == 'enrolled_device_change':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_docker_start':\n        return full_auto_docker_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_access_enable':\n        return routeros_access_repair_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_enrolled_maintenance':\n        return enrolled_maintenance_dispatch(q)\n    if op == 'ssh_read':")
