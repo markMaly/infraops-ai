@@ -3,7 +3,6 @@
 No route edits, script installation, forced failback or arbitrary commands.
 The operator must accept the exact scheduler event and script revision.
 """
-import base64
 import hashlib
 import json
 import os
@@ -17,6 +16,7 @@ from pathlib import Path
 
 CONFIG="/etc/infraops/wan-recovery.json"
 LOCK="/run/infraops-wan-recovery.lock"
+WAN_WRITE_ACCEPTANCE="/etc/infraops/wan-write-acceptance.json"
 STOPS=("/run/infraops-executor/emergency-stop","/run/infraops-wan-stop")
 
 def stopped():
@@ -53,6 +53,25 @@ def load():
         if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
             raise ValueError("Private configuration required")
         return validate(json.loads(f.read(8193)))
+
+def write_accepted(c,path=WAN_WRITE_ACCEPTANCE):
+    """Separate, expiring operator acceptance of the exact reviewed contract."""
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        with os.fdopen(fd,"r") as f:
+            st=os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
+                return False
+            a=json.loads(f.read(4097))
+        expected=hashlib.sha256(json.dumps(c,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        now=time.time()
+        return (isinstance(a,dict) and set(a)=={"contract_sha256","accepted_at","expires_at","isolated_test_passed","exclusive_change_window"}
+                and a["contract_sha256"]==expected and a["isolated_test_passed"] is True
+                and a["exclusive_change_window"] is True
+                and type(a["accepted_at"]) in (int,float) and type(a["expires_at"]) in (int,float)
+                and 0<=now-a["accepted_at"]<=86400 and now<a["expires_at"]<=a["accepted_at"]+86400)
+    except Exception:
+        return False
 
 def prefix(c):
     return (':if ([/system identity get name] != "'+c["identity"]+'") do={ :error "identity" }; '
@@ -119,15 +138,19 @@ def enable(c,state,transport=ssh):
     command=prefix(c)+':if ([:tostr $s] != "'+ident+'" || [/system scheduler get $s disabled] != true || [/system scheduler get $s run-count] != '+str(count)+') do={ :error "state changed" }; :if ([/system script get $p source] != "'+literal+'") do={ :error "script changed" }; /system scheduler set $s disabled=no; :put "enabled"'
     return transport(c,command).strip()==b"enabled"
 
-def apply(c,reader=read,checker=probe,writer=enable,stop=stopped,reload=load,sleep=time.sleep):
-    if stop() or reload()!=c:
+def apply(c,reader=read,checker=probe,writer=enable,stop=stopped,reload=load,sleep=time.sleep,acceptance=write_accepted):
+    if stop() or reload()!=c or acceptance(c) is not True:
         return False
     before=reader(c)
     if not before[1] or checker(c)!="primary_failed_backup_healthy_client_failed" or stop() or reload()!=c or reader(c)!=before or stop():
         return False
+    if checker(c)!="primary_failed_backup_healthy_client_failed" or acceptance(c) is not True or stop():
+        return False
     if writer(c,before) is not True:
         return False
     for i in range(3):
+        if stop():
+            return False
         current=reader(c)
         if current[0]!=before[0] or current[3]!=before[3] or current[1]:
             return False
@@ -145,7 +168,8 @@ def main():
         if sys.argv[2]!=c["scheduler"]:
             return 1
         if sys.argv[1]=="status":
-            print(observe(c))
+            state=observe(c)
+            print("blocked" if state=="ready" and not write_accepted(c) else state)
             return 0
         fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
