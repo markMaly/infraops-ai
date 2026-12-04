@@ -61,12 +61,26 @@ def resolver_worker_restarted(worker):
 	resolver_worker_heartbeat(worker,'running')
 
 
+RESOLVER_MONOTONIC_HEARTBEATS = {}
+
+
+def resolver_supervisor_heartbeat_age(worker):
+	stamp=RESOLVER_MONOTONIC_HEARTBEATS.get(worker)
+	return None if stamp is None else time.monotonic()-stamp
+
+
+def resolver_worker_stalled(worker):
+	# Never mutate a live worker's incident state or spawn a competing consumer.
+	print('Worker stalled or unobservable:',worker,flush=True)
+
+
 def resolver_worker_heartbeat(worker,status):
 	if worker not in ('incident','ingestion','jira') or status not in ('running','ok','error'):
 		raise ValueError('Invalid heartbeat')
 	with resolver_database.connect(DB) as db:
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_heartbeat (worker TEXT PRIMARY KEY,status TEXT NOT NULL,updated REAL NOT NULL,errors INTEGER NOT NULL)')
 		db.execute("INSERT INTO resolver_heartbeat VALUES (?,?,?,?) ON CONFLICT(worker) DO UPDATE SET status=excluded.status,updated=excluded.updated,errors=CASE WHEN excluded.status='error' THEN errors+1 WHEN excluded.status='ok' THEN 0 ELSE errors END",(worker,status,time.time(),int(status=='error')))
+	RESOLVER_MONOTONIC_HEARTBEATS[worker]=time.monotonic()
 
 
 def resolver_worker_health():
@@ -81,6 +95,8 @@ def resolver_worker_health():
 		status,stamp,errors=rows[worker]
 		age=max(0,round(time.time()-stamp))
 		result[worker]={'status':'stale' if age>limit else status,'age_seconds':age,'consecutive_errors':errors}
+	for worker,supervision in globals().get('RESOLVER_SUPERVISOR_HEALTH',lambda:{})().items():
+		result.setdefault(worker,{})['supervision']=supervision
 	return result
 
 
