@@ -120,9 +120,11 @@ def apply(c,api=request,checker=probe,stop=stopped,sleep=time.sleep,reload=priva
 
 def main():
     try:
-        if os.geteuid()!=0 or len(sys.argv)!=2 or sys.argv[1] not in ("status","apply"):
+        if os.geteuid()!=0 or len(sys.argv)!=3 or sys.argv[1] not in ("status","apply"):
             return 1
         c=private_config()
+        if sys.argv[2]!=str(c["id"]):
+            return 1
         if sys.argv[1]=="status":
             print(observe(c))
             return 0
