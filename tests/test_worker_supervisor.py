@@ -65,3 +65,40 @@ class SupervisorTests(unittest.TestCase):
             supervisor.tick()
             self.assertEqual(supervisor.snapshot()["jira"]["status"],"stalled_or_unobservable")
             self.assertEqual(thread.call_count,1)
+
+
+    def test_invalid_and_previous_worker_heartbeat_ages(self):
+        now=[100]
+        age=[0]
+        with patch("resolver.worker_supervisor.threading.Thread") as thread:
+            first,second=Mock(),Mock()
+            first.is_alive.return_value=True
+            second.is_alive.return_value=True
+            thread.side_effect=[first,second]
+            supervisor=WorkerSupervisor({"incident":lambda:None},clock=lambda:now[0],heartbeat=lambda _:age[0],limits={"incident":60})
+            supervisor.tick()
+            now[0]=170
+            for invalid in (float("nan"),float("inf"),True,"1",-1):
+                age[0]=invalid
+                supervisor.tick()
+                self.assertEqual(supervisor.snapshot()["incident"]["status"],"stalled_or_unobservable")
+                self.assertIsNone(supervisor.snapshot()["incident"]["heartbeat_age_seconds"])
+            first.is_alive.return_value=False
+            supervisor.tick()
+            now[0]=180
+            age[0]=20
+            supervisor.tick()
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"starting")
+            now[0]=231
+            age[0]=70
+            supervisor.tick()
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"stalled_or_unobservable")
+            age[0]=1
+            supervisor.tick()
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"responsive")
+            self.assertEqual(thread.call_count,2)
+
+    def test_invalid_limits(self):
+        for limit in (0,-1,float("nan"),float("inf"),True):
+            with self.assertRaises(ValueError):
+                WorkerSupervisor({"incident":lambda:None},limits={"incident":limit})
