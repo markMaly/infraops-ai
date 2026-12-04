@@ -5,7 +5,7 @@ import sqlite3
 import hashlib
 import time
 from contextlib import closing
-from .change_impact import change_impact
+from .change_impact import change_impact,redundancy_enrollment,redundant_change_impact
 from .topology_graph import topology_graph_snapshot
 
 def digital_twin_snapshot(database):
@@ -14,11 +14,13 @@ def digital_twin_snapshot(database):
         dependencies=json.loads(os.environ.get("INFRAOPS_DEPENDENCIES","{}"))
         critical=json.loads(os.environ.get("INFRAOPS_CRITICAL_DEVICES","[]"))
         management=json.loads(os.environ.get("INFRAOPS_MANAGEMENT_DEVICES","[]"))
+        groups=json.loads(os.environ.get("INFRAOPS_REDUNDANT_DEPENDENCIES","{}"))
+        combined=redundancy_enrollment(dependencies,groups)
         # Validate graph even when it contains no enrolled target.
         change_impact("validation-probe",dependencies,critical,management,"service")
     except (ValueError,TypeError):
         return {**graph,"dependency_status":"invalid","dependency_history":dependency_memory_history(database),"dependencies":[],"enrolled_devices":[],"active_alerts":{},"authority":"none"}
-    devices=set(dependencies)|{p for parents in dependencies.values() for p in parents}
+    devices=set(combined)|{p for parents in combined.values() for p in parents}
     alerts={}
     try:
         aliases=json.loads(os.environ.get("INFRAOPS_ALERT_DEVICE_MAP","{}"))
@@ -33,23 +35,28 @@ def digital_twin_snapshot(database):
                 alerts[target]=alerts.get(target,0)+1
     except (ValueError,TypeError,AttributeError,sqlite3.Error):
         alerts={}
-    return {**graph,"dependency_status":"enrolled" if devices else "not_configured","dependency_history":dependency_memory_history(database),"dependencies":[{"source":parent,"target":device,"kind":"enrolled_dependency","confidence":"administrator_enrolled"} for device in sorted(dependencies) for parent in sorted(set(dependencies[device]))],"enrolled_devices":sorted(devices),"critical_devices":sorted(set(critical)),"management_devices":sorted(set(management)),"active_alerts":alerts,"authority":"none"}
+    return {**graph,"dependency_status":"enrolled" if devices else "not_configured","dependency_history":dependency_memory_history(database),"redundant_dependencies":groups,"dependencies":[{"source":parent,"target":device,"kind":"enrolled_dependency","confidence":"administrator_enrolled"} for device in sorted(dependencies) for parent in sorted(set(dependencies[device]))],"enrolled_devices":sorted(devices),"critical_devices":sorted(set(critical)),"management_devices":sorted(set(management)),"active_alerts":alerts,"authority":"none"}
 
 def simulate_twin_change(target,scope):
     dependencies=json.loads(os.environ.get("INFRAOPS_DEPENDENCIES","{}"))
     critical=json.loads(os.environ.get("INFRAOPS_CRITICAL_DEVICES","[]"))
     management=json.loads(os.environ.get("INFRAOPS_MANAGEMENT_DEVICES","[]"))
-    return {**change_impact(target,dependencies,critical,management,scope),"simulation_only":True}
+    groups=json.loads(os.environ.get("INFRAOPS_REDUNDANT_DEPENDENCIES","{}"))
+    return {**redundant_change_impact(target,dependencies,critical,management,scope,groups),"simulation_only":True}
 
 
-def dependency_memory_record(database,dependencies,critical,management,now=None):
+def dependency_memory_record(database,dependencies,critical,management,now=None,*,groups=None):
     """Version administrator enrollment, never promote observed topology to policy."""
     change_impact("validation-probe",dependencies,critical,management,"service")
+    groups={} if groups is None else groups
+    redundancy_enrollment(dependencies,groups)
     now=time.time() if now is None else now
     import math
     if type(now) not in (int,float) or not math.isfinite(now) or now<0:
         raise ValueError("Invalid observation time")
     normalized={"dependencies":{k:sorted(set(v)) for k,v in sorted(dependencies.items())},"critical":sorted(set(critical)),"management":sorted(set(management))}
+    if groups:
+        normalized["redundant_dependencies"]={k:sorted([{"members":sorted(g["members"]),"minimum":g["minimum"]} for g in v],key=lambda g:(g["members"],g["minimum"])) for k,v in sorted(groups.items())}
     payload=json.dumps(normalized,sort_keys=True,separators=(",",":"))
     digest=hashlib.sha256(payload.encode()).hexdigest()
     with closing(sqlite3.connect(database)) as db,db:
@@ -74,4 +81,4 @@ def dependency_memory_history(database):
     return [{"digest":d,"enrollment":json.loads(p),"first_seen":f,"last_seen":l,"authority":"none"} for d,p,f,l in rows]
 
 def dependency_memory_collect(database):
-    return dependency_memory_record(database,json.loads(os.environ.get("INFRAOPS_DEPENDENCIES","{}")),json.loads(os.environ.get("INFRAOPS_CRITICAL_DEVICES","[]")),json.loads(os.environ.get("INFRAOPS_MANAGEMENT_DEVICES","[]")))
+    return dependency_memory_record(database,json.loads(os.environ.get("INFRAOPS_DEPENDENCIES","{}")),json.loads(os.environ.get("INFRAOPS_CRITICAL_DEVICES","[]")),json.loads(os.environ.get("INFRAOPS_MANAGEMENT_DEVICES","[]")),groups=json.loads(os.environ.get("INFRAOPS_REDUNDANT_DEPENDENCIES","{}")))
