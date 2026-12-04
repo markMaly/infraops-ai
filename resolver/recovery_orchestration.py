@@ -66,6 +66,9 @@ def release_undispatched_reservations(db,now):
     Legacy claims and any dispatch evidence are never released automatically.
     """
     recovery_reservation_schema(db)
+    # Fresh installations may not have created a repair plan yet.
+    if not {"repair_plans","repair_plan_events"} <= {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        return 0
     rows=db.execute("""SELECT r.target,r.incident,r.generation,r.dispatch FROM recovery_reservations r
       JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation
       JOIN repair_plans p ON p.incident=r.incident AND p.generation=r.generation
@@ -78,6 +81,7 @@ def release_undispatched_reservations(db,now):
         db.execute("UPDATE resolver_cases SET phase='escalated',detail='Undispatched reservation released after worker interruption; new episode required' WHERE id=? AND generation=?",(incident,generation))
         db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(now,incident,generation))
         db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE id=?",(now,incident))
+        db.execute("INSERT OR IGNORE INTO resolver_outcomes SELECT id,generation,fingerprint,'escalated',attempts,operation,detail,? FROM resolver_cases WHERE id=? AND generation=?",(now,incident,generation))
         db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"released_undispatched",now))
         db.execute("DELETE FROM recovery_reservations WHERE target=? AND dispatch=?",(target,dispatch))
     return len(rows)
