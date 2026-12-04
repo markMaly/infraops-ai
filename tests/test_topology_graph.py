@@ -33,3 +33,25 @@ class GraphTests(unittest.TestCase):
                 c.execute("CREATE TABLE topology_device_identities(alias TEXT PRIMARY KEY,identity TEXT,observed REAL)")
                 c.executemany("INSERT INTO topology_device_identities VALUES (?,?,?)",[("core","CCR",990),("a","duplicate",990),("b","duplicate",995),("old","OLD",1),("collision","core",990)])
             self.assertEqual(topology_identity_map(db,1000,100),{"CCR":"core"})
+
+
+    def test_epoch_rejects_older_peer_identity_and_legacy_evidence(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from resolver.topology_graph import topology_epoch_resolver
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"db"
+            with sqlite3.connect(db) as c:
+                c.execute("CREATE TABLE topology_device_identities(alias TEXT PRIMARY KEY,identity TEXT,observed REAL)")
+                c.executemany("INSERT INTO topology_device_identities VALUES (?,?,?)",[("core","CCR",990),("living","SW",995)])
+            self.assertIsNone(topology_epoch_resolver(db,1000)("core","SW",980))
+            with sqlite3.connect(db) as c:
+                c.execute("CREATE TABLE topology_identity_epochs(alias TEXT PRIMARY KEY,identity TEXT,first_seen REAL,last_seen REAL)")
+                c.executemany("INSERT INTO topology_identity_epochs VALUES (?,?,?,?)",[("core","CCR",900,990),("living","SW",950,995)])
+            resolve=topology_epoch_resolver(db,1000)
+            self.assertIsNone(resolve("core","SW",940))
+            self.assertEqual(resolve("core","SW",980),"living")
+            self.assertIsNone(resolve("core","SW",994))
+            graph=build_topology_graph([("core","neighbor","SW","lldp",940),("living","neighbor","CCR","lldp",980)],1000,epoch_resolver=resolve)
+            self.assertFalse(any(e["confidence"]=="reciprocal" for e in graph["edges"]))
