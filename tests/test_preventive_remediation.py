@@ -101,3 +101,24 @@ class PreventiveRemediationTests(unittest.TestCase):
         for category in ("storage_io","storage_capacity","link_failure"):
             with self.assertRaises(ValueError):
                 preventive_prediction_bindings([{"device":"nuc","category":category,"instance":"nuc","kind":"ubuntu","resource":"nuc"}])
+
+
+    def test_advisory_storage_wan_and_freshness(self):
+        from resolver.preventive_remediation import preventive_advisory_snapshot
+        self.assertEqual(preventive_advisory_snapshot(self.db,self.now),[])
+        with sqlite3.connect(self.db) as c:
+            c.execute("CREATE TABLE prevention_state(device TEXT,category TEXT,observed REAL,sample REAL,status TEXT,streak INTEGER,result TEXT)")
+            for category in ("storage_io","storage_capacity","link_failure","cpu_pressure","memory_pressure","dns_failure"):
+                c.execute("INSERT INTO prevention_state VALUES (?,?,?,?,?,?,?)",("device",category,self.now,self.now,"sustained_pressure",2,"{}"))
+        maintenance_update(self.db,[{"source":"prediction","target":"device:"+category,"status":"sustained_pressure","observed":self.now,"risk":("high","review")} for category in ("storage_io","storage_capacity","link_failure","cpu_pressure","memory_pressure","dns_failure")],self.now)
+        rows=preventive_advisory_snapshot(self.db,self.now)
+        self.assertEqual(len(rows),6)
+        self.assertTrue(all(r["authority"]=="none" and r["automatic_write"] is False and r["requires_operator_review"] is True for r in rows))
+        self.assertEqual(preventive_advisory_snapshot(self.db,self.now+901),[])
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE prevention_state SET streak=1 WHERE category='storage_io'")
+            c.execute("UPDATE prevention_state SET status='observed_normal' WHERE category='link_failure'")
+        self.assertEqual(len(preventive_advisory_snapshot(self.db,self.now)),4)
+        self.assertEqual(preventive_advisory_snapshot(self.db,self.now-1),[])
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM resolver_cases").fetchone()[0],0)
