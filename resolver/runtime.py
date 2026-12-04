@@ -1165,6 +1165,17 @@ def resolver_maintenance_observe(c,target):
 		return {'status':'unknown'}
 
 
+def resolver_preventive_guard(c):
+	import os
+	try:
+		event=json.loads(c['event'])
+		if event.get('origin')!='preventive_maintenance':
+			return True
+		return os.environ.get('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED')=='1' and preventive_authorized(DB,event,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_CERTIFICATE_BINDINGS','[]')))
+	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+		return False
+
+
 def resolver_maintenance_tick(c,target,settings):
 	ident,generation=c['id'],c['generation']
 	observation=resolver_maintenance_observe(c,target)
@@ -1202,6 +1213,8 @@ def resolver_maintenance_tick(c,target,settings):
 		policy=resolver_settings()
 		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_maintenance_target(json.loads(c['event'])['labels'])!=target:
 			raise ValueError('Maintenance policy changed')
+		if not resolver_preventive_guard(c):
+			raise ValueError('Preventive evidence no longer authorizes dispatch')
 		result=device_rpc({'_ui':'full_auto_enrolled_maintenance','device':target['device'],'kind':target['kind'],'dispatch_id':dispatch})
 		if result.get('id')!=dispatch or result.get('status')!='executed':
 			raise ValueError('Maintenance execution unconfirmed')
@@ -1212,7 +1225,15 @@ def resolver_maintenance_tick(c,target,settings):
 
 
 def resolver_tick():
+	import os
 	settings = resolver_settings()
+	if os.environ.get('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED')=='1' and os.environ.get('INFRAOPS_MAINTENANCE_ENABLED')=='1' and os.environ.get('INFRAOPS_CERTIFICATE_HEALTH_ENABLED')=='1':
+		try:
+			for created in preventive_enqueue(DB,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_CERTIFICATE_BINDINGS','[]')),resolver_maintenance_target,settings):
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,created,'preventive_remediation_queued',{'source':'certificate','generation':1})
+		except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
+			pass
 	with resolver_database.connect(DB) as db:
 		db.row_factory = sqlite3.Row
 		rows = db.execute("SELECT c.*,i.event,i.session FROM resolver_cases c JOIN incidents i ON i.id=c.id WHERE c.phase NOT IN ('resolved','escalated','observing') AND c.next_at<=? ORDER BY c.next_at LIMIT 100", (time.time(),)).fetchall()
@@ -1228,6 +1249,9 @@ def resolver_tick():
 	ident, generation, phase = c['id'], c['generation'], c['phase']
 	event = json.loads(c['event'])
 	labels = event['labels']
+	if event.get('origin')=='preventive_maintenance' and not c['operation'] and phase not in ('verification_review',) and not resolver_preventive_guard(c):
+		resolver_move(ident,generation,'escalated','Preventive enrollment or evidence no longer valid.')
+		return
 	runbook=resolver_registered_runbook(labels)
 	service_target=resolver_service_target(labels)
 	docker_target=resolver_docker_target(labels)
