@@ -258,3 +258,24 @@ class PredictivePreventionTests(unittest.TestCase):
             prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now,"current_median":80,"trend_status":"consistent_rise","threshold_eta_seconds":1200},now)
             prevention_record_intervention(db,"dns1","memory_pressure","b"*64,now+1300)
             self.assertEqual(db.execute("SELECT verdict FROM prevention_forecasts").fetchone()[0],"pending")
+
+
+    def test_threshold_change_censors_old_forecasts_and_separates_statistics(self):
+        import sqlite3
+        from unittest.mock import patch
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_calibration_snapshot,CORRELATION_METRICS
+        now=20000
+        spec=CORRELATION_METRICS["memory_pressure"]
+        threshold=spec[3]
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            forecast={"sample_time":now,"current_median":threshold-10,"trend_status":"consistent_rise","threshold_eta_seconds":1200}
+            prevention_calibration_update(db,"pending","memory_pressure",forecast,now)
+            prevention_calibration_update(db,"hit","memory_pressure",forecast,now)
+            prevention_calibration_update(db,"hit","memory_pressure",{"sample_time":now+900,"current_median":threshold},now+900)
+            with patch.dict(CORRELATION_METRICS,{"memory_pressure":(*spec[:3],threshold-5,*spec[4:])}):
+                prevention_calibration_update(db,"pending","memory_pressure",dict(forecast,sample_time=now+900),now+900)
+                self.assertEqual(db.execute("SELECT verdict FROM prevention_forecasts WHERE device='pending' AND threshold=?",(threshold,)).fetchone(),("unknown",))
+                self.assertEqual(prevention_calibration_snapshot(db,"pending","memory_pressure",now+900)["30m"]["pending"],1)
+                self.assertIsNone(prevention_calibration_snapshot(db,"hit","memory_pressure",now+900)["30m"]["precision"])
+            self.assertEqual(prevention_calibration_snapshot(db,"hit","memory_pressure",now+900)["30m"]["precision"],1)
