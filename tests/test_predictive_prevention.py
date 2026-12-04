@@ -221,5 +221,40 @@ class PredictivePreventionTests(unittest.TestCase):
             observe(now+1200,95)
             observe(now+1500,95)
             stats=prevention_calibration_snapshot(db,"dns1","memory_pressure",now+1500)["30m"]
-            self.assertEqual(stats["crossings"],{"predicted":0,"false_negative":0,"unknown":2})
+            self.assertEqual(stats["crossings"],{"predicted":0,"false_negative":0,"unknown":2,"intervened":0})
             self.assertIsNone(stats["recall"])
+
+
+    def test_intervention_censors_only_bound_series_and_excludes_precision(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_calibration_snapshot,prevention_record_intervention
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            forecast={"sample_time":now,"current_median":80,"trend_status":"consistent_rise","threshold_eta_seconds":1200}
+            for device in ("dns1","dns2"):
+                prevention_calibration_update(db,device,"memory_pressure",forecast,now)
+            prevention_record_intervention(db,"dns1","memory_pressure","a"*64,now+300)
+            prevention_record_intervention(db,"dns1","memory_pressure","a"*64,now+300)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_interventions").fetchone()[0],1)
+            for device in ("dns1","dns2"):
+                prevention_calibration_update(db,device,"memory_pressure",{"sample_time":now+900,"current_median":95},now+900)
+            stats=prevention_calibration_snapshot(db,"dns1","memory_pressure",now+900)["30m"]
+            self.assertEqual(stats["intervened"],1)
+            self.assertEqual(stats["crossings"]["intervened"],1)
+            self.assertEqual(stats["evaluated"],0)
+            self.assertIsNone(stats["precision"])
+            self.assertIsNone(stats["recall"])
+            self.assertEqual(prevention_calibration_snapshot(db,"dns2","memory_pressure",now+900)["30m"]["hit"],1)
+            with self.assertRaises(ValueError):
+                prevention_record_intervention(db,"dns2","memory_pressure","a"*64,now+900)
+
+    def test_intervention_after_forecast_due_does_not_censor_earlier_forecast(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_calibration_update,prevention_record_intervention
+        now=20000
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            prevention_calibration_update(db,"dns1","memory_pressure",{"sample_time":now,"current_median":80,"trend_status":"consistent_rise","threshold_eta_seconds":1200},now)
+            prevention_record_intervention(db,"dns1","memory_pressure","b"*64,now+1300)
+            self.assertEqual(db.execute("SELECT verdict FROM prevention_forecasts").fetchone()[0],"pending")
