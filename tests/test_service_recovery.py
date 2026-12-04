@@ -4,7 +4,7 @@ from resolver.service_recovery import service_recovery_enrollment,match_service_
 
 class ServiceRecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.target={"instance":"dns1:9100","device":"dns1","kind":"technitium","dns_server":"dns1","probe_domain":"test.example","expected_address":"192.168.7.36"}
+        self.target={"instance":"dns1:9100","device":"dns1","kind":"technitium","dns_server":"dns1","probe_domain":"test.example","expected_address":"192.168.7.36","unit":"dns.service"}
         self.enrollment=service_recovery_enrollment([self.target])
         self.labels={"instance":"dns1:9100","alertname":"InfraOps Technitium stopped","infraops_action":"recover_technitium"}
     def test_exact_enrollment_and_action(self):
@@ -16,13 +16,13 @@ class ServiceRecoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 service_recovery_enrollment(entries)
     def test_direct_dns_verification(self):
-        rpc=Mock(return_value={"device":"dns1","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
+        rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
         dns=Mock(return_value={"server":"dns1","rcode":0,"truncated":False,"answers":["192.168.7.36"]})
         self.assertEqual(service_recovery_observe(self.target,rpc,dns)["status"],"healthy")
         dns.return_value["answers"]=["192.168.7.1"]
         self.assertEqual(service_recovery_observe(self.target,rpc,dns)["status"],"unknown")
     def test_stopped_and_no_dns_response(self):
-        rpc=Mock(return_value={"device":"dns1","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"failed"}})
+        rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"failed"}})
         dns=Mock(return_value={"server":"dns1","error":"TimeoutError"})
         self.assertEqual(service_recovery_observe(self.target,rpc,dns)["status"],"stopped")
         dns.return_value={"server":"dns2","error":"TimeoutError"}
@@ -30,15 +30,15 @@ class ServiceRecoveryTests(unittest.TestCase):
     def test_manual_proposal_only(self):
         rpc=Mock(return_value={"id":"operation","status":"pending"})
         self.assertEqual(service_recovery_proposal(self.target,rpc)["status"],"pending")
-        rpc.assert_called_once_with({"_ui":"propose_ssh_service_restart","device":"dns1"})
+        rpc.assert_called_once_with({"_ui":"propose_bound_ssh_service_restart","device":"dns1","expected_unit":"dns.service"})
         rpc.return_value={"id":"operation","status":"executed"}
         with self.assertRaises(RuntimeError):
             service_recovery_proposal(self.target,rpc)
     def test_linux_process_not_independent_health(self):
         target=dict(self.target,kind="ubuntu",dns_server="",probe_domain="",expected_address="")
-        rpc=Mock(return_value={"device":"dns1","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
+        rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
         dns=Mock()
-        self.assertEqual(service_recovery_observe(target,rpc,dns),{"status":"process_active","independent_health":False})
+        self.assertEqual(service_recovery_observe(target,rpc,dns),{"status":"process_active","independent_health":False,"unit":"dns.service"})
         dns.assert_not_called()
 
     def test_operation_identity_matches_exact_service(self):
@@ -78,3 +78,14 @@ class ServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(service_operation_identity(op,self.target,ident,ident,"dns.service"),"matched")
         self.assertEqual(service_operation_identity(op,self.target,ident,ident,"other.service"),"mismatch")
         self.assertEqual(service_operation_identity(dict(op,kind="other"),self.target,ident,ident,None),"mismatch")
+
+
+    def test_wrong_unit_is_never_healthy_or_repairable(self):
+        rpc=Mock(return_value={"device":"dns1","unit":"other.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
+        dns=Mock()
+        self.assertEqual(service_recovery_observe(self.target,rpc,dns),{"status":"unknown"})
+        dns.assert_not_called()
+        target=dict(self.target)
+        del target["unit"]
+        with self.assertRaises(ValueError):
+            service_recovery_enrollment([target])
