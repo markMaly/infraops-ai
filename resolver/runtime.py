@@ -668,7 +668,7 @@ def resolver_service_verified(c,target,observation):
 			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],'service_start',json.dumps(proof),time.time()))
 		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
 		resolver_log(db,ident,'independent_service_health_verified',proof)
-		if target['kind']=='maintenance' and preventive_mark_verified(db,ident,generation):
+		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
 	return resolver_move(ident,generation,'verification_review','Independent application health verified.',next_at=time.time())
 
@@ -750,6 +750,9 @@ def resolver_service_tick(c,target,settings):
 		current=resolver_case(ident)
 		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or resolver_service_target(json.loads(c['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Service policy or enrollment changed before dispatch.')
+			return
+		if json.loads(c['event']).get('origin')=='preventive_maintenance' and (not resolver_preventive_guard(c) or policy.get('auto_mode')!='full' or not os_service_full_auto_enabled()):
+			resolver_move(ident,generation,'escalated','Preventive service dispatch no longer authorized.')
 			return
 		if policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
 			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
@@ -918,6 +921,8 @@ def resolver_docker_tick(c,target,settings):
 		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(c['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Policy changed before container dispatch.')
 			return
+		if not resolver_preventive_guard(c):
+			raise ValueError('Preventive evidence no longer authorizes container dispatch')
 		result=device_rpc({'_ui':'full_auto_docker_start','service':target['service'],'dispatch_id':dispatch,'expected_id':state['id']})
 		if result.get('status')!='executed' or result.get('id')!=dispatch:
 			raise ValueError('Unverified executor result')
@@ -1182,6 +1187,8 @@ def resolver_preventive_guard(c):
 		event=json.loads(c['event'])
 		if event.get('origin')!='preventive_maintenance':
 			return True
+		if 'prediction_binding' in event:
+			return all(os.environ.get(flag)=='1' for flag in ('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED','INFRAOPS_MAINTENANCE_ENABLED','INFRAOPS_PREDICTIVE_PREVENTION_ENABLED')) and resolver_settings().get('auto_mode')=='full' and resolver_settings().get('emergency_stop') is False and preventive_prediction_authorized(DB,event,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_PREDICTION_BINDINGS','[]')),resolver_service_target,resolver_docker_target)
 		return all(os.environ.get(flag)=='1' for flag in ('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED','INFRAOPS_MAINTENANCE_ENABLED','INFRAOPS_CERTIFICATE_HEALTH_ENABLED','INFRAOPS_ENROLLED_MAINTENANCE_ENABLED')) and preventive_authorized(DB,event,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_CERTIFICATE_BINDINGS','[]')))
 	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
 		return False
@@ -1240,6 +1247,13 @@ def resolver_maintenance_tick(c,target,settings):
 def resolver_tick():
 	import os
 	settings = resolver_settings()
+	if all(os.environ.get(flag)=='1' for flag in ('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED','INFRAOPS_MAINTENANCE_ENABLED','INFRAOPS_PREDICTIVE_PREVENTION_ENABLED')):
+		try:
+			for created in preventive_prediction_enqueue(DB,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_PREDICTION_BINDINGS','[]')),resolver_service_target,resolver_docker_target,settings):
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,created,'preventive_remediation_queued',{'source':'prediction','generation':1})
+		except (NameError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error):
+			pass
 	if os.environ.get('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED')=='1' and os.environ.get('INFRAOPS_MAINTENANCE_ENABLED')=='1' and os.environ.get('INFRAOPS_CERTIFICATE_HEALTH_ENABLED')=='1':
 		try:
 			for created in preventive_enqueue(DB,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_CERTIFICATE_BINDINGS','[]')),resolver_maintenance_target,settings):
