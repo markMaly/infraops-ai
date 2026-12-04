@@ -72,3 +72,54 @@ class PredictivePreventionTests(unittest.TestCase):
         self.assertEqual(result["status"],"sustained_pressure")
         self.assertEqual(result["authority"],"none")
         self.assertIn("trend_status",result)
+
+
+    def test_long_term_history_and_threshold_projection(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_long_term
+        now=10*86400
+        start=now-86400
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            db.executemany("INSERT INTO prevention_history VALUES ('dns1','memory_pressure',?,?)",[(start+i*300,50+i*300/3600*1.25) for i in range(288)])
+            result=prevention_long_term(db,"dns1","memory_pressure",now)
+            self.assertEqual(result["24h"]["status"],"consistent_rise")
+            self.assertEqual(result["24h"]["covered_hours"],24)
+            self.assertEqual(result["24h"]["slope_per_hour"],1.25)
+            self.assertTrue(0<result["24h"]["threshold_eta_seconds"]<=86400)
+            self.assertEqual(result["7d"]["status"],"insufficient_evidence")
+            self.assertEqual(result["24h"]["authority"],"none")
+            db.execute("DELETE FROM prevention_history WHERE bucket BETWEEN ? AND ?",(start+3600,start+5*3600))
+            self.assertEqual(prevention_long_term(db,"dns1","memory_pressure",now)["24h"]["status"],"insufficient_evidence")
+
+    def test_seven_day_trend_and_flat_series(self):
+        import sqlite3
+        from resolver.predictive_prevention import prevention_schema,prevention_long_term
+        now=10*86400
+        start=now-7*86400
+        with sqlite3.connect(self.db) as db:
+            prevention_schema(db)
+            db.executemany("INSERT INTO prevention_history VALUES ('nas','storage_capacity',?,?)",[(start+i*300,40+i*300/86400*6) for i in range(2016)])
+            result=prevention_long_term(db,"nas","storage_capacity",now)
+            self.assertEqual(result["7d"]["status"],"consistent_rise")
+            self.assertEqual(result["7d"]["covered_hours"],168)
+            self.assertEqual(result["7d"]["slope_per_hour"],.25)
+            self.assertTrue(0<result["7d"]["threshold_eta_seconds"]<=7*86400)
+            db.execute("UPDATE prevention_history SET value=70")
+            self.assertEqual(prevention_long_term(db,"nas","storage_capacity",now)["7d"]["status"],"not_consistently_rising")
+
+    def test_history_deduplication_retention_and_removed_enrollment(self):
+        import sqlite3
+        now=10*86400
+        self.collect(now)
+        self.collect(now+30)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_history").fetchone()[0],1)
+            db.execute("INSERT INTO prevention_history VALUES ('dns1','memory_pressure',0,50)")
+        self.collect(now+300)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_history").fetchone()[0],2)
+        self.assertIn("long_term",prevention_snapshot(self.db,now+300)[0])
+        prevention_collect(self.db,{},now+600)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM prevention_history").fetchone()[0],0)
