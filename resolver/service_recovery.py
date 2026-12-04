@@ -50,17 +50,21 @@ def service_recovery_observe(target,rpc,dns_reader):
     if not isinstance(state,dict) or state.get("LoadState")!="loaded" or state.get("ActiveState") not in ("active","inactive","failed"):
         return {"status":"unknown"}
     unit=reply.get("unit")
+    identity={"unit":unit} if isinstance(unit,str) and re.fullmatch(r"[A-Za-z0-9_.@:-]{1,128}",unit) else {}
     active=state["ActiveState"]=="active"
     if target["kind"]=="ubuntu":
         # Systemd state alone is not independent application health.
-        return {"status":"process_active" if active else "stopped","independent_health":False,**({"unit":unit} if isinstance(unit,str) else {})}
-    response=dns_reader({"server":target["dns_server"],"domain":target["probe_domain"],"type":"A","transport":"udp"})
+        return {"status":"process_active" if active else "stopped","independent_health":False,**identity}
+    try:
+        response=dns_reader({"server":target["dns_server"],"domain":target["probe_domain"],"type":"A","transport":"udp"})
+    except Exception:
+        return {"status":"unknown",**identity}
     if not isinstance(response,dict) or response.get("server")!=target["dns_server"]:
-        return {"status":"unknown"}
+        return {"status":"unknown",**identity}
     if response.get("error"):
-        return {"status":"stopped" if not active and response["error"] in ("TimeoutError","ConnectionRefusedError") else "unknown","independent_health":False}
+        return {"status":"stopped" if not active and response["error"] in ("TimeoutError","ConnectionRefusedError") else "unknown","independent_health":False,**identity}
     healthy=response.get("rcode")==0 and response.get("truncated") is False and target["expected_address"] in response.get("answers",[])
-    return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy),**({"unit":unit} if isinstance(unit,str) else {})}
+    return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy),**identity}
 
 def service_recovery_proposal(target,rpc):
     # Existing executor validates the configured unit, permissions and before-state.
@@ -81,3 +85,17 @@ def service_operation_matches(operation,target,operation_id,dispatch_id,unit):
     if operation.get("kind")=="automatic_service_start":
         return operation_id==dispatch_id and request.get("operation")=="Start stopped systemd service" and operation.get("approval_source")=="full_auto"
     return operation.get("kind")=="enrolled_device_change" and request.get("operation")=="Restart systemd service" and isinstance(operation_id,str) and bool(re.fullmatch(r"[a-f0-9]{24}",operation_id))
+
+
+def service_operation_identity(operation,target,operation_id,dispatch_id,unit):
+    """Distinguish a contradictory audit from missing live identity evidence."""
+    if operation is None:
+        return "unavailable"
+    if not isinstance(operation,dict) or not isinstance(operation.get("request"),dict):
+        return "mismatch"
+    audited_unit=operation["request"].get("unit")
+    if not service_operation_matches(operation,target,operation_id,dispatch_id,audited_unit):
+        return "mismatch"
+    if unit is None:
+        return "unavailable"
+    return "matched" if service_operation_matches(operation,target,operation_id,dispatch_id,unit) else "mismatch"
