@@ -39,3 +39,22 @@ class RecoveryTests(unittest.TestCase):
             return {"enabled":True}
         self.assertEqual(reconcile_transaction(self.db,self.store,"id","device","v1",read,lambda:True)["status"],"transaction_changed")
         self.assertEqual(reconciliation_history(self.db,"id"),[])
+
+    def test_production_inventory_reports_orphan_and_ambiguous_claims(self):
+        from resolver.transaction_recovery import production_reconciliation_inventory
+        ledger=self.db.parent/"automatic-service.sqlite"
+        ledger.touch(mode=0o600)
+        with sqlite3.connect(ledger) as db:
+            db.execute("CREATE TABLE auto_service_claims(dispatch TEXT PRIMARY KEY,device TEXT,unit TEXT,created REAL)")
+            db.executemany("INSERT INTO auto_service_claims VALUES (?,'dns1','dns.service',10)",[("orphan",),("ambiguous",),("done",)])
+            db.execute("CREATE TABLE repair_transactions(dispatch_id TEXT PRIMARY KEY,state TEXT,updated REAL)")
+            db.executemany("INSERT INTO repair_transactions VALUES (?,?,20)",[("ambiguous","uncertain"),("done","verified")])
+        rows=production_reconciliation_inventory(self.db.parent)
+        self.assertEqual({r["dispatch_id"]:r["state"] for r in rows},{"orphan":"claim_without_transaction","ambiguous":"uncertain"})
+        self.assertTrue(all(r["automatic_replay"] is False for r in rows))
+        with sqlite3.connect(ledger) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0],3)
+    def test_production_inventory_rejects_symlink(self):
+        from resolver.transaction_recovery import production_reconciliation_inventory
+        (self.db.parent/"automatic-docker.sqlite").symlink_to(self.db)
+        self.assertEqual(production_reconciliation_inventory(self.db.parent),[{"ledger":"docker","status":"untrusted","automatic_replay":False}])
