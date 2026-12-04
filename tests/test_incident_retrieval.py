@@ -57,7 +57,7 @@ class RetrievalTests(unittest.TestCase):
             db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,outcome TEXT)")
             db.execute("INSERT INTO resolver_episodes VALUES ('a',1,'resolved')")
         query=lambda:retrieve_related_incidents(self.db,{"alertname":"DNS down"},"new",now=200)[0]
-        self.assertTrue(query()["terminal_verified"])
+        self.assertFalse(query()["terminal_verified"])
         self.record("a","old",{"alertname":"DNS down"},"observed_recovery",110)
         self.assertTrue(query()["conflicting_outcomes"])
         self.assertFalse(query()["terminal_verified"])
@@ -129,7 +129,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(len(rows),10)
         self.assertEqual(len(statements),2)
         self.assertTrue(all(r["same_target"] for r in rows))
-        self.assertTrue(all(r["terminal_verified"] for r in rows))
+        self.assertTrue(all(not r["terminal_verified"] for r in rows))
         # Isolate the two contradictory candidates to inspect their classifications.
         with sqlite3.connect(self.db) as db:
             db.execute("DELETE FROM resolver_outcomes WHERE incident NOT IN ('history-1099','history-1098')")
@@ -159,3 +159,54 @@ class RetrievalTests(unittest.TestCase):
         from resolver.incident_retrieval import retrieval_target_hash
         for selector in ("device","interface","unit","resource"):
             self.assertNotEqual(retrieval_target_hash({"instance":"shared",selector:"a"}),retrieval_target_hash({"instance":"shared",selector:"b"}))
+
+
+    def test_acknowledged_independent_proof_required(self):
+        import json
+        self.record("a","old",{"alertname":"DNS down","instance":"dns1"})
+        dispatch="a"*64
+        proof={"operation":dispatch,"runbook":"technitium_service_start","kind":"technitium","device":"dns1","independent_health":True}
+        with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE resolver_outcomes ADD COLUMN operation TEXT")
+            db.execute("UPDATE resolver_outcomes SET operation=?",(dispatch,))
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)")
+            db.execute("INSERT INTO resolver_episodes VALUES ('a',1,'old',50,150,'resolved')")
+            db.execute("CREATE TABLE resolver_memory(id TEXT,incident TEXT,fingerprint TEXT,runbook TEXT,evidence TEXT,created REAL)")
+            db.execute("INSERT INTO resolver_memory VALUES ('a:1','a','old','technitium_service_start',?,90)",(json.dumps(proof),))
+            db.execute("CREATE TABLE recovery_reservation_history(incident TEXT,generation INTEGER,dispatch TEXT,target TEXT,state TEXT,observed REAL)")
+        query=lambda:retrieve_related_incidents(self.db,{"alertname":"DNS down","instance":"dns1"},"new",now=200)[0]
+        self.assertFalse(query()["terminal_verified"])
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO recovery_reservation_history VALUES ('a',1,?,'service:dns1','verified',160)",(dispatch,))
+        self.assertTrue(query()["terminal_verified"])
+        for bad in (dict(proof,independent_health=False),dict(proof,operation="b"*64),dict(proof,device="dns2"),dict(proof,runbook="wrong")):
+            with sqlite3.connect(self.db) as db:
+                db.execute("UPDATE resolver_memory SET evidence=?",(json.dumps(bad),))
+            self.assertFalse(query()["terminal_verified"])
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE resolver_memory SET evidence='malformed'")
+        self.assertFalse(query()["terminal_verified"])
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE resolver_memory SET evidence=?",(json.dumps(proof),))
+            db.execute("UPDATE recovery_reservation_history SET observed=140")
+        self.assertFalse(query()["terminal_verified"])
+
+    def test_migration_only_provable_legacy_hash(self):
+        import json
+        from resolver.incident_retrieval import incident_retrieval_backfill,legacy_retrieval_target_hash,retrieval_target_hash
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE incidents(id TEXT PRIMARY KEY,event TEXT)")
+            db.execute("CREATE TABLE resolver_cases(id TEXT PRIMARY KEY,generation INTEGER,fingerprint TEXT)")
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,fingerprint TEXT,ended REAL,outcome TEXT)")
+            for ident,labels in (("a",{"instance":"dns1","alertname":"DNS down"}),("b",{"instance":"dns1","alertname":"DNS down","unit":"dns.service"})):
+                record_incident_concepts(db,ident,1,labels)
+                db.execute("UPDATE incident_retrieval_targets SET target_hash=? WHERE incident=?",(legacy_retrieval_target_hash(labels),ident))
+                db.execute("INSERT INTO incidents VALUES (?,?)",(ident,json.dumps({"id":ident,"fingerprint":ident,"labels":labels})))
+                db.execute("INSERT INTO resolver_cases VALUES (?,1,?)",(ident,ident))
+                db.execute("INSERT INTO resolver_episodes VALUES (?,1,?,150,'resolved')",(ident,ident))
+                db.execute("INSERT INTO resolver_outcomes VALUES (?,1,?,'verified_repair',1,100)",(ident,ident))
+        incident_retrieval_backfill(self.db,200)
+        incident_retrieval_backfill(self.db,200)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT incident,status FROM incident_identity_migrations ORDER BY incident").fetchall(),[("a","migrated"),("b","unconfirmed")])
+            self.assertEqual(db.execute("SELECT target_hash FROM incident_retrieval_targets WHERE incident='a'").fetchone()[0],retrieval_target_hash({"instance":"dns1","alertname":"DNS down"}))
