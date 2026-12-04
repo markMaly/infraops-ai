@@ -72,7 +72,7 @@ def guarded_rollback(snapshot,target,adapter_version,read_state,compare_and_rest
         return "rollback_unverified"
 
 
-def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,desired_state,read_state,compare_and_apply,compare_and_restore,independent_health,restored_health,checks,store,stop):
+def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,desired_state,read_state,compare_and_apply,compare_and_restore,independent_health,restored_health,checks,store,stop,*,accepted_adapters=None):
     """Trusted adapter entrypoint: persist baseline, compare-and-apply, verify,
     and conditionally restore the same authenticated state. Both compare
     callbacks MUST be atomic against external writers. Never expose as a
@@ -80,6 +80,8 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
     """
     from .repair_transaction import execute_repair_transaction
     try:
+        if not isinstance(accepted_adapters,dict) or accepted_adapters.get(target)!=adapter_version:
+            return "blocked"
         if stop() is not False or store is None or checks.get("rollback_ready") is not True:
             return "blocked"
         if not all(callable(fn) for fn in (read_state,compare_and_apply,compare_and_restore,independent_health,restored_health)):
