@@ -57,7 +57,7 @@ def routeros_access_repair_dispatch(q):
             if db.execute("SELECT 1 FROM access_claims WHERE dispatch=? OR (device=? AND port=? AND created>?)",(dispatch,device,port,time.time()-3600)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
-                if db.execute("SELECT 1 FROM access_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.port=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked'))",(device,port)).fetchone():
+                if db.execute("SELECT 1 FROM access_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.device=? AND c.port=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(device,port)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM access_claims WHERE device=? AND port=?",(device,port)).fetchone():
                 return {"status":"blocked"}
