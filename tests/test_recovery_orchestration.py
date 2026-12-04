@@ -59,3 +59,40 @@ class OrchestrationTests(unittest.TestCase):
         self.assertEqual(recovery_target("docker","alloy"),"docker:alloy")
         with self.assertRaises(ValueError):
             recovery_target("docker","../alloy")
+
+
+    def test_plan_and_reservation_commit_together(self):
+        from resolver.repair_planner import ensure_repair_plan,build_repair_plan,advance_repair_plan
+        with sqlite3.connect(self.db) as db:
+            ensure_repair_plan(db,"one",1,build_repair_plan("docker","alloy"))
+        self.assertEqual(reserve_recovery_target(self.db,"docker:alloy","one",1,"a"*64,100,plan_advance=advance_repair_plan),"claimed")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT stage FROM repair_plans").fetchone(),("reserve",))
+            self.assertEqual(db.execute("SELECT state FROM recovery_reservations").fetchone(),("claimed",))
+
+    def test_denied_plan_rolls_back_partial_transition(self):
+        from resolver.repair_planner import ensure_repair_plan,build_repair_plan,advance_repair_plan
+        with sqlite3.connect(self.db) as db:
+            ensure_repair_plan(db,"one",1,build_repair_plan("docker","alloy"))
+        def deny(db,incident,generation,stage):
+            advance_repair_plan(db,incident,generation,stage)
+            return False
+        self.assertEqual(reserve_recovery_target(self.db,"docker:alloy","one",1,"a"*64,100,plan_advance=deny),"plan_conflict")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT stage FROM repair_plans").fetchone(),("precheck",))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservation_history").fetchone()[0],0)
+        self.assertEqual(self.reserve("two","b"*64),"claimed")
+
+    def test_plan_exception_rolls_back_transition(self):
+        from resolver.repair_planner import ensure_repair_plan,build_repair_plan,advance_repair_plan
+        with sqlite3.connect(self.db) as db:
+            ensure_repair_plan(db,"one",1,build_repair_plan("docker","alloy"))
+        def fail(db,incident,generation,stage):
+            advance_repair_plan(db,incident,generation,stage)
+            raise RuntimeError("interrupted")
+        with self.assertRaises(RuntimeError):
+            reserve_recovery_target(self.db,"docker:alloy","one",1,"a"*64,100,plan_advance=fail)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT stage FROM repair_plans").fetchone(),("precheck",))
+        self.assertEqual(self.reserve("two","b"*64),"claimed")
