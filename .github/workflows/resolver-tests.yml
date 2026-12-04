@@ -1,0 +1,27 @@
+name: Resolver tests
+on:
+  pull_request:
+  push:
+    branches: [feature/autoresolver-local-first]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - run: pip install coverage
+      - run: coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+      - if: always()
+        run: coverage report -m --fail-under=70
+      - if: always()
+        run: coverage xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolver-coverage
+          path: coverage.xml

@@ -1,0 +1,144 @@
+"""Optional Jira Cloud synchronization. Jira content is never execution authority."""
+import base64
+import hashlib
+import json
+import re
+import ssl
+import urllib.request
+from urllib.parse import urlsplit
+
+class JiraNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+class JiraHistory:
+    def __init__(self, origin, project, email, token):
+        url = urlsplit(origin)
+        if url.scheme != "https" or not url.hostname or not url.hostname.endswith(".atlassian.net") or url.port not in (None,443) or url.username or url.password or url.path not in ("","/") or url.query or url.fragment:
+            raise ValueError("Expected Jira Cloud HTTPS origin")
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,30}", project):
+            raise ValueError("Invalid Jira project")
+        self.origin = origin.rstrip("/")
+        self.project = project
+        self.authorization = "Basic " + base64.b64encode((email+":"+token).encode()).decode("ascii")
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), JiraNoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+    @staticmethod
+    def fingerprint_label(fingerprint):
+        return "infraops-" + hashlib.sha256(fingerprint.encode()).hexdigest()[:32]
+
+    def search(self, fingerprint):
+        label = self.fingerprint_label(fingerprint)
+        body = {"jql":f'project = "{self.project}" AND labels = "{label}" ORDER BY updated DESC',"fields":["status","resolution","updated"],"maxResults":50}
+        request = urllib.request.Request(self.origin+"/rest/api/3/search/jql",data=json.dumps(body).encode(),headers={"Authorization":self.authorization,"Content-Type":"application/json","Accept":"application/json"},method="POST")
+        with self.opener.open(request,timeout=10) as response:
+            raw=response.read(1048577)
+        if len(raw)>1048576:
+            raise ValueError("Jira response too large")
+        data=json.loads(raw)
+        rows=[]
+        for issue in data.get("issues",[])[:50]:
+            key=issue.get("key","")
+            if not isinstance(key,str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+",key):
+                continue
+            fields=issue.get("fields") or {}
+            status=(fields.get("status") or {}).get("statusCategory") or {}
+            rows.append({"key":key,"done":status.get("key")=="done"})
+        return rows
+
+    def _write(self, path, body):
+        request = urllib.request.Request(self.origin+path,data=json.dumps(body).encode(),headers={"Authorization":self.authorization,"Content-Type":"application/json","Accept":"application/json"},method="POST")
+        with self.opener.open(request,timeout=10) as response:
+            raw=response.read(1048577)
+        if len(raw)>1048576:
+            raise ValueError("Jira response too large")
+        return json.loads(raw) if raw else {}
+
+    @staticmethod
+    def document(message):
+        return {"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":message}]}]}
+
+    def create_incident(self, fingerprint, issue_type_id, episode_marker):
+        if not re.fullmatch(r"[0-9]+", issue_type_id):
+            raise ValueError("Invalid Jira issue type ID")
+        label=self.fingerprint_label(fingerprint)
+        data=self._write("/rest/api/3/issue",{"fields":{"project":{"key":self.project},"issuetype":{"id":issue_type_id},"summary":"InfraOps incident "+label[-12:],"labels":[label,episode_marker],"description":self.document("Incident recorded by InfraOps. Episode: "+episode_marker)}})
+        return self._validate_key(data.get("key"))
+
+    def _validate_key(self, key):
+        if not isinstance(key,str) or not re.fullmatch(re.escape(self.project)+r"-[0-9]+",key):
+            raise ValueError("Jira issue outside enrolled project")
+        return key
+
+    def append_episode(self, key, marker, outcome, attempts):
+        key=self._validate_key(key)
+        if outcome not in ("resolved","escalated","superseded") or type(attempts) is not int:
+            raise ValueError("Invalid outcome")
+        self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
+
+    def _read(self, path):
+        request=urllib.request.Request(self.origin+path,headers={"Authorization":self.authorization,"Accept":"application/json"},method="GET")
+        with self.opener.open(request,timeout=10) as response:
+            raw=response.read(1048577)
+        if len(raw)>1048576:
+            raise ValueError("Jira response too large")
+        return json.loads(raw)
+
+    @staticmethod
+    def text_from_document(doc, limit=4000):
+        chunks=[]
+        stack=[doc]
+        remaining=limit
+        visited=0
+        while stack and remaining>0 and visited<2000:
+            node=stack.pop()
+            visited+=1
+            if not isinstance(node,dict):
+                continue
+            if node.get("type")=="text" and isinstance(node.get("text"),str):
+                text=node["text"][:remaining]
+                chunks.append(text)
+                remaining-=len(text)+1
+            children=node.get("content")
+            if isinstance(children,list):
+                stack.extend(reversed(children[:200]))
+        return " ".join(chunks)[:limit]
+
+    def read_resolution(self,key):
+        key=self._validate_key(key)
+        data=self._read("/rest/api/3/issue/"+key+"?fields=description,status,resolution")
+        fields=data.get("fields") or {}
+        if ((fields.get("status") or {}).get("statusCategory") or {}).get("key")!="done":
+            return None
+        comments=self._read("/rest/api/3/issue/"+key+"/comment?maxResults=10&orderBy=-created")
+        return {"key":key,"description":self.text_from_document(fields.get("description")),
+                "comments":[self.text_from_document(c.get("body"),1000) for c in comments.get("comments",[])[:5] if isinstance(c,dict)]}
+
+    def close_verified_incident(self,key,transition_id):
+        """Use only the explicitly enrolled workflow transition to a Done category."""
+        key=self._validate_key(key)
+        if not isinstance(transition_id,str) or not re.fullmatch(r"[0-9]+",transition_id):
+            raise ValueError("Invalid Jira transition ID")
+        issue=self._read("/rest/api/3/issue/"+key+"?fields=status")
+        category=((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")
+        if category=="done":
+            return "already_done"
+        transitions=self._read("/rest/api/3/issue/"+key+"/transitions").get("transitions",[])
+        allowed=[t for t in transitions if t.get("id")==transition_id and ((t.get("to") or {}).get("statusCategory") or {}).get("key")=="done"]
+        if len(allowed)!=1:
+            return "transition_unavailable"
+        self._write("/rest/api/3/issue/"+key+"/transitions",{"transition":{"id":transition_id}})
+        issue=self._read("/rest/api/3/issue/"+key+"?fields=status")
+        if ((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")!="done":
+            return "unverified"
+        return "closed"
+
+
+def jira_probe(enrolled_endpoint, enrolled_project):
+    def probe(profile):
+        if profile["endpoint"].rstrip("/") != enrolled_endpoint.rstrip("/") or profile["project"] != enrolled_project:
+            return False
+        client=JiraHistory(enrolled_endpoint,enrolled_project,profile["email"],profile["token"])
+        project=client._read("/rest/api/3/project/"+enrolled_project)
+        return project.get("key")==enrolled_project
+    return probe

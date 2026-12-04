@@ -1,0 +1,153 @@
+import io
+import json
+import os
+import unittest
+from unittest.mock import patch,Mock
+import test_upgrade_v232 as legacy
+from resolver.adaptive_routing import adaptive_route,adaptive_report_valid
+from resolver.runbook_learning import runbook_performance
+from resolver.cloud_prompt_privacy import cloud_diagnostic_prompt
+
+class RuntimeTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture=legacy.ResolverTests("test_firing_analysis_then_planning_models_are_separate")
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.env=self.fixture.env
+        # The original function is recovered from the same runtime source, not a fake implementation.
+        exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
+        self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
+        self.fixture.event()
+        self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
+        self.ai=self.env["resolver_ai"]
+        self.settings=dict(self.env["RESOLVER_DEFAULTS"])
+        self.env["resolver_settings"]=lambda:dict(self.settings)
+        env=patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"test-model"})
+        env.start()
+        self.addCleanup(env.stop)
+        p=patch("urllib.request.build_opener")
+        self.opener=p.start().return_value
+        self.addCleanup(p.stop)
+    def response(self,data):
+        return io.BytesIO(json.dumps(data).encode())
+    def test_local_only_no_cloud_or_budget(self):
+        self.settings["ai_mode"]="local_only"
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local evidence indicates service failure."}}]})
+        report=self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
+        self.assertIn("Local evidence",report)
+        req=self.opener.open.call_args.args[0]
+        self.assertIn("private jira",json.loads(req.data)["messages"][0]["content"])
+        self.env["reserve_cost"].assert_not_called()
+    def test_cloud_payload_excludes_private_data(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.opener.open.return_value=self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
+        req=self.opener.open.call_args.args[0]
+        payload=json.loads(req.data)
+        self.assertFalse(payload["store"])
+        for secret in ("private topology","private jira","private-label"):
+            self.assertNotIn(secret,str(payload))
+        self.env["reserve_cost"].assert_called_once()
+        self.env["settle_cost"].assert_called_once()
+    def test_local_failure_fallback_and_circuit(self):
+        self.settings["ai_mode"]="local_first"
+        self.opener.open.side_effect=[TimeoutError(),self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]
+        self.assertIn("fallback",self.ai(self.case,"analysis","private","session"))
+        self.assertIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.settings["ai_mode"]="local_only"
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,"analysis","private","session")
+        self.assertEqual(self.opener.open.call_count,2)
+    def test_oversized_and_empty_local_response(self):
+        self.settings["ai_mode"]="local_only"
+        for response in (io.BytesIO(b"x"*1048577),self.response({"choices":[{"message":{"content":""}}]})):
+            self.env["RESOLVER_BACKEND_FAILURES"].clear()
+            self.opener.open.return_value=response
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private","session")
+
+
+    def test_missing_privacy_projection_denies_cloud_transport(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.env.pop("cloud_diagnostic_prompt")
+        with patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"","INFRAOPS_LOCAL_AI_MODEL":""}):
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private topology","session")
+        self.opener.open.assert_not_called()
+        self.env["reserve_cost"].assert_not_called()
+
+    def test_cloud_taxonomy_and_coarse_counts(self):
+        prompt=cloud_diagnostic_prompt("analysis",{"alertname":"InfraOps Technitium stopped","infraops_action":"recover_technitium","instance":"192.168.7.36","password":"private-token"},[("verified_repair",1),("verified_repair",2),("escalated",1),("private-value",1)])
+        self.assertIn("dns_service_recovery",prompt)
+        self.assertIn('"verified_repair": "multiple"',prompt)
+        self.assertIn('"escalated": "one"',prompt)
+        for secret in ("192.168.7.36","private-token","private-value"):
+            self.assertNotIn(secret,prompt)
+        with self.assertRaises(ValueError):
+            cloud_diagnostic_prompt("private-stage",{},[])
+        with self.assertRaises(ValueError):
+            cloud_diagnostic_prompt("analysis",{},[("verified_repair",1)]*11)
+
+
+    def test_hybrid_routes_known_runbook_and_verification_locally(self):
+        self.settings["ai_mode"]="hybrid"
+        self.case["event"]=json.dumps({"labels":{"alertname":"InfraOps Alloy stopped","infraops_action":"start_alloy"}})
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local diagnostic evidence requires independent verification."}}]})
+        self.ai(self.case,"analysis","private","session")
+        self.assertIn("localhost",self.opener.open.call_args.args[0].full_url)
+        self.env["reserve_cost"].assert_not_called()
+        self.case["event"]=json.dumps({"labels":{"alertname":"unknown"}})
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local verification evidence is incomplete."}}]})
+        self.ai(self.case,"verification","private","session")
+        self.assertIn("localhost",self.opener.open.call_args.args[0].full_url)
+
+    def test_cloud_failure_keeps_budget_reservation_and_falls_back(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.opener.open.side_effect=[TimeoutError(),self.response({"choices":[{"message":{"content":"Local fallback diagnostic advice."}}]})]
+        self.assertIn("fallback",self.ai(self.case,"resolution","private","session"))
+        self.env["reserve_cost"].assert_called_once()
+        self.env["settle_cost"].assert_not_called()
+        self.assertIn("cloud",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.assertEqual(self.opener.open.call_count,2)
+
+    def test_cloud_budget_denied_falls_back_without_cloud_request(self):
+        self.settings["ai_mode"]="cloud_first"
+        self.env["reserve_cost"].side_effect=RuntimeError("budget exhausted")
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local budget-safe diagnostic advice."}}]})
+        self.assertIn("budget-safe",self.ai(self.case,"analysis","private","session"))
+        self.opener.open.assert_called_once()
+        self.assertIn("localhost",self.opener.open.call_args.args[0].full_url)
+        self.env["settle_cost"].assert_not_called()
+
+    def test_invalid_local_endpoint_never_transmits_private_evidence(self):
+        self.settings["ai_mode"]="local_only"
+        for endpoint in ("file:///tmp/model","http://user:pass@localhost/v1","http://localhost/v1?x=1","http://localhost/v1#x"):
+            with self.subTest(endpoint=endpoint),patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":endpoint}):
+                self.env["RESOLVER_BACKEND_FAILURES"].clear()
+                with self.assertRaises(RuntimeError):
+                    self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_not_called()
+        self.env["reserve_cost"].assert_not_called()
+
+    def test_local_circuit_recovers_after_cooldown(self):
+        self.settings["ai_mode"]="local_only"
+        self.env["RESOLVER_BACKEND_FAILURES"]["local"]=100
+        with patch("time.monotonic",return_value=99):
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_not_called()
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local diagnostic backend recovered."}}]})
+        with patch("time.monotonic",return_value=101):
+            self.assertIn("recovered",self.ai(self.case,"analysis","private","session"))
+        self.assertNotIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+
+    def test_cloud_incomplete_response_cannot_be_accepted(self):
+        self.settings["ai_mode"]="cloud_first"
+        with patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"","INFRAOPS_LOCAL_AI_MODEL":""}):
+            for response in ({"output":[]},{"output":[{"type":"message","content":[{"type":"output_text","text":"Diagnostika nedokončená: unavailable"}]}]}):
+                self.env["RESOLVER_BACKEND_FAILURES"].clear()
+                self.opener.open.return_value=self.response(response)
+                with self.assertRaises(RuntimeError):
+                    self.ai(self.case,"verification","private","session")
+        self.assertEqual(self.env["reserve_cost"].call_count,2)
+        self.assertEqual(self.env["settle_cost"].call_count,2)

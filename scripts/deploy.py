@@ -149,7 +149,7 @@ def make_plan(repo, config, ref):
 	refresh = False
 	if not route and (state is None or runtime_changes):
 		allowed = manifest.get('refresh_paths', [])
-		if not allowed or any(not any(p == prefix or p.startswith(prefix) for prefix in allowed) for p in runtime_changes if state is not None):
+		if state is not None and (not allowed or any(not any(p == prefix or p.startswith(prefix) for prefix in allowed) for p in runtime_changes)):
 			raise ValueError('Runtime changes need a new upgrade version; historical snapshots/older patches are never copied over live sources')
 		script = manifest.get('refresh', '')
 		if not re.fullmatch(r'upgrades/upgrade-infraops-v\d+\.py', script):

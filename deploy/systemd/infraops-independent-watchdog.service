@@ -1,0 +1,17 @@
+[Unit]
+Description=InfraOps independent monitoring recovery watchdog
+After=docker.service
+ConditionPathExists=/etc/infraops/watchdog.json
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+StateDirectory=infraops-watchdog
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B -c "import sys,runpy; sys.path.insert(0,'/opt/infraops-watchdog'); runpy.run_module('resolver.independent_watchdog',run_name='__main__')" --config /etc/infraops/watchdog.json --state-dir /var/lib/infraops-watchdog
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

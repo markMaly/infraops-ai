@@ -119,7 +119,7 @@ def main():
     args = parser.parse_args()
     agent = args.agent.read_text(encoding='utf-8')
     executor = args.executor.read_text(encoding='utf-8')
-    if agent.count('"version":"2.33"') != 1 or 'cloudflare_diagnostics' in agent or 'cloudflare_diagnostics' in executor:
+    if agent.count('"version":"2.33"') != 1 or "add_tool('cloudflare_diagnostics'," in agent or 'def cloudflare_diagnostics(q):' in executor:
         raise ValueError('Expected installed V2.33 without Cloudflare diagnostics')
     agent = agent.replace('"version":"2.33"', '"version":"2.34"', 1)
     agent = insert_before(agent, 'def api(items,', AGENT)

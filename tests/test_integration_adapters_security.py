@@ -1,0 +1,68 @@
+import io
+import json
+import unittest
+from unittest.mock import Mock,patch
+from resolver.integration_http_adapters import basic_probe,token_probe,NoRedirect
+from resolver.integration_ssh_adapter import ssh_probe
+from resolver.integration_profiles import validate_profile,PROFILES
+from resolver.integration_registry import build_connection_checks
+from resolver.jira_sync import jira_probe
+
+class Response(io.BytesIO):
+    status=200
+
+class AdapterTests(unittest.TestCase):
+    def test_https_probe_pins_origin_and_filters_response(self):
+        for kind,body,path in [("fibaro",[],"/api/devices"),("mikrotik",[{"name":"core"}],"/rest/system/identity")]:
+            with self.subTest(kind=kind),patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory:
+                opener=factory.return_value
+                opener.open.return_value=Response(json.dumps(body).encode())
+                probe=basic_probe(kind,"https://device")
+                profile={"endpoint":"https://other","username":"u","password":"p"}
+                self.assertFalse(probe(profile))
+                opener.open.assert_not_called()
+                profile["endpoint"]="https://device"
+                self.assertTrue(probe(profile))
+                self.assertEqual(opener.open.call_args.args[0].full_url,"https://device"+path)
+                self.assertEqual(opener.open.call_args.kwargs["timeout"],5)
+    def test_token_probe_inactive_and_oversized(self):
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory:
+            opener=factory.return_value
+            probe=token_probe("cloudflare","https://api.cloudflare.com")
+            profile={"endpoint":"https://api.cloudflare.com","token":"test"}
+            for body,expected in [(b'{"success":true,"result":{"status":"active"}}',True),(b'{"success":true,"result":{"status":"disabled"}}',False),(b"x"*1048577,False)]:
+                opener.open.return_value=Response(body)
+                self.assertEqual(probe(profile),expected)
+            self.assertIsNone(NoRedirect().redirect_request(None,None,302,"",{},"https://other"))
+        with self.assertRaises(ValueError):
+            token_probe("cloudflare","https://api.cloudflare.com.evil.example")
+    def test_ssh_never_runs_commands_and_requires_known_hosts(self):
+        with patch("paramiko.Ed25519Key.from_private_key") as key,patch("paramiko.SSHClient") as factory:
+            client=factory.return_value
+            client.get_transport.return_value.is_authenticated.return_value=True
+            probe=ssh_probe("ssh://host:2222","/trusted/known_hosts")
+            profile={"endpoint":"ssh://other","username":"u","private_key":"test"}
+            self.assertFalse(probe(profile))
+            factory.assert_not_called()
+            profile["endpoint"]="ssh://host:2222"
+            self.assertTrue(probe(profile))
+            client.load_host_keys.assert_called_once_with("/trusted/known_hosts")
+            self.assertFalse(client.connect.call_args.kwargs["allow_agent"])
+            self.assertFalse(client.connect.call_args.kwargs["look_for_keys"])
+            client.exec_command.assert_not_called()
+            client.close.assert_called_once()
+    def test_all_profile_types_reject_embedded_credentials(self):
+        for kind,spec in PROFILES.items():
+            credentials={k:"test" for k in spec["fields"]}
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                validate_profile(kind,("ssh" if kind=="ssh" else "https")+"://u:p@host",credentials)
+    def test_jira_probe_scope(self):
+        probe=jira_probe("https://example.atlassian.net","OPS")
+        with patch("resolver.jira_sync.JiraHistory") as client:
+            self.assertFalse(probe({"endpoint":"https://other.atlassian.net","project":"OPS"}))
+            client.assert_not_called()
+            client.return_value._read.return_value={"key":"OPS"}
+            self.assertTrue(probe({"endpoint":"https://example.atlassian.net","project":"OPS","email":"a@example.test","token":"test"}))
+    def test_registry_rejects_unknown_enrollment(self):
+        with self.assertRaises(ValueError):
+            build_connection_checks(Mock(),[{"integration":"unknown","device":"x"}])

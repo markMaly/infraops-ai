@@ -64,8 +64,10 @@ class ResolverTests(unittest.TestCase):
 					'INBOX': self.inbox, 'uuid': uuid, 'hashlib': hashlib,
 					'device_rpc': self.rpc, 'chat': self.ai, 'alloy_prom_sample': self.sample,
 					'incidents_list': lambda: []}
-		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), 'runtime.py', 'exec'), self.env)
+		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), str(ROOT / 'resolver' / 'runtime.py'), 'exec'), self.env)
 		self.count = 0
+		# Stub the model routing boundary, not the obsolete legacy chat transport.
+		self.env['resolver_ai'] = mock.Mock(side_effect=lambda case,stage,prompt,session,**kwargs: self.ai(prompt,session,incident=True,resolver_stage=stage))
 
 	def event(self, status='firing', ident='alert-1', fingerprint='fp-1', received=None, labels=None):
 		self.count += 1
@@ -79,6 +81,12 @@ class ResolverTests(unittest.TestCase):
 		return self.env['resolver_case']('alert-1')
 
 	def tick(self):
+		# Explicitly select Full policy for legacy executor regression scenarios.
+		# New Safe-mode tests independently exercise the rollback gate.
+		with connect(self.db) as db:
+			row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
+			if row is None:
+				db.execute('INSERT INTO resolver_settings VALUES (1,?)',(json.dumps({**self.env['RESOLVER_DEFAULTS'],'auto_mode':'full'}),))
 		self.env['resolver_tick']()
 
 	def due(self):
@@ -162,10 +170,38 @@ class ResolverTests(unittest.TestCase):
 		self.tick()
 		self.assertEqual(self.rpc.call_count, 2)
 
+	def alloy_audit(self):
+		c=self.case()
+		dispatch=hashlib.sha256((c['id']+':v232:'+str(c['generation'])+':'+str(c['attempts'])).encode()).hexdigest()
+		with connect(self.db) as db:
+			self.env['resolver_log'](db,c['id'],'operation_audit',{'generation':c['generation'],'dispatch_id':dispatch,'operation_id':c['operation'],'target_identity':'container-1','action':'start_alloy','runbook':'alloy_start','previous_status':'exited','previous_running':False})
+		return {'id':c['operation'],'status':'executed','kind':'incident_runbook','request':{'incident':dispatch,'action':'start_alloy','alertname':'InfraOps Alloy stopped'},'before':{'id':'container-1','running':False,'status':'exited'}}
+
+	def test_alloy_identity_rejects_wrong_dispatch_and_container(self):
+		self.event()
+		self.phase('verifying',operation='op-1',attempts=1,attempt_at=time.time()-20)
+		operation=self.alloy_audit()
+		match=self.env['resolver_alloy_operation_matches']
+		c=self.case()
+		state={'id':'container-1','running':True}
+		self.assertTrue(match(c,state,operation))
+		for bad in (dict(operation,kind='unrelated'),dict(operation,request=dict(operation['request'],incident='bad')),dict(operation,before=dict(operation['before'],id='other')),dict(operation,id='other')):
+			self.assertFalse(match(c,state,bad))
+		self.assertFalse(match(c,dict(state,id='replacement'),operation))
+		with connect(self.db) as db:
+			db.execute("DELETE FROM resolver_journal WHERE phase='operation_audit'")
+		self.assertFalse(match(c,state,operation))
+		self.rpc.side_effect=lambda q:state if q['_ui']=='runbook_check' else [operation]
+		self.sample.return_value=(1,time.time())
+		self.tick()
+		self.assertEqual(self.case()['phase'],'escalated')
+		self.assertEqual(self.rows('resolver_memory'),[])
+
 	def test_health_verified_records_success_and_optional_review(self):
 		self.event()
 		self.phase('verifying', operation='op-1', attempts=1, attempt_at=time.time() - 20)
-		self.rpc.side_effect = lambda q: {'running': True, 'id': 'container-1'} if q['_ui'] == 'runbook_check' else [{'id': 'op-1', 'status': 'executed'}]
+		operation=self.alloy_audit()
+		self.rpc.side_effect = lambda q: {'running': True, 'id': 'container-1'} if q['_ui'] == 'runbook_check' else [operation]
 		self.sample.return_value = (1, time.time())
 		self.tick()
 		self.assertEqual(self.case()['phase'], 'verification_review')
@@ -237,6 +273,69 @@ class ResolverTests(unittest.TestCase):
 			with self.assertRaises(ValueError):
 				self.env['resolver_config']({**body, **change})
 
+	def test_local_model_settings_validation(self):
+		body=dict(self.env['RESOLVER_DEFAULTS'])
+		body['local_model']='qwen2.5:7b'
+		self.assertEqual(self.env['resolver_config'](body)['settings']['local_model'],'qwen2.5:7b')
+		with self.assertRaises(ValueError):
+			self.env['resolver_config']({**body,'local_model':'bad model\nname'})
+
+	def test_worker_heartbeat_staleness_and_error_recovery(self):
+		heartbeat=self.env['resolver_worker_heartbeat']
+		health=self.env['resolver_worker_health']
+		self.assertEqual(health()['incident']['status'],'not_observed')
+		heartbeat('incident','error')
+		heartbeat('incident','running')
+		heartbeat('incident','error')
+		self.assertEqual(health()['incident']['consecutive_errors'],2)
+		heartbeat('incident','ok')
+		self.assertEqual(health()['incident']['consecutive_errors'],0)
+		self.env['RESOLVER_MONOTONIC_HEARTBEATS']['incident']=time.monotonic()-301
+		self.assertEqual(health()['incident']['status'],'stale')
+		self.env['RESOLVER_MONOTONIC_HEARTBEATS'].clear()
+		self.assertEqual(health()['incident']['status'],'unobservable')
+		heartbeat('incident','ok')
+		with connect(self.db) as db:
+			db.execute('UPDATE resolver_heartbeat SET updated=?',(time.time()+100,))
+		self.assertEqual(health()['incident']['status'],'unobservable')
+		heartbeat('incident','ok')
+		self.env['resolver_worker_restarted']('incident')
+		self.assertEqual(health()['incident']['status'],'unobservable')
+
+	def test_watchdog_escalates_ambiguous_dispatch(self):
+		self.event()
+		self.phase('dispatching')
+		self.env['resolver_worker_restarted']('incident')
+		self.assertEqual(self.case()['phase'],'escalated')
+		self.assertEqual(len(self.rows('resolver_outcomes')),1)
+		self.rpc.assert_not_called()
+
+	def test_cloud_budget_denial_prevents_network_request(self):
+		from resolver.cloud_prompt_privacy import cloud_diagnostic_prompt
+		self.env['cloud_diagnostic_prompt']=cloud_diagnostic_prompt
+		import os
+		self.event()
+		case=self.case()
+		case['event']=json.dumps({'labels':{'alertname':'InfraOps Alloy stopped','infraops_action':'start_alloy'}})
+		body=dict(self.env['RESOLVER_DEFAULTS'])
+		body['ai_mode']='cloud_first'
+		self.env['resolver_config'](body)
+		self.env['KEY']='test-only'
+		self.env['reserve_cost']=mock.Mock(side_effect=RuntimeError('AI budget blocked'))
+		self.env['settle_cost']=mock.Mock()
+		with mock.patch.dict(os.environ,{'INFRAOPS_LOCAL_AI_URL':'','INFRAOPS_LOCAL_AI_MODEL':''}), mock.patch('urllib.request.OpenerDirector.open') as request:
+			# Call the actual router, not the regression fixture's model stub.
+			namespace=dict(self.env)
+			source=(ROOT/'resolver/runtime.py').read_text()
+			start=source.index('def resolver_ai(')
+			end=source.index('def resolver_recurrence(',start)
+			exec(source[start:end],namespace)
+			with self.assertRaises(RuntimeError):
+				namespace['resolver_ai'](case,'analysis','private evidence','test-session')
+			request.assert_not_called()
+		self.env['reserve_cost'].assert_called_once()
+		self.env['settle_cost'].assert_not_called()
+
 	def test_no_repair_after_grafana_recovered(self):
 		stamp = time.time() - 10
 		self.event(received=stamp)
@@ -256,6 +355,42 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(self.rows('resolver_memory'), [])
 		self.assertEqual(self.case()['operation'], 'op-auto')
 
+	def test_safe_mode_blocks_legacy_auto_without_rollback(self):
+		self.event()
+		self.phase('resolving')
+		self.env['resolver_config'](dict(self.env['RESOLVER_DEFAULTS']))
+		self.rpc.side_effect=lambda q: {'incident_auto':True} if q['_ui']=='policy' else {'running':False,'status':'exited'}
+		self.tick()
+		self.assertEqual(self.case()['phase'],'escalated')
+		self.assertFalse(any(c.args[0]['_ui']=='incident_runbook' for c in self.rpc.call_args_list))
+
+	def test_training_export_is_private_and_never_overwrites(self):
+		self.event()
+		self.phase('escalated')
+		path=self.base/'training.jsonl'
+		from resolver.training_privacy import training_private_row,training_export_manifest
+		with self.assertRaises(RuntimeError):
+			self.env['resolver_export_file'](path)
+		self.assertFalse(path.exists())
+		self.env['training_export_key']=lambda:b'x'*32
+		self.env['training_private_row']=training_private_row
+		self.env['training_export_manifest']=training_export_manifest
+		self.env['resolver_export_file'](path)
+		lines=path.read_bytes().splitlines(keepends=True)
+		row=json.loads(lines[0])
+		manifest=json.loads(lines[-1])
+		self.assertEqual(manifest['row_count'],1)
+		self.assertEqual(manifest['rows_sha256'],hashlib.sha256(b''.join(lines[:-1])).hexdigest())
+		self.assertEqual(manifest['key_id'],row['key_id'])
+		self.assertEqual(row['schema_version'],7)
+		self.assertEqual(row['source_schema'],2)
+		self.assertNotIn('fingerprint_hash',row)
+		self.assertEqual(row['outcome'],'escalated')
+		self.assertNotIn('fp-1',path.read_text())
+		self.assertEqual(path.stat().st_mode & 0o777,0o600)
+		with self.assertRaises(FileExistsError):
+			self.env['resolver_export_file'](path)
+
 	def test_bad_event_batch_is_atomic(self):
 		path = self.inbox / 'bad.json'
 		path.write_text(json.dumps([{'status': 'unknown'}]), encoding='utf-8')
@@ -267,7 +402,7 @@ class ResolverTests(unittest.TestCase):
 		self.event()
 		self.ai.side_effect = RuntimeError('API unavailable')
 		self.tick()
-		self.assertEqual(self.case()['phase'], 'escalated')
+		self.assertEqual(self.case()['phase'], 'resolving')
 		self.rpc.assert_not_called()
 
 	def test_optional_review_failure_does_not_invalidate_health(self):
