@@ -33,9 +33,11 @@ class NetworkAutoTests(unittest.TestCase):
         self.rpc.return_value=dict(self.state,disabled=False,running=True)
         self.assertEqual(network_auto_observe(self.target,self.rpc,lambda:{"status":"healthy","sample_time":123})["status"],"healthy")
     def test_operation_identity(self):
-        op={"id":"op","kind":"automatic_access_enable","status":"executed","request":{"selector":"sw","interface":"ether5"},"before":self.state}
+        op={"id":"op","kind":"automatic_access_enable","status":"executed","approval_source":"full_auto","results":{"transaction_status":"process_verified","configuration_verified":True},"request":{"selector":"sw","interface":"ether5","operation":"Enable enrolled access port"},"before":self.state}
         self.assertTrue(network_operation_matches(self.target,{"object_id":"*A"},op,"op"))
         self.assertFalse(network_operation_matches(self.target,{"object_id":"*B"},op,"op"))
+        self.assertFalse(network_operation_matches(self.target,{"object_id":"*A"},dict(op,results={}),"op"))
+        self.assertFalse(network_operation_matches(self.target,{"object_id":"*A"},dict(op,approval_source="manual"),"op"))
         self.assertFalse(network_operation_matches(self.target,{"object_id":"*A"},dict(op,status="pending"),"op"))
     def test_reservation_and_plan_target(self):
         key=network_target_key(self.target)
