@@ -107,3 +107,38 @@ class OrchestrationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("SELECT stage FROM repair_plans").fetchone(),("precheck",))
         self.assertEqual(self.reserve("two","b"*64),"claimed")
+
+
+    def test_pre_dispatch_crash_releases_only_proven_unstarted_claim(self):
+        from resolver.recovery_orchestration import release_undispatched_reservations
+        from resolver.repair_planner import ensure_repair_plan,build_repair_plan,advance_repair_plan
+        with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN attempts INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN operation TEXT")
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN attempt_at REAL")
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN detail TEXT")
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,ended REAL,outcome TEXT)")
+            db.execute("CREATE TABLE incidents(id TEXT,state TEXT,updated REAL)")
+            ensure_repair_plan(db,"one",1,build_repair_plan("docker","alloy"))
+        self.assertEqual(reserve_recovery_target(self.db,"docker:alloy","one",1,"a"*64,100,plan_advance=advance_repair_plan,staged=True),"claimed")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(release_undispatched_reservations(db,200),1)
+            self.assertEqual(db.execute("SELECT phase FROM resolver_cases WHERE id='one'").fetchone(),("escalated",))
+            self.assertEqual(db.execute("SELECT state FROM recovery_reservation_history ORDER BY seq").fetchall(),[("pre_dispatch",),("released_undispatched",)])
+        self.assertEqual(self.reserve("two","b"*64),"claimed")
+
+    def test_dispatch_marker_prevents_automatic_release(self):
+        from resolver.recovery_orchestration import mark_recovery_dispatch,release_undispatched_reservations
+        from resolver.repair_planner import ensure_repair_plan,build_repair_plan,advance_repair_plan
+        with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN attempts INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN operation TEXT")
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN attempt_at REAL")
+            ensure_repair_plan(db,"one",1,build_repair_plan("docker","alloy"))
+        self.assertEqual(reserve_recovery_target(self.db,"docker:alloy","one",1,"a"*64,100,plan_advance=advance_repair_plan,staged=True),"claimed")
+        with sqlite3.connect(self.db) as db:
+            self.assertTrue(mark_recovery_dispatch(db,"one",1,110))
+            self.assertFalse(mark_recovery_dispatch(db,"one",1,111))
+            self.assertEqual(release_undispatched_reservations(db,200),0)
+            quarantine_orphaned_reservations(db,200)
+        self.assertEqual(self.reserve("two","b"*64),"quarantined")
