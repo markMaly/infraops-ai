@@ -42,3 +42,29 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(result[0]["similarity"],1)
         with self.assertRaises(ValueError):
             retrieve_related_incidents(self.db,{"alertname":"DNS unavailable"},"new",now=200,limit=100)
+
+    def test_exact_target_ranks_first_without_exposing_identity(self):
+        self.record("a","old",{"alertname":"DNS down CPU","instance":"dns1"})
+        self.record("b","other",{"alertname":"DNS down","instance":"dns2"})
+        rows=retrieve_related_incidents(self.db,{"alertname":"DNS down","instance":"dns1"},"new",now=200)
+        self.assertTrue(rows[0]["same_target"])
+        self.assertFalse(rows[1]["same_target"])
+        self.assertNotIn("dns1",str(rows))
+        self.assertFalse(rows[0]["terminal_verified"])
+    def test_terminal_failure_and_conflicting_outcomes(self):
+        self.record("a","old",{"alertname":"DNS down"})
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,outcome TEXT)")
+            db.execute("INSERT INTO resolver_episodes VALUES ('a',1,'resolved')")
+        query=lambda:retrieve_related_incidents(self.db,{"alertname":"DNS down"},"new",now=200)[0]
+        self.assertTrue(query()["terminal_verified"])
+        self.record("a","old",{"alertname":"DNS down"},"observed_recovery",110)
+        self.assertTrue(query()["conflicting_outcomes"])
+        self.assertFalse(query()["terminal_verified"])
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE resolver_episodes SET outcome='superseded'")
+        self.assertEqual(query()["outcome"],"escalated")
+    def test_resource_selector_prevents_false_target_match(self):
+        self.record("a","old",{"alertname":"DNS down","instance":"host","service":"dns1"})
+        rows=retrieve_related_incidents(self.db,{"alertname":"DNS down","instance":"host","service":"dns2"},"new",now=200)
+        self.assertFalse(rows[0]["same_target"])
