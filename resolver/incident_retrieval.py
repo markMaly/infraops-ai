@@ -23,6 +23,7 @@ SYMPTOM_CONCEPTS={
     "network":("network","link","interface","ethernet","wan","routing","router","switch"),
     "certificate":("certificate","tls","ssl","expired cert"),
     "restart":("restart","crash","crashed","crashloop","reboot"),
+    "cloudflare":("cloudflare","cloudflared","tunnel"),
     "power":("power","ups","battery","voltage"),
 }
 
@@ -81,6 +82,36 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
             return []
         terminal_available="resolver_episodes" in tables
         target_available="incident_retrieval_targets" in tables
+        proof_available={"resolver_memory","resolver_episodes","recovery_reservation_history"}<=tables
+        if proof_available:
+            required={"resolver_outcomes":{"operation","fingerprint"},"resolver_episodes":{"fingerprint","started","ended"},"resolver_memory":{"id","incident","fingerprint","runbook","evidence","created"},"recovery_reservation_history":{"incident","generation","dispatch","target","state","observed"}}
+            proof_available=all(cols<={r[1] for r in db.execute("PRAGMA table_info("+table+")")} for table,cols in required.items())
+        proof_sql="""(SELECT CASE WHEN COUNT(*)=1 THEN MAX(m.evidence) END
+            FROM resolver_memory m
+            JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation
+            JOIN resolver_outcomes v ON v.incident=e.incident AND v.generation=e.generation AND v.fingerprint=e.fingerprint
+            JOIN recovery_reservation_history h ON h.incident=e.incident AND h.generation=e.generation AND h.dispatch=v.operation
+            WHERE m.id=e.incident||':'||e.generation AND m.incident=e.incident AND m.fingerprint=e.fingerprint
+            AND v.outcome='verified_repair' AND v.attempts=1 AND e.outcome='resolved'
+            AND m.created BETWEEN e.started AND v.created AND v.created<=e.ended
+            AND h.state='verified' AND h.observed>=e.ended AND h.observed<=:now
+            AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=e.incident AND x.generation=e.generation
+              AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>v.operation)))
+            AND CASE WHEN json_valid(m.evidence) THEN
+              json_extract(m.evidence,'$.operation')=v.operation
+              AND json_extract(m.evidence,'$.runbook')=m.runbook
+              AND json_type(m.evidence,'$.independent_health')='true'
+              AND h.target=CASE json_extract(m.evidence,'$.kind')
+                WHEN 'ubuntu' THEN 'service:'||json_extract(m.evidence,'$.device')
+                WHEN 'technitium' THEN 'service:'||json_extract(m.evidence,'$.device')
+                WHEN 'docker' THEN 'docker:'||json_extract(m.evidence,'$.device')
+                WHEN 'cloudflared' THEN 'docker:'||json_extract(m.evidence,'$.device')
+                WHEN 'network' THEN 'network:'||json_extract(m.evidence,'$.device')
+                WHEN 'plex' THEN 'maintenance:'||json_extract(m.evidence,'$.device')
+                WHEN 'certificate' THEN 'maintenance:'||json_extract(m.evidence,'$.device')
+                WHEN 'fibaro' THEN 'maintenance:'||json_extract(m.evidence,'$.device')
+                WHEN 'wan' THEN 'maintenance:'||json_extract(m.evidence,'$.device') END
+              ELSE 0 END)""" if proof_available else "NULL"
         # A single statement reads candidates and their complete episode history
         # from one SQLite snapshot. Correlated subqueries use episode indexes.
         terminal_sql="(SELECT e.outcome FROM resolver_episodes e WHERE e.incident=o.incident AND e.generation=o.generation)" if terminal_available else "NULL"
@@ -104,12 +135,13 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
             SELECT o.incident,o.generation,
               (SELECT group_concat(c.concept) FROM incident_concepts c WHERE c.incident=o.incident AND c.generation=o.generation) AS concepts,
               """+terminal_sql+""" AS terminal,
-              """+target_sql+""" AS same_target
+              """+target_sql+""" AS same_target,
+              """+proof_sql+""" AS repair_proof
             FROM keys o
         )
         SELECT c.incident,c.generation,c.outcome,c.attempts,c.created,m.concepts,
           CASE WHEN h.escalated THEN 'escalated' ELSE m.terminal END,
-          m.same_target,h.conflicting
+          m.same_target,h.conflicting,m.repair_proof
         FROM candidates c JOIN metadata m USING(incident,generation)
         JOIN history h USING(incident,generation)
         ORDER BY c.created DESC,c.incident,c.generation,c.outcome
@@ -118,7 +150,7 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
     seen=set()
     # Ambiguous episodes must not be presented as clean verified historical results.
     ambiguous={(r[0],r[1]) for r in rows if r[2]=="escalated"}
-    for incident,generation,outcome,attempts,stamp,raw,terminal,same_target,conflicting in rows:
+    for incident,generation,outcome,attempts,stamp,raw,terminal,same_target,conflicting,proof in rows:
         key=(incident,generation)
         if key in seen or (key in ambiguous and outcome!="escalated"):
             continue
@@ -134,8 +166,8 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
         if terminal in ("escalated","superseded"):
             outcome="escalated"
         # Terminal classification is not independent proof of a successful repair.
-        verified=outcome=="verified_repair" and terminal=="resolved" and attempts==1 and not conflicting
-        results.append({"concepts":sorted(shared),"similarity":round(score,3),"outcome":outcome,"attempts":attempts,"observed":stamp,"same_target":bool(same_target),"terminal_verified":verified,"conflicting_outcomes":bool(conflicting),"authority":"none"})
+        verified=outcome=="verified_repair" and terminal=="resolved" and attempts==1 and not conflicting and proof is not None
+        results.append({"concepts":sorted(shared),"similarity":round(score,3),"outcome":outcome,"attempts":attempts,"observed":stamp,"same_target":bool(same_target),"terminal_verified":verified,"verification_status":"acknowledged_independent_health" if verified else "unconfirmed","conflicting_outcomes":bool(conflicting),"authority":"none"})
     return sorted(results,key=lambda r:(not r["same_target"],-r["similarity"],not r["terminal_verified"],-r["observed"]))[:limit]
 
 
