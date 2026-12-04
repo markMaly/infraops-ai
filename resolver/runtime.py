@@ -1354,7 +1354,26 @@ def resolver_maintenance_tick(c,target,settings):
 RESOLVER_BACKFILL_NEXT = 0
 
 
+def resolver_executor_ack_tick():
+	if 'acknowledge_recovery_reservation' not in globals():
+		return
+	with resolver_database.connect(DB) as db:
+		recovery_reservation_schema(db)
+		rows=db.execute("SELECT r.target,r.incident,r.generation,r.dispatch FROM recovery_reservations r JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation WHERE r.state='awaiting_executor_ack' AND c.phase='resolved' ORDER BY r.created LIMIT 5").fetchall()
+	for target,incident,generation,dispatch in rows:
+		try:
+			reply=device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch})
+			if reply!={'status':'application_verified','target':target,'dispatch_id':dispatch}:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				acknowledge_recovery_reservation(db,target,incident,generation,dispatch,time.time())
+		except Exception:
+			continue
+
+
 def resolver_tick():
+	resolver_executor_ack_tick()
 	import os
 	global RESOLVER_BACKFILL_NEXT
 	if time.monotonic()>=RESOLVER_BACKFILL_NEXT:
