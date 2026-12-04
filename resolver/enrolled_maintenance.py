@@ -61,6 +61,8 @@ def enrolled_maintenance_dispatch(q):
         with closing(sqlite3.connect(path)) as db,db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS maintenance_claims(dispatch TEXT PRIMARY KEY,device TEXT,kind TEXT,created REAL)")
+            if "resource" not in {r[1] for r in db.execute("PRAGMA table_info(maintenance_claims)")}:
+                db.execute("ALTER TABLE maintenance_claims ADD COLUMN resource TEXT")
             if db.execute("SELECT 1 FROM maintenance_claims WHERE dispatch=? OR (device=? AND kind=? AND created>?)",(dispatch,device,kind,time.time()-86400)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='repair_transactions' AND type='table'").fetchone():
@@ -68,7 +70,7 @@ def enrolled_maintenance_dispatch(q):
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM maintenance_claims WHERE device=? AND kind=?",(device,kind)).fetchone():
                 return {"status":"blocked"}
-            db.execute("INSERT INTO maintenance_claims VALUES (?,?,?,?)",(dispatch,device,kind,time.time()))
+            db.execute("INSERT INTO maintenance_claims(dispatch,device,kind,created,resource) VALUES (?,?,?,?,?)",(dispatch,device,kind,time.time(),resource))
         entry={"id":dispatch,"kind":"automatic_enrolled_maintenance","request":{"selector":device,"maintenance_kind":kind,"resource":resource,"operation":"Run fixed accepted maintenance helper"},"before":{"state":"ready"},"created":time.time(),"status":"pending","approval_source":"full_auto"}
         save(entry)
         record(dict(entry))
