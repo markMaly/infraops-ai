@@ -360,15 +360,21 @@ class ResolverTests(unittest.TestCase):
 		self.event()
 		self.phase('escalated')
 		path=self.base/'training.jsonl'
-		from resolver.training_privacy import training_private_row
+		from resolver.training_privacy import training_private_row,training_export_manifest
 		with self.assertRaises(RuntimeError):
 			self.env['resolver_export_file'](path)
 		self.assertFalse(path.exists())
 		self.env['training_export_key']=lambda:b'x'*32
 		self.env['training_private_row']=training_private_row
+		self.env['training_export_manifest']=training_export_manifest
 		self.env['resolver_export_file'](path)
-		row=json.loads(path.read_text().strip())
-		self.assertEqual(row['schema_version'],6)
+		lines=path.read_bytes().splitlines(keepends=True)
+		row=json.loads(lines[0])
+		manifest=json.loads(lines[-1])
+		self.assertEqual(manifest['row_count'],1)
+		self.assertEqual(manifest['rows_sha256'],hashlib.sha256(b''.join(lines[:-1])).hexdigest())
+		self.assertEqual(manifest['key_id'],row['key_id'])
+		self.assertEqual(row['schema_version'],7)
 		self.assertEqual(row['source_schema'],2)
 		self.assertNotIn('fingerprint_hash',row)
 		self.assertEqual(row['outcome'],'escalated')
