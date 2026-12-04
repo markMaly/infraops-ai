@@ -20,6 +20,7 @@ WAN_WRITE_ACCEPTANCE="/etc/infraops/wan-write-acceptance.json"
 STOPS=("/run/infraops-executor/emergency-stop","/run/infraops-wan-stop")
 
 def stopped():
+    from resolver.distributed_stop import distributed_stop_active
     for path in STOPS:
         try:
             os.lstat(path)
@@ -28,7 +29,7 @@ def stopped():
             continue
         except OSError:
             return True
-    return False
+    return distributed_stop_active("wan")
 
 def validate(c):
     keys={"enabled","accepted","management_independent","alias","identity","scheduler","script","script_sha256","policy","interval","probe","probe_sha256"}
