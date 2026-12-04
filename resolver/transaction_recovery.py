@@ -9,10 +9,12 @@ import time
 from contextlib import closing
 from .rollback_engine import canonical_state
 
-RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown"))
+RECOVERABLE_STATES=frozenset(("claimed","applying","verifying","rolling_back","uncertain","rollback_uncertain","rollback_unverified","verification_unknown","verification_failed"))
 
 def reconcile_transaction(database,store,dispatch_id,target,version,read_state,quiescent):
     with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
+            return {"status":"not_pending","automatic_replay":False}
         row=db.execute("SELECT state,updated FROM repair_transactions WHERE dispatch_id=?",(dispatch_id,)).fetchone()
     if row is None or row[0] not in RECOVERABLE_STATES:
         return {"status":"not_pending","automatic_replay":False}
@@ -30,6 +32,11 @@ def reconcile_transaction(database,store,dispatch_id,target,version,read_state,q
         pass
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
+        try:
+            if quiescent() is not True:
+                return {"status":"executor_not_quiescent","automatic_replay":False}
+        except Exception:
+            return {"status":"executor_not_quiescent","automatic_replay":False}
         current=db.execute("SELECT state,updated FROM repair_transactions WHERE dispatch_id=?",(dispatch_id,)).fetchone()
         if current!=(phase,updated):
             return {"status":"transaction_changed","automatic_replay":False}
