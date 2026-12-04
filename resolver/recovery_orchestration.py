@@ -17,7 +17,7 @@ def recovery_reservation_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservations (target TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,dispatch TEXT UNIQUE NOT NULL,created REAL NOT NULL,state TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservation_history (seq INTEGER PRIMARY KEY,target TEXT,incident TEXT,generation INTEGER,dispatch TEXT,state TEXT,observed REAL)")
 
-def reserve_recovery_target(database,target,incident,generation,dispatch,now=None,*,plan_advance=None):
+def reserve_recovery_target(database,target,incident,generation,dispatch,now=None,*,plan_advance=None,staged=False):
     if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
         raise ValueError("Invalid recovery reservation")
     now=time.time() if now is None else now
@@ -42,9 +42,46 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
                 db.execute("RELEASE reservation_plan")
                 return "plan_conflict"
             db.execute("RELEASE reservation_plan")
-        db.execute("INSERT INTO recovery_reservations VALUES (?,?,?,?,?,'claimed')",(target,incident,generation,dispatch,now))
-        db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"claimed",now))
+        state="pre_dispatch" if staged else "claimed"
+        db.execute("INSERT INTO recovery_reservations VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,now,state))
+        db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,state,now))
     return "claimed"
+
+def mark_recovery_dispatch(db,incident,generation,now):
+    """Persist the write boundary in the same transaction as dispatching phase."""
+    recovery_reservation_schema(db)
+    rows=db.execute("SELECT target,dispatch,state FROM recovery_reservations WHERE incident=? AND generation=?",(incident,generation)).fetchall()
+    if not rows:
+        return True
+    if len(rows)!=1 or rows[0][2]!="pre_dispatch":
+        return False
+    target,dispatch,_=rows[0]
+    db.execute("UPDATE recovery_reservations SET state='claimed' WHERE target=? AND dispatch=?",(target,dispatch))
+    db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"claimed",now))
+    return True
+
+
+def release_undispatched_reservations(db,now):
+    """Only run after the old worker is dead or during exclusive startup.
+    Legacy claims and any dispatch evidence are never released automatically.
+    """
+    recovery_reservation_schema(db)
+    rows=db.execute("""SELECT r.target,r.incident,r.generation,r.dispatch FROM recovery_reservations r
+      JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation
+      JOIN repair_plans p ON p.incident=r.incident AND p.generation=r.generation
+      WHERE r.state='pre_dispatch' AND c.phase='resolving' AND c.attempts=0 AND c.operation IS NULL
+      AND c.attempt_at IS NULL AND p.stage='reserve'
+      AND NOT EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch AND h.state!='pre_dispatch')
+      AND NOT EXISTS (SELECT 1 FROM repair_plan_events e WHERE e.incident=r.incident AND e.generation=r.generation AND e.stage NOT IN ('precheck','reserve'))""").fetchall()
+    for target,incident,generation,dispatch in rows:
+        # Keep the original dispatch ID consumed; a new generation is required.
+        db.execute("UPDATE resolver_cases SET phase='escalated',detail='Undispatched reservation released after worker interruption; new episode required' WHERE id=? AND generation=?",(incident,generation))
+        db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(now,incident,generation))
+        db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE id=?",(now,incident))
+        db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"released_undispatched",now))
+        db.execute("DELETE FROM recovery_reservations WHERE target=? AND dispatch=?",(target,dispatch))
+    return len(rows)
+
 
 def settle_recovery_reservation(db,incident,generation,phase,now):
     # Called inside the same transaction that updates the resolver case.
