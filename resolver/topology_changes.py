@@ -89,7 +89,7 @@ def topology_attachment_candidates(database,now=None,max_age=1800):
     return [{"mac":v["mac"],"addresses":sorted(v["addresses"]),"ports":[{"device":d,"port":p} for d,p in sorted(v["ports"])],"last_seen":v["last_seen"],"confidence":"multiple_observed_ports" if len(v["ports"])>1 else "single_observed_port" if v["ports"] else "address_only","physical_attachment_verified":False,"authority":"none"} for _,v in sorted(candidates.items()) if v["addresses"] or v["ports"]]
 
 
-def topology_port_evidence(database,candidates,now=None,max_age=1800):
+def topology_port_evidence(database,candidates,now=None,max_age=1800,identity_map=None):
     """Classify observed FDB ports using positive neighbor evidence only.
     A non-uplink candidate is not proof of a physical endpoint.
     """
@@ -115,6 +115,11 @@ def topology_port_evidence(database,candidates,now=None,max_age=1800):
             if not protocols.intersection({"lldp","cdp"}):
                 continue
             peer,port=v["identity"],v["interface"]
+            if identity_map is not None:
+                peer=identity_map.get(peer)
+                if peer is None:
+                    neighbors.setdefault((device,port),set()).add("unresolved:"+v["identity"])
+                    continue
             if peer in switches and peer!=device and isinstance(port,str) and port:
                 neighbors.setdefault((device,port),set()).add(peer)
         except (ValueError,TypeError,KeyError,AttributeError):
