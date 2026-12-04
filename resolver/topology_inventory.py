@@ -8,6 +8,7 @@ from contextlib import closing
 from .topology_memory import TopologyMemory
 from .topology_changes import topology_track_snapshot
 from .config_drift import config_drift_collect
+from .digital_twin import dependency_memory_collect
 
 INVENTORY_MENUS=("/ip/arp","/interface/bridge/host","/ip/neighbor","/interface/ethernet")
 
@@ -63,7 +64,10 @@ def topology_inventory_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_TOPOLOGY_ENABLED")=="1":
-                dependency_memory_collect(DB)
+                try:
+                    dependency_memory_collect(DB)
+                except (ValueError,TypeError,sqlite3.Error):
+                    print('Dependency memory: invalid or unavailable enrollment',flush=True)
                 devices=json.loads(os.environ.get("INFRAOPS_TOPOLOGY_DEVICES","[]"))
                 topology_inventory(DB,device_rpc,devices)
                 if os.environ.get('INFRAOPS_CONFIG_DRIFT_ENABLED')=='1':
