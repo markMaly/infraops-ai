@@ -25,16 +25,16 @@ def maintenance_executor_config(device,kind,resource):
         raise ValueError("Maintenance helper not accepted")
     return config
 
-def maintenance_long_ssh(config,kind):
+def maintenance_long_ssh(config,kind,resource):
     import subprocess
     alias=config.get("ssh_alias")
     if kind!="certificate" or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",alias):
         raise ValueError("Invalid renewal SSH binding")
-    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes","-o","RequestTTY=no","--",alias,"sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply"],capture_output=True,text=True,timeout=210)
+    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes","-o","RequestTTY=no","--",alias,"sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource],capture_output=True,text=True,timeout=210)
     return result.returncode,result.stdout[:2000].strip()
 
-def maintenance_helper_state(config,kind):
-    code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" status")
+def maintenance_helper_state(config,kind,resource):
+    code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" status "+resource)
     if code or raw not in ("ready","healthy","blocked"):
         return "unknown"
     return raw
@@ -51,7 +51,7 @@ def enrolled_maintenance_dispatch(q):
         return {"status":"blocked"}
     with LOCK:
         config=maintenance_executor_config(device,kind,resource)
-        if maintenance_helper_state(config,kind)!="ready":
+        if maintenance_helper_state(config,kind,resource)!="ready":
             return {"status":"blocked"}
         path=Path(BASE)/"automatic-maintenance.sqlite"
         if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
@@ -75,15 +75,15 @@ def enrolled_maintenance_dispatch(q):
         checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
         checks["emergency_stop"]=False
         def apply():
-            if stop() or maintenance_executor_config(device,kind,resource)!=config or maintenance_helper_state(config,kind)!="ready":
+            if stop() or maintenance_executor_config(device,kind,resource)!=config or maintenance_helper_state(config,kind,resource)!="ready":
                 return False
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
-            code,raw=maintenance_long_ssh(config,kind) if kind=="certificate" else enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply")
+            code,raw=maintenance_long_ssh(config,kind,resource) if kind=="certificate" else enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply "+resource)
             return code==0 and raw=="applied"
         def verify():
-            return maintenance_helper_state(config,kind)=="healthy"
+            return maintenance_helper_state(config,kind,resource)=="healthy"
         state=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop)
         entry["status"]="executed" if state=="verified" else "blocked" if state=="blocked" else "manual_review"
         entry["results"]={"transaction_status":state,"helper_verified":state=="verified","application_verified":False}
