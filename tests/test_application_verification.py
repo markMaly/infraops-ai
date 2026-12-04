@@ -63,3 +63,40 @@ class ApplicationVerificationTests(unittest.TestCase):
         self.assertFalse(self.promote())
         self.db.commit()
         self.assertEqual(self.state(),"process_verified")
+
+
+    def test_production_ack_promotes_and_is_idempotent(self):
+        import os
+        import threading
+        from unittest.mock import patch
+        from resolver import transaction_recovery as recovery
+        ledger=self.agent.parent/"automatic-service.sqlite"
+        ledger.touch(mode=0o600)
+        with sqlite3.connect(ledger) as db:
+            db.execute("CREATE TABLE auto_service_claims(dispatch TEXT PRIMARY KEY,device TEXT,unit TEXT,created REAL)")
+            db.execute("INSERT INTO auto_service_claims VALUES (?,'dns1','dns.service',90)",(self.dispatch,))
+            db.execute("CREATE TABLE repair_transactions(dispatch_id TEXT PRIMARY KEY,state TEXT,updated REAL)")
+            db.execute("INSERT INTO repair_transactions VALUES (?,'process_verified',100)",(self.dispatch,))
+        q={"_ui":"repair_application_ack","target":"service:dns1","dispatch_id":self.dispatch}
+        expected={"status":"application_verified","target":"service:dns1","dispatch_id":self.dispatch}
+        with patch.multiple(recovery,create=True,BASE=ledger.parent,LOCK=threading.RLock()),patch.dict(os.environ,{"INFRAOPS_AGENT_STOP_DATABASE":str(self.agent)}):
+            self.assertEqual(recovery.production_application_ack(dict(q,target="service:dns2")),{"status":"unavailable"})
+            self.assertEqual(recovery.production_application_ack(q),expected)
+            self.assertEqual(recovery.production_application_ack(q),expected)
+            with sqlite3.connect(ledger) as db:
+                self.assertEqual(db.execute("SELECT state FROM repair_transactions").fetchone(),("application_verified",))
+                self.assertEqual(db.execute("SELECT state FROM repair_transaction_journal").fetchall(),[("application_verified",)])
+                db.execute("DELETE FROM repair_transaction_journal")
+            self.assertEqual(recovery.production_application_ack(q),{"status":"unavailable"})
+            ledger.chmod(0o644)
+            self.assertEqual(recovery.production_application_ack(q),{"status":"unavailable"})
+    def test_production_ack_invalid_requests_and_missing_ledger(self):
+        import threading
+        from unittest.mock import patch
+        from resolver import transaction_recovery as recovery
+        q={"_ui":"repair_application_ack","target":"service:dns1","dispatch_id":self.dispatch}
+        with patch.multiple(recovery,create=True,BASE=self.agent.parent,LOCK=threading.RLock()):
+            for bad in (dict(q,path="/tmp/other"),dict(q,dispatch_id="invalid"),dict(q,target="unknown:dns1"),dict(q,_ui="other")):
+                with self.assertRaises(ValueError):
+                    recovery.production_application_ack(bad)
+            self.assertEqual(recovery.production_application_ack(q),{"status":"unavailable"})
