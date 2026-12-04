@@ -46,7 +46,7 @@ class FailureMatrixTests(unittest.TestCase):
         self.assertEqual(execute_repair_transaction(self.db,"stop1","safe",self.op,self.gates,apply,Mock(),Mock(),Mock(),Mock(side_effect=[False,True])),"blocked")
         apply.assert_not_called()
         rollback=Mock()
-        self.assertEqual(execute_repair_transaction(self.db,"stop2","safe",self.op,self.gates,apply,Mock(return_value=False),rollback,Mock(),Mock(side_effect=[False,False,True])),"verification_failed")
+        self.assertEqual(execute_repair_transaction(self.db,"stop2","safe",self.op,self.gates,apply,Mock(return_value=False),rollback,Mock(),Mock(side_effect=[False,False,False,True])),"verification_failed")
         rollback.assert_not_called()
     def test_snapshot_roundtrip_before_write(self):
         snap=capture_rollback("device","v1",lambda:{"x":False},{"x":True})
@@ -61,3 +61,18 @@ class FailureMatrixTests(unittest.TestCase):
         self.assertEqual(guarded_rollback(snap,"device","v1",Mock(side_effect=OSError),restore,lambda:False),"precheck_unavailable")
         restore.assert_not_called()
         self.assertEqual(guarded_rollback(snap,"device","v1",Mock(side_effect=[{"x":True},OSError()]),restore,lambda:False),"rollback_unverified")
+
+    def test_stop_after_applying_journal(self):
+        apply=Mock()
+        status=execute_repair_transaction(self.db,"late-stop","safe",self.op,self.gates,apply,Mock(),Mock(),Mock(),Mock(side_effect=[False,False,True]))
+        self.assertEqual(status,"blocked")
+        apply.assert_not_called()
+    def test_stop_probe_exception_blocks(self):
+        apply=Mock()
+        self.assertEqual(execute_repair_transaction(self.db,"stop-error","safe",self.op,self.gates,apply,Mock(),Mock(),Mock(),Mock(side_effect=OSError)),"blocked")
+        apply.assert_not_called()
+    def test_stop_after_rollback_journal(self):
+        rollback=Mock()
+        status=execute_repair_transaction(self.db,"late-rollback-stop","safe",self.op,self.gates,lambda:True,lambda:False,rollback,Mock(),Mock(side_effect=[False,False,False,False,True]))
+        self.assertEqual(status,"verification_failed")
+        rollback.assert_not_called()
