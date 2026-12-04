@@ -733,18 +733,10 @@ def resolver_reserve_target(c,kind,alias,dispatch):
 	if 'reserve_recovery_target' not in globals():
 		return True
 	try:
-		result=reserve_recovery_target(DB,recovery_target(kind,alias),c['id'],c['generation'],dispatch)
+		result=reserve_recovery_target(DB,recovery_target(kind,alias),c['id'],c['generation'],dispatch,plan_advance=globals().get('advance_repair_plan'))
 	except Exception:
 		result='unavailable'
 	if result=='claimed':
-		if 'advance_repair_plan' in globals():
-			with resolver_database.connect(DB) as db:
-				db.execute('BEGIN IMMEDIATE')
-				if not advance_repair_plan(db,c['id'],c['generation'],'reserve'):
-					result='plan_conflict'
-			if result!='claimed':
-				resolver_move(c['id'],c['generation'],'escalated','Repair plan reservation denied.')
-				return False
 		return True
 	if result=='busy':
 		resolver_move(c['id'],c['generation'],'resolving','Another incident owns the repair target; recheck independent health.',next_at=time.time()+30)
