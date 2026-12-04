@@ -11,6 +11,7 @@ from resolver.repair_planner import build_repair_plan,ensure_repair_plan,repair_
 from resolver.recovery_orchestration import recovery_target,reserve_recovery_target,settle_recovery_reservation,recovery_reservation_schema,acknowledge_recovery_reservation
 
 from resolver.docker_recovery import docker_operation_matches
+from resolver.recovery_orchestration import mark_recovery_dispatch
 
 class CloudflareRuntimeTests(unittest.TestCase):
     def setUp(self):
@@ -18,7 +19,7 @@ class CloudflareRuntimeTests(unittest.TestCase):
         self.f.setUp()
         self.addCleanup(self.f.doCleanups)
         self.env=self.f.env
-        for fn in (cloudflare_auto_enrollment,match_cloudflare_auto,cloudflare_auto_observe,cloudflare_recovery_enrollment,build_repair_plan,ensure_repair_plan,repair_plan_transition,advance_repair_plan,recovery_target,reserve_recovery_target,settle_recovery_reservation,recovery_reservation_schema,acknowledge_recovery_reservation,docker_operation_matches):
+        for fn in (cloudflare_auto_enrollment,match_cloudflare_auto,cloudflare_auto_observe,cloudflare_recovery_enrollment,build_repair_plan,ensure_repair_plan,repair_plan_transition,advance_repair_plan,recovery_target,reserve_recovery_target,settle_recovery_reservation,recovery_reservation_schema,acknowledge_recovery_reservation,mark_recovery_dispatch,docker_operation_matches):
             self.env[fn.__name__]=fn
         self.uuid="12345678-1234-1234-1234-123456789abc"
         self.labels={"alertname":"InfraOps Cloudflare tunnel unhealthy","instance":"t","tunnel_id":self.uuid}
@@ -48,7 +49,7 @@ class CloudflareRuntimeTests(unittest.TestCase):
             self.assertEqual(q['dispatch_id'],self.dispatch)
             self.assertEqual(q['target'],'docker:cloudflared')
             if not self.ack_available:
-                return {'status':'unavailable'
+                return {'status':'unavailable'}
             return {'status':'application_verified','target':q['target'],'dispatch_id':q['dispatch_id']}
         raise AssertionError(q)
     def prepare(self):
