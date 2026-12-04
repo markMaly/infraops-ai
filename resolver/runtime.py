@@ -35,6 +35,8 @@ def resolver_init():
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
 		db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE EXISTS (SELECT 1 FROM resolver_cases c WHERE c.id=resolver_episodes.incident AND c.generation=resolver_episodes.generation AND c.phase='escalated')",(time.time(),))
 		db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id IN (SELECT id FROM resolver_cases WHERE phase='escalated')")
+		if 'release_undispatched_reservations' in globals():
+			release_undispatched_reservations(db,time.time())
 		if 'quarantine_orphaned_reservations' in globals():
 			quarantine_orphaned_reservations(db,time.time())
 		if 'halt_interrupted_plans' in globals():
@@ -56,6 +58,10 @@ def resolver_worker_restarted(worker):
 				resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':detail})
 				if 'settle_recovery_reservation' in globals():
 					settle_recovery_reservation(db,ident,generation,'escalated',time.time())
+			if 'release_undispatched_reservations' in globals():
+				release_undispatched_reservations(db,time.time())
+			if 'quarantine_orphaned_reservations' in globals():
+				quarantine_orphaned_reservations(db,time.time())
 			if 'halt_interrupted_plans' in globals():
 				halt_interrupted_plans(db,time.time())
 	# A restart notification is not a heartbeat from the replacement worker.
@@ -176,6 +182,10 @@ def resolver_move(ident, generation, phase, detail, **values):
 				plan_denied=False
 		else:
 			plan_denied=False
+		if phase=='dispatching' and 'mark_recovery_dispatch' in globals():
+			if not mark_recovery_dispatch(db,ident,generation,time.time()):
+				db.rollback()
+				return False
 		changed = db.execute('UPDATE resolver_cases SET phase=?,detail=?' + ''.join(',' + key + '=?' for key in values) + ' WHERE id=? AND generation=?',
 							 (phase, str(detail)[:1000], *values.values(), ident, generation)).rowcount
 		if changed:
@@ -751,7 +761,7 @@ def resolver_reserve_target(c,kind,alias,dispatch):
 	if 'reserve_recovery_target' not in globals():
 		return True
 	try:
-		result=reserve_recovery_target(DB,recovery_target(kind,alias),c['id'],c['generation'],dispatch,plan_advance=globals().get('advance_repair_plan'))
+		result=reserve_recovery_target(DB,recovery_target(kind,alias),c['id'],c['generation'],dispatch,plan_advance=globals().get('advance_repair_plan'),staged=True)
 	except Exception:
 		result='unavailable'
 	if result=='claimed':
