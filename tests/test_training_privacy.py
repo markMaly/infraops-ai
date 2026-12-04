@@ -11,7 +11,7 @@ class TrainingPrivacyTests(unittest.TestCase):
         key=b"a"*32
         row=self.row()
         projected=training_private_row(row,key)
-        self.assertEqual(projected["schema_version"],6)
+        self.assertEqual(projected["schema_version"],7)
         self.assertEqual(projected["recovery_seconds"],120)
         self.assertEqual(projected,training_private_row(row,key))
         self.assertNotEqual(projected["fingerprint_pseudonym"],training_private_row(row,b"b"*32)["fingerprint_pseudonym"])
@@ -48,3 +48,15 @@ class TrainingPrivacyTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(OSError):
                 training_export_key(link)
+
+
+    def test_key_epoch_and_manifest(self):
+        from resolver.training_privacy import training_key_id,training_export_manifest
+        a,b=b"a"*32,b"b"*32
+        self.assertNotEqual(training_key_id(a),training_key_id(b))
+        self.assertEqual(training_private_row(self.row(),a)["key_id"],training_key_id(a))
+        manifest=training_export_manifest(a,1,"f"*64)
+        self.assertEqual(manifest["key_id"],training_key_id(a))
+        self.assertEqual(manifest["row_schema_version"],7)
+        with self.assertRaises(ValueError):
+            training_export_manifest(a,-1,"f"*64)
