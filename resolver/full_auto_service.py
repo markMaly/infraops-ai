@@ -12,6 +12,8 @@ from pathlib import Path
 from contextlib import closing
 from .auto_policy import authorize_auto_write
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
+from .rollback_snapshot_store import production_snapshot_store
+from .rollback_engine import capture_rollback
 
 def full_auto_service_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","device","dispatch_id"} or q["_ui"]!="full_auto_service_start":
@@ -28,6 +30,11 @@ def full_auto_service_dispatch(q):
         unit=enrolled_unit(config)
         before=enrolled_service_state(config)
         if before.get("ActiveState") not in ("failed","inactive"):
+            return {"status":"blocked"}
+        try:
+            snapshot_store=production_snapshot_store(BASE)
+            snapshot=capture_rollback("service:"+device,"systemd-start-evidence-v1",lambda:{"unit":unit,"active_state":before["ActiveState"]},{"unit":unit,"active_state":"active"})
+        except Exception:
             return {"status":"blocked"}
         # Separate durable executor ledger; one start per target per hour.
         path=Path(BASE)/"automatic-service.sqlite"
@@ -68,7 +75,7 @@ def full_auto_service_dispatch(q):
         def verify():
             state=enrolled_service_state(config)
             return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)
