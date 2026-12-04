@@ -11,6 +11,10 @@ class AccessRepairTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        from cryptography.fernet import Fernet
+        key=Path(tmp.name)/'rollback.key'
+        key.write_bytes(Fernet.generate_key())
+        key.chmod(0o600)
         self.config={"automatic_access_ports":{"ether5":{"role":"access","expected_enabled":True,"management_independent":True,"independent_health_enrolled":True}},"protected_interfaces":["ether1"]}
         self.before={"status":"observed","device":"switch","interface":"ether5","object_id":"*A","disabled":True,"running":False}
         self.after=dict(self.before,disabled=False,running=True)
