@@ -49,7 +49,7 @@ class CloudflareRuntimeTests(unittest.TestCase):
             self.assertEqual(q['target'],'docker:cloudflared')
             if not self.ack_available:
                 return {'status':'unavailable'
-            return {'status':'application_verified'},'target':q['target'],'dispatch_id':q['dispatch_id']}
+            return {'status':'application_verified','target':q['target'],'dispatch_id':q['dispatch_id']}
         raise AssertionError(q)
     def prepare(self):
         self.f.event(labels=self.labels,received=time.time()-5)
