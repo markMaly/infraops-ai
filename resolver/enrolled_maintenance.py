@@ -19,9 +19,9 @@ MAINTENANCE_COMMANDS={
     "wan":"/usr/local/sbin/infraops-wan-recovery",
 }
 
-def maintenance_executor_config(device,kind):
+def maintenance_executor_config(device,kind,resource):
     config=enrolled_devices().get(device)
-    if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("maintenance_kind")!=kind or config.get("maintenance_accepted") is not True or config.get("management_independent") is not True:
+    if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("maintenance_kind")!=kind or config.get("maintenance_resource")!=resource or config.get("maintenance_accepted") is not True or config.get("management_independent") is not True:
         raise ValueError("Maintenance helper not accepted")
     return config
 
@@ -40,17 +40,17 @@ def maintenance_helper_state(config,kind):
     return raw
 
 def enrolled_maintenance_dispatch(q):
-    if not isinstance(q,dict) or set(q)!={"_ui","device","kind","dispatch_id"} or q["_ui"]!="full_auto_enrolled_maintenance":
+    if not isinstance(q,dict) or set(q)!={"_ui","device","kind","resource","dispatch_id"} or q["_ui"]!="full_auto_enrolled_maintenance":
         raise ValueError("Invalid maintenance request")
-    device,kind,dispatch=(q[k] for k in ("device","kind","dispatch_id"))
-    if not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device) or not isinstance(kind,str) or kind not in MAINTENANCE_COMMANDS or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+    device,kind,resource,dispatch=(q[k] for k in ("device","kind","resource","dispatch_id"))
+    if not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device) or not isinstance(kind,str) or kind not in MAINTENANCE_COMMANDS or not isinstance(resource,str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,64}",resource) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid maintenance identity")
     def stop():
         return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_MAINTENANCE")!="1" or kind not in os.environ.get("INFRAOPS_EXECUTOR_MAINTENANCE_KINDS","").split(",")
     if stop():
         return {"status":"blocked"}
     with LOCK:
-        config=maintenance_executor_config(device,kind)
+        config=maintenance_executor_config(device,kind,resource)
         if maintenance_helper_state(config,kind)!="ready":
             return {"status":"blocked"}
         path=Path(BASE)/"automatic-maintenance.sqlite"
@@ -69,13 +69,13 @@ def enrolled_maintenance_dispatch(q):
             elif db.execute("SELECT 1 FROM maintenance_claims WHERE device=? AND kind=?",(device,kind)).fetchone():
                 return {"status":"blocked"}
             db.execute("INSERT INTO maintenance_claims VALUES (?,?,?,?)",(dispatch,device,kind,time.time()))
-        entry={"id":dispatch,"kind":"automatic_enrolled_maintenance","request":{"selector":device,"maintenance_kind":kind,"operation":"Run fixed accepted maintenance helper"},"before":{"state":"ready"},"created":time.time(),"status":"pending","approval_source":"full_auto"}
+        entry={"id":dispatch,"kind":"automatic_enrolled_maintenance","request":{"selector":device,"maintenance_kind":kind,"resource":resource,"operation":"Run fixed accepted maintenance helper"},"before":{"state":"ready"},"created":time.time(),"status":"pending","approval_source":"full_auto"}
         save(entry)
         record(dict(entry))
         checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
         checks["emergency_stop"]=False
         def apply():
-            if stop() or maintenance_executor_config(device,kind)!=config or maintenance_helper_state(config,kind)!="ready":
+            if stop() or maintenance_executor_config(device,kind,resource)!=config or maintenance_helper_state(config,kind)!="ready":
                 return False
             entry["status"]="executing"
             save(entry)
