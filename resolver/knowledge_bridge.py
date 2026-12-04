@@ -143,7 +143,7 @@ class RecommendationSet:
 			# Boost if approved by chat
 			if entry.chat_feedback == 'approved':
 				conf = min(1.0, conf + 0.2)
-				reason = "Operator approval (advisory only)"
+				reason = "Approved by operator (advisory only)"
 			else:
 				reason = f"Resolver confidence {round(entry.resolver_confidence, 2)}"
 
