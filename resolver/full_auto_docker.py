@@ -5,7 +5,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
-from .repair_transaction import execute_repair_transaction
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 def full_auto_docker_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id","expected_id"} or q["_ui"]!="full_auto_docker_start":
@@ -37,7 +37,9 @@ def full_auto_docker_dispatch(q):
             if db.execute("SELECT 1 FROM docker_claims WHERE dispatch=? OR (service=? AND created>?)",(dispatch,service,time.time()-3600)).fetchone():
                 return {"status":"blocked"}
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'").fetchone():
-                if db.execute("SELECT 1 FROM docker_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.service=? AND (t.state IS NULL OR t.state NOT IN ('verified','blocked','operator_released'))",(service,)).fetchone():
+                for (prior,) in db.execute("SELECT c.dispatch FROM docker_claims c JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.service=? AND t.state='process_verified'",(service,)).fetchall():
+                    reconcile_application_verification(db,prior,'docker:'+service)
+                if db.execute("SELECT 1 FROM docker_claims c LEFT JOIN repair_transactions t ON t.dispatch_id=c.dispatch WHERE c.service=? AND (t.state IS NULL OR t.state NOT IN ('application_verified','blocked','operator_released'))",(service,)).fetchone():
                     return {"status":"blocked"}
             elif db.execute("SELECT 1 FROM docker_claims WHERE service=?",(service,)).fetchone():
                 return {"status":"blocked"}
