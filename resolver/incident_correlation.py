@@ -14,6 +14,7 @@ class CorrelationIndex:
 	def __init__(self):
 		self.service_index: Dict[str, List[str]] = {}  # service_name -> [incident_ids]
 		self.temporal_buckets: Dict[int, List[str]] = {}  # bucket_id (5min) -> [incident_ids]
+		self.timestamps: Dict[str, float] = {}
 		self.last_rebuild = 0
 		self.rebuild_interval = 300  # Rebuild every 5 minutes
 
@@ -26,20 +27,22 @@ class CorrelationIndex:
 
 	def add_to_temporal_bucket(self, timestamp: float, incident_id: str):
 		"""Add incident to appropriate 5-minute bucket."""
-		bucket_id = int(timestamp / 300)  # 5-minute buckets
+		bucket_id = int(timestamp // 300)  # 5-minute buckets
 		if bucket_id not in self.temporal_buckets:
 			self.temporal_buckets[bucket_id] = []
-		self.temporal_buckets[bucket_id].append(incident_id)
+		if incident_id not in self.temporal_buckets[bucket_id]:
+			self.temporal_buckets[bucket_id].append(incident_id)
+		self.timestamps[incident_id] = timestamp
 
 	def get_temporal_cluster(self, timestamp: float, window_seconds: int = 300) -> List[str]:
 		"""Get all incidents within time window (O(1) if window <= bucket size)."""
-		now_bucket = int(timestamp / 300)
-		incidents = []
-		# Check current and adjacent buckets
-		for offset in [-1, 0, 1]:
-			bucket = now_bucket + offset
-			incidents.extend(self.temporal_buckets.get(bucket, []))
-		return incidents
+		if not 0 <= window_seconds <= 86400:
+			raise ValueError("Invalid temporal window")
+		first = int((timestamp-window_seconds)//300)
+		last = int(timestamp//300)
+		return list(dict.fromkeys(i for bucket in range(first,last+1)
+			for i in self.temporal_buckets.get(bucket, [])
+			if timestamp-window_seconds <= self.timestamps[i] <= timestamp))
 
 	def get_service_incidents(self, service: str) -> List[str]:
 		"""Get all incidents for a service (O(1) lookup)."""
@@ -52,11 +55,15 @@ class IncidentCorrelation:
 		self.incidents_by_fingerprint: Dict[str, List[Dict[str, Any]]] = {}
 		self.correlation_graph: List[Tuple[str, str, str, float]] = []
 		self.index = CorrelationIndex()  # PERFORMANCE: Fast-index
+		self.incident_ids = set()
 
 
 	def add_incident(self, incident_id: str, fingerprint: str, observation: str, labels: Dict[str, str], 
 					 timestamp: float):
 		"""Record an incident for correlation analysis. PERFORMANCE: Updates fast-index."""
+		if incident_id in self.incident_ids:
+			return
+		self.incident_ids.add(incident_id)
 		if fingerprint not in self.incidents_by_fingerprint:
 			self.incidents_by_fingerprint[fingerprint] = []
 
@@ -64,7 +71,7 @@ class IncidentCorrelation:
 			'id': incident_id,
 			'fingerprint': fingerprint,
 			'observation': observation,
-			'labels': labels,
+			'labels': dict(labels),
 			'timestamp': timestamp
 		})
 
@@ -91,12 +98,12 @@ class IncidentCorrelation:
 		if service:
 			related_incidents = self.index.get_service_incidents(service)
 			for other_id in related_incidents[:10]:  # Limit to top 10
-				if other_id != incident_id:
+				if other_id != incident_id and now-86400 <= self.index.timestamps.get(other_id, -1) <= now:
 					correlations.append({
 						'correlated_incident_id': other_id,
 						'reason': f'Same service ({service}) affected',
 						'confidence': 0.85,
-						'strategy': 'Try same fix that worked before',
+						'strategy': 'Review related incident evidence',
 						'fingerprint': fingerprint
 					})
 
@@ -123,19 +130,23 @@ class IncidentCorrelation:
 				for other_incident in incidents:
 					other_labels = other_incident.get('labels', {})
 					# Check if this incident depends on the other
-					if self._is_dependency(service_name, other_labels):
+					if other_incident['id'] != incident_id and now-300 <= other_incident['timestamp'] <= now and self._is_dependency(service_name, other_labels):
 						confidence = 0.75
 						correlations.append({
 							'correlated_incident_id': other_incident['id'],
 							'reason': f'{service_name} depends on {other_labels.get("service", "?")}',
 							'confidence': confidence,
-							'strategy': f'Fix the dependency first: resolve incident on {other_labels.get("service")}',
+							'strategy': 'Investigate possible dependency; verify enrolled topology first',
 							'fingerprint': other_fp
 						})
 
 		# Rank by confidence
 		correlations.sort(key=lambda x: x['confidence'], reverse=True)
-		return correlations[:5]  # Top 5 correlations
+		unique = {}
+		for candidate in correlations:
+			candidate['authority'] = 'none'
+			unique.setdefault(candidate['correlated_incident_id'], candidate)
+		return list(unique.values())[:5]
 
 	@staticmethod
 	def _is_dependency(service1: str, labels2: Dict[str, Any]) -> bool:
@@ -151,7 +162,7 @@ class IncidentCorrelation:
 		}
 
 		deps = dependencies.get(service1, [])
-		return any(service2.startswith(d) for d in deps if d)
+		return service2 in deps
 
 	def get_correlation_graph(self, incident_id: str = None) -> List[Dict[str, Any]]:
 		"""Get the full correlation graph or edges for specific incident."""
@@ -161,6 +172,8 @@ class IncidentCorrelation:
 
 	def record_correlation(self, incident_id_1: str, incident_id_2: str, reason: str, confidence: float):
 		"""Record a known correlation between two incidents."""
+		if incident_id_1 == incident_id_2:
+			return
 		# Avoid duplicates
 		existing = [(a, b, r, c) for a, b, r, c in self.correlation_graph 
 				   if (a == incident_id_1 and b == incident_id_2) or (a == incident_id_2 and b == incident_id_1)]
