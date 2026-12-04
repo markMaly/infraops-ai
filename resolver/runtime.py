@@ -668,6 +668,8 @@ def resolver_service_verified(c,target,observation):
 			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],'service_start',json.dumps(proof),time.time()))
 		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
 		resolver_log(db,ident,'independent_service_health_verified',proof)
+		if target['kind']=='maintenance' and preventive_mark_verified(db,ident,generation):
+			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
 	return resolver_move(ident,generation,'verification_review','Independent application health verified.',next_at=time.time())
 
 
@@ -1180,7 +1182,7 @@ def resolver_preventive_guard(c):
 		event=json.loads(c['event'])
 		if event.get('origin')!='preventive_maintenance':
 			return True
-		return os.environ.get('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED')=='1' and preventive_authorized(DB,event,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_CERTIFICATE_BINDINGS','[]')))
+		return all(os.environ.get(flag)=='1' for flag in ('INFRAOPS_PREVENTIVE_REMEDIATION_ENABLED','INFRAOPS_MAINTENANCE_ENABLED','INFRAOPS_CERTIFICATE_HEALTH_ENABLED','INFRAOPS_ENROLLED_MAINTENANCE_ENABLED')) and preventive_authorized(DB,event,json.loads(os.environ.get('INFRAOPS_PREVENTIVE_CERTIFICATE_BINDINGS','[]')))
 	except (NameError,ValueError,TypeError,KeyError,sqlite3.Error):
 		return False
 
@@ -1224,6 +1226,8 @@ def resolver_maintenance_tick(c,target,settings):
 			raise ValueError('Maintenance policy changed')
 		if not resolver_preventive_guard(c):
 			raise ValueError('Preventive evidence no longer authorizes dispatch')
+		if resolver_maintenance_observe(c,target)['status']!='repair_candidate':
+			raise ValueError('Maintenance prerequisites changed before dispatch')
 		result=device_rpc({'_ui':'full_auto_enrolled_maintenance','device':target['device'],'kind':target['kind'],'dispatch_id':dispatch})
 		if result.get('id')!=dispatch or result.get('status')!='executed':
 			raise ValueError('Maintenance execution unconfirmed')
