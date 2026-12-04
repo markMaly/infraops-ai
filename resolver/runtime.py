@@ -706,7 +706,7 @@ def resolver_service_tick(c,target,settings):
 	if target['kind']=='ubuntu':
 		app=resolver_service_application(target,c['attempt_at'] or c['started'])
 		if observation['status']=='process_active' and app['status']=='healthy':
-			observation={'status':'healthy','sample_time':app['sample_time']}
+			observation={'status':'healthy','sample_time':app['sample_time'],'unit':observation.get('unit')}
 		elif observation['status']=='stopped' and app['status']!='unhealthy':
 			observation={'status':'unknown'}
 	with resolver_database.connect(DB) as db:
@@ -716,6 +716,10 @@ def resolver_service_tick(c,target,settings):
 			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
 		except Exception:
 			op=None
+		dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
+		if op and not service_operation_matches(op,target,c['operation'],dispatch,observation.get('unit')):
+			resolver_move(ident,generation,'escalated','Service operation identity unverified; no automatic replay.')
+			return
 		if op and op.get('status')=='executed':
 			if observation['status']=='healthy':
 				resolver_service_verified(c,target,observation)
