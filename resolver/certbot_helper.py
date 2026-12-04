@@ -52,6 +52,7 @@ def certbot_helper_status(config,reader=certbot_helper_expiry,now=None):
         return "blocked"
 
 def certbot_helper_stopped():
+    from resolver.distributed_stop import distributed_stop_active
     for path in (STOP,"/run/infraops-executor/emergency-stop"):
         try:
             os.lstat(path)
@@ -60,7 +61,7 @@ def certbot_helper_stopped():
             continue
         except (OSError,ValueError):
             return True
-    return False
+    return distributed_stop_active("certificate")
 
 def certbot_helper_apply(config,reader=certbot_helper_expiry,runner=subprocess.run,stop=certbot_helper_stopped,clock=time.time):
     if stop() or certbot_helper_status(config,reader,clock())!="ready":
