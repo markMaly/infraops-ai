@@ -171,6 +171,50 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
     return sorted(results,key=lambda r:(not r["same_target"],-r["similarity"],not r["terminal_verified"],-r["observed"]))[:limit]
 
 
+def legacy_retrieval_target_hash(labels):
+    if retrieval_target_hash(labels) is None:
+        return None
+    selectors={k:labels[k] for k in ("service","certificate_id","quick_app_id","controller_profile","infraops_action") if k in labels}
+    return hashlib.sha256(json.dumps([labels["instance"],selectors],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def migrate_retrieval_identities(db,now,limit):
+    """Upgrade only current terminal episodes with matching original identity.
+    Newly introduced selectors cannot be inferred from a V1 digest.
+    """
+    db.execute("CREATE TABLE IF NOT EXISTS incident_identity_migrations(incident TEXT,generation INTEGER,old_hash TEXT NOT NULL,new_hash TEXT,status TEXT NOT NULL,observed REAL NOT NULL,PRIMARY KEY(incident,generation))")
+    rows=db.execute("""SELECT t.incident,t.generation,t.target_hash,c.fingerprint,i.event
+      FROM incident_retrieval_targets t JOIN resolver_cases c ON c.id=t.incident AND c.generation=t.generation
+      JOIN incidents i ON i.id=c.id
+      JOIN resolver_episodes e ON e.incident=c.id AND e.generation=c.generation AND e.fingerprint=c.fingerprint
+      WHERE e.ended BETWEEN ? AND ? AND e.outcome IN ('resolved','escalated','superseded')
+      AND EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=c.id AND o.generation=c.generation AND o.fingerprint=c.fingerprint)
+      AND NOT EXISTS (SELECT 1 FROM incident_identity_migrations m WHERE m.incident=t.incident AND m.generation=t.generation)
+      ORDER BY e.ended DESC,t.incident LIMIT ?""",(now-90*86400,now,limit)).fetchall()
+    stats={"examined":len(rows),"migrated":0,"already_current":0,"unconfirmed":0}
+    for incident,generation,old,fingerprint,raw in rows:
+        status="unconfirmed"
+        new=None
+        try:
+            event=json.loads(raw)
+            labels=event.get("labels")
+            if event.get("id")==incident and event.get("fingerprint")==fingerprint:
+                current=retrieval_target_hash(labels)
+                if current and old==current:
+                    status="already_current"
+                    new=current
+                elif current and old==legacy_retrieval_target_hash(labels) and not any(k in labels for k in ("tunnel_id","device","interface","resource","unit")):
+                    changed=db.execute("UPDATE incident_retrieval_targets SET target_hash=? WHERE incident=? AND generation=? AND target_hash=?",(current,incident,generation,old)).rowcount
+                    if changed==1:
+                        status="migrated"
+                        new=current
+        except (ValueError,TypeError,AttributeError,KeyError):
+            pass
+        db.execute("INSERT INTO incident_identity_migrations VALUES (?,?,?,?,?,?)",(incident,generation,old,new,status,now))
+        stats[status]+=1
+    return stats
+
+
 def incident_retrieval_backfill(database,now=None,limit=100):
     """Bounded, resumable indexing of only the currently stored episode.
     Older generations lack immutable event labels and cannot safely be inferred.
@@ -189,6 +233,7 @@ def incident_retrieval_backfill(database,now=None,limit=100):
         db.execute("CREATE INDEX IF NOT EXISTS idx_retrieval_outcomes_episode ON resolver_outcomes(incident,generation,outcome)")
         db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_backfill (incident TEXT,generation INTEGER,status TEXT NOT NULL,PRIMARY KEY(incident,generation))")
         db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_targets (incident TEXT,generation INTEGER,target_hash TEXT NOT NULL,PRIMARY KEY(incident,generation))")
+        migrate_retrieval_identities(db,now,limit)
         rows=db.execute("""SELECT c.id,c.generation,c.fingerprint,i.event
           FROM resolver_cases c JOIN incidents i ON i.id=c.id
           JOIN resolver_episodes e ON e.incident=c.id AND e.generation=c.generation AND e.fingerprint=c.fingerprint
