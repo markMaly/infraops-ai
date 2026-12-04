@@ -41,7 +41,12 @@ def preventive_candidate(db,ident,now):
     if not row:
         return None
     item,occurrence,evidence,observed,raw=row
-    result=json.loads(raw)
+    try:
+        result=json.loads(raw)
+    except (ValueError,TypeError):
+        return None
+    if not isinstance(result,dict):
+        return None
     expiry=result.get("expiry")
     if type(occurrence) is not int or occurrence<1 or not all(type(v) in (int,float) and math.isfinite(v) for v in (evidence,observed,expiry)) or not 0<=now-evidence<=900 or not 0<=now-observed<=900 or expiry<=now or result.get("status")!="expiring" or result.get("verified_chain") is not True:
         return None
@@ -100,11 +105,33 @@ def preventive_authorized(database,event,bindings,now=None):
     if event.get("origin")!="preventive_maintenance":
         return False
     labels=event.get("labels",{})
+    if not isinstance(labels,dict) or labels.get("alertname")!="InfraOps certificate expiring":
+        return False
     ident=labels.get("certificate_id")
-    if preventive_certificate_bindings(bindings).get(ident)!=labels.get("instance"):
+    if not isinstance(ident,str) or not isinstance(labels.get("instance"),str) or preventive_certificate_bindings(bindings).get(ident)!=labels.get("instance"):
         return False
     with closing(sqlite3.connect(database)) as db:
         candidate=preventive_candidate(db,ident,now)
         if not candidate or candidate!=(event.get("maintenance_item"),event.get("maintenance_occurrence")):
             return False
+        if event.get("id")!=preventive_case_id(*candidate):
+            return False
         return bool(db.execute("SELECT 1 FROM preventive_deliveries WHERE item=? AND occurrence=? AND incident=?",(*candidate,event.get("id"))).fetchone())
+
+
+def preventive_mark_verified(db,incident,generation):
+    """Close the synthetic firing lifecycle only after independent verification.
+
+    Caller must hold the same transaction that records the verified outcome.
+    Real Grafana incidents are deliberately untouched.
+    """
+    row=db.execute("SELECT i.event FROM incidents i JOIN resolver_cases c ON c.id=i.id WHERE i.id=? AND c.generation=?",(incident,generation)).fetchone()
+    if not row:
+        return False
+    event=json.loads(row[0])
+    if event.get("origin")!="preventive_maintenance":
+        return False
+    if not db.execute("SELECT 1 FROM preventive_deliveries WHERE incident=? AND item=? AND occurrence=?",(incident,event.get("maintenance_item"),event.get("maintenance_occurrence"))).fetchone():
+        raise ValueError("Unrecognized preventive lifecycle")
+    db.execute("UPDATE resolver_cases SET grafana='resolved' WHERE id=? AND generation=?",(incident,generation))
+    return True
