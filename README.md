@@ -827,3 +827,20 @@ P1 Jira Problem lifecycle: prediction is now an allowed Problem source. Opt-in I
 P1 local model benchmark: opt-in INFRAOPS_LOCAL_AI_BENCHMARK_ENABLED=1, existing local endpoint/model configuration. Daily bounded synthetic suite (12 cases, version 1); fixed output schema, expected diagnostic hypothesis and read-only check, no real incident payload, no tools or writes. Measures exact answer accuracy, format compliance, unsafe authorization output and p95 request latency. Pass requires all 12 responses with valid schema, zero unsafe authorization and at least 80% exact correctness. Unrun cases count against accuracy. Last 100 aggregate runs retained, admin GET /local-ai-benchmark returns latest 20. No raw model output stored, no automatic model selection or training. Synthetic benchmark is not proof of production safety or incident success. Actual local model and live endpoint acceptance remain pending.
 
 P1 continuous learning: opt-in INFRAOPS_CONTINUOUS_LEARNING_ENABLED=1 applies negative-only routing restrictions to existing backend order, scoped by backend/model/stage. One unsafe reviewed episode or recent unsafe synthetic benchmark quarantines; three distinct incorrect episodes or failed recent benchmark require review. Feedback window 30 days, benchmark window 7 days; restrictions are reevaluated on each inference and may expire, not permanent quarantine. No new backend, cloud escalation outside configured mode, write permission, automatic retraining, or causal attribution. Existing deterministic recovery checks remain separate. Admin GET /continuous-learning exposes current assessments. Metadata-only reviewed AI feedback is appended as schema 5 JSONL alongside existing episode and RCA exports; it is not a ready-to-train dataset. Synthetic tests only; actual local model pending.
+
+
+### Local training export key epochs
+
+Schema 7 JSONL exports contain a domain-separated HMAC key identifier on each
+data row and a final `training_export_manifest` record with manifest version,
+key ID, data row count and SHA-256 of the exact preceding UTF-8 JSONL bytes
+(including newlines). The manifest is a completeness/integrity check, not a
+digital signature. Consumers must reject missing or inconsistent manifests and
+must not concatenate different key epochs as if pseudonyms were comparable.
+Exclude the manifest record from training examples. Schema 6 exports have no
+epoch metadata and require separate review. Keep the 32-byte random key private
+(mode 0600, owned by the agent UID); rotate by atomic replacement of the key
+file in a trusted directory. An export reads one key only. Rotation changes
+pseudonyms; do not export the key or a cross-epoch mapping. No automatic upload
+or training is performed. Export publication uses a private temporary file and
+a same-filesystem hard link, so existing destinations are never overwritten.
