@@ -330,9 +330,17 @@ class ResolverTests(unittest.TestCase):
 		self.event()
 		self.phase('escalated')
 		path=self.base/'training.jsonl'
+		from resolver.training_privacy import training_private_row
+		with self.assertRaises(RuntimeError):
+			self.env['resolver_export_file'](path)
+		self.assertFalse(path.exists())
+		self.env['training_export_key']=lambda:b'x'*32
+		self.env['training_private_row']=training_private_row
 		self.env['resolver_export_file'](path)
 		row=json.loads(path.read_text().strip())
-		self.assertEqual(row['schema_version'],2)
+		self.assertEqual(row['schema_version'],6)
+		self.assertEqual(row['source_schema'],2)
+		self.assertNotIn('fingerprint_hash',row)
 		self.assertEqual(row['outcome'],'escalated')
 		self.assertNotIn('fp-1',path.read_text())
 		self.assertEqual(path.stat().st_mode & 0o777,0o600)
