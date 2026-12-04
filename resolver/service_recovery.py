@@ -88,9 +88,11 @@ def service_operation_matches(operation,target,operation_id,dispatch_id,unit):
     request=operation.get("request")
     if not isinstance(request,dict) or operation.get("id")!=operation_id or request.get("selector")!=target["device"] or request.get("unit")!=unit:
         return False
+    results=operation.get("results")
+    verified=isinstance(results,dict) and results.get("process_verified") is True and results.get("transaction_status")=="process_verified"
     if operation.get("kind")=="automatic_service_start":
-        return operation_id==dispatch_id and request.get("operation")=="Start stopped systemd service" and operation.get("approval_source")=="full_auto"
-    return operation.get("kind")=="bound_service_restart" and operation_id==dispatch_id and request.get("operation")=="Restart systemd service" and (operation.get("status")=="pending" or (operation.get("approval_source")=="manual" and isinstance(operation.get("results"),dict) and operation["results"].get("process_verified") is True))
+        return operation_id==dispatch_id and request.get("operation")=="Start stopped systemd service" and operation.get("approval_source")=="full_auto" and (operation.get("status")!="executed" or verified)
+    return operation.get("kind")=="bound_service_restart" and operation_id==dispatch_id and request.get("operation")=="Restart systemd service" and (operation.get("status")=="pending" or (operation.get("approval_source")=="manual" and (operation.get("status")!="executed" or verified)))
 
 
 def service_operation_identity(operation,target,operation_id,dispatch_id,unit):
