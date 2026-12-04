@@ -632,7 +632,7 @@ def resolver_impact_context(case):
 		if not isinstance(device,str):
 			return {'risk':'unknown','authority':'none'}
 		# Alert alias identifies a diagnostic subject, not the executor's actual write target.
-		return change_impact(device,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'service')
+		return change_impact(device,redundancy_enrollment(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_REDUNDANT_DEPENDENCIES','{}'))),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'service')
 	except (ValueError,TypeError,KeyError,AttributeError,NameError):
 		return {'risk':'unknown','authority':'none'}
 
@@ -798,7 +798,7 @@ def resolver_network_context(labels):
 		if target is None:
 			return None
 		try:
-			impact=change_impact(target['device'],json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'connectivity')
+			impact=change_impact(target['device'],redundancy_enrollment(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_REDUNDANT_DEPENDENCIES','{}'))),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'connectivity')
 		except (ValueError,TypeError):
 			impact={'risk':'unknown','authority':'none'}
 		return network_recovery_diagnose(target,device_rpc,impact)
