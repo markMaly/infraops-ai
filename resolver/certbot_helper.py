@@ -51,7 +51,18 @@ def certbot_helper_status(config,reader=certbot_helper_expiry,now=None):
     except Exception:
         return "blocked"
 
-def certbot_helper_apply(config,reader=certbot_helper_expiry,runner=subprocess.run,stop=lambda:os.path.lexists(STOP),clock=time.time):
+def certbot_helper_stopped():
+    for path in (STOP,"/run/infraops-executor/emergency-stop"):
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            continue
+        except (OSError,ValueError):
+            return True
+    return False
+
+def certbot_helper_apply(config,reader=certbot_helper_expiry,runner=subprocess.run,stop=certbot_helper_stopped,clock=time.time):
     if stop() or certbot_helper_status(config,reader,clock())!="ready":
         return False
     before=reader(config)
@@ -69,7 +80,7 @@ def certbot_helper_main():
             return 1
         config=certbot_helper_config()
         if sys.argv[1]=="status":
-            print("blocked" if os.path.lexists(STOP) else certbot_helper_status(config))
+            print("blocked" if certbot_helper_stopped() else certbot_helper_status(config))
             return 0
         fd=os.open(LOCKFILE,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
