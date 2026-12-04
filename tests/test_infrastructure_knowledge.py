@@ -62,8 +62,8 @@ class KnowledgeTests(unittest.TestCase):
                 c.execute("CREATE TABLE resolver_outcomes (incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,created REAL,operation TEXT)")
                 c.execute("CREATE TABLE resolver_memory (id TEXT,incident TEXT,fingerprint TEXT,runbook TEXT,created REAL,evidence TEXT)")
                 c.execute("CREATE TABLE resolver_episodes (incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)")
-                cases=[(kind,runbook,runbook,True) for kind,runbook in REPAIR_RUNBOOKS.items()]
-                cases.extend([("maintenance","service_start","unclassified",True),("ubuntu","service_start","linux_service_start",True),("plex","certificate_renewal",None,True),("certificate","certificate_renewal",None,False),("unknown","service_start",None,True)])
+                cases=[(kind,runbook,"unclassified" if kind in ("ubuntu","technitium") else runbook,True) for kind,runbook in REPAIR_RUNBOOKS.items()]
+                cases.extend([("maintenance","service_start","unclassified",True),("ubuntu","service_start","unclassified",True),("plex","certificate_renewal",None,True),("certificate","certificate_renewal",None,False),("unknown","service_start",None,True)])
                 for i,(kind,stored,expected,healthy) in enumerate(cases):
                     ident="case"+str(i)
                     proof={"runbook":stored,"kind":kind,"operation":"op","independent_health":healthy,"device":"private"}
@@ -80,3 +80,28 @@ class KnowledgeTests(unittest.TestCase):
                         self.assertEqual(result[0]["runbook"],expected)
                         self.assertNotIn("private",str(result))
             self.assertEqual(repair_runbook_classification(None),"unclassified")
+
+
+    def test_explicit_service_action_distinguishes_start_and_restart(self):
+        from resolver.infrastructure_knowledge import repair_runbook_classification
+        self.assertEqual(repair_runbook_classification("ubuntu","start"),"linux_service_start")
+        self.assertEqual(repair_runbook_classification("ubuntu","restart"),"linux_service_restart")
+        self.assertEqual(repair_runbook_classification("technitium","start"),"technitium_service_start")
+        self.assertEqual(repair_runbook_classification("technitium","restart"),"technitium_service_restart")
+        self.assertEqual(repair_runbook_classification("technitium"),"unclassified")
+        self.assertEqual(repair_runbook_classification("ubuntu","stop"),"unclassified")
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"db"
+            with sqlite3.connect(db) as c:
+                c.execute("CREATE TABLE resolver_outcomes (incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,created REAL,operation TEXT)")
+                c.execute("CREATE TABLE resolver_memory (id TEXT,incident TEXT,fingerprint TEXT,runbook TEXT,created REAL,evidence TEXT)")
+                c.execute("CREATE TABLE resolver_episodes (incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)")
+                c.execute("INSERT INTO resolver_outcomes VALUES ('a',1,'fp','verified_repair',1,100,'op')")
+                c.execute("INSERT INTO resolver_episodes VALUES ('a',1,'fp',90,110,'resolved')")
+                proof={"runbook":"linux_service_restart","kind":"ubuntu","operation":"op","independent_health":True,"service_action":"restart"}
+                c.execute("INSERT INTO resolver_memory VALUES ('a:1','a','fp','linux_service_restart',100,?)",(json.dumps(proof),))
+            get=lambda:infrastructure_knowledge(db,"fp",now=200)["verified_repairs"]
+            self.assertEqual(get()[0]["runbook"],"linux_service_restart")
+            with sqlite3.connect(db) as c:
+                c.execute("UPDATE resolver_memory SET evidence=?",(json.dumps(dict(proof,service_action="start")),))
+            self.assertEqual(get(),[])
