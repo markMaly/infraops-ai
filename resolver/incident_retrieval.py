@@ -74,35 +74,44 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
             return []
         terminal_available="resolver_episodes" in tables
         target_available="incident_retrieval_targets" in tables
+        # A single statement reads candidates and their complete episode history
+        # from one SQLite snapshot. Correlated subqueries use episode indexes.
+        terminal_sql="(SELECT e.outcome FROM resolver_episodes e WHERE e.incident=o.incident AND e.generation=o.generation)" if terminal_available else "NULL"
+        target_sql="EXISTS (SELECT 1 FROM incident_retrieval_targets t WHERE t.incident=o.incident AND t.generation=o.generation AND t.target_hash=:target)" if target_available else "0"
         rows=db.execute("""
-        SELECT o.incident,o.generation,o.outcome,o.attempts,o.created,
-          (SELECT group_concat(c.concept) FROM incident_concepts c WHERE c.incident=o.incident AND c.generation=o.generation)
-        FROM resolver_outcomes o
-        WHERE o.fingerprint<>? AND o.created BETWEEN ? AND ?
-          AND o.outcome IN ('verified_repair','observed_recovery','escalated')
-        ORDER BY o.created DESC LIMIT 1000
-        """,(fingerprint,now-90*86400,now)).fetchall()
-        verdicts={}
-        matches=set()
-        conflicts=set()
-        for incident,generation in set(r[:2] for r in rows):
-            key=(incident,generation)
-            if target and target_available and db.execute("SELECT 1 FROM incident_retrieval_targets WHERE incident=? AND generation=? AND target_hash=?",(incident,generation,target)).fetchone():
-                matches.add(key)
-            if terminal_available:
-                episode=db.execute("SELECT outcome FROM resolver_episodes WHERE incident=? AND generation=?",(incident,generation)).fetchone()
-                verdicts[key]=episode[0] if episode else None
-            # Query complete episode history independently of the bounded candidate scan.
-            kinds={r[0] for r in db.execute("SELECT DISTINCT outcome FROM resolver_outcomes WHERE incident=? AND generation=?",(incident,generation))}
-            if "escalated" in kinds:
-                verdicts[key]="escalated"
-            if "verified_repair" in kinds and "observed_recovery" in kinds:
-                conflicts.add(key)
+        WITH candidates AS (
+            SELECT incident,generation,outcome,attempts,created
+            FROM resolver_outcomes
+            WHERE fingerprint<>:fingerprint AND created BETWEEN :oldest AND :now
+              AND outcome IN ('verified_repair','observed_recovery','escalated')
+            ORDER BY created DESC,incident,generation,outcome LIMIT 1000
+        ), keys AS (
+            SELECT DISTINCT incident,generation FROM candidates
+        ), history AS (
+            SELECT o.incident,o.generation,
+                MAX(o.outcome='escalated') AS escalated,
+                MAX(o.outcome='verified_repair') AND MAX(o.outcome='observed_recovery') AS conflicting
+            FROM keys k JOIN resolver_outcomes o ON o.incident=k.incident AND o.generation=k.generation
+            GROUP BY o.incident,o.generation
+        ), metadata AS (
+            SELECT o.incident,o.generation,
+              (SELECT group_concat(c.concept) FROM incident_concepts c WHERE c.incident=o.incident AND c.generation=o.generation) AS concepts,
+              """+terminal_sql+""" AS terminal,
+              """+target_sql+""" AS same_target
+            FROM keys o
+        )
+        SELECT c.incident,c.generation,c.outcome,c.attempts,c.created,m.concepts,
+          CASE WHEN h.escalated THEN 'escalated' ELSE m.terminal END,
+          m.same_target,h.conflicting
+        FROM candidates c JOIN metadata m USING(incident,generation)
+        JOIN history h USING(incident,generation)
+        ORDER BY c.created DESC,c.incident,c.generation,c.outcome
+        """,{"fingerprint":fingerprint,"oldest":now-90*86400,"now":now,"target":target}).fetchall()
     results=[]
     seen=set()
     # Ambiguous episodes must not be presented as clean verified historical results.
     ambiguous={(r[0],r[1]) for r in rows if r[2]=="escalated"}
-    for incident,generation,outcome,attempts,stamp,raw in rows:
+    for incident,generation,outcome,attempts,stamp,raw,terminal,same_target,conflicting in rows:
         key=(incident,generation)
         if key in seen or (key in ambiguous and outcome!="escalated"):
             continue
@@ -115,12 +124,11 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
         # One generic symptom alone is insufficient to suggest a related episode.
         if len(shared)<2 or score<0.4:
             continue
-        terminal=verdicts.get(key)
         if terminal in ("escalated","superseded"):
             outcome="escalated"
         # Terminal classification is not independent proof of a successful repair.
-        verified=outcome=="verified_repair" and terminal=="resolved" and attempts==1 and key not in conflicts
-        results.append({"concepts":sorted(shared),"similarity":round(score,3),"outcome":outcome,"attempts":attempts,"observed":stamp,"same_target":key in matches,"terminal_verified":verified,"conflicting_outcomes":key in conflicts,"authority":"none"})
+        verified=outcome=="verified_repair" and terminal=="resolved" and attempts==1 and not conflicting
+        results.append({"concepts":sorted(shared),"similarity":round(score,3),"outcome":outcome,"attempts":attempts,"observed":stamp,"same_target":bool(same_target),"terminal_verified":verified,"conflicting_outcomes":bool(conflicting),"authority":"none"})
     return sorted(results,key=lambda r:(not r["same_target"],-r["similarity"],not r["terminal_verified"],-r["observed"]))[:limit]
 
 
@@ -138,6 +146,8 @@ def incident_retrieval_backfill(database,now=None,limit=100):
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"incidents","resolver_cases","resolver_episodes","resolver_outcomes"}<=tables:
             return stats
+        db.execute("CREATE INDEX IF NOT EXISTS idx_retrieval_outcomes_created ON resolver_outcomes(created DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_retrieval_outcomes_episode ON resolver_outcomes(incident,generation,outcome)")
         db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_backfill (incident TEXT,generation INTEGER,status TEXT NOT NULL,PRIMARY KEY(incident,generation))")
         db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_targets (incident TEXT,generation INTEGER,target_hash TEXT NOT NULL,PRIMARY KEY(incident,generation))")
         rows=db.execute("""SELECT c.id,c.generation,c.fingerprint,i.event
