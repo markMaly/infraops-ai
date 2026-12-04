@@ -1,15 +1,18 @@
-"""Executor-side stop for all decision calls; automatic paths must use the same boundary.
-The stop file is administered locally by the executor owner, not by model output.
-"""
+"""Fail-closed executor stop. The canonical stop cannot be bypassed by an override."""
 def executor_stop_active():
     import os
     from pathlib import Path
-    path=Path(os.environ.get("INFRAOPS_EXECUTOR_STOP_FILE","/run/infraops-executor/emergency-stop"))
-    try:
-        path.lstat()
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-
+    canonical="/run/infraops-executor/emergency-stop"
+    configured=os.environ.get("INFRAOPS_EXECUTOR_STOP_FILE",canonical)
+    for name in {canonical,configured}:
+        try:
+            path=Path(name)
+            if not path.is_absolute():
+                return True
+            path.lstat()
+            return True
+        except FileNotFoundError:
+            continue
+        except (OSError,ValueError):
+            return True
+    return False
