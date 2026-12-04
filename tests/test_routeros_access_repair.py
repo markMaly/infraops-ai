@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
 import resolver.routeros_access_repair as mod
+original_acceptance=mod.access_write_accepted
 
 class AccessRepairTests(unittest.TestCase):
     def setUp(self):
@@ -13,8 +14,10 @@ class AccessRepairTests(unittest.TestCase):
         self.config={"automatic_access_ports":{"ether5":{"role":"access","expected_enabled":True,"management_independent":True,"independent_health_enrolled":True}},"protected_interfaces":["ether1"]}
         self.before={"status":"observed","device":"switch","interface":"ether5","object_id":"*A","disabled":True,"running":False}
         self.after=dict(self.before,disabled=False,running=True)
-        self.read=Mock(side_effect=[self.before,self.before,self.after])
+        self.read=Mock(side_effect=[self.before,self.before,self.before,self.after])
         self.write=Mock(return_value={"exit_code":0,"timed_out":False})
+        self.acceptance=Mock(return_value=True)
+        p=patch.object(mod,"access_write_accepted",self.acceptance);p.start();self.addCleanup(p.stop)
         for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_ACCESS_REPAIR":"1"});p.start();self.addCleanup(p.stop)
@@ -48,3 +51,42 @@ class AccessRepairTests(unittest.TestCase):
         self.config["automatic_access_ports"]["ether5"]["role"]="wan"
         self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"blocked")
         self.write.assert_not_called()
+
+
+    def test_missing_or_revoked_acceptance_blocks_write(self):
+        self.acceptance.return_value=False
+        self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"blocked")
+        self.write.assert_not_called()
+        self.read.side_effect=[self.before,self.before,self.before,self.after]
+        self.acceptance.side_effect=[True,False]
+        self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"manual_review")
+        self.write.assert_not_called()
+
+    def test_changed_state_at_final_preflight(self):
+        self.read.side_effect=[self.before,self.before,dict(self.before,object_id="*B")]
+        self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"manual_review")
+        self.write.assert_not_called()
+
+    def test_exact_contract_and_expiry(self):
+        import json
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        contract=mod.access_write_contract("switch","switch","ether5",self.config,self.before)
+        self.assertNotEqual(contract,mod.access_write_contract("switch","switch","ether5",self.config,dict(self.before,object_id="*B")))
+        p=mod.BASE/"acceptance.json"
+        record={"contract_sha256":contract,"accepted_at":100,"expires_at":900,"isolated_test_passed":True,"exclusive_change_window":True}
+        p.write_text(json.dumps(record))
+        p.chmod(0o600)
+        real=os.fstat
+        def owned(fd):
+            st=real(fd)
+            return SimpleNamespace(st_mode=st.st_mode,st_uid=0)
+        with patch("os.fstat",side_effect=owned):
+            self.assertTrue(original_acceptance(contract,p,200))
+            self.assertFalse(original_acceptance(contract,p,900))
+            self.assertFalse(original_acceptance("0"*64,p,200))
+            p.write_text(json.dumps(dict(record,expires_at=1001)))
+            self.assertFalse(original_acceptance(contract,p,200))
+            p.chmod(0o644)
+            self.assertFalse(original_acceptance(contract,p,200))
