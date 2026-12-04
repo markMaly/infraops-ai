@@ -290,9 +290,17 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(health()['incident']['consecutive_errors'],2)
 		heartbeat('incident','ok')
 		self.assertEqual(health()['incident']['consecutive_errors'],0)
-		with connect(self.db) as db:
-			db.execute('UPDATE resolver_heartbeat SET updated=0')
+		self.env['RESOLVER_MONOTONIC_HEARTBEATS']['incident']=time.monotonic()-301
 		self.assertEqual(health()['incident']['status'],'stale')
+		self.env['RESOLVER_MONOTONIC_HEARTBEATS'].clear()
+		self.assertEqual(health()['incident']['status'],'unobservable')
+		heartbeat('incident','ok')
+		with connect(self.db) as db:
+			db.execute('UPDATE resolver_heartbeat SET updated=?',(time.time()+100,))
+		self.assertEqual(health()['incident']['status'],'unobservable')
+		heartbeat('incident','ok')
+		self.env['resolver_worker_restarted']('incident')
+		self.assertEqual(health()['incident']['status'],'unobservable')
 
 	def test_watchdog_escalates_ambiguous_dispatch(self):
 		self.event()
