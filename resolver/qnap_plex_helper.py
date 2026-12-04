@@ -107,9 +107,11 @@ def plex_apply(config,observe=plex_observe,runner=run,stop=stopped,sleep=time.sl
 
 def main():
     try:
-        if os.geteuid()!=0 or len(sys.argv)!=2 or sys.argv[1] not in ("status","apply"):
+        if os.geteuid()!=0 or len(sys.argv)!=3 or sys.argv[1] not in ("status","apply"):
             return 1
         config=plex_config()
+        if sys.argv[2]!="plex":
+            return 1
         if sys.argv[1]=="status":
             print(plex_observe(config))
             return 0
