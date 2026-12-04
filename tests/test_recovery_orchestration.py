@@ -117,6 +117,9 @@ class OrchestrationTests(unittest.TestCase):
             db.execute("ALTER TABLE resolver_cases ADD COLUMN operation TEXT")
             db.execute("ALTER TABLE resolver_cases ADD COLUMN attempt_at REAL")
             db.execute("ALTER TABLE resolver_cases ADD COLUMN detail TEXT")
+            db.execute("ALTER TABLE resolver_cases ADD COLUMN fingerprint TEXT DEFAULT 'fp'")
+            db.execute("DROP TABLE resolver_outcomes")
+            db.execute("CREATE TABLE resolver_outcomes(incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,operation TEXT,detail TEXT,created REAL)")
             db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,ended REAL,outcome TEXT)")
             db.execute("CREATE TABLE incidents(id TEXT,state TEXT,updated REAL)")
             ensure_repair_plan(db,"one",1,build_repair_plan("docker","alloy"))
@@ -125,6 +128,7 @@ class OrchestrationTests(unittest.TestCase):
             self.assertEqual(release_undispatched_reservations(db,200),1)
             self.assertEqual(db.execute("SELECT phase FROM resolver_cases WHERE id='one'").fetchone(),("escalated",))
             self.assertEqual(db.execute("SELECT state FROM recovery_reservation_history ORDER BY seq").fetchall(),[("pre_dispatch",),("released_undispatched",)])
+            self.assertEqual(db.execute("SELECT outcome,attempts FROM resolver_outcomes").fetchall(),[("escalated",0)])
         self.assertEqual(self.reserve("two","b"*64),"claimed")
 
     def test_dispatch_marker_prevents_automatic_release(self):
