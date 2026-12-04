@@ -49,17 +49,18 @@ def service_recovery_observe(target,rpc,dns_reader):
     state=reply.get("service")
     if not isinstance(state,dict) or state.get("LoadState")!="loaded" or state.get("ActiveState") not in ("active","inactive","failed"):
         return {"status":"unknown"}
+    unit=reply.get("unit")
     active=state["ActiveState"]=="active"
     if target["kind"]=="ubuntu":
         # Systemd state alone is not independent application health.
-        return {"status":"process_active" if active else "stopped","independent_health":False}
+        return {"status":"process_active" if active else "stopped","independent_health":False,**({"unit":unit} if isinstance(unit,str) else {})}
     response=dns_reader({"server":target["dns_server"],"domain":target["probe_domain"],"type":"A","transport":"udp"})
     if not isinstance(response,dict) or response.get("server")!=target["dns_server"]:
         return {"status":"unknown"}
     if response.get("error"):
         return {"status":"stopped" if not active and response["error"] in ("TimeoutError","ConnectionRefusedError") else "unknown","independent_health":False}
     healthy=response.get("rcode")==0 and response.get("truncated") is False and target["expected_address"] in response.get("answers",[])
-    return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy)}
+    return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy),**({"unit":unit} if isinstance(unit,str) else {})}
 
 def service_recovery_proposal(target,rpc):
     # Existing executor validates the configured unit, permissions and before-state.
@@ -68,3 +69,15 @@ def service_recovery_proposal(target,rpc):
     if not isinstance(reply,dict) or reply.get("status")!="pending" or not isinstance(reply.get("id"),str) or not reply["id"]:
         raise RuntimeError("Unexpected proposal response")
     return {"id":reply["id"],"status":"pending"}
+
+
+def service_operation_matches(operation,target,operation_id,dispatch_id,unit):
+    """Match the audited operation to the exact service currently observed."""
+    if not isinstance(operation,dict) or not isinstance(unit,str) or not re.fullmatch(r"[A-Za-z0-9_.@:-]{1,128}",unit):
+        return False
+    request=operation.get("request")
+    if not isinstance(request,dict) or operation.get("id")!=operation_id or request.get("selector")!=target["device"] or request.get("unit")!=unit:
+        return False
+    if operation.get("kind")=="automatic_service_start":
+        return operation_id==dispatch_id and request.get("operation")=="Start stopped systemd service" and operation.get("approval_source")=="full_auto"
+    return operation.get("kind")=="enrolled_device_change" and request.get("operation")=="Restart systemd service" and isinstance(operation_id,str) and bool(re.fullmatch(r"[a-f0-9]{24}",operation_id))
