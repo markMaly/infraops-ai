@@ -18,3 +18,10 @@ class ProbeTests(unittest.TestCase):
         opener=Mock()
         opener.open.side_effect=TimeoutError()
         self.assertEqual(local_ai_probe("http://localhost/v1","model",opener)["status"],"unavailable")
+
+
+    def test_malformed_endpoint_returns_status_without_transport(self):
+        opener=Mock()
+        for endpoint in ("http://[broken/v1","http://localhost:bad/v1","http://localhost:99999/v1"):
+            self.assertEqual(local_ai_probe(endpoint,"model",opener),{"status":"invalid_endpoint"})
+        opener.open.assert_not_called()
