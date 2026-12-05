@@ -187,5 +187,18 @@ class DeploymentTests(unittest.TestCase):
 			prepare.assert_not_called()
 
 
+	def test_health_rejects_nonobject_and_oversized_json(self):
+		for raw in (b'[]', b'{"status":"ok","version":"2.35"}'+b' '*4096):
+			with mock.patch.object(DEPLOY.urllib.request, 'build_opener') as factory:
+				factory.return_value.open.return_value = io.BytesIO(raw)
+				with self.assertRaises(RuntimeError):
+					DEPLOY.check_health(self.config, '2.35', attempts=1)
+
+	def test_ambiguous_upgrade_route_rejected(self):
+		entry={'from':['2.30'],'version':'2.31','script':'upgrades/upgrade-infraops-v231.py'}
+		with self.assertRaisesRegex(ValueError,'Ambiguous'):
+			DEPLOY.upgrade_route({'schema':1,'latest':'2.31','upgrades':[entry,dict(entry)]},'2.30')
+
+
 if __name__ == '__main__':
 	unittest.main()
