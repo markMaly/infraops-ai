@@ -32,7 +32,12 @@ def resolver_init():
 		db.execute("INSERT OR IGNORE INTO resolver_episodes SELECT id,generation,fingerprint,started,NULL,NULL FROM resolver_cases")
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
 		# A process may have died after dispatch. Never infer that a retry is safe.
+		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
+		for ident,generation,fingerprint,attempts,operation in interrupted:
+			detail='Process interrupted during active stage; inspect audit before retrying.'
+			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
+			resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':detail})
 		db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE EXISTS (SELECT 1 FROM resolver_cases c WHERE c.id=resolver_episodes.incident AND c.generation=resolver_episodes.generation AND c.phase='escalated')",(time.time(),))
 		db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id IN (SELECT id FROM resolver_cases WHERE phase='escalated')")
 		if 'release_undispatched_reservations' in globals():
