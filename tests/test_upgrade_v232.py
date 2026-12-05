@@ -94,15 +94,33 @@ class ResolverTests(unittest.TestCase):
 			db.execute('UPDATE resolver_cases SET next_at=0')
 
 	def phase(self, name, **values):
-		# Seed a controlled persisted state for isolated recovery tests. This is
-		# deliberately not a production transition; end-to-end tests use tick().
+		# Isolated recovery tests seed a predecessor state, then exercise the
+		# real transition so the journal, episode and outcome remain consistent.
 		c = self.case()
-		if set(values)-{'operation','attempts','attempt_at','next_at'}:
-			raise ValueError('Invalid fixture fields')
+		move = self.env['resolver_move']
+		edges = self.env['RESOLVER_PHASE_EDGES']
+		if name in edges.get(c['phase'], ()):
+			self.assertTrue(move(c['id'], c['generation'], name, 'test', **values))
+			return
+		if c['phase'] in ('resolved','escalated','observing'):
+			# Preserve the terminal-state guard, including attempted reopens.
+			self.assertFalse(move(c['id'], c['generation'], name, 'test', **values))
+			return
+		predecessors = {
+			'diagnosing': None, 'analysis_running': 'diagnosing',
+			'planning': 'analysis_running', 'planning_running': 'planning',
+			'resolving': 'planning_running', 'dispatching': 'resolving',
+			'awaiting_approval': 'dispatching', 'verifying': 'dispatching',
+			'verification_review': 'verifying', 'review_running': 'verification_review',
+			'resolved': 'review_running', 'escalated': 'resolving',
+		}
+		prior = predecessors[name]
+		if prior is None:
+			raise ValueError('Cannot seed an ingestion-only transition')
 		with connect(self.db) as db:
-			db.execute('UPDATE resolver_cases SET phase=?,detail=?'+''.join(','+k+'=?' for k in values)+' WHERE id=? AND generation=?',
-				(name,'test fixture',*values.values(),c['id'],c['generation']))
-
+			db.execute('UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?',
+				(prior,c['id'],c['generation']))
+		self.assertTrue(move(c['id'], c['generation'], name, 'test', **values))
 
 	def rows(self, table):
 		with connect(self.db) as db:
