@@ -200,5 +200,24 @@ class DeploymentTests(unittest.TestCase):
 			DEPLOY.upgrade_route({'schema':1,'latest':'2.31','upgrades':[entry,dict(entry)]},'2.30')
 
 
+	def test_metadata_only_failure_does_not_start_services(self):
+		plan = self.plan()
+		plan['route'] = []
+		original = DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+			with self.assertRaisesRegex(RuntimeError, 'services untouched'):
+				DEPLOY.install(self.config, plan, original)
+			lifecycle.assert_not_called()
+		self.assertEqual(DEPLOY.installed_sources(self.config), original)
+		self.assertFalse(Path(self.config['state_path']).exists())
+
+	def test_atomic_write_syncs_parent_after_replace(self):
+		path = self.base / 'durable.json'
+		with mock.patch.object(DEPLOY, 'sync_directory') as sync:
+			sync.side_effect = lambda parent: self.assertEqual(path.read_bytes(), b'new')
+			DEPLOY.atomic_write(path, b'new')
+			sync.assert_called_once_with(path.parent)
+
+
 if __name__ == '__main__':
 	unittest.main()
