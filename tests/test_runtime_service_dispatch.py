@@ -65,3 +65,12 @@ class ServiceRuntimeTests(unittest.TestCase):
         self.env["resolver_docker_tick"](self.f.case(),target,self.settings)
         self.assertEqual(self.f.case()["phase"],"verification_review")
         self.assertEqual(len(self.f.rows("resolver_memory")),1)
+
+
+    def test_stale_service_verification_cannot_record_repair(self):
+        self.service_case()
+        stale=self.f.case()
+        self.env["resolver_move"]("alert-1",1,"escalated","interrupted")
+        self.assertFalse(self.env["resolver_service_verified"](stale,self.target,{"status":"healthy"}))
+        self.assertEqual(self.f.rows("resolver_memory"),[])
+        self.assertEqual([r[3] for r in self.f.rows("resolver_outcomes")],["escalated"])
