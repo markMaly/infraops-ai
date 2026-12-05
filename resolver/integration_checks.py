@@ -27,14 +27,20 @@ class ConnectionChecks:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("DELETE FROM integration_check_status WHERE integration=? AND device=?",identity)
 
+    @staticmethod
+    def _credential_revision(db, identity):
+        return db.execute("SELECT ciphertext FROM integration_credentials WHERE integration=? AND device=?", identity).fetchone()
+
     def check(self, integration, device):
         identity = self.service.store._identity(integration,device)
         with self._lock:
             if identity in self._active:
                 return {"status":"busy"}
             previous = self.status(*identity)
-            if time.time()-previous.get("checked_at",0)<15:
+            if 0 <= time.time()-previous.get("checked_at",0)<15:
                 return previous
+            with closing(sqlite3.connect(self.database)) as db:
+                revision = self._credential_revision(db, identity)
             self._active.add(identity)
             generation = self._generation.get(identity,0)
         status = "failed"
@@ -52,7 +58,11 @@ class ConnectionChecks:
                 result = {"status":status,"checked_at":time.time()}
                 if self._generation.get(identity,0)==generation:
                     with closing(sqlite3.connect(self.database)) as db, db:
-                        db.execute("INSERT OR REPLACE INTO integration_check_status VALUES (?,?,?,?)",(*identity,status,result["checked_at"]))
+                        db.execute("BEGIN IMMEDIATE")
+                        if self._credential_revision(db, identity) == revision:
+                            db.execute("INSERT OR REPLACE INTO integration_check_status VALUES (?,?,?,?)",(*identity,status,result["checked_at"]))
+                        else:
+                            result = {"status":"unverified"}
                 else:
                     result = {"status":"unverified"}
         return result
