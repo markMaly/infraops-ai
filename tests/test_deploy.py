@@ -219,5 +219,34 @@ class DeploymentTests(unittest.TestCase):
 			sync.assert_called_once_with(path.parent)
 
 
+	def test_insufficient_space_prevents_lifecycle(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		with mock.patch.object(DEPLOY.shutil,'disk_usage',return_value=mock.Mock(free=0)),mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(OSError,'Insufficient free space'):
+				DEPLOY.install(self.config,plan,sources)
+			lifecycle.assert_not_called()
+		self.assertFalse(Path(self.config['backup_root']).exists())
+
+	def test_corrupt_backup_prevents_lifecycle(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		original_write=DEPLOY.atomic_write
+		def corrupt(path,data,metadata=None):
+			original_write(path,b'corrupt' if path.name=='agent_path.bak' else data,metadata)
+		with mock.patch.object(DEPLOY,'atomic_write',side_effect=corrupt),mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'backup integrity'):
+				DEPLOY.install(self.config,plan,sources)
+			lifecycle.assert_not_called()
+
+	def test_metadata_only_source_mismatch_denied(self):
+		plan=self.plan()
+		plan['route']=[]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'Metadata-only'):
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.31'),'executor_path':b'updated=True\n'})
+			lifecycle.assert_not_called()
+
+
 if __name__ == '__main__':
 	unittest.main()
