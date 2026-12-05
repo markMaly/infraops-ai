@@ -138,9 +138,15 @@ def quarantine_orphaned_reservations(db,now):
 def dependency_hold(case,candidates,now):
     if case.get("phase")!="resolving" or case.get("operation") or case.get("attempts") or case.get("grafana")!="firing":
         return 0
-    if not any(p.get("phase") in ("dispatching","verifying","awaiting_approval","resolving") and p.get("grafana")=="firing" for p in candidates):
+    # Do not let a failed or uncertain upstream repair authorize a downstream
+    # write merely by expiring the coordination delay. Escalated firing
+    # upstreams still represent an unresolved dependency.
+    if not any(p.get("phase") in ("diagnosing","analysis_running","planning","planning_running","dispatching","verifying","awaiting_approval","resolving","verification_review","review_running","escalated") and p.get("grafana")=="firing" for p in candidates):
         return 0
-    return min(30,max(0,180-max(0,now-case["started"])))
+    if not all(type(v) in (int,float) and math.isfinite(v) for v in (now,case.get("started"))):
+        return -1
+    remaining=180-max(0,now-case["started"])
+    return min(30,remaining) if remaining>0 else -1
 
 
 def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now):
