@@ -218,7 +218,11 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **va
 def resolver_ingest():
 	for path in sorted(INBOX.glob('*.json'))[:50]:
 		try:
-			with path.open('rb') as stream:
+			import os, stat
+			fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+			with os.fdopen(fd,'rb') as stream:
+				if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+					raise ValueError('Inbox batch must be a regular file')
 				raw=stream.read(4194305)
 			if len(raw)>4194304:
 				raise ValueError('Inbox batch too large')
@@ -234,7 +238,7 @@ def resolver_ingest():
 					received = event['received']
 					if not isinstance(ident, str) or not ident or not isinstance(fingerprint, str) or not fingerprint or not isinstance(event['labels'], dict):
 						raise ValueError('Invalid identity')
-					if type(received) not in (int, float) or not math.isfinite(received) or received > time.time() + 300:
+					if type(received) not in (int, float) or not math.isfinite(received) or not 0 <= received <= time.time() + 300:
 						raise ValueError('Invalid received timestamp')
 					alias = db.execute('SELECT incident_id FROM incident_aliases WHERE event_id=?', (ident,)).fetchone()
 					row = db.execute('SELECT id,phase,generation,last_received,grafana FROM resolver_cases WHERE id=?', (alias[0] if alias else ident,)).fetchone()
