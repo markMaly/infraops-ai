@@ -675,3 +675,40 @@ def record_verified_knowledge_feedback(database,fingerprint,repair_id,verdict,no
             bridge.observe_chat_rejection(repair_id,"authenticated_operator")
     revision=store.mutate(apply)
     return {"status":"recorded","revision":revision,"authority":"none"}
+
+
+def knowledge_reviewable(database,now=None):
+    """Bounded operator review list, including rejected repairs."""
+    import sqlite3
+    from contextlib import closing
+    now=time.time() if now is None else now
+    if 'infrastructure_knowledge' in globals():
+        reader=infrastructure_knowledge
+    else:
+        from .infrastructure_knowledge import infrastructure_knowledge as reader
+    _,stored=PersistentKnowledgeBridge(database).load()
+    with closing(sqlite3.connect(database,timeout=5)) as db:
+        fingerprints=db.execute("""SELECT fingerprint FROM resolver_outcomes
+            WHERE outcome='verified_repair' AND created BETWEEN ? AND ?
+            GROUP BY fingerprint ORDER BY MAX(created) DESC,fingerprint LIMIT 20""",(now-14*86400,now)).fetchall()
+    result=[]
+    seen=set()
+    for (fingerprint,) in fingerprints:
+        for repair in reader(database,fingerprint,now=now)["verified_repairs"]:
+            runbook,stamp=repair.get("runbook"),repair.get("observed")
+            if repair.get("terminal_verified") is not True or repair.get("authority")!="none" or not isinstance(runbook,str) or not runbook or runbook=="unclassified" or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<stamp<=now or now-stamp>=14*86400:
+                continue
+            identity=hashlib.sha256(json.dumps([fingerprint,runbook,stamp],separators=(",",":")).encode()).hexdigest()
+            if identity in seen:
+                continue
+            seen.add(identity)
+            prior=stored.memory.get(identity)
+            verdict=prior.chat_feedback if prior and (prior.incident_fingerprint,prior.runbook)==(fingerprint,runbook) else None
+            result.append({"fingerprint":fingerprint,"repair_id":identity,"runbook":runbook,"observed":stamp,"verdict":verdict,"authority":"none"})
+    return {"rows":result[:50],"authority":"none"}
+
+
+def knowledge_feedback_request(database,body):
+    if not isinstance(body,dict) or set(body)!={"fingerprint","repair_id","verdict"}:
+        raise ValueError("Invalid knowledge feedback request")
+    return record_verified_knowledge_feedback(database,body["fingerprint"],body["repair_id"],body["verdict"])
