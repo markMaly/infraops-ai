@@ -30,7 +30,10 @@ def clients(path=CONFIG):
         s=os.fstat(f.fileno())
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o077:
             raise ValueError("Private authority configuration required")
-        c=json.loads(f.read(16385))
+        raw=f.read(16385)
+        if len(raw)>16384:
+            raise ValueError("Configuration limit")
+        c=json.loads(raw)
     if not isinstance(c,dict) or len(c)>64:
         raise ValueError("Invalid clients")
     for name,v in c.items():
@@ -132,7 +135,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 1<=size<=4096:
                 self.send_error(400)
                 return
-            result=permit(json.loads(self.rfile.read(size)),self.headers.get("Authorization",""),clients())
+            raw_body=self.rfile.read(size)
+            if len(raw_body)!=size or len(self.headers.get_all("Authorization",[]))!=1:
+                self.send_error(400)
+                return
+            result=permit(json.loads(raw_body),self.headers.get("Authorization",""),clients())
             if result is None:
                 self.send_error(403)
                 return
