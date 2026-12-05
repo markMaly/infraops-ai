@@ -11,8 +11,8 @@ class MaintenanceExecutorTests(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.config={"type":"ssh","maintenance_kind":"plex","maintenance_resource":"plex","maintenance_accepted":True,"management_independent":True}
-        self.ssh=Mock(side_effect=[(0,"ready"),(0,"ready"),(0,"applied"),(0,"healthy")])
-        for k,v in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"enrolled_devices":lambda:{"helper":self.config},"enrolled_ssh":self.ssh,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
+        self.ssh=Mock(side_effect=[(0,"ready"),(0,"ready"),(0,"ready"),(0,"applied"),(0,"healthy")])
+        for k,v in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"enrolled_devices":lambda:{"helper":self.config},"enrolled_ssh":self.ssh,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,k,v,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_MAINTENANCE":"1","INFRAOPS_EXECUTOR_MAINTENANCE_KINDS":"plex"});p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_enrolled_maintenance","device":"helper","kind":"plex","resource":"plex","dispatch_id":"a"*64}
@@ -31,7 +31,7 @@ class MaintenanceExecutorTests(unittest.TestCase):
         with self.assertRaises(ValueError):mod.enrolled_maintenance_dispatch(dict(self.q,command="anything"))
         self.ssh.assert_not_called()
     def test_ambiguous_never_replayed(self):
-        self.ssh.side_effect=[(0,"ready"),(0,"ready"),TimeoutError()]
+        self.ssh.side_effect=[(0,"ready"),(0,"ready"),(0,"ready"),TimeoutError()]
         self.assertEqual(mod.enrolled_maintenance_dispatch(self.q)["status"],"manual_review")
         self.ssh.side_effect=None
         self.ssh.return_value=(0,"ready")
