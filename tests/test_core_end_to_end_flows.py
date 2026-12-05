@@ -51,7 +51,10 @@ class CoreEndToEndFlows(unittest.TestCase):
         self.advance("verifying")
         self.assertEqual(len(self.writes()),1)
         self.assertEqual(self.f.rows("resolver_memory"),[])
-        audit=self.f.alloy_audit()
+        # The real dispatch already persisted operation_audit. Do not insert
+        # a second audit record through the legacy verification fixture.
+        dispatch=self.writes()[0].args[0]["incident"]
+        audit={"id":"op-1","status":"executed","kind":"incident_runbook","request":{"incident":dispatch,"action":"start_alloy","alertname":"InfraOps Alloy stopped"},"before":{"id":"container-1","running":False,"status":"exited"}}
         self.f.rpc.side_effect=lambda q:{"running":True,"id":"container-1"} if q["_ui"]=="runbook_check" else [audit]
         self.f.sample.return_value=(1,time.time()+1)
         self.advance("verification_review")
