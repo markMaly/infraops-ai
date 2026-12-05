@@ -354,13 +354,14 @@ def install(config, plan, sources):
 				lifecycle(config, 'stop_commands')
 			except Exception as failure:
 				failures.append('stop: ' + str(failure))
-			for key, data in original.items():
-				try:
-					atomic_write(Path(config[key]), data, metadata[key])
-				except Exception as failure:
-					failures.append(key + ': ' + str(failure))
+			if not failures:
+				for key, data in original.items():
+					try:
+						atomic_write(Path(config[key]), data, metadata[key])
+					except Exception as failure:
+						failures.append(key + ': ' + str(failure))
 		try:
-			if lifecycle_attempted:
+			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
 				check_health(config, plan['current'])
 		except Exception as failure:
