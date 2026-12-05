@@ -109,10 +109,10 @@ def executor_dispatch_fence(target,dispatch,database=None):
             settings=json.loads(row[0])
             if not isinstance(settings,dict) or settings.get("emergency_stop") is not False or settings.get("auto_mode")!="full":
                 return False
-            claim=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
+            claims=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
                 FROM recovery_reservations r JOIN resolver_cases c
                 ON c.id=r.incident AND c.generation=r.generation
-                WHERE r.target=? AND r.dispatch=?""",(target,dispatch)).fetchone()
-            return claim==("claimed","dispatching","firing",1,None)
+                WHERE r.target=? AND r.dispatch=? LIMIT 2""",(target,dispatch)).fetchall()
+            return claims==[("claimed","dispatching","firing",1,None)]
     except Exception:
         return False
