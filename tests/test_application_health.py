@@ -112,3 +112,16 @@ class ApplicationHealthTests(unittest.TestCase):
         with patch("urllib.request.build_opener") as build:
             build.return_value.open.return_value=io.BytesIO(json.dumps({"status":"success","data":{"resultType":"vector","result":rows}}).encode())
             self.assertEqual(application_health("app",900,1000,application_probe_sample),{"status":"unknown"})
+
+
+    def test_mixed_evaluation_times_and_future_source_are_unknown(self):
+        import io
+        import json
+        from unittest.mock import patch
+        from resolver.application_health import application_probe_sample
+        metric={"job":"infraops-application","instance":"app"}
+        with patch("urllib.request.build_opener") as build:
+            for evaluation,source in ((1001,"999"),(1000,"1001")):
+                rows=[{"metric":dict(metric,infraops_sample="value"),"value":[1000,"1"]},{"metric":dict(metric,infraops_sample="timestamp"),"value":[evaluation,source]}]
+                build.return_value.open.return_value=io.BytesIO(json.dumps({"status":"success","data":{"resultType":"vector","result":rows}}).encode())
+                self.assertEqual(application_health("app",900,1000,application_probe_sample),{"status":"unknown"})
