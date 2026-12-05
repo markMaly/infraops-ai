@@ -304,7 +304,7 @@ def _ingest():
 def resolver_case(ident):
 	with resolver_database.connect(DB) as db:
 		db.row_factory = sqlite3.Row
-		row = db.execute('SELECT * FROM resolver_cases WHERE id=?', (ident,)).fetchone()
+		row = db.execute('SELECT c.*,i.event FROM resolver_cases c LEFT JOIN incidents i ON i.id=c.id WHERE c.id=?', (ident,)).fetchone()
 	return dict(row) if row else None
 
 
