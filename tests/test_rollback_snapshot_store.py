@@ -55,3 +55,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(execute_repair_transaction(self.db,"id","full",{"kind":"write"},gates,Mock(side_effect=TimeoutError),Mock(),stop=lambda:False,snapshot_store=self.store,snapshot=self.snapshot),"uncertain")
         self.assertEqual(self.store.load("id","device","v1"),self.snapshot)
         self.assertFalse(interrupted_repair_inventory(self.db)[0]["automatic_replay"])
+
+
+    def test_process_verified_stays_in_reconciliation_inventory(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE repair_transactions(dispatch_id TEXT PRIMARY KEY,state TEXT,updated REAL)")
+            db.execute("INSERT INTO repair_transactions VALUES ('pending','process_verified',100)")
+        rows=interrupted_repair_inventory(self.db)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["state"],"process_verified")
+        self.assertFalse(rows[0]["automatic_replay"])
