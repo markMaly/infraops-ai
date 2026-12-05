@@ -10,6 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
+from .executor_guard import executor_dispatch_fence
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 MAINTENANCE_COMMANDS={
@@ -50,6 +51,8 @@ def enrolled_maintenance_dispatch(q):
     if stop():
         return {"status":"blocked"}
     with LOCK:
+        if not executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch):
+            return {"status":"blocked"}
         config=maintenance_executor_config(device,kind,resource)
         if maintenance_helper_state(config,kind,resource)!="ready":
             return {"status":"blocked"}
@@ -84,6 +87,8 @@ def enrolled_maintenance_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
+            if stop() or maintenance_executor_config(device,kind,resource)!=config or maintenance_helper_state(config,kind,resource)!="ready" or stop() or not executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch):
+                return False
             code,raw=maintenance_long_ssh(config,kind,resource) if kind=="certificate" else enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply "+resource)
             return code==0 and raw=="applied"
         def verify():
