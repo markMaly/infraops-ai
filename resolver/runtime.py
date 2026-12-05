@@ -316,7 +316,10 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		if len(raw)>1048576:
 			raise ValueError('Local model response too large')
 		data=json.loads(raw)
-		report = data['choices'][0]['message']['content']
+		choice=data['choices'][0]
+		if choice.get('finish_reason','stop')!='stop' or choice['message'].get('refusal') or choice['message'].get('tool_calls'):
+			raise ValueError('Local inference incomplete or refused')
+		report = choice['message']['content']
 		if not isinstance(report, str) or not report.strip():
 			raise ValueError('Empty local model response')
 		return report
@@ -346,6 +349,10 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		data=json.loads(raw)
 		# Failed/ambiguous requests retain their conservative reservation.
 		settle_cost(reservation,data)
+		if data.get('status','completed')!='completed' or data.get('error') or data.get('incomplete_details'):
+			raise RuntimeError('Cloud inference incomplete')
+		if any(item.get('status','completed')!='completed' or any(part.get('type')=='refusal' for part in item.get('content',[])) for item in data.get('output',[]) if item.get('type')=='message'):
+			raise RuntimeError('Cloud message incomplete or refused')
 		report = '\n'.join(part['text'] for item in data.get('output',[]) if item.get('type')=='message' for part in item.get('content',[]) if part.get('type')=='output_text' and isinstance(part.get('text'),str))
 		if not isinstance(report, str) or not report.strip() or report.startswith('Diagnostika nedokončená:'):
 			raise RuntimeError('Cloud analysis incomplete')
