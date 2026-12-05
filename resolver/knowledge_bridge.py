@@ -546,3 +546,61 @@ def compress_and_decay():
 def get_bridge_stats():
 	"""Helper: get knowledge bridge statistics."""
 	return _bridge.get_knowledge_stats()
+
+
+class KnowledgeRevisionConflict(RuntimeError):
+    """The snapshot changed since it was read; reload before applying feedback."""
+
+
+class PersistentKnowledgeBridge:
+    """Versioned SQLite storage for advisory knowledge snapshots.
+
+    Callers explicitly load and save; never silently overwrite another writer.
+    This store cannot grant execution authority.
+    """
+    MAX_BYTES=16*1024*1024
+
+    def __init__(self,database):
+        import sqlite3
+        from contextlib import closing
+        self.database=database
+        with closing(sqlite3.connect(database,timeout=5)) as db,db:
+            db.execute("CREATE TABLE IF NOT EXISTS knowledge_bridge_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL, updated REAL NOT NULL)")
+
+    def load(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.database,timeout=5)) as db:
+            row=db.execute("SELECT revision,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END FROM knowledge_bridge_snapshot WHERE id=1",(self.MAX_BYTES,)).fetchone()
+        if row is None:
+            return 0,KnowledgeBridge()
+        revision,raw=row
+        if type(revision) is not int or revision<1 or raw is None:
+            raise ValueError("Invalid persisted knowledge snapshot")
+        return revision,KnowledgeBridge.from_dict(json.loads(raw))
+
+    def save(self,bridge,expected_revision):
+        import sqlite3
+        from contextlib import closing
+        if not isinstance(bridge,KnowledgeBridge) or type(expected_revision) is not int or not 0<=expected_revision<2**63-1:
+            raise ValueError("Invalid knowledge revision")
+        snapshot=bridge.to_dict()
+        raw=json.dumps(snapshot,ensure_ascii=True,allow_nan=False,separators=(",",":"))
+        if len(raw.encode("utf-8"))>self.MAX_BYTES:
+            raise ValueError("Knowledge snapshot exceeds storage limit")
+        KnowledgeBridge.from_dict(snapshot)
+        with closing(sqlite3.connect(self.database,timeout=5)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT revision FROM knowledge_bridge_snapshot WHERE id=1").fetchone()
+            actual=row[0] if row else 0
+            if actual!=expected_revision:
+                raise KnowledgeRevisionConflict("Knowledge revision changed; reload and retry")
+            revision=expected_revision+1
+            db.execute("INSERT INTO knowledge_bridge_snapshot VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload,updated=excluded.updated",(revision,raw,time.time()))
+        return revision
+
+    def mutate(self,callback):
+        """Apply one caller-provided mutation; retry is deliberately explicit."""
+        revision,bridge=self.load()
+        callback(bridge)
+        return self.save(bridge,revision)
