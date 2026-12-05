@@ -89,3 +89,49 @@ def token_probe(integration, enrolled_endpoint, ca_file=None):
                 return data.get("success") is True and isinstance(data.get("result"), dict) and data["result"].get("status") == "active"
             return data.get("status") == "ok"
     return probe
+
+
+def qnap_probe(enrolled_endpoint, ca_file=None):
+    """Authenticate against the enrolled QTS origin; never authorize NAS writes."""
+    from urllib.parse import urlencode
+    import xml.etree.ElementTree as ET
+    import re
+    parsed=urlsplit(enrolled_endpoint)
+    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("","/") or parsed.port==0:
+        raise ValueError("Invalid enrolled QNAP HTTPS origin")
+    origin=enrolled_endpoint.rstrip("/")
+    context=ssl.create_default_context(cafile=ca_file)
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect(),urllib.request.HTTPSHandler(context=context))
+    def probe(profile):
+        if profile["endpoint"].rstrip("/")!=origin:
+            return False
+        body=urlencode({"user":profile["username"],"pwd":base64.b64encode(profile["password"].encode("utf-8")).decode("ascii"),"remme":"0"}).encode("ascii")
+        request=urllib.request.Request(origin+"/cgi-bin/authLogin.cgi",data=body,headers={"Content-Type":"application/x-www-form-urlencoded","Cache-Control":"no-store"},method="POST")
+        deadline=time.monotonic()+10
+        with opener.open(request,timeout=5) as response:
+            if response.status!=200:
+                return False
+            raw=read_bounded_response(response,deadline,65536)
+        if not raw or b"\x00" in raw or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+            return False
+        try:
+            root=ET.fromstring(raw)
+        except ET.ParseError:
+            return False
+        if root.tag!="QDocRoot":
+            return False
+        def single(name):
+            nodes=root.findall(name)
+            return nodes[0].text if len(nodes)==1 and not len(nodes[0]) else None
+        sid=single("authSid")
+        if single("authPassed")!="1" or not isinstance(sid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",sid):
+            return False
+        # A partial second-factor challenge is not authenticated evidence.
+        factors=root.findall("need_2sv")
+        if factors and single("need_2sv")!="0":
+            return False
+        # End the temporary login session; failure is not a healthy probe.
+        logout=urllib.request.Request(origin+"/cgi-bin/authLogout.cgi",data=urlencode({"sid":sid}).encode("ascii"),headers={"Content-Type":"application/x-www-form-urlencoded","Cache-Control":"no-store"},method="POST")
+        with opener.open(logout,timeout=5) as response:
+            return response.status==200 and read_bounded_response(response,deadline,65536) is not None
+    return probe
