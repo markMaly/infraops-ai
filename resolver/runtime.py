@@ -1619,6 +1619,11 @@ def resolver_tick():
 			aliases=json.loads(os.environ.get('INFRAOPS_ALERT_DEVICE_MAP','{}'))
 			device=aliases.get(labels.get('instance')) if isinstance(aliases,dict) and isinstance(labels.get('instance'),str) else None
 			context=infrastructure_knowledge(DB,c['fingerprint'],device)
+			if 'verified_knowledge_recommendations' in globals():
+				try:
+					context['knowledge_recommendations']=verified_knowledge_recommendations(DB,c['fingerprint'],context['verified_repairs'])
+				except (ValueError,TypeError,KeyError,sqlite3.Error):
+					context['knowledge_recommendations']=[]
 			if runbook=='alloy_start':
 				context['runbook_performance']=runbook_performance(DB,c['fingerprint'])
 			context['change_impact']=resolver_impact_context(c)
