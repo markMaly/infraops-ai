@@ -53,6 +53,12 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
                 return "busy"
         elif db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone():
             return "busy"
+        # Equal service/container aliases are conservatively treated as the
+        # same failure domain, including unresolved quarantine.
+        if target.startswith(("service:","docker:")):
+            alias=target.split(":",1)[1]
+            if db.execute("SELECT 1 FROM recovery_reservations WHERE target IN (?,?)",("service:"+alias,"docker:"+alias)).fetchone():
+                return "busy"
         # Do not let a burst of distinct incidents bypass the dispatch budget.
         # Include future timestamps after a backwards wall-clock adjustment.
         recent=db.execute("SELECT COUNT(*) FROM recovery_reservation_history WHERE state='claimed' AND observed>=?",(now-3600,)).fetchone()[0]
