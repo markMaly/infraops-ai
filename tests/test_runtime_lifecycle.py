@@ -119,3 +119,47 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertTrue(move("alert-1",1,"escalated","interrupted"))
         self.assertFalse(move("alert-1",1,"planning","stale completion",expected_phase="analysis_running"))
         self.assertEqual(self.f.case()["phase"],"escalated")
+
+
+    def test_startup_interrupted_stage_persists_negative_outcome(self):
+        self.f.event()
+        self.f.phase("dispatching",attempts=1)
+        self.env["resolver_init"]()
+        self.env["resolver_init"]()
+        self.assertEqual(self.f.case()["phase"],"escalated")
+        self.assertEqual([r[3] for r in self.f.rows("resolver_outcomes")],["escalated"])
+        self.assertEqual(len([r for r in self.f.rows("resolver_journal") if r[3]=="startup_recovery"]),1)
+
+    def test_oversized_inbox_and_quarantine_collision(self):
+        path=self.f.inbox/"bad.json"
+        previous=path.with_suffix(".bad")
+        previous.write_text("original evidence")
+        path.write_bytes(b"x"*4194305)
+        self.env["resolver_ingest"]()
+        self.assertFalse(path.exists())
+        self.assertEqual(previous.read_text(),"original evidence")
+        self.assertEqual(len(list(self.f.inbox.glob("*.bad"))),2)
+        self.assertEqual(self.f.rows("resolver_cases"),[])
+
+    def test_committed_webhook_survives_unlink_failure_without_replay(self):
+        from unittest.mock import patch
+        event={"id":"alert-1","fingerprint":"fp-1","received":time.time(),"status":"firing","labels":{}}
+        path=self.f.inbox/"retry.json"
+        path.write_text(json.dumps([event]))
+        with patch("pathlib.Path.unlink",side_effect=PermissionError):
+            self.env["resolver_ingest"]()
+        self.assertTrue(path.exists())
+        before=self.f.rows("resolver_journal")
+        self.env["resolver_ingest"]()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.f.rows("resolver_journal"),before)
+        self.assertEqual(self.f.case()["generation"],1)
+
+    def test_duplicate_resolved_webhook_does_not_repeat_audit(self):
+        stamp=time.time()-10
+        self.f.event(received=stamp)
+        self.f.event("resolved",received=stamp+1)
+        before=self.f.rows("resolver_journal")
+        self.f.event("resolved",received=stamp+2)
+        self.assertEqual(self.f.rows("resolver_journal"),before)
+        self.assertEqual(self.f.case()["last_received"],stamp+2)
