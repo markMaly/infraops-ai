@@ -146,3 +146,63 @@ def multi_repair_inventory(database):
             return []
         rows=db.execute("SELECT id,state,updated FROM multi_repair_plans ORDER BY updated DESC LIMIT 100").fetchall()
         return [{"plan_id":i,"state":s,"updated":t,"requires_review":s not in ("verified","rolled_back","blocked"),"automatic_replay":False} for i,s,t in rows]
+
+
+# Compiled registrations only. Configuration, AI output and RPC requests cannot
+# register callbacks or establish device acceptance.
+PRODUCTION_MULTI_STEP_PLANS = {}
+
+
+def production_multi_repair_dispatch(q):
+    """Fixed-plan executor boundary; disabled until concrete adapters are accepted."""
+    import os
+    from pathlib import Path
+    if not isinstance(q,dict) or set(q)!={"_ui","plan","dispatch"} or q["_ui"]!="multi_repair":
+        raise ValueError("Invalid multi-repair request")
+    name,dispatch=q["plan"],q["dispatch"]
+    if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",name) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        raise ValueError("Invalid multi-repair identity")
+    if os.environ.get("INFRAOPS_EXECUTOR_MULTI_REPAIR")!="1":
+        return {"status":"blocked","automatic_replay":False}
+    with LOCK:
+        if executor_stop_active() is not False:
+            return {"status":"blocked","automatic_replay":False}
+        plan=PRODUCTION_MULTI_STEP_PLANS.get(name)
+        if plan is None:
+            return {"status":"not_enrolled","automatic_replay":False}
+        # A reviewed compiled plan must supply a cross-writer exclusion contract.
+        # The local multi-plan reservation alone does not cover legacy writes.
+        if not callable(plan.get("exclusive")) or plan["exclusive"]() is not True:
+            return {"status":"blocked","automatic_replay":False}
+        registry=plan["registry"]
+        steps=list(plan["steps"])
+        if not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps):
+            return {"status":"blocked","automatic_replay":False}
+        def stop():
+            try:
+                return executor_stop_active() is not False or plan["exclusive"]() is not True or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps)
+            except Exception:
+                return True
+        database=Path(BASE)/"automatic-multi-repair.sqlite"
+        # Store factory belongs exclusively to compiled adapter registration.
+        store=plan["store"](database)
+        status=multi_step_repair(database,dispatch,steps,registry,store,stop)
+        return {"status":status,"automatic_replay":False}
+
+
+def production_multi_repair_inventory(q):
+    """Read-only inventory of existing multi-step plans; never release claims."""
+    import os
+    import stat
+    from pathlib import Path
+    if q!={"_ui":"multi_repair_inventory"}:
+        raise ValueError("Invalid multi-repair inventory request")
+    with LOCK:
+        path=Path(BASE)/"automatic-multi-repair.sqlite"
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            return {"plans":[],"authority":"none"}
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+            return {"status":"untrusted","authority":"none"}
+        return {"plans":multi_repair_inventory(path),"authority":"none"}
