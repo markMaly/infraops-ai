@@ -42,7 +42,13 @@ def reconcile_transaction(database,store,dispatch_id,target,version,read_state,q
         if current!=(phase,updated):
             return {"status":"transaction_changed","automatic_replay":False}
         db.execute("CREATE TABLE IF NOT EXISTS repair_reconciliation (seq INTEGER PRIMARY KEY,dispatch_id TEXT,phase TEXT,observation TEXT,observed REAL)")
-        db.execute("INSERT INTO repair_reconciliation(dispatch_id,phase,observation,observed) VALUES (?,?,?,?)",(dispatch_id,phase,result,time.time()))
+        # Repeated inventory passes must not grow the audit indefinitely when
+        # neither the transaction version nor observed state has changed.
+        db.execute("CREATE TABLE IF NOT EXISTS repair_reconciliation_cursor (dispatch_id TEXT PRIMARY KEY,phase TEXT NOT NULL,updated REAL NOT NULL,observation TEXT NOT NULL)")
+        previous=db.execute("SELECT phase,updated,observation FROM repair_reconciliation_cursor WHERE dispatch_id=?",(dispatch_id,)).fetchone()
+        if previous!=(phase,updated,result):
+            db.execute("INSERT INTO repair_reconciliation(dispatch_id,phase,observation,observed) VALUES (?,?,?,?)",(dispatch_id,phase,result,time.time()))
+            db.execute("INSERT INTO repair_reconciliation_cursor VALUES (?,?,?,?) ON CONFLICT(dispatch_id) DO UPDATE SET phase=excluded.phase,updated=excluded.updated,observation=excluded.observation",(dispatch_id,phase,updated,result))
     return {"status":result,"automatic_replay":False,"requires_operator_review":True}
 
 def reconciliation_history(database,dispatch_id):
@@ -67,7 +73,7 @@ def production_reconciliation_inventory(base):
         except OSError:
             result.append({"ledger":kind,"status":"unavailable","automatic_replay":False})
             continue
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
             result.append({"ledger":kind,"status":"untrusted","automatic_replay":False})
             continue
         try:
@@ -110,7 +116,7 @@ def operator_close_transaction(base,kind,dispatch,expected_state,expected_update
         return "blocked"
     path=Path(base)/("automatic-"+kind+".sqlite")
     info=path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
         raise ValueError("Untrusted ledger")
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True)) as db,db:
         db.execute("BEGIN IMMEDIATE")
@@ -155,7 +161,7 @@ def operator_release_quarantine(base,agent_database,kind,dispatch,expected_targe
     agent=Path(agent_database)
     for path in (ledger,agent):
         info=path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
             raise ValueError("Untrusted reconciliation database")
     with closing(sqlite3.connect(ledger.resolve().as_uri()+"?mode=rw",uri=True)) as ex,ex:
         ex.execute("BEGIN IMMEDIATE")
@@ -229,7 +235,7 @@ def production_application_ack(q):
     try:
         with LOCK:
             info=path.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
                 return {"status":"unavailable"}
             with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True,timeout=1)) as db,db:
                 db.execute("BEGIN IMMEDIATE")
