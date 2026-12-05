@@ -7,6 +7,15 @@ PERFORMANCE: Uses pre-computed indices for O(1) service lookups and O(log n) tem
 
 import time
 import math
+from functools import wraps
+import threading
+
+def synchronized(method):
+	@wraps(method)
+	def guarded(self,*args,**kwargs):
+		with self._lock:
+			return method(self,*args,**kwargs)
+	return guarded
 from typing import List, Dict, Any, Optional, Tuple
 
 # PERFORMANCE: Fast-index structures (pre-computed)
@@ -53,18 +62,29 @@ class CorrelationIndex:
 class IncidentCorrelation:
 	"""Detect relationships between incidents using multiple correlation strategies with fast indices."""
 
-	def __init__(self):
+	def __init__(self, max_incidents=10000, max_edges=20000):
+		if type(max_incidents) is not int or max_incidents<1 or type(max_edges) is not int or max_edges<1:
+			raise ValueError('Invalid correlation limits')
+		self._lock=threading.RLock()
+		self.max_incidents=max_incidents
+		self.max_edges=max_edges
 		self.incidents_by_fingerprint: Dict[str, List[Dict[str, Any]]] = {}
 		self.correlation_graph: List[Tuple[str, str, str, float]] = []
 		self.index = CorrelationIndex()  # PERFORMANCE: Fast-index
 		self.incident_ids = set()
 
 
+	@synchronized
 	def add_incident(self, incident_id: str, fingerprint: str, observation: str, labels: Dict[str, str], 
 					 timestamp: float):
 		"""Record an incident for correlation analysis. PERFORMANCE: Updates fast-index."""
 		if type(timestamp) not in (int,float) or not math.isfinite(timestamp):
 			raise ValueError("Invalid incident timestamp")
+		if not isinstance(incident_id,str) or not incident_id or not isinstance(fingerprint,str) or not fingerprint or not isinstance(labels,dict):
+			raise ValueError('Invalid incident identity')
+		service=labels.get('service','') or labels.get('instance','')
+		if not isinstance(service,str):
+			raise ValueError('Invalid incident service')
 		if incident_id in self.incident_ids:
 			return
 		self.incident_ids.add(incident_id)
@@ -85,7 +105,31 @@ class IncidentCorrelation:
 			self.index.add_to_service_index(service, incident_id)
 		self.index.add_to_temporal_bucket(timestamp, incident_id)
 		self.index.fingerprints[incident_id] = fingerprint
+		if len(self.incident_ids)>self.max_incidents:
+			oldest=min(self.index.timestamps,key=self.index.timestamps.get)
+			self._remove_incident(oldest)
 
+	def _remove_incident(self,ident):
+		stamp=self.index.timestamps.pop(ident)
+		fp=self.index.fingerprints.pop(ident)
+		self.incident_ids.remove(ident)
+		rows=self.incidents_by_fingerprint[fp]
+		row=next(r for r in rows if r['id']==ident)
+		rows.remove(row)
+		if not rows:
+			del self.incidents_by_fingerprint[fp]
+		service=row['labels'].get('service','') or row['labels'].get('instance','')
+		if service:
+			self.index.service_index[service].remove(ident)
+			if not self.index.service_index[service]:
+				del self.index.service_index[service]
+		bucket=int(stamp//300)
+		self.index.temporal_buckets[bucket].remove(ident)
+		if not self.index.temporal_buckets[bucket]:
+			del self.index.temporal_buckets[bucket]
+		self.correlation_graph[:]=[e for e in self.correlation_graph if ident not in e[:2]]
+
+	@synchronized
 	def find_correlations_for_incident(self, incident_id: str, fingerprint: str, observation: str, 
 									   labels: Dict[str, str], now: float = None) -> List[Dict[str, Any]]:
 		"""
@@ -170,12 +214,14 @@ class IncidentCorrelation:
 		deps = dependencies.get(service1, [])
 		return service2 in deps
 
+	@synchronized
 	def get_correlation_graph(self, incident_id: str = None) -> List[Dict[str, Any]]:
 		"""Get the full correlation graph or edges for specific incident."""
 		if incident_id:
 			return [edge for edge in self.correlation_graph if edge[0] == incident_id or edge[1] == incident_id]
-		return self.correlation_graph
+		return list(self.correlation_graph)
 
+	@synchronized
 	def record_correlation(self, incident_id_1: str, incident_id_2: str, reason: str, confidence: float):
 		"""Record a known correlation between two incidents."""
 		if incident_id_1 == incident_id_2:
@@ -185,7 +231,10 @@ class IncidentCorrelation:
 				   if (a == incident_id_1 and b == incident_id_2) or (a == incident_id_2 and b == incident_id_1)]
 		if not existing:
 			self.correlation_graph.append((incident_id_1, incident_id_2, reason, confidence))
+			if len(self.correlation_graph)>self.max_edges:
+				del self.correlation_graph[0]
 
+	@synchronized
 	def get_stats(self) -> Dict[str, Any]:
 		"""Get correlation engine statistics."""
 		total_incidents = sum(len(incs) for incs in self.incidents_by_fingerprint.values())
