@@ -100,3 +100,22 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(self.f.case(),before)
         self.assertEqual(self.f.rows("resolver_outcomes"),[])
         self.f.rpc.assert_not_called()
+
+
+    def test_terminal_phase_cannot_be_reopened_by_stale_worker(self):
+        self.f.event()
+        move=self.env["resolver_move"]
+        self.assertTrue(move("alert-1",1,"escalated","terminal"))
+        before=self.f.case()
+        self.assertFalse(move("alert-1",1,"resolving","stale"))
+        self.assertEqual(self.f.case(),before)
+
+    def test_ai_stage_claim_cannot_be_repeated(self):
+        self.f.event()
+        self.f.phase("diagnosing")
+        move=self.env["resolver_move"]
+        self.assertTrue(move("alert-1",1,"analysis_running","claim",expected_phase="diagnosing"))
+        self.assertFalse(move("alert-1",1,"analysis_running","duplicate",expected_phase="diagnosing"))
+        self.assertTrue(move("alert-1",1,"escalated","interrupted"))
+        self.assertFalse(move("alert-1",1,"planning","stale completion",expected_phase="analysis_running"))
+        self.assertEqual(self.f.case()["phase"],"escalated")
