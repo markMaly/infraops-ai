@@ -1863,7 +1863,10 @@ def resolver_tick():
 					upstreams.append(parent)
 			wait=dependency_hold(c,upstreams,time.time())
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
-			wait=0
+			wait=-1
+		if wait<0:
+			resolver_move(ident,generation,'escalated','Upstream dependency unresolved or evidence unavailable; automatic downstream repair blocked.')
+			return
 		if wait>0:
 			resolver_move(ident,generation,'resolving','Upstream incident active; bounded recovery coordination.',next_at=time.time()+wait)
 			return
