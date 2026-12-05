@@ -141,7 +141,7 @@ def resolver_config(body=None):
 		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode', 'local_model'}).issubset(body):
 			raise ValueError('Invalid resolver settings fields')
 		body = {**resolver_settings(), **body}
-		import re
+		import re, os
 		if not isinstance(body['local_model'],str) or (body['local_model'] and not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}',body['local_model'])):
 			raise ValueError('Invalid local model name')
 		if body['ai_mode'] not in ('local_first','local_only','cloud_first','hybrid'):
@@ -155,6 +155,12 @@ def resolver_config(body=None):
 			if type(body[name]) is not int or not low <= body[name] <= high:
 				raise ValueError('Invalid ' + name)
 		with resolver_database.connect(DB) as db:
+			db.execute('BEGIN IMMEDIATE')
+			if os.environ.get('INFRAOPS_MANAGED_MODEL_REGISTRY')=='1':
+				row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
+				current=json.loads(row[0]).get('local_model','') if row else ''
+				if body['local_model']!=current:
+					raise ValueError('Use Model Registry to switch local models')
 			db.execute('INSERT OR REPLACE INTO resolver_settings VALUES (1,?)', (json.dumps(body),))
 	return {'settings': resolver_settings(), 'models': list(RESOLVER_MODELS),
 			'local_backend': resolver_local_backend_status(), 'workers': resolver_worker_health(),
