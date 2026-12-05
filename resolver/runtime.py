@@ -219,6 +219,8 @@ def resolver_ingest():
 	for path in sorted(INBOX.glob('*.json'))[:50]:
 		try:
 			import os, stat
+			if not stat.S_ISREG(path.lstat().st_mode):
+				raise ValueError('Inbox batch must be a regular file')
 			fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
 			with os.fdopen(fd,'rb') as stream:
 				if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -242,6 +244,8 @@ def resolver_ingest():
 						raise ValueError('Invalid received timestamp')
 					alias = db.execute('SELECT incident_id FROM incident_aliases WHERE event_id=?', (ident,)).fetchone()
 					row = db.execute('SELECT id,phase,generation,last_received,grafana FROM resolver_cases WHERE id=?', (alias[0] if alias else ident,)).fetchone()
+					if alias and row is None:
+						raise ValueError('Orphaned event alias requires reconciliation')
 					if row is None:
 						row = db.execute('SELECT id,phase,generation,last_received,grafana FROM resolver_cases WHERE fingerprint=? ORDER BY last_received DESC LIMIT 1', (fingerprint,)).fetchone()
 					if row:
