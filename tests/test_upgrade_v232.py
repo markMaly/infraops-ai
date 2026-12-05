@@ -116,7 +116,11 @@ class ResolverTests(unittest.TestCase):
 		}
 		prior = predecessors[name]
 		if prior is None:
-			raise ValueError('Cannot seed an ingestion-only transition')
+			if values:
+				raise ValueError('Unexpected fixture fields for ingestion state')
+			with connect(self.db) as db:
+				db.execute('UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?',(name,c['id'],c['generation']))
+			return
 		with connect(self.db) as db:
 			db.execute('UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?',
 				(prior,c['id'],c['generation']))
