@@ -115,6 +115,8 @@ def upgrade_route(manifest, current):
 			raise ValueError('Cyclic upgrade route')
 		seen.add(current)
 		candidates = [row for row in manifest['upgrades'] if current in row.get('from', [])]
+		if len(candidates) > 1:
+			raise ValueError(f'Ambiguous upgrade route from {current}')
 		if not candidates:
 			raise ValueError(f'No supported upgrade route from {current} to {latest}; no downgrade or snapshot overwrite allowed')
 		row = candidates[0]
@@ -230,8 +232,11 @@ def check_health(config, version, attempts=30):
 	for attempt in range(attempts):
 		try:
 			with opener.open(config['health_url'], timeout=2) as response:
-				value = json.loads(response.read(4096))
-			if value.get('status') == 'ok' and value.get('version') == version:
+				raw = response.read(4097)
+				if len(raw) > 4096:
+					raise ValueError('Health response too large')
+				value = json.loads(raw)
+			if isinstance(value, dict) and value.get('status') == 'ok' and value.get('version') == version:
 				return
 		except (OSError, ValueError):
 			pass
