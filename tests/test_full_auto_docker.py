@@ -18,7 +18,7 @@ class DockerRecoveryTests(unittest.TestCase):
         self.active=dict(self.before,running=True,status="running")
         self.read=Mock(side_effect=[self.before,self.before,self.before,self.active])
         self.start=Mock()
-        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"monitoring_container":self.read,"docker_alloy":self.start,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
+        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"monitoring_container":self.read,"docker_alloy":self.start,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER":"1","INFRAOPS_EXECUTOR_DOCKER_SERVICES":"loki"});p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_docker_start","service":"loki","dispatch_id":"b"*64,"expected_id":"a"*64}
