@@ -203,6 +203,15 @@ def prepare(repo, config, plan, work):
 	return sources
 
 
+def sync_directory(path):
+	if os.name == 'posix':
+		fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+		try:
+			os.fsync(fd)
+		finally:
+			os.close(fd)
+
+
 def atomic_write(path, data, metadata=None):
 	path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 	if path.is_symlink():
@@ -212,11 +221,12 @@ def atomic_write(path, data, metadata=None):
 		with os.fdopen(fd, 'wb') as file:
 			file.write(data)
 			file.flush()
+			if metadata and os.name == 'posix' and os.geteuid() == 0:
+				os.fchown(file.fileno(), metadata.st_uid, metadata.st_gid)
+			os.fchmod(file.fileno(), stat.S_IMODE(metadata.st_mode) if metadata else 0o600)
 			os.fsync(file.fileno())
-		os.chmod(temporary, stat.S_IMODE(metadata.st_mode) if metadata else 0o600)
-		if metadata and os.name == 'posix' and os.geteuid() == 0:
-			os.chown(temporary, metadata.st_uid, metadata.st_gid)
 		os.replace(temporary, path)
+		sync_directory(path.parent)
 	finally:
 		if os.path.exists(temporary):
 			os.unlink(temporary)
@@ -259,14 +269,18 @@ def install(config, plan, sources):
 	previous_state = state_path.read_bytes() if state_path.exists() else None
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
+	sync_directory(backup.parent)
+	sync_directory(backup.parent.parent)
 	for key, data in original.items():
 		atomic_write(backup / (key + '.bak'), data)
 	if previous_state is not None:
 		atomic_write(backup / 'state.json.bak', previous_state)
 	atomic_write(backup / 'deployment.json', json.dumps(plan, indent=2).encode())
 	touched = False
+	lifecycle_attempted = False
 	try:
 		if plan['route']:
+			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
 			touched = True
 			for key, data in sources.items():
@@ -289,8 +303,9 @@ def install(config, plan, sources):
 				except Exception as failure:
 					failures.append(key + ': ' + str(failure))
 		try:
-			lifecycle(config, 'start_commands')
-			check_health(config, plan['current'])
+			if lifecycle_attempted:
+				lifecycle(config, 'start_commands')
+				check_health(config, plan['current'])
 		except Exception as failure:
 			failures.append('restart/health: ' + str(failure))
 		try:
@@ -298,9 +313,10 @@ def install(config, plan, sources):
 				atomic_write(state_path, previous_state)
 			elif state_path.exists():
 				state_path.unlink()
+				sync_directory(state_path.parent)
 		except Exception as failure:
 			failures.append('state: ' + str(failure))
-		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else '; original sources restored/restarted'
+		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else ('; original sources restored/restarted' if lifecycle_attempted else '; services untouched')
 		raise RuntimeError(f'Deployment failed: {error}{detail}. Backup: {backup}') from error
 	return backup
 
