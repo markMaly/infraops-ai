@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "synthetic": true,
+  "description": "Fictional normalized Grafana events; no production telemetry or secrets.",
+  "scenarios": [
+    {
+      "id": "alloy-success",
+      "labels": {
+        "alertname": "InfraOps Alloy stopped",
+        "infraops_action": "start_alloy",
+        "instance": "monitor-nuc:9100"
+      },
+      "transport": "executed",
+      "expected": [
+        "planning",
+        "resolving",
+        "verifying",
+        "verification_review",
+        "resolved"
+      ],
+      "writes": 1,
+      "memory": 1,
+      "jira_close": 1
+    },
+    {
+      "id": "alloy-rejected",
+      "labels": {
+        "alertname": "InfraOps Alloy stopped",
+        "infraops_action": "start_alloy",
+        "instance": "monitor-nuc:9100"
+      },
+      "transport": "rejected",
+      "expected": [
+        "planning",
+        "resolving",
+        "awaiting_approval",
+        "escalated"
+      ],
+      "writes": 1,
+      "memory": 0,
+      "jira_close": 0
+    },
+    {
+      "id": "alloy-timeout",
+      "labels": {
+        "alertname": "InfraOps Alloy stopped",
+        "infraops_action": "start_alloy",
+        "instance": "monitor-nuc:9100"
+      },
+      "transport": "timeout",
+      "expected": [
+        "planning",
+        "resolving",
+        "escalated"
+      ],
+      "writes": 1,
+      "memory": 0,
+      "jira_close": 0
+    },
+    {
+      "id": "unknown-qnap",
+      "labels": {
+        "alertname": "NAS storage pool latency",
+        "instance": "nas:9100"
+      },
+      "transport": "none",
+      "expected": [
+        "planning",
+        "escalated"
+      ],
+      "writes": 0,
+      "memory": 0,
+      "jira_close": 0
+    },
+    {
+      "id": "unknown-fibaro",
+      "labels": {
+        "alertname": "Fibaro dependency unavailable",
+        "instance": "hc3"
+      },
+      "transport": "none",
+      "expected": [
+        "planning",
+        "escalated"
+      ],
+      "writes": 0,
+      "memory": 0,
+      "jira_close": 0
+    },
+    {
+      "id": "unknown-wan",
+      "labels": {
+        "alertname": "WAN packet loss",
+        "instance": "ccr2004"
+      },
+      "transport": "none",
+      "expected": [
+        "planning",
+        "escalated"
+      ],
+      "writes": 0,
+      "memory": 0,
+      "jira_close": 0
+    }
+  ]
+}
