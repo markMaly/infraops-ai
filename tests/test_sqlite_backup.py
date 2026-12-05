@@ -142,3 +142,16 @@ class SQLiteBackupTests(unittest.TestCase):
             BACKUP.stage_recovery(self.dest,candidate,"0"*64)
         self.assertFalse(candidate.exists())
         self.assertEqual(list(self.root.glob(".sqlite-recovery-*")),[])
+
+    def test_online_backup_rejects_stale_destination_sidecars(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.commit()
+        for suffix in ("-wal","-shm","-journal"):
+            sidecar=Path(str(self.dest)+suffix)
+            sidecar.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                BACKUP.online_backup(self.source,self.dest)
+            self.assertFalse(self.dest.exists())
+            self.assertEqual(sidecar.read_bytes(),b"existing")
+            sidecar.unlink()
