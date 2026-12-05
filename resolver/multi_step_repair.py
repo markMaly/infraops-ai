@@ -29,7 +29,8 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
         if not isinstance(target,str) or not target or len(target)>128 or target in targets or not isinstance(version,str) or not version or len(version)>128:
             return "blocked"
         targets.add(target)
-        adapters.append(adapter)
+        # Freeze the registered callback references for this plan.
+        adapters.append(dict(adapter))
     encoded=json.dumps([(key,a["target"],a["version"]) for key,a in zip(steps,adapters)],separators=(",",":"))
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
@@ -58,12 +59,23 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
                 if stop() is not False:
                     return persist(i,"rollback_blocked",True)
                 persist(i,"rolling_back")
-                result=guarded_rollback(snapshot,adapter["target"],adapter["version"],adapter["read"],adapter["compare_restore"],stop)
+                dispatch=hashlib.sha256((plan_id+":"+str(i)).encode()).hexdigest()
+                baseline=store.load(dispatch,snapshot.target,snapshot.adapter_version)
+                if baseline!=snapshot:
+                    return persist(i,"rollback_unverified",True)
+                result=guarded_rollback(baseline,adapter["target"],adapter["version"],adapter["read"],adapter["compare_restore"],stop)
                 if result not in ("rolled_back","already_restored") or adapter["verify_restore"]() is not True:
                     return persist(i,"rollback_unverified",True)
                 persist(i,"step_restored")
             except Exception:
                 return persist(i,"rollback_uncertain",True)
+        # A later compensation can invalidate an earlier restored dependency.
+        for i,adapter,snapshot in applied:
+            try:
+                if canonical_state(adapter["read"]())!=snapshot.before or adapter["verify_restore"]() is not True:
+                    return persist(i,"rollback_unverified",True)
+            except Exception:
+                return persist(i,"rollback_unverified",True)
         return persist(index,"rolled_back" if applied else "blocked",True,True)
     for i,adapter in enumerate(adapters):
         # Preflight and authenticated baseline precede each write. Failure before
@@ -88,6 +100,13 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
             return persist(i,"stopped",True,not applied)
         persist(i,"applying")
         try:
+            # Recheck after the durable write boundary, before touching the target.
+            if stop() is not False:
+                return persist(i,"stopped",True,not applied)
+            if canonical_state(adapter["read"]())!=snapshot.before:
+                return persist(i,"precondition_changed",True)
+            if store.load(dispatch,snapshot.target,snapshot.adapter_version)!=snapshot:
+                return persist(i,"precondition_changed",True)
             if adapter["compare_apply"](json.loads(snapshot.before),json.loads(snapshot.expected_after)) is not True:
                 return persist(i,"write_uncertain",True)
         except Exception:
