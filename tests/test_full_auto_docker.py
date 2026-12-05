@@ -60,3 +60,13 @@ class DockerRecoveryTests(unittest.TestCase):
             docker_recovery_enrollment([dict(e,service="prometheus")])
         with self.assertRaises(ValueError):
             mod.full_auto_docker_dispatch(dict(self.q,service="prometheus"))
+
+
+    def test_stop_after_audit_prevents_docker_start(self):
+        stopped=[False]
+        def audit(entry):
+            if entry["status"]=="executing":
+                stopped[0]=True
+        with patch.object(mod,"executor_stop_active",side_effect=lambda:stopped[0]),patch.object(mod,"record",side_effect=audit):
+            self.assertEqual(mod.full_auto_docker_dispatch(self.q)["status"],"manual_review")
+        self.start.assert_not_called()
