@@ -113,3 +113,56 @@ def ai_power_snapshot(database,now=None):
         gate=db.execute("SELECT state FROM ai_power_gate WHERE id=1").fetchone()
         last=db.execute("SELECT MAX(finished) FROM ai_power_jobs").fetchone()[0]
     return {"enabled":os.environ.get("INFRAOPS_AI_POWER_ENABLED")=="1","active":counts.get("active",0),"uncertain":counts.get("uncertain",0),"last_wake":row[0] if row else None,"idle_seconds":max(0,now-last) if last is not None and not counts.get("active") and not counts.get("uncertain") else None,"admission":gate[0] if gate else "open","automatic_shutdown":False,"authority":"none"}
+
+
+def ai_power_shutdown_if_idle(database,remote_drain,remote_shutdown,*,idle_seconds=1800,now=None):
+    """Trusted host adapter contract. Drain must atomically deny ALL remote work.
+
+    No adapter is registered by default. A remote timeout leaves admission
+    closed until the operator independently reconciles the host.
+    """
+    import math
+    now=time.time() if now is None else now
+    if type(idle_seconds) is not int or not 300<=idle_seconds<=86400 or not math.isfinite(now):
+        raise ValueError("Invalid idle policy")
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        ai_power_schema(db)
+        gate=db.execute("SELECT state FROM ai_power_gate WHERE id=1").fetchone()
+        if gate and gate[0]!="open":
+            return "blocked"
+        if db.execute("SELECT 1 FROM ai_power_jobs WHERE state!='finished' LIMIT 1").fetchone():
+            return "busy"
+        last=db.execute("SELECT MAX(finished) FROM ai_power_jobs").fetchone()[0]
+        if last is None or not 0<=last<=now-idle_seconds:
+            return "not_idle"
+        db.execute("INSERT OR REPLACE INTO ai_power_gate VALUES (1,'draining',?)",(now,))
+    state="uncertain"
+    try:
+        # Remote adapter must retain an exclusive drain fence until shutdown.
+        fence=remote_drain()
+        if not isinstance(fence,str) or not re.fullmatch(r"[a-f0-9]{64}",fence):
+            return "uncertain"
+        if remote_shutdown(fence) is True:
+            state="shutdown_requested"
+        return state
+    finally:
+        with closing(sqlite3.connect(database,timeout=5)) as db,db:
+            db.execute("UPDATE ai_power_gate SET state=?,updated=? WHERE id=1 AND state='draining'",(state,time.time()))
+
+
+def ai_power_reconcile(database,expected_state,expected_updated,remote_quiescent):
+    """Offline trusted operator boundary; no automatic lease expiry or replay."""
+    if expected_state not in ("open","uncertain","draining","shutdown_requested") or not callable(remote_quiescent):
+        raise ValueError("Invalid power reconciliation")
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        ai_power_schema(db)
+        row=db.execute("SELECT state,updated FROM ai_power_gate WHERE id=1").fetchone()
+        if row!=(expected_state,expected_updated):
+            return "conflict"
+        if remote_quiescent() is not True:
+            return "blocked"
+        db.execute("UPDATE ai_power_jobs SET state='finished',finished=? WHERE state IN ('active','uncertain')",(time.time(),))
+        db.execute("UPDATE ai_power_gate SET state='open',updated=? WHERE id=1",(time.time(),))
+    return "reconciled"
