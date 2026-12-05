@@ -6,6 +6,7 @@ PERFORMANCE: Uses pre-computed indices for O(1) service lookups and O(log n) tem
 """
 
 import time
+import math
 from typing import List, Dict, Any, Optional, Tuple
 
 # PERFORMANCE: Fast-index structures (pre-computed)
@@ -15,6 +16,7 @@ class CorrelationIndex:
 		self.service_index: Dict[str, List[str]] = {}  # service_name -> [incident_ids]
 		self.temporal_buckets: Dict[int, List[str]] = {}  # bucket_id (5min) -> [incident_ids]
 		self.timestamps: Dict[str, float] = {}
+		self.fingerprints: Dict[str, str] = {}
 		self.last_rebuild = 0
 		self.rebuild_interval = 300  # Rebuild every 5 minutes
 
@@ -46,7 +48,7 @@ class CorrelationIndex:
 
 	def get_service_incidents(self, service: str) -> List[str]:
 		"""Get all incidents for a service (O(1) lookup)."""
-		return self.service_index.get(service, [])
+		return list(self.service_index.get(service, []))
 
 class IncidentCorrelation:
 	"""Detect relationships between incidents using multiple correlation strategies with fast indices."""
@@ -61,6 +63,8 @@ class IncidentCorrelation:
 	def add_incident(self, incident_id: str, fingerprint: str, observation: str, labels: Dict[str, str], 
 					 timestamp: float):
 		"""Record an incident for correlation analysis. PERFORMANCE: Updates fast-index."""
+		if type(timestamp) not in (int,float) or not math.isfinite(timestamp):
+			raise ValueError("Invalid incident timestamp")
 		if incident_id in self.incident_ids:
 			return
 		self.incident_ids.add(incident_id)
@@ -80,6 +84,7 @@ class IncidentCorrelation:
 		if service:
 			self.index.add_to_service_index(service, incident_id)
 		self.index.add_to_temporal_bucket(timestamp, incident_id)
+		self.index.fingerprints[incident_id] = fingerprint
 
 	def find_correlations_for_incident(self, incident_id: str, fingerprint: str, observation: str, 
 									   labels: Dict[str, str], now: float = None) -> List[Dict[str, Any]]:
@@ -97,14 +102,15 @@ class IncidentCorrelation:
 		service = labels.get('service', '') or labels.get('instance', '')
 		if service:
 			related_incidents = self.index.get_service_incidents(service)
-			for other_id in related_incidents[:10]:  # Limit to top 10
+			fresh = [i for i in related_incidents if i != incident_id and now-86400 <= self.index.timestamps.get(i, -1) <= now]
+			for other_id in sorted(fresh, key=lambda i: self.index.timestamps[i], reverse=True)[:10]:
 				if other_id != incident_id and now-86400 <= self.index.timestamps.get(other_id, -1) <= now:
 					correlations.append({
 						'correlated_incident_id': other_id,
 						'reason': f'Same service ({service}) affected',
 						'confidence': 0.85,
 						'strategy': 'Review related incident evidence',
-						'fingerprint': fingerprint
+						'fingerprint': self.index.fingerprints[other_id]
 					})
 
 		# Strategy 2: Temporal clustering (via temporal index - O(1))
@@ -118,7 +124,7 @@ class IncidentCorrelation:
 						'reason': f'Temporal clustering ({len(temporal_cluster)} incidents in 5 min)',
 						'confidence': min(0.95, confidence),
 						'strategy': 'Investigate cascading failure chain',
-						'fingerprint': fingerprint
+						'fingerprint': self.index.fingerprints[cluster_id]
 					})
 
 		# Strategy 3: Service dependency (e.g., if Alloy fails, dependent services fail)
