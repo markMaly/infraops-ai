@@ -127,6 +127,37 @@ def executor_dispatch_fence(target,dispatch,database=None):
                 alias=target.split(":",1)[1]
                 if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? AND target IN (?,?) LIMIT 1",(dispatch,"service:"+alias,"docker:"+alias)).fetchone():
                     return False
-            return True
+            return not recovery_domain_conflict(db,target,dispatch)
     except Exception:
         return False
+
+
+def recovery_domain_conflict(db,target,dispatch=None):
+    """Use operator-configured failure domains from the shared agent database.
+    No discovered topology or model output grants authority. A malformed policy
+    blocks admission; overlapping groups are treated transitively.
+    """
+    import json
+    import re
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "resolver_settings" not in tables:
+        return False
+    rows=db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+    if len(rows)!=1:
+        return True
+    settings=json.loads(rows[0][0])
+    groups=settings.get("recovery_failure_domains",[])
+    if not isinstance(groups,list) or len(groups)>64:
+        return True
+    domains=[]
+    for group in groups:
+        if not isinstance(group,list) or not 2<=len(group)<=64 or not all(isinstance(t,str) and re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",t) for t in group) or len(set(group))!=len(group):
+            return True
+        domains.append(set(group))
+    related={target}
+    while True:
+        expanded=related.union(*(g for g in domains if g & related))
+        if expanded==related:
+            break
+        related=expanded
+    return any(t in related for t,d in db.execute("SELECT target,dispatch FROM recovery_reservations") if d!=dispatch)
