@@ -19,7 +19,10 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     if stopped():
         return "blocked"
     # Caller supplies independent evidence; rollback availability is checked here too.
+    if not isinstance(checks,dict) or not isinstance(operation,dict):
+        return "blocked"
     checks=dict(checks)
+    operation=dict(operation)
     checks["rollback_ready"]=checks.get("rollback_ready") is True and callable(rollback) and callable(verify_rollback)
     if not callable(apply) or not callable(verify):
         return "blocked"
@@ -37,15 +40,23 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
         return "blocked"
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
-        claim=db.execute("INSERT OR IGNORE INTO repair_transactions VALUES (?,'claimed',?)",(dispatch_id,time.time()))
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        stamp=time.time()
+        claim=db.execute("INSERT OR IGNORE INTO repair_transactions VALUES (?,'claimed',?)",(dispatch_id,stamp))
         if claim.rowcount!=1:
             return "duplicate"
+        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'claimed',?)",(dispatch_id,stamp))
+    previous="claimed"
     def persist(state):
+        nonlocal previous
         with closing(sqlite3.connect(database)) as db,db:
             db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
             stamp=time.time()
-            db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=?",(state,stamp,dispatch_id))
+            changed=db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=? AND state=?",(state,stamp,dispatch_id,previous)).rowcount
+            if changed!=1:
+                raise RuntimeError("Repair transaction state changed")
             db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,?,?)",(dispatch_id,state,stamp))
+        previous=state
         return state
     if stopped():
         return persist("blocked")
