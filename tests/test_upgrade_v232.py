@@ -94,8 +94,15 @@ class ResolverTests(unittest.TestCase):
 			db.execute('UPDATE resolver_cases SET next_at=0')
 
 	def phase(self, name, **values):
+		# Seed a controlled persisted state for isolated recovery tests. This is
+		# deliberately not a production transition; end-to-end tests use tick().
 		c = self.case()
-		self.env['resolver_move'](c['id'], c['generation'], name, 'test', **values)
+		if set(values)-{'operation','attempts','attempt_at','next_at'}:
+			raise ValueError('Invalid fixture fields')
+		with connect(self.db) as db:
+			db.execute('UPDATE resolver_cases SET phase=?,detail=?'+''.join(','+k+'=?' for k in values)+' WHERE id=? AND generation=?',
+				(name,'test fixture',*values.values(),c['id'],c['generation']))
+
 
 	def rows(self, table):
 		with connect(self.db) as db:
