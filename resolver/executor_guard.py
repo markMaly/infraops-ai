@@ -146,14 +146,7 @@ def recovery_domain_conflict(db,target,dispatch=None):
     if len(rows)!=1:
         return True
     settings=json.loads(rows[0][0])
-    groups=settings.get("recovery_failure_domains",[])
-    if not isinstance(groups,list) or len(groups)>64:
-        return True
-    domains=[]
-    for group in groups:
-        if not isinstance(group,list) or not 2<=len(group)<=64 or not all(isinstance(t,str) and re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",t) for t in group) or len(set(group))!=len(group):
-            return True
-        domains.append(set(group))
+    domains=validate_recovery_failure_domains(settings.get("recovery_failure_domains",[]))
     related={target}
     while True:
         expanded=related.union(*(g for g in domains if g & related))
@@ -161,3 +154,15 @@ def recovery_domain_conflict(db,target,dispatch=None):
             break
         related=expanded
     return any(t in related for t,d in db.execute("SELECT target,dispatch FROM recovery_reservations") if d!=dispatch)
+
+
+def validate_recovery_failure_domains(groups):
+    import re
+    if not isinstance(groups,list) or len(groups)>64:
+        raise ValueError("Invalid failure domains")
+    domains=[]
+    for group in groups:
+        if not isinstance(group,list) or not 2<=len(group)<=64 or not all(isinstance(t,str) and re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",t) for t in group) or len(set(group))!=len(group):
+            raise ValueError("Invalid failure domain group")
+        domains.append(set(group))
+    return domains
