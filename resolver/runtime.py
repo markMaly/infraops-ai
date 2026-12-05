@@ -278,7 +278,9 @@ def resolver_case(ident):
 	return dict(row) if row else None
 
 
+import threading as resolver_threading
 RESOLVER_BACKEND_FAILURES = {}
+RESOLVER_BACKEND_LOCK = resolver_threading.Lock()
 
 def resolver_ai(case, stage, prompt, session, jira_references=None):
 	# Model output is advice only. It never selects an executable command or authorizes closure.
@@ -380,10 +382,13 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	for name, backend in backends:
 		circuit_key=('local',model,endpoint) if name=='local' else ('cloud',cloud_model)
 		# Retire expired entries so configuration changes do not accumulate indefinitely.
-		for expired,deadline in list(RESOLVER_BACKEND_FAILURES.items()):
-			if deadline<=time.monotonic() and RESOLVER_BACKEND_FAILURES.get(expired)==deadline:
-				RESOLVER_BACKEND_FAILURES.pop(expired,None)
-		if RESOLVER_BACKEND_FAILURES.get(circuit_key, 0) > time.monotonic():
+		with RESOLVER_BACKEND_LOCK:
+			now=time.monotonic()
+			for expired,deadline in list(RESOLVER_BACKEND_FAILURES.items()):
+				if deadline<=now:
+					RESOLVER_BACKEND_FAILURES.pop(expired,None)
+			blocked=RESOLVER_BACKEND_FAILURES.get(circuit_key,0)>now
+		if blocked:
 			record(name, 'circuit_open')
 			continue
 		started_backend=time.monotonic()
@@ -393,10 +398,12 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			if validator and not validator(report):
 				raise ValueError('Incomplete model report')
 		except Exception as exc:
-			RESOLVER_BACKEND_FAILURES[circuit_key] = time.monotonic() + 60
+			with RESOLVER_BACKEND_LOCK:
+				RESOLVER_BACKEND_FAILURES[circuit_key] = time.monotonic() + 60
 			record(name, type(exc).__name__,min(600000,max(0,int((time.monotonic()-started_backend)*1000))))
 			continue
-		RESOLVER_BACKEND_FAILURES.pop(circuit_key, None)
+		# A concurrent failure may have opened a newer circuit during this request.
+		# Success must not clear that cooldown; expired entries are pruned on admission.
 		record(name, 'success',min(600000,max(0,int((time.monotonic()-started_backend)*1000))))
 		return report
 	raise RuntimeError('Configured AI backends unavailable')
