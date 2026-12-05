@@ -173,6 +173,20 @@ def resolver_log(db, ident, phase, data):
 			   (ident, time.time(), phase, json.dumps(data, ensure_ascii=True)))
 
 
+# Explicit case transitions. Terminal cases can only recur via ingestion.
+RESOLVER_PHASE_EDGES = {
+    'diagnosing': frozenset(('analysis_running','resolving','escalated')),
+    'analysis_running': frozenset(('planning','resolving','escalated')),
+    'planning': frozenset(('planning_running','resolving','escalated')),
+    'planning_running': frozenset(('resolving','escalated')),
+    'resolving': frozenset(('resolving','dispatching','verifying','verification_review','escalated')),
+    'dispatching': frozenset(('awaiting_approval','verifying','escalated')),
+    'awaiting_approval': frozenset(('awaiting_approval','verifying','escalated')),
+    'verifying': frozenset(('verifying','resolving','planning','verification_review','escalated')),
+    'verification_review': frozenset(('review_running','escalated')),
+    'review_running': frozenset(('resolved','escalated')),
+}
+
 def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **values):
 	allowed = {'operation', 'attempts', 'attempt_at', 'next_at'}
 	if set(values) - allowed:
@@ -181,6 +195,8 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **va
 		db.execute('BEGIN IMMEDIATE')
 		current=db.execute('SELECT generation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
 		if not current or current[0]!=generation or current[1] in ('resolved','escalated','observing') or (expected_phase is not None and current[1]!=expected_phase):
+			return False
+		if phase not in RESOLVER_PHASE_EDGES.get(current[1],frozenset()):
 			return False
 		if 'repair_plan_transition' in globals():
 			if not repair_plan_transition(db,ident,generation,phase,time.time()):
