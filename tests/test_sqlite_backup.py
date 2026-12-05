@@ -155,3 +155,17 @@ class SQLiteBackupTests(unittest.TestCase):
             self.assertFalse(self.dest.exists())
             self.assertEqual(sidecar.read_bytes(),b"existing")
             sidecar.unlink()
+
+
+    def test_verify_rejects_hardlinked_backup(self):
+        import os
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.commit()
+        expected=BACKUP.online_backup(self.source,self.dest)
+        alias=self.root/"alias.db"
+        os.link(self.dest,alias)
+        with self.assertRaisesRegex(ValueError,"private"):
+            BACKUP.verify_backup(self.dest,expected)
+        alias.unlink()
+        self.assertEqual(BACKUP.verify_backup(self.dest,expected),expected)
