@@ -8,6 +8,7 @@ import math
 import time
 import re
 from contextlib import closing
+from .executor_guard import recovery_domain_conflict
 
 def recovery_target(kind,alias):
     if kind not in ("service","docker","network","maintenance") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
@@ -59,6 +60,11 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
             alias=target.split(":",1)[1]
             if db.execute("SELECT 1 FROM recovery_reservations WHERE target IN (?,?)",("service:"+alias,"docker:"+alias)).fetchone():
                 return "busy"
+        try:
+            if recovery_domain_conflict(db,target):
+                return "busy"
+        except (ValueError,TypeError,AttributeError,sqlite3.Error):
+            return "topology_unavailable"
         # Do not let a burst of distinct incidents bypass the dispatch budget.
         # Include future timestamps after a backwards wall-clock adjustment.
         recent=db.execute("SELECT COUNT(*) FROM recovery_reservation_history WHERE state='claimed' AND observed>=?",(now-3600,)).fetchone()[0]
