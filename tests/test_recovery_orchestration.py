@@ -155,3 +155,17 @@ class OrchestrationTests(unittest.TestCase):
         self.assertEqual(reserve_recovery_target(self.db,"docker:loki","two",1,"a"*64,101),"duplicate")
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],1)
+
+
+    def test_conflicting_operation_blocks_acknowledgement(self):
+        from resolver.recovery_orchestration import acknowledge_recovery_reservation
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,outcome TEXT)")
+            db.execute("INSERT INTO resolver_episodes VALUES ('one',1,'resolved')")
+            db.execute("UPDATE resolver_cases SET phase='resolved' WHERE id='one'")
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",("a"*64,))
+            settle_recovery_reservation(db,"one",1,"resolved",200)
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",("b"*64,))
+            self.assertFalse(acknowledge_recovery_reservation(db,"docker:alloy","one",1,"a"*64,210))
+            self.assertEqual(db.execute("SELECT state FROM recovery_reservations").fetchone()[0],"awaiting_executor_ack")
