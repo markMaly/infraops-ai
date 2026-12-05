@@ -248,5 +248,37 @@ class DeploymentTests(unittest.TestCase):
 			lifecycle.assert_not_called()
 
 
+	def test_interrupted_deployment_marker_blocks_replay(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=KeyboardInterrupt):
+			with self.assertRaises(KeyboardInterrupt):
+				DEPLOY.install(self.config,plan,sources)
+		marker=DEPLOY.pending_path(self.config)
+		self.assertTrue(marker.exists())
+		data=json.loads(marker.read_text())
+		self.assertEqual(data['commit'],plan['commit'])
+		self.assertTrue(Path(data['backup']).is_dir())
+		with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
+			self.plan()
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
+				DEPLOY.install(self.config,plan,sources)
+			lifecycle.assert_not_called()
+
+	def test_pending_marker_cleared_only_after_success_or_complete_rollback(self):
+		for health,remain in (([None],False),([RuntimeError('offline'),None],False),([RuntimeError('offline'),RuntimeError('still offline')],True)):
+			with self.subTest(remain=remain,health=health):
+				plan=self.plan()
+				original=DEPLOY.installed_sources(self.config)
+				with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health',side_effect=health):
+					if health[0] is None:
+						DEPLOY.install(self.config,plan,original)
+					else:
+						with self.assertRaises(RuntimeError):
+							DEPLOY.install(self.config,plan,original)
+				self.assertEqual(DEPLOY.pending_path(self.config).exists(),remain)
+
+
 if __name__ == '__main__':
 	unittest.main()
