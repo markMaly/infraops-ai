@@ -163,3 +163,19 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.f.event("resolved",received=stamp+2)
         self.assertEqual(self.f.rows("resolver_journal"),before)
         self.assertEqual(self.f.case()["last_received"],stamp+2)
+
+    def test_fifo_inbox_is_quarantined_without_blocking(self):
+        import os
+        path=self.f.inbox/"fifo.json"
+        os.mkfifo(path)
+        self.env["resolver_ingest"]()
+        self.assertFalse(path.exists())
+        self.assertTrue(path.with_suffix(".bad").exists())
+        self.assertEqual(self.f.rows("resolver_cases"),[])
+
+    def test_negative_event_timestamp_is_rejected(self):
+        path=self.f.inbox/"negative.json"
+        path.write_text(json.dumps([{"id":"a","fingerprint":"fp","received":-1,"status":"firing","labels":{}}]))
+        self.env["resolver_ingest"]()
+        self.assertTrue(path.with_suffix(".bad").exists())
+        self.assertEqual(self.f.rows("resolver_cases"),[])
