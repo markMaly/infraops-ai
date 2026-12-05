@@ -88,3 +88,20 @@ class StateBoundRepairTests(unittest.TestCase):
         from resolver.rollback_engine import execute_state_bound_repair
         self.assertEqual(execute_state_bound_repair(self.db,"id","safe","device","v1",{"enabled":True},lambda:dict(self.state),self.apply,self.restore,lambda:True,lambda:True,self.checks,self.store,lambda:False,accepted_adapters={"device":"v2"}),"blocked")
         self.apply.assert_not_called()
+
+
+    def test_policy_revoked_after_snapshot_blocks_forward_write(self):
+        from resolver.rollback_engine import execute_state_bound_repair
+        from resolver.rollback_snapshot_store import RollbackSnapshotStore
+        original=self.store.save
+        def save(dispatch,snapshot):
+            original(dispatch,snapshot)
+            self.checks["target_authorized"]=False
+        self.store.save=save
+        health=Mock(return_value=True)
+        result=execute_state_bound_repair(self.db,"id","safe","device","v1",{"enabled":True},lambda:dict(self.state),self.apply,self.restore,health,lambda:True,lambda:dict(self.checks),self.store,lambda:False,accepted_adapters={"device":"v1"})
+        self.assertEqual(result,"blocked")
+        self.apply.assert_not_called()
+        self.restore.assert_not_called()
+        health.assert_not_called()
+        self.assertEqual(self.state,{"enabled":False})
