@@ -29,6 +29,8 @@ def register_local_model(database,model,digest):
     return {"model":model,"status":"registered","authority":"none"}
 
 def model_benchmark_evidence(db,model,registered,now):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_ai_benchmarks'").fetchone():
+        raise ValueError("Fresh benchmark required")
     row=db.execute("SELECT version,observed,result FROM local_ai_benchmarks WHERE model=? ORDER BY id DESC LIMIT 1",(model,)).fetchone()
     if not row or row[0]!=BENCHMARK_VERSION or not max(registered,now-7*86400)<=row[1]<=now:
         raise ValueError("Fresh benchmark required")
@@ -83,3 +85,25 @@ def local_model_registry_snapshot(database):
         rows=db.execute("SELECT model,artifact_sha256,registered,state FROM ai_model_registry ORDER BY registered DESC LIMIT 100").fetchall()
         history=db.execute("SELECT previous,selected,action,observed FROM ai_model_switches ORDER BY id DESC LIMIT 50").fetchall()
     return {"models":[dict(zip(("model","artifact_sha256","registered","state"),r)) for r in rows],"history":[dict(zip(("previous","selected","action","observed"),r)) for r in history],"authority":"none"}
+
+
+def model_registry_request(database,body):
+    """Operator-only actions; no model download, shell execution or training."""
+    if not isinstance(body,dict):
+        raise ValueError("Invalid model registry request")
+    action=body.get("action")
+    if action=="register" and set(body)=={"action","model","artifact_sha256"}:
+        return register_local_model(database,body["model"],body["artifact_sha256"])
+    if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
+        return select_local_model(database,body["model"],body["observed_digest"],body["expected_current"],action=action)
+    raise ValueError("Invalid model registry action")
+
+
+def model_registry_selection_allowed(db,model):
+    """Prevent normal settings from bypassing an opted-in managed registry."""
+    model_registry_schema(db)
+    if not model:
+        return False
+    return bool(db.execute("""SELECT 1 FROM ai_model_registry r
+        JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+        WHERE r.model=? AND r.state='validated'""",(model,)).fetchone())
