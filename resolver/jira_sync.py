@@ -143,6 +143,28 @@ class JiraHistory:
         return "closed"
 
 
+    def reopen_recurring_incident(self,key,transition_id):
+        """Reopen only a closed issue through an explicitly enrolled transition."""
+        key=self._validate_key(key)
+        if not isinstance(transition_id,str) or not re.fullmatch(r"[0-9]+",transition_id):
+            raise ValueError("Invalid Jira reopen transition ID")
+        path="/rest/api/3/issue/"+key
+        def category():
+            issue=self._read(path+"?fields=status")
+            return ((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")
+        current=category()
+        if current in ("new","indeterminate"):
+            return "already_open"
+        if current!="done":
+            return "unverified"
+        transitions=self._read(path+"/transitions").get("transitions",[])
+        allowed=[t for t in transitions if t.get("id")==transition_id and ((t.get("to") or {}).get("statusCategory") or {}).get("key") in ("new","indeterminate")]
+        if len(allowed)!=1:
+            return "transition_unavailable"
+        self._write(path+"/transitions",{"transition":{"id":transition_id}})
+        return "reopened" if category() in ("new","indeterminate") else "unverified"
+
+
 def jira_probe(enrolled_endpoint, enrolled_project):
     def probe(profile):
         if profile["endpoint"].rstrip("/") != enrolled_endpoint.rstrip("/") or profile["project"] != enrolled_project:
