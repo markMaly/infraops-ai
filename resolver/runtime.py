@@ -1683,6 +1683,11 @@ def resolver_tick():
 			if 'retrieve_related_incidents' in globals():
 				context['similar_incidents']=retrieve_related_incidents(DB,labels,c['fingerprint'])
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
+			if 'active_incident_hypotheses' in globals():
+				try:
+					context['heuristic_correlations']=active_incident_hypotheses(DB,ident,generation)
+				except (ValueError,TypeError,sqlite3.Error):
+					context['heuristic_correlations']=[]
 			context['jira_references']=jira_references[:2]
 			if stage=='analysis' and 'rca_assess' in globals():
 				try:
