@@ -62,3 +62,11 @@ class ArchiveTests(unittest.TestCase):
         for limit in (True,0,100001):
             with self.assertRaises(ValueError):
                 ARCHIVE.export_archive(self.source,self.dest,50,limit)
+
+    def test_excessive_outcomes_never_publish_partial_archive(self):
+        with closing(sqlite3.connect(self.source)) as db,db:
+            db.executemany("INSERT INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",[("a",1,"fp","verified_repair",1,str(i),"ok",2) for i in range(1000)])
+        with self.assertRaisesRegex(ValueError,"Episode outcome limit"):
+            ARCHIVE.export_archive(self.source,self.dest,50)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(list(self.root.glob(".archive-*")),[])
