@@ -93,7 +93,7 @@ def enrolled_maintenance_dispatch(q):
             return code==0 and raw=="applied"
         def verify():
             return maintenance_helper_state(config,kind,resource)=="healthy"
-        state=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        state=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch),application_verification_required=True)
         entry["status"]="executed" if state=="process_verified" else "blocked" if state=="blocked" else "manual_review"
         entry["results"]={"transaction_status":state,"helper_verified":state=="process_verified","application_verified":False}
         save(entry)
