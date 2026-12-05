@@ -82,3 +82,42 @@ class MultiStepTests(unittest.TestCase):
         self.registry["one"]["verify"]=lambda:next(outcomes)
         self.assertEqual(self.run_plan(),"rolled_back")
         self.assertEqual(self.calls[-2:],[("restore","two"),("restore","one")])
+
+
+    def test_stop_after_durable_boundary_prevents_write(self):
+        import sqlite3
+        from contextlib import closing
+        def stop():
+            with closing(sqlite3.connect(self.db)) as db:
+                exists=db.execute("SELECT 1 FROM sqlite_master WHERE name='multi_repair_events'").fetchone()
+                if not exists:
+                    return False
+                return bool(db.execute("SELECT 1 FROM multi_repair_events WHERE state='applying'").fetchone())
+        self.stop=stop
+        self.assertEqual(self.run_plan(),"stopped")
+        self.assertEqual(self.calls,[])
+
+    def test_rollback_requires_authenticated_snapshot(self):
+        original=self.store.load
+        def fail_verification():
+            self.store.load=lambda *args: (_ for _ in ()).throw(ValueError("invalid snapshot"))
+            return False
+        self.registry["two"]["verify"]=fail_verification
+        try:
+            self.assertEqual(self.run_plan(),"rollback_uncertain")
+            self.assertEqual(self.calls,[("apply","one"),("apply","two")])
+            self.assertEqual(self.run_plan("b"*64),"target_reserved")
+        finally:
+            self.store.load=original
+
+    def test_compensation_requires_final_health_for_every_restored_target(self):
+        original=self.registry["one"]["compare_restore"]
+        def restore(before,after):
+            result=original(before,after)
+            self.state["two"]="external"
+            return result
+        self.registry["one"]["compare_restore"]=restore
+        self.registry["two"]["verify"]=lambda:False
+        self.assertEqual(self.run_plan(),"rollback_unverified")
+        self.assertEqual(self.run_plan("b"*64),"target_reserved")
+        self.assertTrue(multi_repair_inventory(self.db)[0]["requires_review"])
