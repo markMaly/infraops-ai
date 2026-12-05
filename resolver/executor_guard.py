@@ -79,3 +79,40 @@ def unified_agent_stop_active(database=None):
 
 def unified_executor_stop_active():
     return executor_stop_active() or unified_agent_stop_active()
+
+
+def executor_dispatch_fence(target,dispatch,database=None):
+    """Fail closed unless the exact dispatch owns the current firing generation.
+
+    This is an admission fence, not a remote atomic compare-and-write. Keep
+    executor deduplication, target identity checks and reconciliation enabled.
+    """
+    import os
+    import re
+    import sqlite3
+    import json
+    from pathlib import Path
+    from contextlib import closing
+    if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target):
+        return False
+    if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return False
+    try:
+        path=Path(database if database is not None else os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return False
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            if not row:
+                return False
+            settings=json.loads(row[0])
+            if not isinstance(settings,dict) or settings.get("emergency_stop") is not False or settings.get("auto_mode")!="full":
+                return False
+            claim=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
+                FROM recovery_reservations r JOIN resolver_cases c
+                ON c.id=r.incident AND c.generation=r.generation
+                WHERE r.target=? AND r.dispatch=?""",(target,dispatch)).fetchone()
+            return claim==("claimed","dispatching","firing",1,None)
+    except Exception:
+        return False
