@@ -39,3 +39,61 @@ class EarlyJiraTests(unittest.TestCase):
         with patch.dict(os.environ,{"INFRAOPS_JIRA_OPEN_ON_FIRING":"0"}):
             self.env["resolver_jira_open"]()
         self.client.create_incident.assert_not_called()
+
+
+    def test_late_grafana_recovery_closes_without_replaying_comment(self):
+        import sqlite3
+        import time
+        self.fixture.event()
+        self.fixture.phase("resolved")
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES ('alert-1',1,'fp-1','verified_repair',1,'operation','verified',?)",(time.time(),))
+        self.client.close_verified_incident.return_value="closed"
+        with patch.dict(os.environ,{"INFRAOPS_JIRA_AUTO_CLOSE":"1","INFRAOPS_JIRA_DONE_TRANSITION_ID":"31"}):
+            self.env["resolver_jira_publish"]()
+            self.env["resolver_jira_close_pending"]()
+            self.client.close_verified_incident.assert_not_called()
+            self.fixture.event("resolved")
+            self.env["resolver_jira_publish"]()
+            self.env["resolver_jira_close_pending"]()
+            self.env["resolver_jira_close_pending"]()
+        self.client.append_episode.assert_called_once()
+        self.client.create_incident.assert_called_once()
+        self.client.close_verified_incident.assert_called_once_with("OPS-1","31")
+        self.assertEqual(self.fixture.rows("jira_closure")[0][2],"closed")
+
+    def test_uncertain_late_creation_blocks_later_episodes_and_early_open(self):
+        import time
+        stamp=time.time()-10
+        self.fixture.event(received=stamp)
+        self.fixture.phase("escalated")
+        self.client.create_incident.side_effect=TimeoutError
+        with patch.dict(os.environ,{"INFRAOPS_JIRA_OPEN_ON_FIRING":"0"}):
+            self.env["resolver_jira_publish"]()
+        self.assertEqual(self.fixture.rows("jira_delivery")[0][2],"uncertain")
+        self.fixture.event("resolved",received=stamp+1)
+        self.fixture.event(received=stamp+2)
+        self.assertEqual(self.fixture.case()["generation"],2)
+        self.env["resolver_jira_open"]()
+        self.fixture.phase("escalated")
+        self.env["resolver_jira_publish"]()
+        self.client.create_incident.assert_called_once()
+        self.client.append_episode.assert_not_called()
+        self.assertEqual(len(self.fixture.rows("jira_delivery")),2)
+
+    def test_uncertain_closure_never_replayed(self):
+        import sqlite3
+        import time
+        self.fixture.event()
+        self.fixture.phase("resolved")
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES ('alert-1',1,'fp-1','verified_repair',1,'operation','verified',?)",(time.time(),))
+        self.fixture.event("resolved")
+        self.client.close_verified_incident.side_effect=TimeoutError
+        with patch.dict(os.environ,{"INFRAOPS_JIRA_AUTO_CLOSE":"1","INFRAOPS_JIRA_DONE_TRANSITION_ID":"31"}):
+            self.env["resolver_jira_publish"]()
+            self.env["resolver_jira_close_pending"]()
+            self.env["resolver_jira_close_pending"]()
+        self.client.close_verified_incident.assert_called_once()
+        self.client.append_episode.assert_called_once()
+        self.assertEqual(self.fixture.rows("jira_closure")[0][2],"uncertain")
