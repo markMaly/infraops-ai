@@ -5,10 +5,10 @@ not model-provided commands. Ambiguous writes are never automatically rolled bac
 import sqlite3
 import time
 from contextlib import closing
-from .auto_policy import authorize_auto_write
+from .auto_policy import authorize_auto_write,authorize_live_auto_write
 from .executor_guard import trusted_agent_database
 
-def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None,application_verification_required=False):
+def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None,application_verification_required=False,admission=None):
     if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
         raise ValueError("Invalid dispatch ID")
     def stopped():
@@ -51,6 +51,8 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
         return persist("blocked")
     persist("applying")
     if stopped():
+        return persist("blocked")
+    if admission is not None and not authorize_live_auto_write(mode,operation,checks,admission)[0]:
         return persist("blocked")
     try:
         # Only explicit applied=True establishes completed execution.
