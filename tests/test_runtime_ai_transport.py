@@ -53,7 +53,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.settings["ai_mode"]="local_first"
         self.opener.open.side_effect=[TimeoutError(),self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]
         self.assertIn("fallback",self.ai(self.case,"analysis","private","session"))
-        self.assertIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.assertIn(("local","test-model","http://localhost:11434/v1"),self.env["RESOLVER_BACKEND_FAILURES"])
         self.settings["ai_mode"]="local_only"
         with self.assertRaises(RuntimeError):
             self.ai(self.case,"analysis","private","session")
@@ -107,7 +107,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.assertIn("fallback",self.ai(self.case,"resolution","private","session"))
         self.env["reserve_cost"].assert_called_once()
         self.env["settle_cost"].assert_not_called()
-        self.assertIn("cloud",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.assertIn(("cloud",self.settings["resolution_model"]),self.env["RESOLVER_BACKEND_FAILURES"])
         self.assertEqual(self.opener.open.call_count,2)
 
     def test_cloud_budget_denied_falls_back_without_cloud_request(self):
@@ -131,7 +131,7 @@ class RuntimeTransportTests(unittest.TestCase):
 
     def test_local_circuit_recovers_after_cooldown(self):
         self.settings["ai_mode"]="local_only"
-        self.env["RESOLVER_BACKEND_FAILURES"]["local"]=100
+        self.env["RESOLVER_BACKEND_FAILURES"][("local","test-model","http://localhost:11434/v1")]=100
         with patch("time.monotonic",return_value=99):
             with self.assertRaises(RuntimeError):
                 self.ai(self.case,"analysis","private","session")
@@ -139,7 +139,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Local diagnostic backend recovered."}}]})
         with patch("time.monotonic",return_value=101):
             self.assertIn("recovered",self.ai(self.case,"analysis","private","session"))
-        self.assertNotIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.assertNotIn(("local","test-model","http://localhost:11434/v1"),self.env["RESOLVER_BACKEND_FAILURES"])
 
     def test_cloud_incomplete_response_cannot_be_accepted(self):
         self.settings["ai_mode"]="cloud_first"
@@ -160,7 +160,7 @@ class RuntimeTransportTests(unittest.TestCase):
             self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud fallback diagnostic report."}]}]})
         ]
         self.assertIn("fallback",self.ai(self.case,"analysis","private","session"))
-        self.assertIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+        self.assertIn(("local","test-model","http://localhost:11434/v1"),self.env["RESOLVER_BACKEND_FAILURES"])
 
     def test_cloud_partial_and_refused_messages_rejected(self):
         self.settings["ai_mode"]="cloud_first"
@@ -177,3 +177,30 @@ class RuntimeTransportTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.ai(self.case,"verification","private","session")
         self.assertEqual(self.env["settle_cost"].call_count,3)
+
+
+    def test_failed_local_model_does_not_block_replacement_model(self):
+        self.settings["ai_mode"]="local_only"
+        self.opener.open.side_effect=TimeoutError
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,"analysis","private","session")
+        self.settings["local_model"]="replacement"
+        self.opener.open.side_effect=None
+        self.opener.open.return_value=self.response({"choices":[{"message":{"content":"Replacement model diagnostic report."}}]})
+        self.assertIn("Replacement",self.ai(self.case,"analysis","private","session"))
+        self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)["model"],"replacement")
+
+    def test_cloud_model_remains_pinned_during_feedback(self):
+        self.settings["ai_mode"]="cloud_first"
+        initial=self.settings["analysis_model"]
+        def route(db,decision,stage,models):
+            self.assertEqual(models["cloud"],initial)
+            self.settings["analysis_model"]="changed-model"
+            return decision
+        self.env["feedback_route"]=route
+        self.env["record_ai_attempt"]=Mock()
+        self.opener.open.return_value=self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud model diagnostic report."}]}]})
+        with patch.dict(os.environ,{"INFRAOPS_CONTINUOUS_LEARNING_ENABLED":"1"}):
+            self.ai(self.case,"analysis","private","session")
+        self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)["model"],initial)
+        self.assertEqual(self.env["record_ai_attempt"].call_args.args[3],initial)
