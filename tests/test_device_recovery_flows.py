@@ -22,16 +22,6 @@ class DeviceRecoveryFlows(unittest.TestCase):
         env.update(resolver_maintenance_target=lambda labels:None,resolver_docker_target=lambda labels:None,resolver_network_auto_target=lambda labels:None,resolver_service_target=lambda labels:None,resolver_cloudflare_auto_target=lambda labels:None)
         selector={"maintenance":"maintenance","docker":"docker","network":"network_auto","service":"service","cloudflared":"cloudflare_auto"}[kind]
         env["resolver_"+selector+"_target"]=lambda labels:target
-        # Production network dispatch revalidates the event from the current case.
-        original_case=env["resolver_case"]
-        def case_with_event(ident):
-            case=original_case(ident)
-            if case:
-                import sqlite3
-                with sqlite3.connect(f.db) as db:
-                    case["event"]=db.execute("SELECT event FROM incidents WHERE id=?",(ident,)).fetchone()[0]
-            return case
-        env["resolver_case"]=case_with_event
         env["resolver_network_auto_impact"]=lambda target:True
         env["os_service_full_auto_enabled"]=lambda:True
         env["dns_probe"]=Mock()
