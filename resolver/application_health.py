@@ -48,7 +48,14 @@ def application_probe_sample(probe):
         metric=row["metric"]
         if metric.get("job")!="infraops-application" or metric.get("instance")!=probe:
             raise ValueError("Probe identity mismatch")
-        values[metric["infraops_sample"]]=float(row["value"][1])
+        kind=metric.get("infraops_sample")
+        if kind not in ("value","timestamp") or kind in values:
+            raise ValueError("Invalid probe evidence identity")
+        labels={k:v for k,v in metric.items() if k not in ("infraops_sample","__name__")}
+        if values and labels!=series_labels:
+            raise ValueError("Probe evidence series mismatch")
+        series_labels=labels
+        values[kind]=float(row["value"][1])
     if set(values)!={"value","timestamp"}:
         raise ValueError("Probe evidence missing")
     return values["value"],values["timestamp"]
