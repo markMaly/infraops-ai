@@ -113,6 +113,14 @@ def executor_dispatch_fence(target,dispatch,database=None):
                 FROM recovery_reservations r JOIN resolver_cases c
                 ON c.id=r.incident AND c.generation=r.generation
                 WHERE r.target=? AND r.dispatch=? LIMIT 2""",(target,dispatch)).fetchall()
-            return claims==[("claimed","dispatching","firing",1,None)]
+            if claims!=[("claimed","dispatching","firing",1,None)]:
+                return False
+            # Recheck the global network exclusion at executor admission too,
+            # including claims created by older agent versions.
+            if target.startswith("network:"):
+                conflict=db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? LIMIT 1",(dispatch,)).fetchone()
+            else:
+                conflict=db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone()
+            return conflict is None
     except Exception:
         return False
