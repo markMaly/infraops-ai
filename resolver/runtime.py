@@ -415,7 +415,12 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			continue
 		started_backend=time.monotonic()
 		try:
-			report = backend()
+			if name=='local' and os.environ.get('INFRAOPS_AI_POWER_ENABLED')=='1':
+				with ai_power_activity(DB,'inference'):
+					ai_power_ensure_ready(DB,endpoint,model)
+					report=backend()
+			else:
+				report = backend()
 			validator=globals().get('adaptive_report_valid')
 			if validator and not validator(report):
 				raise ValueError('Incomplete model report')
