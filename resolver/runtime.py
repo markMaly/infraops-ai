@@ -423,6 +423,12 @@ def resolver_jira_open():
 		row=db.execute("SELECT c.id,c.fingerprint,c.generation FROM resolver_cases c LEFT JOIN jira_open_cases j ON j.fingerprint=c.fingerprint WHERE NOT EXISTS (SELECT 1 FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=c.fingerprint AND d.state IN ('claimed','uncertain')) AND c.grafana='firing' AND c.phase NOT IN ('resolved','escalated','observing') AND j.fingerprint IS NULL ORDER BY c.started LIMIT 1").fetchone()
 		if not row: return
 		ident,fingerprint,generation=row
+		prior=db.execute("SELECT d.issue_key FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=? AND d.state='sent' AND d.issue_key IS NOT NULL ORDER BY d.updated DESC LIMIT 1",(fingerprint,)).fetchone()
+		if prior:
+			# Reuse durable history; Jira search may not index the existing ticket yet.
+			db.execute("INSERT INTO jira_open_cases VALUES (?,'sent',?,?)",(fingerprint,prior[0],time.time()))
+			resolver_log(db,ident,'jira_open',{'generation':generation,'state':'sent','issue_key':prior[0]})
+			return
 		db.execute("INSERT INTO jira_open_cases VALUES (?,'claimed',NULL,?)",(fingerprint,time.time()))
 	key=None
 	state='uncertain'
