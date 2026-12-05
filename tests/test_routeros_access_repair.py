@@ -22,7 +22,7 @@ class AccessRepairTests(unittest.TestCase):
         self.write=Mock(return_value={"exit_code":0,"timed_out":False})
         self.acceptance=Mock(return_value=True)
         p=patch.object(mod,"access_write_accepted",self.acceptance);p.start();self.addCleanup(p.stop)
-        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
+        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_ACCESS_REPAIR":"1"});p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_access_enable","device":"switch","interface":"ether5","dispatch_id":"a"*64}
