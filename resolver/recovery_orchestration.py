@@ -40,6 +40,21 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
         # concurrent planners could reserve different targets for one dispatch phase.
         if db.execute("SELECT 1 FROM recovery_reservations WHERE incident=? AND generation=?",(incident,generation)).fetchone():
             return "busy"
+        # A global write budget also protects targets that are not represented
+        # by a complete topology. Quarantine remains target-specific.
+        active=db.execute("SELECT COUNT(*) FROM recovery_reservations WHERE state IN ('pre_dispatch','claimed','awaiting_executor_ack')").fetchone()[0]
+        if active>=4:
+            return "busy"
+        # Serialize network writes against every other unresolved network claim.
+        # This includes quarantined ports whose actual state is still unknown.
+        if target.startswith("network:") and db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone():
+            return "busy"
+        # Do not let a burst of distinct incidents bypass the dispatch budget.
+        # Include future timestamps after a backwards wall-clock adjustment.
+        recent=db.execute("SELECT COUNT(*) FROM recovery_reservation_history WHERE state='claimed' AND observed>=?",(now-3600,)).fetchone()[0]
+        pending=db.execute("SELECT COUNT(*) FROM recovery_reservations WHERE state='pre_dispatch'").fetchone()[0]
+        if recent+pending>=12:
+            return "busy"
         if plan_advance is not None:
             if not callable(plan_advance):
                 raise ValueError("Invalid plan transition callback")
