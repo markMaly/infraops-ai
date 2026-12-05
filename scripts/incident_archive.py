@@ -34,17 +34,22 @@ def export_archive(source, destination, before, limit=10000, timeout=60):
     temp=Path(name)
     digest=hashlib.sha256()
     count=0
+    total_bytes=0
     try:
         with os.fdopen(fd,"wb") as out, closing(sqlite3.connect(source.absolute().as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
             db.row_factory=sqlite3.Row
             db.set_progress_handler(lambda:int(time.monotonic()>=deadline),1000)
             db.execute("BEGIN")
             def write(value):
+                nonlocal total_bytes
                 if time.monotonic()>=deadline:
                     raise TimeoutError("Archive deadline exceeded")
                 line=(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(",",":"))+"\n").encode()
                 if len(line)>16*1024*1024:
                     raise ValueError("Archive record exceeds size limit")
+                total_bytes+=len(line)
+                if total_bytes>256*1024*1024:
+                    raise ValueError("Archive byte limit exceeded")
                 out.write(line)
                 digest.update(line)
             write({"type":"header","schema":1,"before":before,"scope":"closed_episodes_and_outcomes"})
@@ -53,7 +58,16 @@ def export_archive(source, destination, before, limit=10000, timeout=60):
                 if count>=limit:
                     raise ValueError("Archive limit exceeded; choose an earlier cutoff or larger limit")
                 episode=dict(row)
-                outcomes=[dict(x) for x in db.execute("SELECT * FROM resolver_outcomes WHERE incident=? AND generation=? AND fingerprint=? ORDER BY created,outcome",(row["incident"],row["generation"],row["fingerprint"]))]
+                outcomes=[]
+                outcome_bytes=0
+                for item in db.execute("SELECT * FROM resolver_outcomes WHERE incident=? AND generation=? AND fingerprint=? ORDER BY created,outcome LIMIT 1001",(row["incident"],row["generation"],row["fingerprint"])):
+                    if len(outcomes)>=1000:
+                        raise ValueError("Episode outcome limit exceeded")
+                    value=dict(item)
+                    outcome_bytes+=len(json.dumps(value,ensure_ascii=False,allow_nan=False).encode())
+                    if outcome_bytes>8*1024*1024:
+                        raise ValueError("Episode outcomes exceed size limit")
+                    outcomes.append(value)
                 write({"type":"episode","episode":episode,"outcomes":outcomes})
                 count+=1
             checksum=digest.hexdigest()
