@@ -86,3 +86,28 @@ class AdapterTests(unittest.TestCase):
     def test_ssh_port_zero_is_rejected(self):
         with self.assertRaises(ValueError):
             ssh_probe("ssh://host:0","/trusted/known_hosts")
+
+
+    def test_isolated_probe_timeout_and_secret_transport(self):
+        import subprocess
+        from resolver.integration_registry import isolated_integration_probe
+        item={"integration":"fibaro","endpoint":"https://device"}
+        profile={"endpoint":"https://device","username":"u","password":"unique-secret"}
+        with patch("resolver.integration_registry.subprocess.run",side_effect=subprocess.TimeoutExpired("probe",18)) as run:
+            self.assertFalse(isolated_integration_probe(item,profile))
+            args=run.call_args.args[0]
+            self.assertNotIn("unique-secret"," ".join(args))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["profile"],profile)
+            self.assertEqual(run.call_args.kwargs["timeout"],18)
+
+    def test_isolated_probe_real_child_rejects_mismatched_origin(self):
+        from resolver.integration_registry import isolated_integration_probe
+        self.assertFalse(isolated_integration_probe({"integration":"fibaro","endpoint":"https://device"},{"endpoint":"https://other","username":"u","password":"p"},timeout=5))
+
+    def test_isolated_probe_kills_hanging_child(self):
+        import time
+        from resolver.integration_registry import isolated_integration_probe
+        with patch("resolver.integration_registry.integration_probe_source",return_value="import time\ntime.sleep(30)\n"):
+            start=time.monotonic()
+            self.assertFalse(isolated_integration_probe({}, {}, timeout=0.1))
+            self.assertLess(time.monotonic()-start,5)
