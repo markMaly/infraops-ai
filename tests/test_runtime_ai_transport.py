@@ -204,3 +204,19 @@ class RuntimeTransportTests(unittest.TestCase):
             self.ai(self.case,"analysis","private","session")
         self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)["model"],initial)
         self.assertEqual(self.env["record_ai_attempt"].call_args.args[3],initial)
+
+
+    def test_concurrent_failure_is_not_cleared_by_success(self):
+        self.settings["ai_mode"]="local_only"
+        key=("local","test-model","http://localhost:11434/v1")
+        def respond(*args,**kwargs):
+            with self.env["RESOLVER_BACKEND_LOCK"]:
+                self.env["RESOLVER_BACKEND_FAILURES"][key]=160
+            return self.response({"choices":[{"message":{"content":"Successful but earlier diagnostic report."}}]})
+        self.opener.open.side_effect=respond
+        with patch("time.monotonic",return_value=100):
+            self.assertIn("Successful",self.ai(self.case,"analysis","private","session"))
+            self.assertEqual(self.env["RESOLVER_BACKEND_FAILURES"][key],160)
+            with self.assertRaises(RuntimeError):
+                self.ai(self.case,"analysis","private","session")
+        self.assertEqual(self.opener.open.call_count,1)
