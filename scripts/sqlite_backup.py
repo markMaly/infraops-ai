@@ -77,16 +77,21 @@ def verify_backup(path, expected_sha256, timeout=60):
     if not isinstance(expected_sha256,str) or not re.fullmatch(r"[a-fA-F0-9]{64}",expected_sha256):
         raise ValueError("Expected SHA256 must contain exactly 64 hex digits")
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink!=1:
         raise ValueError("Expected private operator-owned backup file")
     for suffix in ("-wal","-shm","-journal"):
         sidecar=Path(str(path)+suffix)
         if sidecar.exists() or sidecar.is_symlink():
             raise ValueError("Backup is not a standalone snapshot")
     deadline=time.monotonic()+timeout
+    identity=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
     def checksum():
         digest=hashlib.sha256()
-        with path.open("rb") as stream:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            current=os.fstat(stream.fileno())
+            if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=identity or current.st_nlink!=1:
+                raise ValueError("Backup identity changed during verification")
             for chunk in iter(lambda:stream.read(1024*1024),b""):
                 if time.monotonic()>=deadline:
                     raise TimeoutError("Backup verification deadline exceeded")
@@ -101,6 +106,13 @@ def verify_backup(path, expected_sha256, timeout=60):
             raise ValueError("Backup failed SQLite integrity check")
     if not hmac.compare_digest(checksum(),actual):
         raise ValueError("Backup changed during verification")
+    current=path.lstat()
+    if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=identity or current.st_nlink!=1:
+        raise ValueError("Backup identity changed during verification")
+    for suffix in ("-wal","-shm","-journal"):
+        sidecar=Path(str(path)+suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            raise ValueError("Backup is not a standalone snapshot")
     return actual
 
 
