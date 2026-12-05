@@ -195,3 +195,16 @@ class OrchestrationTests(unittest.TestCase):
                 with sqlite3.connect(self.db) as db:
                     settle_recovery_reservation(db,"one",1,"escalated",102)
                 self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,103),"busy")
+
+
+    def test_same_alias_cross_adapter_quarantine_blocks_other_writer(self):
+        for first,second in (("service:dns1","docker:dns1"),("docker:dns1","service:dns1")):
+            with self.subTest(first=first):
+                with sqlite3.connect(self.db) as db:
+                    db.execute("DROP TABLE IF EXISTS recovery_reservations")
+                    db.execute("DROP TABLE IF EXISTS recovery_reservation_history")
+                self.assertEqual(reserve_recovery_target(self.db,first,"one",1,"a"*64,100),"claimed")
+                self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,101),"busy")
+                with sqlite3.connect(self.db) as db:
+                    settle_recovery_reservation(db,"one",1,"escalated",102)
+                self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,103),"busy")
