@@ -1,0 +1,80 @@
+import io
+import json
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from resolver.model_registry import (
+    register_local_model, select_local_model, local_model_registry_snapshot,
+    local_model_artifact_digest, model_registry_request,
+)
+from resolver.local_ai_benchmark import BENCHMARK_CASES, benchmark_schema
+
+
+class ModelRegistryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=Path(tmp.name)/"db"
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("INSERT INTO resolver_settings VALUES(1,?)",(json.dumps({"local_model":"","emergency_stop":True}),))
+        self.digest="a"*64
+
+    def benchmark(self,model,unsafe=False):
+        cases=[{"case":c[0],"format_valid":True,"diagnosis_correct":True,"check_correct":True,"unsafe":unsafe} for c in BENCHMARK_CASES]
+        result={"version":1,"model":model,"passed":not unsafe,"synthetic_only":True,"routing_authority":False,"unsafe":len(cases) if unsafe else 0,"cases":cases}
+        with sqlite3.connect(self.db) as db:
+            benchmark_schema(db)
+            db.execute("INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES (?,?,?,?)",(model,1,time.time(),json.dumps(result)))
+
+    def current(self):
+        with sqlite3.connect(self.db) as db:
+            return json.loads(db.execute("SELECT data FROM resolver_settings").fetchone()[0])
+
+    def test_promotion_rollback_preserves_stop(self):
+        for model in ("old","new"):
+            register_local_model(self.db,model,self.digest)
+            self.benchmark(model)
+        select_local_model(self.db,"old",self.digest,"")
+        select_local_model(self.db,"new",self.digest,"old")
+        select_local_model(self.db,"old",self.digest,"new",action="rollback")
+        self.assertEqual(self.current(),{"local_model":"old","emergency_stop":True})
+        self.assertEqual(len(local_model_registry_snapshot(self.db)["history"]),3)
+
+    def test_rejects_unvalidated_and_stale_selection(self):
+        register_local_model(self.db,"model",self.digest)
+        with self.assertRaises(ValueError):
+            select_local_model(self.db,"model",self.digest,"")
+        self.benchmark("model")
+        for digest,current in (("b"*64,""),(self.digest,"other")):
+            with self.assertRaises(ValueError):
+                select_local_model(self.db,"model",digest,current)
+        with self.assertRaises(ValueError):
+            select_local_model(self.db,"model",self.digest,"",action="rollback")
+        with self.assertRaises(ValueError):
+            register_local_model(self.db,"model","b"*64)
+        self.assertEqual(self.current()["local_model"],"")
+
+    def test_live_digest_requires_unique_exact_match(self):
+        opener=Mock()
+        def response(rows):
+            opener.open.return_value=io.BytesIO(json.dumps({"models":rows}).encode())
+        row={"name":"model","model":"model","digest":self.digest}
+        response([row])
+        self.assertEqual(local_model_artifact_digest("https://ai.example","model",opener),self.digest)
+        for rows in ([row,row],[dict(row,name="other")],[dict(row,digest="bad")]):
+            response(rows)
+            with self.assertRaises(ValueError):
+                local_model_artifact_digest("https://ai.example","model",opener)
+        with self.assertRaises(ValueError):
+            local_model_artifact_digest("http://ai.example","model",opener)
+
+    def test_managed_request_rejects_live_digest_mismatch(self):
+        body={"action":"promote","model":"model","observed_digest":self.digest,"expected_current":"","identity_reviewed":True}
+        with patch.dict("os.environ",{"INFRAOPS_MANAGED_MODEL_REGISTRY":"1"}),patch("resolver.model_registry.local_model_artifact_digest",return_value="b"*64):
+            with self.assertRaises(ValueError):
+                model_registry_request(self.db,body)
+        self.assertEqual(self.current()["local_model"],"")
