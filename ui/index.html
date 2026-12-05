@@ -150,7 +150,36 @@ const c=card('Fibaro HC3 health','Authenticated inventory and enrolled device re
 async function maintenanceRcaSettings(root){
 const c=card('Maintenance, TLS & root cause review','Read-only evidence; operator RCA verdicts never authorize repairs.'),load=el('button','Load maintenance and RCA'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await Promise.allSettled(['/maintenance','/certificate-health','/rca-review'].map(p=>request(p,undefined,token)));result.replaceChildren();for(let i=0;i<2;i++){if(data[i].status==='fulfilled')result.append(jsonDetails(i===0?'Maintenance backlog':'TLS certificates',data[i].value));else result.append(el('p','Monitoring data unavailable'));}if(data[2].status==='fulfilled'){for(const item of data[2].value){const section=card(item.hypothesis,item.incident+' · generation '+item.generation+' · '+item.confidence),verdict=el('select'),save=el('button','Record verdict'),status=el('p','');for(const v of ['inconclusive','confirmed','refuted'])verdict.append(new Option(v,v));verdict.value=item.verdict||'inconclusive';save.type='button';save.addEventListener('click',async()=>{save.disabled=true;try{await request('/rca-review',{incident:item.incident,generation:item.generation,digest:item.digest,hypothesis:item.hypothesis,verdict:verdict.value},token);status.textContent='Review recorded';}catch(e){status.textContent='Review unavailable';}finally{save.disabled=false;}});section.append(verdict,save,status);result.append(section);}}}finally{load.disabled=false;}});
 }
-async function resolverSettingsPage(root){await settings(root);await resolverSettings(root);await integrationSettings(root);await topologySettings(root);await capacitySettings(root);await complianceSettings(root);await recoveryReadinessSettings(root);await aiQualitySettings(root);await wanHealthSettings(root);await nasHealthSettings(root);await fibaroHealthSettings(root);await maintenanceRcaSettings(root);}
+function modelRegistrySettings(root){
+ const panel=card('Local AI Model Registry','Register immutable model versions and select or roll back only after independent artifact review and a passing benchmark.');
+ const load=el('button','Load model registry'),result=el('div');load.type='button';panel.append(load,result);root.append(panel);
+ load.addEventListener('click',async()=>{
+  const token=prompt('Integration administrator token');if(!token)return;
+  load.disabled=true;
+  try{
+   const data=await request('/model-registry',undefined,token);
+   result.replaceChildren();
+   const form=el('form',undefined,'stack'),name=el('input'),digest=el('input'),submit=el('button','Register candidate','primary'),status=el('p','','muted');
+   name.required=true;name.maxLength=128;name.setAttribute('aria-label','Immutable model name');
+   digest.required=true;digest.pattern='[a-f0-9]{64}';digest.maxLength=64;digest.setAttribute('aria-label','Artifact SHA-256');
+   name.placeholder='Immutable model name';digest.placeholder='Artifact SHA-256';
+   submit.type='submit';form.append(name,digest,submit,status);
+   form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;try{await request('/model-registry',{action:'register',model:name.value,artifact_sha256:digest.value},token);status.textContent='Registered. Reload the registry.';}catch(error){status.textContent=error.message;}finally{submit.disabled=false;}});
+   result.append(form);
+   for(const model of data.models){
+    const row=card(model.model,model.state);row.append(el('small',model.artifact_sha256));
+    for(const action of ['promote','rollback']){
+     const change=el('button',action==='promote'?'Activate validated model':'Roll back to model');change.type='button';
+     change.addEventListener('click',async()=>{const observed=prompt('Enter the independently observed SHA-256 of the running artifact');if(observed===null)return;const current=prompt('Enter the current configured local model name (empty if unset)');if(current===null)return;if(!confirm('Confirm that the artifact identity and benchmark were independently reviewed. Change model selection?'))return;change.disabled=true;try{await request('/model-registry',{action,model:model.model,observed_digest:observed,expected_current:current,identity_reviewed:true},token);toast('Model selected. Reload settings.');}catch(error){toast(error.message);}finally{change.disabled=false;}});
+     row.append(change);
+    }
+    result.append(row);
+   }
+   result.append(jsonDetails('Model selection history',data.history));
+  }catch(error){result.textContent='Model registry unavailable: '+error.message;}finally{load.disabled=false;}
+ });
+}
+async function resolverSettingsPage(root){await settings(root);await resolverSettings(root);await integrationSettings(root);await topologySettings(root);await capacitySettings(root);await complianceSettings(root);await recoveryReadinessSettings(root);await aiQualitySettings(root);modelRegistrySettings(root);await wanHealthSettings(root);await nasHealthSettings(root);await fibaroHealthSettings(root);await maintenanceRcaSettings(root);}
 const renderers={dashboard,chat,operations,incidents:resolverIncidents,knowledge,budget,settings:resolverSettingsPage};
 for(const [id,title] of Object.entries(PAGES)){const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;document.getElementById('navigation').append(b);}
 for(const [id,a] of Object.entries(ACTIONS))document.getElementById('guide-task').append(new Option(a.title,id));
