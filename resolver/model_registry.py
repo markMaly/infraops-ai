@@ -95,7 +95,13 @@ def model_registry_request(database,body):
     if action=="register" and set(body)=={"action","model","artifact_sha256"}:
         return register_local_model(database,body["model"],body["artifact_sha256"])
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
-        return select_local_model(database,body["model"],body["observed_digest"],body["expected_current"],action=action)
+        import os
+        digest=body["observed_digest"]
+        if os.environ.get("INFRAOPS_MANAGED_MODEL_REGISTRY")=="1":
+            observed=local_model_artifact_digest(os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN",""),body["model"])
+            if observed!=digest:
+                raise ValueError("Live artifact identity mismatch")
+        return select_local_model(database,body["model"],digest,body["expected_current"],action=action)
     raise ValueError("Invalid model registry action")
 
 
@@ -107,3 +113,40 @@ def model_registry_selection_allowed(db,model):
     return bool(db.execute("""SELECT 1 FROM ai_model_registry r
         JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
         WHERE r.model=? AND r.state='validated'""",(model,)).fetchone())
+
+
+def local_model_artifact_digest(endpoint,model,opener=None):
+    """Read an exact Ollama model manifest digest from a trusted configured origin.
+
+    OpenAI-compatible /models does not define an artifact digest. Unsupported
+    providers fail closed rather than treating a mutable tag as an identity.
+    """
+    import urllib.parse
+    import urllib.request
+    if not valid_model_name(model):
+        raise ValueError("Invalid model")
+    url=urllib.parse.urlsplit(endpoint)
+    if url.scheme!="https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ("","/"):
+        raise ValueError("Trusted HTTPS Ollama origin required")
+    _=url.port
+    class NoModelRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):
+            return None
+    if opener is None:
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoModelRedirect())
+    req=urllib.request.Request(endpoint.rstrip("/")+"/api/tags",headers={"Accept":"application/json"})
+    with opener.open(req,timeout=5) as response:
+        raw=response.read(1048577)
+    if len(raw)>1048576:
+        raise ValueError("Model inventory too large")
+    obj=json.loads(raw)
+    if not isinstance(obj,dict) or not isinstance(obj.get("models"),list):
+        raise ValueError("Invalid model inventory")
+    matches=[row for row in obj["models"] if isinstance(row,dict) and row.get("name")==model]
+    if len(matches)!=1:
+        raise ValueError("Model identity unavailable or ambiguous")
+    row=matches[0]
+    digest=row.get("digest")
+    if row.get("model",model)!=model or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+        raise ValueError("Invalid manifest digest")
+    return digest
