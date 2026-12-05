@@ -45,9 +45,13 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
         active=db.execute("SELECT COUNT(*) FROM recovery_reservations WHERE state IN ('pre_dispatch','claimed','awaiting_executor_ack')").fetchone()[0]
         if active>=4:
             return "busy"
-        # Serialize network writes against every other unresolved network claim.
-        # This includes quarantined ports whose actual state is still unknown.
-        if target.startswith("network:") and db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone():
+        # Network changes can disrupt any service management or verification path.
+        # Without a verified disjoint topology, isolate network repairs globally,
+        # including unresolved quarantines, in both acquisition directions.
+        if target.startswith("network:"):
+            if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
+                return "busy"
+        elif db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone():
             return "busy"
         # Do not let a burst of distinct incidents bypass the dispatch budget.
         # Include future timestamps after a backwards wall-clock adjustment.
