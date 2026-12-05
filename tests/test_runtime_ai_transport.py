@@ -151,3 +151,29 @@ class RuntimeTransportTests(unittest.TestCase):
                     self.ai(self.case,"verification","private","session")
         self.assertEqual(self.env["reserve_cost"].call_count,2)
         self.assertEqual(self.env["settle_cost"].call_count,2)
+
+
+    def test_truncated_local_response_falls_back(self):
+        self.settings["ai_mode"]="local_first"
+        self.opener.open.side_effect=[
+            self.response({"choices":[{"finish_reason":"length","message":{"content":"This is a truncated diagnostic report."}}]}),
+            self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud fallback diagnostic report."}]}]})
+        ]
+        self.assertIn("fallback",self.ai(self.case,"analysis","private","session"))
+        self.assertIn("local",self.env["RESOLVER_BACKEND_FAILURES"])
+
+    def test_cloud_partial_and_refused_messages_rejected(self):
+        self.settings["ai_mode"]="cloud_first"
+        message={"type":"message","status":"completed","content":[{"type":"output_text","text":"Partial diagnostic advice is not sufficient."}]}
+        responses=[
+            {"status":"incomplete","output":[message]},
+            {"status":"completed","output":[dict(message,status="incomplete")]},
+            {"status":"completed","output":[dict(message,content=message["content"]+[{"type":"refusal","refusal":"Cannot complete"}])]}
+        ]
+        with patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"","INFRAOPS_LOCAL_AI_MODEL":""}):
+            for response in responses:
+                self.env["RESOLVER_BACKEND_FAILURES"].clear()
+                self.opener.open.return_value=self.response(response)
+                with self.assertRaises(RuntimeError):
+                    self.ai(self.case,"verification","private","session")
+        self.assertEqual(self.env["settle_cost"].call_count,3)
