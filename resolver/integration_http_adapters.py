@@ -2,12 +2,30 @@
 import base64
 import json
 import ssl
+import time
 import urllib.request
 from urllib.parse import urlsplit
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+def read_bounded_response(response, deadline, limit=1048576):
+    # read1 returns after an underlying read instead of waiting for a full buffer.
+    # Keep the socket inactivity timeout as well as a monotonic body deadline.
+    body=bytearray()
+    while True:
+        if time.monotonic()>=deadline:
+            raise TimeoutError('Integration response deadline exceeded')
+        chunk=response.read1(min(65536,limit+1-len(body)))
+        if time.monotonic()>=deadline:
+            raise TimeoutError('Integration response deadline exceeded')
+        if not chunk:
+            return bytes(body)
+        body.extend(chunk)
+        if len(body)>limit:
+            return None
+
 
 def basic_probe(integration, enrolled_endpoint, ca_file=None):
     paths = {"fibaro": "/api/devices", "mikrotik": "/rest/system/identity"}
@@ -26,11 +44,12 @@ def basic_probe(integration, enrolled_endpoint, ca_file=None):
             "Authorization": "Basic " + base64.b64encode(credentials).decode("ascii"),
             "Accept": "application/json"
         }, method="GET")
+        deadline=time.monotonic()+10
         with opener.open(request, timeout=5) as response:
             if response.status != 200:
                 return False
-            raw = response.read(1048577)
-            if len(raw) > 1048576:
+            raw = read_bounded_response(response, deadline)
+            if raw is None:
                 return False
             data = json.loads(raw)
             return isinstance(data, list) if integration == "fibaro" else (
@@ -56,11 +75,12 @@ def token_probe(integration, enrolled_endpoint, ca_file=None):
             "Authorization": "Bearer " + profile["token"],
             "Accept": "application/json"
         }, method="GET")
+        deadline=time.monotonic()+10
         with opener.open(request, timeout=5) as response:
             if response.status != 200:
                 return False
-            raw = response.read(1048577)
-            if len(raw) > 1048576:
+            raw = read_bounded_response(response, deadline)
+            if raw is None:
                 return False
             data = json.loads(raw)
             if not isinstance(data, dict):
