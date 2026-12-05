@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -260,13 +261,40 @@ def lifecycle(config, key):
 		run(argv, cwd=config['command_cwd'])
 
 
+def check_install_space(config, original, sources, previous_state):
+	# Aggregate requirements for paths sharing a filesystem. Keep a small reserve
+	# for state, manifests, filesystem metadata and rollback temporary files.
+	needs = {}
+	def account(path, size):
+		parent = Path(path).parent
+		while not parent.exists():
+			parent = parent.parent
+		device = parent.stat().st_dev
+		entry = needs.setdefault(device, [parent, 1048576])
+		entry[1] += size
+	account(Path(config['backup_root']) / 'backup', sum(map(len, original.values())) + len(previous_state or b''))
+	for key, data in original.items():
+		account(config[key], max(len(data), len(sources[key])))
+	account(config['state_path'], len(previous_state or b'') + 65536)
+	for parent, required in needs.values():
+		if shutil.disk_usage(parent).free < required:
+			raise OSError(f'Insufficient free space before deployment: {parent}')
+
+
 def install(config, plan, sources):
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
 		raise ValueError('Installed sources changed after preview; no changes made')
 	metadata = {key: Path(config[key]).stat() for key in original}
 	state_path = Path(config['state_path'])
+	if state_path.exists() or state_path.is_symlink():
+		private_file(state_path)
 	previous_state = state_path.read_bytes() if state_path.exists() else None
+	if set(sources) != set(original):
+		raise ValueError('Candidate source set differs from installed source set')
+	if not plan['route'] and sources != original:
+		raise ValueError('Metadata-only deployment cannot change source hashes')
+	check_install_space(config, original, sources, previous_state)
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
 	sync_directory(backup.parent)
@@ -275,7 +303,15 @@ def install(config, plan, sources):
 		atomic_write(backup / (key + '.bak'), data)
 	if previous_state is not None:
 		atomic_write(backup / 'state.json.bak', previous_state)
-	atomic_write(backup / 'deployment.json', json.dumps(plan, indent=2).encode())
+	manifest = {**plan, 'backup_hashes': {key + '.bak': digest(data) for key, data in original.items()}}
+	if previous_state is not None:
+		manifest['backup_hashes']['state.json.bak'] = digest(previous_state)
+	atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
+	for name, expected in manifest['backup_hashes'].items():
+		path = backup / name
+		private_file(path)
+		if digest(path.read_bytes()) != expected:
+			raise ValueError(f'Rollback backup integrity check failed: {name}')
 	touched = False
 	lifecycle_attempted = False
 	try:
