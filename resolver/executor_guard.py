@@ -121,6 +121,12 @@ def executor_dispatch_fence(target,dispatch,database=None):
                 conflict=db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? LIMIT 1",(dispatch,)).fetchone()
             else:
                 conflict=db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone()
-            return conflict is None
+            if conflict is not None:
+                return False
+            if target.startswith(("service:","docker:")):
+                alias=target.split(":",1)[1]
+                if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? AND target IN (?,?) LIMIT 1",(dispatch,"service:"+alias,"docker:"+alias)).fetchone():
+                    return False
+            return True
     except Exception:
         return False
