@@ -98,12 +98,14 @@ class MemoryEntry:
 			'incident_fingerprint': self.incident_fingerprint,
 			'runbook': self.runbook,
 			'strategy_index': self.strategy_index,
-			'resolver_confidence': round(self.resolver_confidence, 3),
+			'resolver_confidence': self.resolver_confidence,
+			'resolver_serial': self.resolver_serial,
 			'resolver_timestamp': self.resolver_timestamp,
-			'resolver_evidence': self.resolver_evidence,
+			'resolver_evidence': copy.deepcopy(self.resolver_evidence),
 			'chat_feedback': self.chat_feedback,
 			'chat_timestamp': self.chat_timestamp,
 			'chat_session': self.chat_session,
+			'chat_note': self.chat_note,
 			'created_at': self.created_at,
 			'age_seconds': time.time() - self.created_at,
 			'ttl_seconds': self.ttl_seconds,
@@ -428,20 +430,55 @@ class KnowledgeBridge:
 		}
 
 	def to_dict(self) -> Dict[str, Any]:
-		"""Export memory for persistence."""
+		"""Non-destructive versioned snapshot; derived indices are not authoritative."""
 		return {
+			'schema': 1,
 			'entries': {rid: entry.to_dict() for rid, entry in self.memory.items()},
-			'fingerprint_index': self.fingerprint_index,
+			'fingerprint_index': copy.deepcopy(self.fingerprint_index),
+			'events': copy.deepcopy(self.events),
 			'stats': self.get_memory_stats(),
-			'cleanup_expired_count': self.cleanup_expired()
+			'cleanup_expired_count': 0
 		}
 
 	@staticmethod
 	def from_dict(d: Dict[str, Any]) -> 'KnowledgeBridge':
-		"""Restore memory from persistence."""
-		bridge = KnowledgeBridge()
-		# Re-create entries from dict (in real implementation, would deserialize fully)
-		# For now, this is a skeletal implementation
+		"""Restore validated records; rebuild indices and never restore cached scores."""
+		if not isinstance(d,dict) or d.get('schema',1)!=1 or not isinstance(d.get('entries'),dict) or len(d['entries'])>10000:
+			raise ValueError('Invalid knowledge snapshot')
+		bridge=KnowledgeBridge()
+		for rid,row in d['entries'].items():
+			if not isinstance(row,dict) or row.get('repair_id')!=rid:
+				raise ValueError('Invalid knowledge entry identity')
+			entry=bridge.record_resolver_repair(rid,row['incident_fingerprint'],row['runbook'],row['strategy_index'],row['resolver_confidence'],row['resolver_evidence'],row.get('resolver_serial',0))
+			for name in ('created_at','resolver_timestamp'):
+				value=row[name]
+				if type(value) not in (int,float) or not math.isfinite(value) or value<0:
+					raise ValueError('Invalid knowledge timestamp')
+				setattr(entry,name,value)
+			ttl=row['ttl_seconds']
+			if type(ttl) is not int or not 1<=ttl<=365*86400:
+				raise ValueError('Invalid knowledge TTL')
+			entry.ttl_seconds=ttl
+			feedback=row.get('chat_feedback')
+			if feedback not in (None,'approved','rejected'):
+				raise ValueError('Invalid knowledge feedback')
+			stamp=row.get('chat_timestamp')
+			if stamp is not None and (type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp<0):
+				raise ValueError('Invalid feedback timestamp')
+			if feedback is not None and stamp is None:
+				raise ValueError('Missing feedback timestamp')
+			entry.chat_feedback=feedback
+			entry.chat_timestamp=stamp
+			for name in ('chat_session','chat_note'):
+				value=row.get(name)
+				if value is not None and (not isinstance(value,str) or len(value)>16384):
+					raise ValueError('Invalid feedback field')
+				setattr(entry,name,value)
+			entry.update_confidence_decayed()
+		events=d.get('events',[])
+		if not isinstance(events,list) or len(events)>100000 or any(not isinstance(e,dict) for e in events):
+			raise ValueError('Invalid knowledge audit history')
+		bridge.events=copy.deepcopy(events)
 		return bridge
 
 	def compress_knowledge(self, keep_ratio: float = 0.8) -> Dict[str, Any]:
