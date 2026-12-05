@@ -97,3 +97,23 @@ class EarlyJiraTests(unittest.TestCase):
         self.client.close_verified_incident.assert_called_once()
         self.client.append_episode.assert_called_once()
         self.assertEqual(self.fixture.rows("jira_closure")[0][2],"uncertain")
+
+
+    def test_old_verified_episode_cannot_close_after_newer_escalation(self):
+        import sqlite3
+        import time
+        stamp=time.time()-10
+        self.fixture.event(received=stamp)
+        self.fixture.phase("resolved")
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES ('alert-1',1,'fp-1','verified_repair',1,'operation','verified',?)",(stamp,))
+        self.fixture.event("resolved",received=stamp+1)
+        self.env["resolver_jira_publish"]()
+        self.fixture.event(received=stamp+2)
+        self.assertEqual(self.fixture.case()["generation"],2)
+        self.fixture.phase("escalated")
+        self.fixture.event("resolved",received=stamp+3)
+        self.env["resolver_jira_publish"]()
+        with patch.dict(os.environ,{"INFRAOPS_JIRA_AUTO_CLOSE":"1","INFRAOPS_JIRA_DONE_TRANSITION_ID":"31"}):
+            self.env["resolver_jira_close_pending"]()
+        self.client.close_verified_incident.assert_not_called()
