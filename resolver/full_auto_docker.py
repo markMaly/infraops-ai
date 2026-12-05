@@ -5,6 +5,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
+from .executor_guard import executor_dispatch_fence
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -23,6 +24,8 @@ def full_auto_docker_dispatch(q):
     if stop():
         return {"status":"blocked"}
     with LOCK:
+        if not executor_dispatch_fence('docker:'+service,dispatch):
+            return {"status":"blocked"}
         before=monitoring_container(service)
         ident=before.get("id")
         if ident!=expected or not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{64}",ident) or before.get("service")!=service or before.get("running") is not False or before.get("status")!="exited":
@@ -65,6 +68,8 @@ def full_auto_docker_dispatch(q):
             record(dict(entry))
             current=monitoring_container(service)
             if current.get("id")!=ident or current.get("service")!=service or current.get("running") is not False or current.get("status")!="exited" or stop():
+                return False
+            if not executor_dispatch_fence('docker:'+service,dispatch):
                 return False
             docker_alloy("start",ident)
             return True
