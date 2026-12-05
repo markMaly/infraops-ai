@@ -82,3 +82,34 @@ class CorrelationTests(unittest.TestCase):
         self.assertEqual(self.engine.get_stats()["total_incidents"],1)
         self.engine.index.get_service_incidents("app").clear()
         self.assertEqual(self.query()[0]["correlated_incident_id"],"retry")
+
+
+    def test_bounded_cache_evicts_oldest_from_every_index(self):
+        self.engine=IncidentCorrelation(max_incidents=2,max_edges=2)
+        self.add("old","app",700)
+        self.add("recent","app",900)
+        self.engine.record_correlation("old","recent","related",.8)
+        self.add("latest","database",999)
+        self.assertEqual(self.engine.get_stats()["total_incidents"],2)
+        self.assertNotIn("old",self.engine.incident_ids)
+        self.assertNotIn("old",self.engine.index.timestamps)
+        self.assertNotIn("old",self.engine.index.fingerprints)
+        self.assertNotIn("old",self.engine.index.get_temporal_cluster(1000))
+        self.assertEqual(self.engine.index.get_service_incidents("app"),["recent"])
+        self.assertNotIn("old-fp",self.engine.incidents_by_fingerprint)
+        self.assertEqual(self.engine.get_correlation_graph(),[])
+        for i in range(3):
+            self.engine.record_correlation("recent","other"+str(i),"related",.8)
+        self.assertEqual(len(self.engine.get_correlation_graph()),2)
+        self.engine.get_correlation_graph().clear()
+        self.assertEqual(len(self.engine.get_correlation_graph()),2)
+
+    def test_concurrent_duplicate_additions_preserve_index(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.engine=IncidentCorrelation(max_incidents=20)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda i:self.add(str(i%40),"app",900+i%40),range(200)))
+        self.assertEqual(self.engine.get_stats()["total_incidents"],20)
+        self.assertEqual(len(self.engine.index.timestamps),20)
+        self.assertEqual(set(self.engine.index.get_service_incidents("app")),self.engine.incident_ids)
+        self.assertEqual(set(self.engine.index.get_temporal_cluster(1000)),self.engine.incident_ids)
