@@ -168,10 +168,10 @@ def resolver_move(ident, generation, phase, detail, **values):
 		raise ValueError('Invalid transition field')
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
+		current=db.execute('SELECT generation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
+		if not current or current[0]!=generation or current[1] in ('resolved','escalated','observing'):
+			return False
 		if 'repair_plan_transition' in globals():
-			current=db.execute('SELECT generation FROM resolver_cases WHERE id=?',(ident,)).fetchone()
-			if not current or current[0]!=generation:
-				return False
 			if not repair_plan_transition(db,ident,generation,phase,time.time()):
 				phase,detail='escalated','Repair plan rejected out-of-order transition; no replay.'
 				repair_plan_transition(db,ident,generation,phase,time.time())
@@ -821,8 +821,8 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 	ident,generation=c['id'],c['generation']
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
-		current=db.execute('SELECT generation,operation FROM resolver_cases WHERE id=?',(ident,)).fetchone()
-		if not current or current!=(generation,c['operation']):
+		current=db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
+		if not current or current!=(generation,c['operation'],c['phase']) or current[2] in ('resolved','escalated','observing'):
 			return False
 		classifier=globals().get('repair_runbook_classification')
 		runbook=classifier(target['kind'],service_action) if classifier else 'unclassified'
@@ -1763,8 +1763,8 @@ def resolver_tick():
 				return
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
-			current = db.execute('SELECT generation,operation FROM resolver_cases WHERE id=?', (ident,)).fetchone()
-			if not current or current!=(generation,c['operation']):
+			current = db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?', (ident,)).fetchone()
+			if not current or current!=(generation,c['operation'],phase) or current[2] in ('resolved','escalated','observing'):
 				return
 			key = ident + ':' + str(generation)
 			if operation:
