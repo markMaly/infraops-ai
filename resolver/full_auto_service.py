@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .auto_policy import authorize_auto_write
+from .executor_guard import executor_dispatch_fence
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -24,6 +25,8 @@ def full_auto_service_dispatch(q):
     if os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1" or executor_stop_active():
         return {"status":"blocked"}
     with LOCK:
+        if not executor_dispatch_fence('service:'+device,dispatch):
+            return {"status":"blocked"}
         config=enrolled_devices().get(device)
         if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("allow_auto_start") is not True or config.get("independent_health_enrolled") is not True or config.get("management_independent") is not True:
             return {"status":"blocked"}
@@ -75,6 +78,8 @@ def full_auto_service_dispatch(q):
             # Audit persistence and remote observation can take time. Revalidate
             # immediately before issuing the fixed write, not just before audit.
             if stop() or enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
+                return False
+            if not executor_dispatch_fence('service:'+device,dispatch):
                 return False
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
