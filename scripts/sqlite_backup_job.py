@@ -74,8 +74,21 @@ def run_job(source, folder, metrics, keep=14):
     if type(keep) is not int or not 2 <= keep <= 365:
         raise ValueError("Retention must be between 2 and 365 snapshots")
     private_directory(folder)
-    fd = os.open(folder/".job.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    source_real, folder_real, metrics_real = source.resolve(), folder.resolve(), metrics.resolve()
+    # Metrics publication is an atomic replace, not a harmless append. Never
+    # allow it to overwrite the database, its sidecars or a managed backup.
+    if source_real.is_relative_to(folder_real) or metrics_real.is_relative_to(folder_real):
+        raise ValueError("Source and metrics must be outside the backup directory")
+    protected = {Path(str(source_real)+suffix) for suffix in ("","-wal","-shm","-journal")}
+    if metrics_real in protected or metrics.suffix!=".prom" or metrics.is_symlink():
+        raise ValueError("Unsafe metrics destination")
+    if metrics.exists() and any(p.exists() and os.path.samefile(metrics,p) for p in protected):
+        raise ValueError("Metrics aliases the live database")
+    fd = os.open(folder/".job.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "r+") as lock:
+        info=os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+            raise ValueError("Unsafe backup lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         start = time.monotonic()
         success = 0
@@ -95,6 +108,8 @@ def run_job(source, folder, metrics, keep=14):
             for item, _, data in rows[:keep]:
                 verify_backup(item, data["sha256"])
             for item, manifest, _ in rows[keep:]:
+                if any(Path(str(item)+suffix).exists() or Path(str(item)+suffix).is_symlink() for suffix in ("-wal","-shm","-journal")):
+                    continue
                 manifest.unlink()
                 item.unlink()
             sync_dir(folder)
