@@ -503,6 +503,7 @@ def resolver_jira_close_pending():
 			AND NOT EXISTS (SELECT 1 FROM resolver_cases c WHERE c.fingerprint=e.fingerprint AND (c.grafana='firing' OR c.phase NOT IN ('resolved','escalated','observing')))
 			AND NOT EXISTS (SELECT 1 FROM resolver_episodes newer WHERE newer.fingerprint=e.fingerprint AND (newer.started>e.started OR (newer.incident=e.incident AND newer.generation>e.generation)))
 			AND NOT EXISTS (SELECT 1 FROM jira_closure j WHERE j.incident=e.incident AND j.generation=e.generation)
+			AND NOT EXISTS (SELECT 1 FROM jira_delivery pending WHERE pending.issue_key=d.issue_key AND pending.state IN ('claimed','uncertain'))
 			AND NOT EXISTS (SELECT 1 FROM jira_closure j WHERE j.issue_key=d.issue_key AND j.state IN ('claimed','uncertain','unverified'))
 			ORDER BY e.started LIMIT 1""").fetchone()
 		if not row:
@@ -514,7 +515,8 @@ def resolver_jira_close_pending():
 		with resolver_database.connect(DB) as db:
 			active=db.execute("SELECT 1 FROM resolver_cases WHERE fingerprint=? AND (grafana='firing' OR phase NOT IN ('resolved','escalated','observing'))",(fingerprint,)).fetchone()
 			newer=db.execute("SELECT 1 FROM resolver_episodes n JOIN resolver_episodes e ON e.incident=? AND e.generation=? WHERE n.fingerprint=e.fingerprint AND (n.started>e.started OR (n.incident=e.incident AND n.generation>e.generation))",(ident,generation)).fetchone()
-		if active or newer:
+			pending=db.execute("SELECT 1 FROM jira_delivery WHERE issue_key=? AND state IN ('claimed','uncertain')",(key,)).fetchone()
+		if active or newer or pending:
 			# No remote request was attempted: allow a future eligibility check.
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
