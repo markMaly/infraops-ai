@@ -4,6 +4,7 @@ Reservations are intentionally not leases: an ambiguous write cannot become safe
 merely because time elapsed. Executor authorization and audit remain independent.
 """
 import sqlite3
+import math
 import time
 import re
 from contextlib import closing
@@ -21,6 +22,8 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
     if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
         raise ValueError("Invalid recovery reservation")
     now=time.time() if now is None else now
+    if type(now) not in (int,float) or not math.isfinite(now) or now<0:
+        raise ValueError("Invalid reservation timestamp")
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         recovery_reservation_schema(db)
@@ -33,6 +36,10 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
             return "quarantined" if row[3]=="quarantined" else "busy"
         if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch=? UNION ALL SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,dispatch)).fetchone():
             return "duplicate"
+        # A generation may own at most one target reservation. Otherwise two
+        # concurrent planners could reserve different targets for one dispatch phase.
+        if db.execute("SELECT 1 FROM recovery_reservations WHERE incident=? AND generation=?",(incident,generation)).fetchone():
+            return "busy"
         if plan_advance is not None:
             if not callable(plan_advance):
                 raise ValueError("Invalid plan transition callback")
