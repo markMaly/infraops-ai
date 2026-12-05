@@ -89,3 +89,26 @@ class ApplicationHealthTests(unittest.TestCase):
         for rows in (None,[{}],[{"device":"bad name","probe":"app"}],[{"device":"nuc","probe":"app","extra":1}],[{"device":str(i),"probe":str(i)} for i in range(31)]):
             with self.assertRaises(ValueError):
                 application_health_enrollment(rows)
+
+
+    def test_invalid_verification_bounds_fail_closed(self):
+        from unittest.mock import Mock
+        reader=Mock(return_value=(1,999))
+        for after,now in ((float("nan"),1000),(-float("inf"),1000),(900,float("nan")),(True,1000),(1001,1000)):
+            with self.subTest(after=after,now=now):
+                self.assertEqual(application_health("app",after,now,reader),{"status":"unknown"})
+        reader.assert_not_called()
+
+    def test_mismatched_probe_series_cannot_verify_repair(self):
+        import io
+        import json
+        from unittest.mock import patch
+        from resolver.application_health import application_probe_sample
+        metric={"job":"infraops-application","instance":"app"}
+        rows=[
+            {"metric":dict(metric,infraops_sample="value",replica="a"),"value":[1000,"1"]},
+            {"metric":dict(metric,infraops_sample="timestamp",replica="b"),"value":[1000,"999"]},
+        ]
+        with patch("urllib.request.build_opener") as build:
+            build.return_value.open.return_value=io.BytesIO(json.dumps({"status":"success","data":{"resultType":"vector","result":rows}}).encode())
+            self.assertEqual(application_health("app",900,1000,application_probe_sample),{"status":"unknown"})
