@@ -128,7 +128,24 @@ def upgrade_route(manifest, current):
 	return route
 
 
+def pending_path(config):
+	return Path(config['state_path'] + '.pending')
+
+
+def require_no_pending(config):
+	marker = pending_path(config)
+	if marker.exists() or marker.is_symlink():
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: {marker}')
+
+
+def clear_pending(config):
+	marker = pending_path(config)
+	marker.unlink()
+	sync_directory(marker.parent)
+
+
 def make_plan(repo, config, ref):
+	require_no_pending(config)
 	commit = git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').decode().strip()
 	if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
 		raise ValueError('Invalid resolved Git commit')
@@ -282,6 +299,7 @@ def check_install_space(config, original, sources, previous_state):
 
 
 def install(config, plan, sources):
+	require_no_pending(config)
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
 		raise ValueError('Installed sources changed after preview; no changes made')
@@ -312,6 +330,9 @@ def install(config, plan, sources):
 		private_file(path)
 		if digest(path.read_bytes()) != expected:
 			raise ValueError(f'Rollback backup integrity check failed: {name}')
+	# Publish a durable recovery marker before the first service or live-source change.
+	# A process death leaves this marker intact; never replay an ambiguous deployment.
+	atomic_write(pending_path(config), json.dumps({'schema': 1, 'commit': plan['commit'], 'backup': str(backup), 'original_hashes': plan['hashes'], 'candidate_hashes': {key: digest(data) for key, data in sources.items()}}, indent=2).encode())
 	touched = False
 	lifecycle_attempted = False
 	try:
@@ -352,8 +373,14 @@ def install(config, plan, sources):
 				sync_directory(state_path.parent)
 		except Exception as failure:
 			failures.append('state: ' + str(failure))
+		if not failures:
+			try:
+				clear_pending(config)
+			except Exception as failure:
+				failures.append('pending marker: ' + str(failure))
 		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else ('; original sources restored/restarted' if lifecycle_attempted else '; services untouched')
 		raise RuntimeError(f'Deployment failed: {error}{detail}. Backup: {backup}') from error
+	clear_pending(config)
 	return backup
 
 
