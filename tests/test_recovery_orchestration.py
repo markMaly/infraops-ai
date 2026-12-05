@@ -146,3 +146,12 @@ class OrchestrationTests(unittest.TestCase):
             self.assertEqual(release_undispatched_reservations(db,200),0)
             quarantine_orphaned_reservations(db,200)
         self.assertEqual(self.reserve("two","b"*64),"quarantined")
+
+
+    def test_duplicate_live_dispatch_with_missing_history_is_rejected(self):
+        self.assertEqual(self.reserve(),"claimed")
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM recovery_reservation_history")
+        self.assertEqual(reserve_recovery_target(self.db,"docker:loki","two",1,"a"*64,101),"duplicate")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],1)
