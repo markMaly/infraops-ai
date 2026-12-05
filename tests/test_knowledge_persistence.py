@@ -37,3 +37,45 @@ class KnowledgePersistenceTests(unittest.TestCase):
             snapshot["entries"]["r"][key]=value
             with self.assertRaises(ValueError):
                 KnowledgeBridge.from_dict(snapshot)
+
+
+    def test_sqlite_restart_and_revision_conflict(self):
+        import tempfile
+        from pathlib import Path
+        from resolver.knowledge_bridge import PersistentKnowledgeBridge,KnowledgeRevisionConflict
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"knowledge.db"
+            store=PersistentKnowledgeBridge(path)
+            rev,bridge=store.load()
+            self.assertEqual(rev,0)
+            bridge.record_resolver_repair("r","fp","runbook",1,.8,{"verified":True})
+            self.assertEqual(store.save(bridge,rev),1)
+            other=PersistentKnowledgeBridge(path)
+            rev,restored=other.load()
+            self.assertEqual(rev,1)
+            self.assertIn("r",restored.memory)
+            self.assertEqual(other.mutate(lambda b:b.observe_chat_rejection("r","operator","review")),2)
+            with self.assertRaises(KnowledgeRevisionConflict):
+                store.save(restored,rev)
+            rev,latest=store.load()
+            self.assertEqual(rev,2)
+            self.assertEqual(latest.memory["r"].chat_feedback,"rejected")
+            self.assertEqual(latest.get_recommendations_for_fingerprint("fp"),[])
+
+    def test_sqlite_rejects_oversize_and_invalid_snapshot(self):
+        import tempfile
+        from pathlib import Path
+        from resolver.knowledge_bridge import PersistentKnowledgeBridge
+        with tempfile.TemporaryDirectory() as tmp:
+            store=PersistentKnowledgeBridge(Path(tmp)/"knowledge.db")
+            rev,bridge=store.load()
+            bridge.record_resolver_repair("r","fp","runbook",1,.8,{"data":"x"*1000})
+            store.MAX_BYTES=100
+            with self.assertRaises(ValueError):
+                store.save(bridge,rev)
+            self.assertEqual(store.load()[0],0)
+            store.MAX_BYTES=16000000
+            bridge.memory["r"].resolver_confidence=float("nan")
+            with self.assertRaises(ValueError):
+                store.save(bridge,rev)
+            self.assertEqual(store.load()[0],0)
