@@ -20,8 +20,10 @@ def online_backup(source, destination, timeout=60):
         raise ValueError("Invalid backup timeout")
     if not stat.S_ISREG(source.lstat().st_mode):
         raise ValueError("Source must be a regular database file")
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(destination)
+    for suffix in ("","-wal","-shm","-journal"):
+        candidate=Path(str(destination)+suffix)
+        if candidate.exists() or candidate.is_symlink():
+            raise FileExistsError(candidate)
     folder = destination.parent
     info = folder.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -48,6 +50,11 @@ def online_backup(source, destination, timeout=60):
                     raise TimeoutError("SQLite backup deadline exceeded")
                 digest.update(chunk)
             os.fsync(stream.fileno())
+        # A stale sidecar would make the published snapshot unsafe to open.
+        for suffix in ("-wal","-shm","-journal"):
+            candidate=Path(str(destination)+suffix)
+            if candidate.exists() or candidate.is_symlink():
+                raise FileExistsError(candidate)
         # Atomic publication without replacing even a concurrently created file.
         os.link(temporary, destination)
         dirfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
