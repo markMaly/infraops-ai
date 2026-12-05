@@ -31,7 +31,7 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
         row=db.execute("SELECT incident,generation,dispatch,state FROM recovery_reservations WHERE target=?",(target,)).fetchone()
         if row:
             return "quarantined" if row[3]=="quarantined" else "busy"
-        if db.execute("SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,)).fetchone():
+        if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch=? UNION ALL SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,dispatch)).fetchone():
             return "duplicate"
         if plan_advance is not None:
             if not callable(plan_advance):
@@ -131,7 +131,7 @@ def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now)
       JOIN resolver_cases c ON c.id=o.incident AND c.generation=o.generation
       WHERE o.incident=? AND o.generation=? AND o.operation=? AND o.outcome='verified_repair'
       AND e.outcome='resolved' AND c.phase='resolved'
-      AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation AND x.outcome IN ('escalated','observed_recovery'))""",(incident,generation,dispatch)).fetchone()
+      AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))""",(incident,generation,dispatch)).fetchone()
     if not proof:
         return False
     db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,? ,?)",(target,incident,generation,dispatch,"verified",now))

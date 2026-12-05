@@ -187,5 +187,98 @@ class DeploymentTests(unittest.TestCase):
 			prepare.assert_not_called()
 
 
+	def test_health_rejects_nonobject_and_oversized_json(self):
+		for raw in (b'[]', b'{"status":"ok","version":"2.35"}'+b' '*4096):
+			with mock.patch.object(DEPLOY.urllib.request, 'build_opener') as factory:
+				factory.return_value.open.return_value = io.BytesIO(raw)
+				with self.assertRaises(RuntimeError):
+					DEPLOY.check_health(self.config, '2.35', attempts=1)
+
+	def test_ambiguous_upgrade_route_rejected(self):
+		entry={'from':['2.30'],'version':'2.31','script':'upgrades/upgrade-infraops-v231.py'}
+		with self.assertRaisesRegex(ValueError,'Ambiguous'):
+			DEPLOY.upgrade_route({'schema':1,'latest':'2.31','upgrades':[entry,dict(entry)]},'2.30')
+
+
+	def test_metadata_only_failure_does_not_start_services(self):
+		plan = self.plan()
+		plan['route'] = []
+		original = DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+			with self.assertRaisesRegex(RuntimeError, 'services untouched'):
+				DEPLOY.install(self.config, plan, original)
+			lifecycle.assert_not_called()
+		self.assertEqual(DEPLOY.installed_sources(self.config), original)
+		self.assertFalse(Path(self.config['state_path']).exists())
+
+	def test_atomic_write_syncs_parent_after_replace(self):
+		path = self.base / 'durable.json'
+		with mock.patch.object(DEPLOY, 'sync_directory') as sync:
+			sync.side_effect = lambda parent: self.assertEqual(path.read_bytes(), b'new')
+			DEPLOY.atomic_write(path, b'new')
+			sync.assert_called_once_with(path.parent)
+
+
+	def test_insufficient_space_prevents_lifecycle(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		with mock.patch.object(DEPLOY.shutil,'disk_usage',return_value=mock.Mock(free=0)),mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(OSError,'Insufficient free space'):
+				DEPLOY.install(self.config,plan,sources)
+			lifecycle.assert_not_called()
+		self.assertFalse(Path(self.config['backup_root']).exists())
+
+	def test_corrupt_backup_prevents_lifecycle(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		original_write=DEPLOY.atomic_write
+		def corrupt(path,data,metadata=None):
+			original_write(path,b'corrupt' if path.name=='agent_path.bak' else data,metadata)
+		with mock.patch.object(DEPLOY,'atomic_write',side_effect=corrupt),mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'backup integrity'):
+				DEPLOY.install(self.config,plan,sources)
+			lifecycle.assert_not_called()
+
+	def test_metadata_only_source_mismatch_denied(self):
+		plan=self.plan()
+		plan['route']=[]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'Metadata-only'):
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.31'),'executor_path':b'updated=True\n'})
+			lifecycle.assert_not_called()
+
+
+	def test_interrupted_deployment_marker_blocks_replay(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=KeyboardInterrupt):
+			with self.assertRaises(KeyboardInterrupt):
+				DEPLOY.install(self.config,plan,sources)
+		marker=DEPLOY.pending_path(self.config)
+		self.assertTrue(marker.exists())
+		data=json.loads(marker.read_text())
+		self.assertEqual(data['commit'],plan['commit'])
+		self.assertTrue(Path(data['backup']).is_dir())
+		with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
+			self.plan()
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
+				DEPLOY.install(self.config,plan,sources)
+			lifecycle.assert_not_called()
+
+	def test_pending_marker_cleared_only_after_success_or_complete_rollback(self):
+		for health,remain in (([None],False),([RuntimeError('offline'),None],False),([RuntimeError('offline'),RuntimeError('still offline')],True)):
+			with self.subTest(remain=remain,health=health):
+				plan=self.plan()
+				original=DEPLOY.installed_sources(self.config)
+				with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health',side_effect=health):
+					if health[0] is None:
+						DEPLOY.install(self.config,plan,original)
+					else:
+						with self.assertRaises(RuntimeError):
+							DEPLOY.install(self.config,plan,original)
+				self.assertEqual(DEPLOY.pending_path(self.config).exists(),remain)
+
+
 if __name__ == '__main__':
 	unittest.main()

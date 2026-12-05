@@ -20,12 +20,15 @@ class StopNoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 def stop_authority_config(path=LEASE_CONFIG):
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"r") as f:
         st=os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
             raise ValueError("Private stop enrollment required")
-        c=json.loads(f.read(4097))
+        raw=f.read(4097)
+        if len(raw)>4096:
+            raise ValueError("Stop enrollment exceeds limit")
+        c=json.loads(raw)
     if not isinstance(c,dict) or set(c)!={"origin","client","token"}:
         raise ValueError("Invalid stop enrollment")
     u=urllib.parse.urlsplit(c["origin"])

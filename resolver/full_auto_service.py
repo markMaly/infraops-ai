@@ -40,7 +40,7 @@ def full_auto_service_dispatch(q):
             return {"status":"blocked"}
         # Separate durable executor ledger; one start per target per hour.
         path=Path(BASE)/"automatic-service.sqlite"
-        if path.exists() and (path.is_symlink() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077):
+        if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
             return {"status":"blocked"}
         if not path.exists():
             fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)

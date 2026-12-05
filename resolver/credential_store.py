@@ -20,6 +20,11 @@ class CredentialStore:
             raise ValueError("Invalid credential identity")
         return integration, device
 
+    @staticmethod
+    def _invalidate_check(db, identity):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_check_status'").fetchone():
+            db.execute("DELETE FROM integration_check_status WHERE integration=? AND device=?", identity)
+
     def put(self, integration, device, credentials):
         identity = self._identity(integration, device)
         if not isinstance(credentials, dict) or not credentials:
@@ -30,6 +35,7 @@ class CredentialStore:
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("INSERT OR REPLACE INTO integration_credentials VALUES (?,?,?)",
                        (*identity, payload))
+            self._invalidate_check(db, identity)
 
     def resolve(self, integration, device):
         identity = self._identity(integration, device)
@@ -49,6 +55,7 @@ class CredentialStore:
                     for i, d in db.execute("SELECT integration,device FROM integration_credentials ORDER BY integration,device")]
 
     def delete(self, integration, device):
+        identity = self._identity(integration, device)
         with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("DELETE FROM integration_credentials WHERE integration=? AND device=?",
-                       self._identity(integration, device))
+            db.execute("DELETE FROM integration_credentials WHERE integration=? AND device=?", identity)
+            self._invalidate_check(db, identity)

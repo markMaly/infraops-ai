@@ -210,3 +210,16 @@ class RetrievalTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("SELECT incident,status FROM incident_identity_migrations ORDER BY incident").fetchall(),[("a","migrated"),("b","unconfirmed")])
             self.assertEqual(db.execute("SELECT target_hash FROM incident_retrieval_targets WHERE incident='a'").fetchone()[0],retrieval_target_hash({"instance":"dns1","alertname":"DNS down"}))
+
+
+    def test_changed_resource_cannot_contaminate_existing_episode(self):
+        from resolver.incident_retrieval import retrieval_target_hash
+        original={"instance":"dns1","alertname":"DNS down"}
+        with sqlite3.connect(self.db) as db:
+            record_incident_concepts(db,"a",1,original)
+            record_incident_concepts(db,"a",1,{"instance":"dns2","alertname":"CPU offline"})
+            record_incident_concepts(db,"a",1,{"alertname":"storage offline"})
+            self.assertEqual(db.execute("SELECT target_hash FROM incident_retrieval_targets").fetchone()[0],retrieval_target_hash(original))
+            self.assertEqual([r[0] for r in db.execute("SELECT concept FROM incident_concepts ORDER BY concept")],["dns","unavailable"])
+            record_incident_concepts(db,"a",1,dict(original,alertname="DNS latency"))
+            self.assertIn(("latency",),db.execute("SELECT concept FROM incident_concepts").fetchall())

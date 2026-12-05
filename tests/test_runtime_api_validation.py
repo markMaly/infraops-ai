@@ -35,7 +35,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(status()["status"],"not_configured")
         with patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"local:v1"}),patch("time.monotonic",return_value=100):
             self.assertEqual(status()["status"],"configured_unverified")
-            self.env["RESOLVER_BACKEND_FAILURES"]["local"]=120
+            self.env["RESOLVER_BACKEND_FAILURES"][("local","local:v1","http://localhost:11434/v1")]=120
             self.assertEqual(status()["cooldown_seconds"],20)
             self.assertEqual(status()["status"],"circuit_open")
             self.env["local_ai_probe"]=Mock(return_value={"status":"healthy"})

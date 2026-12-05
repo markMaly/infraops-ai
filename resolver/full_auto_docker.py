@@ -63,6 +63,9 @@ def full_auto_docker_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
+            current=monitoring_container(service)
+            if current.get("id")!=ident or current.get("service")!=service or current.get("running") is not False or current.get("status")!="exited" or stop():
+                return False
             docker_alloy("start",ident)
             return True
         def verify():

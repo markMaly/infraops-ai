@@ -25,40 +25,47 @@ class WorkerSupervisor:
 
     def tick(self):
         with self.lock:
+            failures=[]
             for name,target in self.targets.items():
-                previous=self.threads.get(name)
-                now=self.clock()
-                if previous is not None and previous.is_alive():
-                    if self.heartbeat is not None and name in self.limits:
-                        try:
-                            age=self.heartbeat(name)
-                            valid=type(age) in (int,float) and math.isfinite(age) and 0<=age<=now-self.last_start[name]
-                            if not valid:
+                try:
+                    previous=self.threads.get(name)
+                    now=self.clock()
+                    if previous is not None and previous.is_alive():
+                        if self.heartbeat is not None and name in self.limits:
+                            try:
+                                age=self.heartbeat(name)
+                                valid=type(age) in (int,float) and math.isfinite(age) and 0<=age<=now-self.last_start[name]
+                                if not valid:
+                                    age=None
+                                stale=not valid or age>self.limits[name]
+                            except Exception:
                                 age=None
-                            stale=not valid or age>self.limits[name]
-                        except Exception:
-                            age=None
-                            stale=True
-                        if stale and now-self.last_start[name]>=self.limits[name]:
-                            self.health[name]={'status':'stalled_or_unobservable','replacement_started':False,'heartbeat_age_seconds':age}
-                            if name not in self.notified:
-                                self.on_stale(name)
-                                self.notified.add(name)
-                        elif not stale:
-                            self.notified.discard(name)
-                            self.health[name]={'status':'responsive','replacement_started':False,'heartbeat_age_seconds':age}
-                    continue
-                if previous is not None and now-self.last_start[name]<60:
-                    self.health[name]={'status':'terminated_restart_cooldown','replacement_started':False}
-                    continue
-                if previous is not None:
-                    self.on_restart(name)
-                worker=threading.Thread(target=target,name="infraops-"+name,daemon=True)
-                self.threads[name]=worker
-                self.last_start[name]=now
-                self.notified.discard(name)
-                self.health[name]={'status':'starting','replacement_started':previous is not None}
-                worker.start()
+                                stale=True
+                            if stale and now-self.last_start[name]>=self.limits[name]:
+                                self.health[name]={'status':'stalled_or_unobservable','replacement_started':False,'heartbeat_age_seconds':age}
+                                if name not in self.notified:
+                                    self.on_stale(name)
+                                    self.notified.add(name)
+                            elif not stale:
+                                self.notified.discard(name)
+                                self.health[name]={'status':'responsive','replacement_started':False,'heartbeat_age_seconds':age}
+                        continue
+                    if previous is not None and now-self.last_start[name]<60:
+                        self.health[name]={'status':'terminated_restart_cooldown','replacement_started':False}
+                        continue
+                    if previous is not None:
+                        self.on_restart(name)
+                    worker=threading.Thread(target=target,name="infraops-"+name,daemon=True)
+                    worker.start()
+                    self.threads[name]=worker
+                    self.last_start[name]=now
+                    self.notified.discard(name)
+                    self.health[name]={'status':'starting','replacement_started':previous is not None}
+                except Exception as exc:
+                    failures.append(exc)
+                    self.health[name]={'status':'supervisor_error','replacement_started':False,'error_type':type(exc).__name__}
+            if failures:
+                raise failures[0]
 
     def run(self):
         while True:

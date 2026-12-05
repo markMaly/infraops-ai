@@ -22,12 +22,15 @@ class NativeNoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 def load_config(path=CONFIG):
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"r") as f:
         st=os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
             raise ValueError("Private configuration required")
-        return validate(json.loads(f.read(16385)))
+        raw=f.read(16385)
+        if len(raw)>16384:
+            raise ValueError("Configuration limit")
+        return validate(json.loads(raw))
 
 def validate(c):
     if not isinstance(c,dict) or set(c)!={"kind","origin","accepted","series","capacity_limit"} or c["accepted"] is not True:
@@ -96,6 +99,10 @@ def read_series(origin,s,now):
         tag=identity.get("infraops_sample")
         if tag not in ("value","timestamp") or tag in values or any(identity.get(k)!=v for k,v in labels.items()):
             raise ValueError("Telemetry identity mismatch")
+        series={k:v for k,v in identity.items() if k not in ("infraops_sample","__name__")}
+        if values and series!=series_labels:
+            raise ValueError("Telemetry series mismatch")
+        series_labels=series
         values[tag]=float(row["value"][1])
     return values["value"],values["timestamp"]
 

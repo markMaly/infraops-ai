@@ -26,7 +26,6 @@
     {
       "version": "2.25",
       "from": [
-        "2.23",
         "2.24"
       ],
       "script": "upgrades/upgrade-infraops-v225.py"

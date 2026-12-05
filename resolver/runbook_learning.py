@@ -4,6 +4,7 @@ No inferred command, cross-device transfer, or automatic authority.
 import sqlite3
 import time
 import json
+import math
 from contextlib import closing
 
 def runbook_performance(database,fingerprint,now=None):
@@ -24,17 +25,23 @@ def runbook_performance(database,fingerprint,now=None):
     # Multiple outcomes for one episode count once. Escalation dominates positive proof.
     episodes={}
     for row in rows:
-        key=row[:2]
-        if key not in episodes or row[2]=="escalated":
-            episodes[key]=row
-    for row in sorted(episodes.values(),key=lambda x:x[5],reverse=True):
+        episodes.setdefault(row[:2],[]).append(row)
+    for group in sorted(episodes.values(),key=lambda g:max(x[5] for x in g),reverse=True):
+        kinds={x[2] for x in group}
+        operations={x[4] for x in group if x[4]}
+        if 'escalated' in kinds or {'verified_repair','observed_recovery'}<=kinds or len(operations)>1:
+            result['unsuccessful_or_ambiguous']+=1
+            if latest is None:
+                latest='unsuccessful_or_ambiguous'
+            continue
+        row=group[0]
         ident,generation,outcome,attempts,operation,stamp,raw,started=row
         classified="unclassified"
-        if outcome=="verified_repair" and operation and attempts>0 and raw:
+        if outcome=="verified_repair" and operation and type(attempts) is int and attempts>0 and raw:
             try:
                 proof=json.loads(raw)
                 sample=proof.get("sample")
-                if proof.get("runbook")=="alloy_start" and proof.get("operation")==operation and proof.get("running") is True and isinstance(sample,list) and len(sample)>=2 and sample[0]==1:
+                if proof.get("runbook")=="alloy_start" and proof.get("operation")==operation and proof.get("running") is True and isinstance(sample,list) and len(sample)>=2 and type(sample[0]) in (int,float) and sample[0]==1 and type(sample[1]) in (int,float) and math.isfinite(sample[1]) and 0<sample[1]<=stamp+5:
                     classified="verified"
                     result["first_attempt_verified"]+=int(attempts==1)
                     if started is not None and 0<=stamp-started<=604800:
@@ -52,5 +59,5 @@ def runbook_performance(database,fingerprint,now=None):
     result["verified_fraction"]=round(result["verified"]/total,3) if total else None
     if durations:
         result["mean_recovery_seconds"]=round(sum(durations)/len(durations),1)
-    result["eligible_fast_path"]=bool(latest=="verified" and result["verified"]>=2 and result["unsuccessful_or_ambiguous"]==0 and result["unclassified"]==0)
+    result["eligible_fast_path"]=bool(latest=="verified" and result["verified"]>=2 and result["unsuccessful_or_ambiguous"]==0 and result["unclassified"]==0 and result["first_attempt_verified"]==result["verified"] and len(rows)<50)
     return result

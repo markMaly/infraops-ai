@@ -42,6 +42,7 @@ def main():
                    '+refs/heads/main:refs/remotes/origin/main')
         commit = deploy.git(args.repo, 'rev-parse', '--verify',
                             'refs/remotes/origin/main^{commit}').decode().strip()
+        deploy.require_no_pending(config)
         if json.loads(state_path.read_text())['commit'] == commit:
             print('Already deployed', commit)
             return

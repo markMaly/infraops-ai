@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -115,6 +116,8 @@ def upgrade_route(manifest, current):
 			raise ValueError('Cyclic upgrade route')
 		seen.add(current)
 		candidates = [row for row in manifest['upgrades'] if current in row.get('from', [])]
+		if len(candidates) > 1:
+			raise ValueError(f'Ambiguous upgrade route from {current}')
 		if not candidates:
 			raise ValueError(f'No supported upgrade route from {current} to {latest}; no downgrade or snapshot overwrite allowed')
 		row = candidates[0]
@@ -125,7 +128,24 @@ def upgrade_route(manifest, current):
 	return route
 
 
+def pending_path(config):
+	return Path(config['state_path'] + '.pending')
+
+
+def require_no_pending(config):
+	marker = pending_path(config)
+	if marker.exists() or marker.is_symlink():
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: {marker}')
+
+
+def clear_pending(config):
+	marker = pending_path(config)
+	marker.unlink()
+	sync_directory(marker.parent)
+
+
 def make_plan(repo, config, ref):
+	require_no_pending(config)
 	commit = git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').decode().strip()
 	if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
 		raise ValueError('Invalid resolved Git commit')
@@ -201,6 +221,15 @@ def prepare(repo, config, plan, work):
 	return sources
 
 
+def sync_directory(path):
+	if os.name == 'posix':
+		fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+		try:
+			os.fsync(fd)
+		finally:
+			os.close(fd)
+
+
 def atomic_write(path, data, metadata=None):
 	path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 	if path.is_symlink():
@@ -210,11 +239,12 @@ def atomic_write(path, data, metadata=None):
 		with os.fdopen(fd, 'wb') as file:
 			file.write(data)
 			file.flush()
+			if metadata and os.name == 'posix' and os.geteuid() == 0:
+				os.fchown(file.fileno(), metadata.st_uid, metadata.st_gid)
+			os.fchmod(file.fileno(), stat.S_IMODE(metadata.st_mode) if metadata else 0o600)
 			os.fsync(file.fileno())
-		os.chmod(temporary, stat.S_IMODE(metadata.st_mode) if metadata else 0o600)
-		if metadata and os.name == 'posix' and os.geteuid() == 0:
-			os.chown(temporary, metadata.st_uid, metadata.st_gid)
 		os.replace(temporary, path)
+		sync_directory(path.parent)
 	finally:
 		if os.path.exists(temporary):
 			os.unlink(temporary)
@@ -230,8 +260,11 @@ def check_health(config, version, attempts=30):
 	for attempt in range(attempts):
 		try:
 			with opener.open(config['health_url'], timeout=2) as response:
-				value = json.loads(response.read(4096))
-			if value.get('status') == 'ok' and value.get('version') == version:
+				raw = response.read(4097)
+				if len(raw) > 4096:
+					raise ValueError('Health response too large')
+				value = json.loads(raw)
+			if isinstance(value, dict) and value.get('status') == 'ok' and value.get('version') == version:
 				return
 		except (OSError, ValueError):
 			pass
@@ -245,23 +278,66 @@ def lifecycle(config, key):
 		run(argv, cwd=config['command_cwd'])
 
 
+def check_install_space(config, original, sources, previous_state):
+	# Aggregate requirements for paths sharing a filesystem. Keep a small reserve
+	# for state, manifests, filesystem metadata and rollback temporary files.
+	needs = {}
+	def account(path, size):
+		parent = Path(path).parent
+		while not parent.exists():
+			parent = parent.parent
+		device = parent.stat().st_dev
+		entry = needs.setdefault(device, [parent, 1048576])
+		entry[1] += size
+	account(Path(config['backup_root']) / 'backup', sum(map(len, original.values())) + len(previous_state or b''))
+	for key, data in original.items():
+		account(config[key], max(len(data), len(sources[key])))
+	account(config['state_path'], len(previous_state or b'') + 65536)
+	for parent, required in needs.values():
+		if shutil.disk_usage(parent).free < required:
+			raise OSError(f'Insufficient free space before deployment: {parent}')
+
+
 def install(config, plan, sources):
+	require_no_pending(config)
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
 		raise ValueError('Installed sources changed after preview; no changes made')
 	metadata = {key: Path(config[key]).stat() for key in original}
 	state_path = Path(config['state_path'])
+	if state_path.exists() or state_path.is_symlink():
+		private_file(state_path)
 	previous_state = state_path.read_bytes() if state_path.exists() else None
+	if set(sources) != set(original):
+		raise ValueError('Candidate source set differs from installed source set')
+	if not plan['route'] and sources != original:
+		raise ValueError('Metadata-only deployment cannot change source hashes')
+	check_install_space(config, original, sources, previous_state)
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
+	sync_directory(backup.parent)
+	sync_directory(backup.parent.parent)
 	for key, data in original.items():
 		atomic_write(backup / (key + '.bak'), data)
 	if previous_state is not None:
 		atomic_write(backup / 'state.json.bak', previous_state)
-	atomic_write(backup / 'deployment.json', json.dumps(plan, indent=2).encode())
+	manifest = {**plan, 'backup_hashes': {key + '.bak': digest(data) for key, data in original.items()}}
+	if previous_state is not None:
+		manifest['backup_hashes']['state.json.bak'] = digest(previous_state)
+	atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
+	for name, expected in manifest['backup_hashes'].items():
+		path = backup / name
+		private_file(path)
+		if digest(path.read_bytes()) != expected:
+			raise ValueError(f'Rollback backup integrity check failed: {name}')
+	# Publish a durable recovery marker before the first service or live-source change.
+	# A process death leaves this marker intact; never replay an ambiguous deployment.
+	atomic_write(pending_path(config), json.dumps({'schema': 1, 'commit': plan['commit'], 'backup': str(backup), 'original_hashes': plan['hashes'], 'candidate_hashes': {key: digest(data) for key, data in sources.items()}}, indent=2).encode())
 	touched = False
+	lifecycle_attempted = False
 	try:
 		if plan['route']:
+			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
 			touched = True
 			for key, data in sources.items():
@@ -284,8 +360,9 @@ def install(config, plan, sources):
 				except Exception as failure:
 					failures.append(key + ': ' + str(failure))
 		try:
-			lifecycle(config, 'start_commands')
-			check_health(config, plan['current'])
+			if lifecycle_attempted:
+				lifecycle(config, 'start_commands')
+				check_health(config, plan['current'])
 		except Exception as failure:
 			failures.append('restart/health: ' + str(failure))
 		try:
@@ -293,10 +370,17 @@ def install(config, plan, sources):
 				atomic_write(state_path, previous_state)
 			elif state_path.exists():
 				state_path.unlink()
+				sync_directory(state_path.parent)
 		except Exception as failure:
 			failures.append('state: ' + str(failure))
-		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else '; original sources restored/restarted'
+		if not failures:
+			try:
+				clear_pending(config)
+			except Exception as failure:
+				failures.append('pending marker: ' + str(failure))
+		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else ('; original sources restored/restarted' if lifecycle_attempted else '; services untouched')
 		raise RuntimeError(f'Deployment failed: {error}{detail}. Backup: {backup}') from error
+	clear_pending(config)
 	return backup
 
 
