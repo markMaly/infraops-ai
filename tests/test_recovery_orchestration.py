@@ -226,4 +226,4 @@ class OrchestrationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
             db.execute("INSERT INTO resolver_settings VALUES (1,?)",(json.dumps({"recovery_failure_domains":[["invalid"]]}),))
-        self.assertEqual(reserve_recovery_target(self.db,"service:dns1","one",1,"a"*64,100),"busy")
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns1","one",1,"a"*64,100),"topology_unavailable")
