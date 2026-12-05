@@ -54,3 +54,48 @@ class SQLiteBackupTests(unittest.TestCase):
             BACKUP.online_backup(self.source, self.dest)
         self.assertFalse(self.source.exists())
         self.assertFalse(self.dest.exists())
+
+
+    def test_verify_valid_snapshot_and_detect_tampering(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.execute("INSERT INTO incidents VALUES ('first')")
+            db.commit()
+        expected = BACKUP.online_backup(self.source, self.dest)
+        self.assertEqual(BACKUP.verify_backup(self.dest, expected), expected)
+        with closing(sqlite3.connect(self.dest)) as db:
+            db.execute("INSERT INTO incidents VALUES ('changed')")
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            BACKUP.verify_backup(self.dest, expected)
+
+    def test_verify_rejects_sidecars_and_insecure_permissions(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.commit()
+        expected = BACKUP.online_backup(self.source, self.dest)
+        sidecar=Path(str(self.dest)+"-wal")
+        sidecar.touch()
+        with self.assertRaisesRegex(ValueError,"standalone"):
+            BACKUP.verify_backup(self.dest,expected)
+        sidecar.unlink()
+        self.dest.chmod(0o644)
+        with self.assertRaisesRegex(ValueError,"private"):
+            BACKUP.verify_backup(self.dest,expected)
+
+    def test_invalid_timeout_and_checksum_rejected(self):
+        for timeout in (True,float("nan"),float("inf"),0,-1,3601):
+            with self.subTest(timeout=timeout):
+                with self.assertRaises(ValueError):
+                    BACKUP.online_backup(self.source,self.dest,timeout)
+                with self.assertRaises(ValueError):
+                    BACKUP.verify_backup(self.dest,"0"*64,timeout)
+        with self.assertRaisesRegex(ValueError,"64 hex"):
+            BACKUP.verify_backup(self.dest,"invalid")
+
+    def test_matching_hash_of_corrupt_database_is_insufficient(self):
+        self.dest.write_bytes(b"not a database")
+        self.dest.chmod(0o600)
+        expected=hashlib.sha256(self.dest.read_bytes()).hexdigest()
+        with self.assertRaises(sqlite3.DatabaseError):
+            BACKUP.verify_backup(self.dest,expected)
