@@ -179,3 +179,22 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.env["resolver_ingest"]()
         self.assertTrue(path.with_suffix(".bad").exists())
         self.assertEqual(self.f.rows("resolver_cases"),[])
+
+    def test_symlink_inbox_is_quarantined_without_reading_target(self):
+        target=self.f.inbox/"external.txt"
+        target.write_text("unchanged")
+        path=self.f.inbox/"link.json"
+        path.symlink_to(target)
+        self.env["resolver_ingest"]()
+        self.assertTrue(path.with_suffix(".bad").is_symlink())
+        self.assertEqual(target.read_text(),"unchanged")
+        self.assertEqual(self.f.rows("resolver_cases"),[])
+
+    def test_orphan_alias_cannot_be_rebound(self):
+        with sqlite3.connect(self.f.db) as db:
+            db.execute("INSERT INTO incident_aliases VALUES (?,?)",("orphan","missing"))
+        path=self.f.inbox/"orphan.json"
+        path.write_text(json.dumps([{"id":"orphan","fingerprint":"fp","received":time.time(),"status":"firing","labels":{}}]))
+        self.env["resolver_ingest"]()
+        self.assertTrue(path.with_suffix(".bad").exists())
+        self.assertEqual(self.f.rows("resolver_cases"),[])
