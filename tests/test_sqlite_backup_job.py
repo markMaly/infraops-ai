@@ -57,3 +57,18 @@ class BackupJobTests(unittest.TestCase):
         for keep in (True,0,1,366):
             with self.assertRaises(ValueError):
                 JOB.run_job(self.source,self.folder,self.metrics,keep=keep)
+
+    def test_metrics_cannot_overwrite_database(self):
+        before=self.source.read_bytes()
+        for destination in (self.source,Path(str(self.source)+"-wal"),self.folder/"backup.prom"):
+            with self.assertRaises(ValueError):
+                JOB.run_job(self.source,self.folder,destination)
+        self.assertEqual(self.source.read_bytes(),before)
+        self.assertEqual(list(self.folder.iterdir()),[])
+
+    def test_source_inside_retention_directory_rejected(self):
+        source=self.folder/"history.db"
+        source.write_bytes(self.source.read_bytes())
+        with self.assertRaises(ValueError):
+            JOB.run_job(source,self.folder,self.metrics)
+        self.assertTrue(source.exists())
