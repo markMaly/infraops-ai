@@ -36,11 +36,20 @@ class JiraHistory:
         if len(raw)>1048576:
             raise ValueError("Jira response too large")
         data=json.loads(raw)
+        if not isinstance(data,dict) or not isinstance(data.get("issues"),list) or len(data["issues"])>50:
+            raise ValueError("Invalid Jira search response")
+        # A partial or malformed search is not proof that no matching issue exists.
+        if data.get("nextPageToken") or data.get("isLast") is False:
+            raise ValueError("Incomplete Jira search; reconciliation required")
         rows=[]
-        for issue in data.get("issues",[])[:50]:
-            key=issue.get("key","")
-            if not isinstance(key,str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+",key):
-                continue
+        seen=set()
+        for issue in data["issues"]:
+            if not isinstance(issue,dict):
+                raise ValueError("Malformed Jira issue")
+            key=self._validate_key(issue.get("key"))
+            if key in seen:
+                raise ValueError("Duplicate Jira issue identity")
+            seen.add(key)
             fields=issue.get("fields") or {}
             status=(fields.get("status") or {}).get("statusCategory") or {}
             rows.append({"key":key,"done":status.get("key")=="done"})
