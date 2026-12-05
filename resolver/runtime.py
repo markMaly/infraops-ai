@@ -594,6 +594,50 @@ def resolver_jira_publish():
 			resolver_log(db,ident,'jira_delivery',{'generation':generation,'state':state,'issue_key':key})
 
 
+def resolver_jira_reopen_pending():
+	"""Reopen a previously confirmed closed ticket once per firing episode."""
+	import os
+	flags=('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_REOPEN')
+	if any(os.environ.get(k)!='1' for k in flags):
+		return
+	transition=os.environ.get('INFRAOPS_JIRA_REOPEN_TRANSITION_ID','')
+	if not transition.isascii() or not transition.isdecimal():
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		db.execute("CREATE TABLE IF NOT EXISTS jira_closure (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		db.execute("CREATE TABLE IF NOT EXISTS jira_reopen (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		row=db.execute("""SELECT c.id,c.generation,j.issue_key
+			FROM resolver_cases c JOIN resolver_episodes e ON e.fingerprint=c.fingerprint
+			JOIN jira_closure j ON j.incident=e.incident AND j.generation=e.generation
+			WHERE c.grafana='firing' AND c.phase NOT IN ('resolved','observing')
+			AND j.state IN ('closed','already_done') AND j.issue_key IS NOT NULL
+			AND (e.started<c.started OR (e.incident=c.id AND e.generation<c.generation))
+			AND NOT EXISTS (SELECT 1 FROM jira_reopen r WHERE r.incident=c.id AND r.generation=c.generation)
+			AND NOT EXISTS (SELECT 1 FROM jira_reopen r WHERE r.issue_key=j.issue_key AND r.state IN ('claimed','uncertain','unverified'))
+			AND NOT EXISTS (SELECT 1 FROM jira_closure x WHERE x.issue_key=j.issue_key AND x.state IN ('claimed','uncertain','unverified'))
+			ORDER BY c.started,j.updated DESC LIMIT 1""").fetchone()
+		if not row:
+			return
+		ident,generation,key=row
+		db.execute("INSERT INTO jira_reopen VALUES (?,?,'claimed',?,?)",(ident,generation,key,time.time()))
+	state='uncertain'
+	try:
+		with resolver_database.connect(DB) as db:
+			current=db.execute("SELECT generation,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
+		if current!=(generation,'firing') or any(os.environ.get(k)!='1' for k in flags):
+			state='cancelled'
+		else:
+			reply=resolver_jira_client().reopen_recurring_incident(key,transition)
+			if reply in ('reopened','already_open','transition_unavailable','unverified'):
+				state=reply
+	except Exception:
+		pass
+	with resolver_database.connect(DB) as db:
+		db.execute("UPDATE jira_reopen SET state=?,updated=? WHERE incident=? AND generation=? AND state='claimed'",(state,time.time(),ident,generation))
+		resolver_log(db,ident,'jira_reopen',{'generation':generation,'issue_key':key,'status':state})
+
+
 def resolver_jira_close_pending():
 	"""Independent durable closure claim; never replay an ambiguous transition."""
 	import os
@@ -667,6 +711,7 @@ def resolver_jira_worker():
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
 			resolver_jira_publish()
+			resolver_jira_reopen_pending()
 			resolver_jira_close_pending()
 			if 'problem_publish' in globals():
 				resolver_jira_problems()
