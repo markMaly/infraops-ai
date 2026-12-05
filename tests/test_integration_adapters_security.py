@@ -111,3 +111,39 @@ class AdapterTests(unittest.TestCase):
             start=time.monotonic()
             self.assertFalse(isolated_integration_probe({}, {}, timeout=0.1))
             self.assertLess(time.monotonic()-start,5)
+
+
+    def test_qnap_authentication_and_logout_flow(self):
+        from resolver.integration_http_adapters import qnap_probe
+        from urllib.parse import parse_qs
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory:
+            opener=factory.return_value
+            probe=qnap_probe("https://nas")
+            profile={"endpoint":"https://nas","username":"monitor","password":"p&+"}
+            self.assertFalse(probe(dict(profile,endpoint="https://other")))
+            opener.open.assert_not_called()
+            opener.open.side_effect=[Response(b"<QDocRoot><authPassed>1</authPassed><authSid>abc123</authSid></QDocRoot>"),Response(b"")]
+            self.assertTrue(probe(profile))
+            login,logout=[call.args[0] for call in opener.open.call_args_list]
+            self.assertEqual(login.full_url,"https://nas/cgi-bin/authLogin.cgi")
+            self.assertEqual(login.get_method(),"POST")
+            self.assertEqual(parse_qs(login.data.decode())["pwd"],["cCYr"])
+            self.assertEqual(logout.full_url,"https://nas/cgi-bin/authLogout.cgi")
+            self.assertEqual(parse_qs(logout.data.decode())["sid"],["abc123"])
+
+    def test_qnap_rejects_anonymous_failed_partial_and_malformed_authentication(self):
+        from resolver.integration_http_adapters import qnap_probe
+        bodies=[b"<QDocRoot/>",b"<QDocRoot><authPassed>0</authPassed><authSid>abc</authSid></QDocRoot>",b"<QDocRoot><authPassed>1</authPassed><authSid>abc</authSid><need_2sv>1</need_2sv></QDocRoot>",b"<QDocRoot><authPassed>1</authPassed><authPassed>0</authPassed><authSid>abc</authSid></QDocRoot>",b"<!DOCTYPE x><QDocRoot/>",b"<broken"]
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory:
+            probe=qnap_probe("https://nas")
+            for body in bodies:
+                with self.subTest(body=body):
+                    opener=factory.return_value
+                    opener.reset_mock()
+                    opener.open.return_value=Response(body)
+                    self.assertFalse(probe({"endpoint":"https://nas","username":"u","password":"p"}))
+                    opener.open.assert_called_once()
+
+    def test_qnap_isolated_child_rejects_wrong_origin(self):
+        from resolver.integration_registry import isolated_integration_probe
+        self.assertFalse(isolated_integration_probe({"integration":"qnap","endpoint":"https://nas"},{"endpoint":"https://other","username":"u","password":"p"},timeout=5))
