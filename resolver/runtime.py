@@ -419,7 +419,8 @@ def resolver_jira_open():
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
 		db.execute("CREATE TABLE IF NOT EXISTS jira_open_cases (fingerprint TEXT PRIMARY KEY,state TEXT,issue_key TEXT,updated REAL)")
-		row=db.execute("SELECT c.id,c.fingerprint,c.generation FROM resolver_cases c LEFT JOIN jira_open_cases j ON j.fingerprint=c.fingerprint WHERE c.grafana='firing' AND c.phase NOT IN ('resolved','escalated','observing') AND j.fingerprint IS NULL ORDER BY c.started LIMIT 1").fetchone()
+		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		row=db.execute("SELECT c.id,c.fingerprint,c.generation FROM resolver_cases c LEFT JOIN jira_open_cases j ON j.fingerprint=c.fingerprint WHERE NOT EXISTS (SELECT 1 FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=c.fingerprint AND d.state IN ('claimed','uncertain')) AND c.grafana='firing' AND c.phase NOT IN ('resolved','escalated','observing') AND j.fingerprint IS NULL ORDER BY c.started LIMIT 1").fetchone()
 		if not row: return
 		ident,fingerprint,generation=row
 		db.execute("INSERT INTO jira_open_cases VALUES (?,'claimed',NULL,?)",(fingerprint,time.time()))
@@ -462,6 +463,10 @@ def resolver_jira_publish():
 		with resolver_database.connect(DB) as db:
 			db.execute("CREATE TABLE IF NOT EXISTS jira_open_cases (fingerprint TEXT PRIMARY KEY,state TEXT,issue_key TEXT,updated REAL)")
 			opened=db.execute("SELECT state,issue_key FROM jira_open_cases WHERE fingerprint=?",(fingerprint,)).fetchone()
+		with resolver_database.connect(DB) as db:
+			uncertain=db.execute("SELECT 1 FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=? AND d.state IN ('claimed','uncertain') AND NOT (d.incident=? AND d.generation=?)",(fingerprint,ident,generation)).fetchone()
+		if uncertain:
+			raise RuntimeError('Prior Jira delivery requires fingerprint reconciliation')
 		if opened and opened[0]!='sent' and not prior:
 			# Eventual search consistency cannot disprove a timed-out create.
 			raise RuntimeError('Early Jira ticket creation requires reconciliation')
@@ -471,18 +476,7 @@ def resolver_jira_publish():
 		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		client.append_episode(key,marker,outcome,attempts)
 		state='sent'
-		# Closing is separate from publishing and requires independently verified evidence.
-		if outcome=='resolved' and os.environ.get('INFRAOPS_JIRA_AUTO_CLOSE')=='1':
-			with resolver_database.connect(DB) as db:
-				verified=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(ident,generation)).fetchone()
-				active=db.execute("SELECT 1 FROM resolver_cases WHERE fingerprint=? AND (grafana='firing' OR phase NOT IN ('resolved','escalated','observing'))",(fingerprint,)).fetchone()
-			if verified and not active:
-				try:
-					closure=client.close_verified_incident(key,os.environ.get('INFRAOPS_JIRA_DONE_TRANSITION_ID',''))
-				except Exception:
-					closure='uncertain'
-				with resolver_database.connect(DB) as db:
-					resolver_log(db,ident,'jira_closure',{'generation':generation,'issue_key':key,'status':closure})
+
 	except Exception as exc:
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'jira_delivery_uncertain',{'generation':generation,'error_type':type(exc).__name__})
@@ -490,6 +484,51 @@ def resolver_jira_publish():
 		with resolver_database.connect(DB) as db:
 			db.execute('UPDATE jira_delivery SET state=?,issue_key=?,updated=? WHERE incident=? AND generation=?',(state,key,time.time(),ident,generation))
 			resolver_log(db,ident,'jira_delivery',{'generation':generation,'state':state,'issue_key':key})
+
+
+def resolver_jira_close_pending():
+	"""Independent durable closure claim; never replay an ambiguous transition."""
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		db.execute("CREATE TABLE IF NOT EXISTS jira_closure (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		row=db.execute("""SELECT e.incident,e.generation,e.fingerprint,d.issue_key
+			FROM resolver_episodes e JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation
+			WHERE e.outcome='resolved' AND d.state='sent' AND d.issue_key IS NOT NULL
+			AND EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation AND o.outcome='verified_repair')
+			AND NOT EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation AND o.outcome IN ('escalated','observed_recovery'))
+			AND NOT EXISTS (SELECT 1 FROM resolver_cases c WHERE c.fingerprint=e.fingerprint AND (c.grafana='firing' OR c.phase NOT IN ('resolved','escalated','observing')))
+			AND NOT EXISTS (SELECT 1 FROM jira_closure j WHERE j.incident=e.incident AND j.generation=e.generation)
+			AND NOT EXISTS (SELECT 1 FROM jira_closure j WHERE j.issue_key=d.issue_key AND j.state IN ('claimed','uncertain','unverified'))
+			ORDER BY e.started LIMIT 1""").fetchone()
+		if not row:
+			return
+		ident,generation,fingerprint,key=row
+		db.execute("INSERT INTO jira_closure VALUES (?,?,'claimed',?,?)",(ident,generation,key,time.time()))
+	state='uncertain'
+	try:
+		with resolver_database.connect(DB) as db:
+			active=db.execute("SELECT 1 FROM resolver_cases WHERE fingerprint=? AND (grafana='firing' OR phase NOT IN ('resolved','escalated','observing'))",(fingerprint,)).fetchone()
+		if active:
+			# No remote request was attempted: allow a future eligibility check.
+			with resolver_database.connect(DB) as db:
+				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
+			return
+		if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+			with resolver_database.connect(DB) as db:
+				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
+			return
+		reply=resolver_jira_client().close_verified_incident(key,os.environ.get('INFRAOPS_JIRA_DONE_TRANSITION_ID',''))
+		if reply in ('closed','already_done','transition_unavailable','unverified'):
+			state=reply
+	except Exception:
+		pass
+	with resolver_database.connect(DB) as db:
+		db.execute("UPDATE jira_closure SET state=?,updated=? WHERE incident=? AND generation=? AND state='claimed'",(state,time.time(),ident,generation))
+		resolver_log(db,ident,'jira_closure',{'generation':generation,'issue_key':key,'status':state})
 
 
 def resolver_jira_problems():
@@ -516,6 +555,7 @@ def resolver_jira_worker():
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
 			resolver_jira_publish()
+			resolver_jira_close_pending()
 			if 'problem_publish' in globals():
 				resolver_jira_problems()
 			resolver_worker_heartbeat('jira','ok')
