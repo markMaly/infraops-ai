@@ -63,6 +63,8 @@ def application_probe_sample(probe):
 def application_health(probe,after,now=None,reader=application_probe_sample):
     now=time.time() if now is None else now
     try:
+        if any(type(x) not in (int,float) or not math.isfinite(x) for x in (after,now)) or after>now:
+            return {"status":"unknown"}
         v,t=reader(probe)
         if type(v) not in (int,float) or v not in (0,1) or type(t) not in (int,float) or not math.isfinite(t) or not -5<=now-t<=120 or t<=after:
             return {"status":"unknown"}
