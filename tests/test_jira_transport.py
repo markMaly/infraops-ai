@@ -11,7 +11,7 @@ class JiraTransportTests(unittest.TestCase):
     def response(self,value):
         self.client.opener.open.return_value=io.BytesIO(json.dumps(value).encode())
     def test_search_is_scoped_and_hashed(self):
-        self.response({"issues":[{"key":"OPS-1","fields":{"status":{"statusCategory":{"key":"done"}}}},{"key":"invalid"}]})
+        self.response({"issues":[{"key":"OPS-1","fields":{"status":{"statusCategory":{"key":"done"}}}}]})
         self.assertEqual(self.client.search("private label"),[{"key":"OPS-1","done":True}])
         req=self.client.opener.open.call_args.args[0]
         self.assertEqual(req.get_method(),"POST")
@@ -57,3 +57,12 @@ class JiraTransportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 action()
         self.assertIsNone(JiraNoRedirect().redirect_request(None,None,302,"",{},"https://other"))
+
+    def test_incomplete_or_corrupt_search_fails_closed(self):
+        for body in ({}, {"issues":[],"nextPageToken":"next"}, {"issues":[],"isLast":False},
+                     {"issues":[{"key":"OTHER-1"}]}, {"issues":[{"key":"invalid"}]},
+                     {"issues":[{"key":"OPS-1"},{"key":"OPS-1"}]}):
+            with self.subTest(body=body):
+                self.response(body)
+                with self.assertRaises(ValueError):
+                    self.client.search("fp")
