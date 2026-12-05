@@ -121,7 +121,7 @@ def resolver_local_backend_status():
 	settings=resolver_settings()
 	model=settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
 	configured=bool(os.environ.get('INFRAOPS_LOCAL_AI_URL') and model)
-	cooldown=max(0,math.ceil(globals().get('RESOLVER_BACKEND_FAILURES',{}).get('local',0)-time.monotonic()))
+	cooldown=max(0,math.ceil(globals().get('RESOLVER_BACKEND_FAILURES',{}).get(('local',model,os.environ.get('INFRAOPS_LOCAL_AI_URL','')),0)-time.monotonic()))
 	return {'configured':configured,'model':model,'status':'circuit_open' if cooldown else 'configured_unverified' if configured else 'not_configured','cooldown_seconds':cooldown}
 
 
@@ -378,7 +378,12 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	providers={'local':local,'cloud':cloud}
 	backends=[(name,providers[name]) for name in decision['backends']]
 	for name, backend in backends:
-		if RESOLVER_BACKEND_FAILURES.get(name, 0) > time.monotonic():
+		circuit_key=('local',model,endpoint) if name=='local' else ('cloud',cloud_model)
+		# Retire expired entries so configuration changes do not accumulate indefinitely.
+		for expired,deadline in list(RESOLVER_BACKEND_FAILURES.items()):
+			if deadline<=time.monotonic() and RESOLVER_BACKEND_FAILURES.get(expired)==deadline:
+				RESOLVER_BACKEND_FAILURES.pop(expired,None)
+		if RESOLVER_BACKEND_FAILURES.get(circuit_key, 0) > time.monotonic():
 			record(name, 'circuit_open')
 			continue
 		started_backend=time.monotonic()
@@ -388,10 +393,10 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			if validator and not validator(report):
 				raise ValueError('Incomplete model report')
 		except Exception as exc:
-			RESOLVER_BACKEND_FAILURES[name] = time.monotonic() + 60
+			RESOLVER_BACKEND_FAILURES[circuit_key] = time.monotonic() + 60
 			record(name, type(exc).__name__,min(600000,max(0,int((time.monotonic()-started_backend)*1000))))
 			continue
-		RESOLVER_BACKEND_FAILURES.pop(name, None)
+		RESOLVER_BACKEND_FAILURES.pop(circuit_key, None)
 		record(name, 'success',min(600000,max(0,int((time.monotonic()-started_backend)*1000))))
 		return report
 	raise RuntimeError('Configured AI backends unavailable')
@@ -1303,7 +1308,7 @@ def resolver_troubleshoot(c,labels,service_target,docker_target):
 	endpoint=os.environ.get('INFRAOPS_LOCAL_AI_URL','')
 	model=settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
 	choose=None
-	if endpoint and model and settings.get('ai_mode')!='cloud_first' and RESOLVER_BACKEND_FAILURES.get('local',0)<=time.monotonic():
+	if endpoint and model and settings.get('ai_mode')!='cloud_first' and RESOLVER_BACKEND_FAILURES.get(('local',model,endpoint),0)<=time.monotonic():
 		choose=lambda remaining,observations:diagnostic_local_choice(endpoint,model,remaining,observations)
 	result=diagnostic_loop(checks,choose)
 	with resolver_database.connect(DB) as db:
