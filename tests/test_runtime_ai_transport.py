@@ -220,3 +220,29 @@ class RuntimeTransportTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.ai(self.case,"analysis","private","session")
         self.assertEqual(self.opener.open.call_count,1)
+
+    def test_both_backends_unavailable_incident_never_dispatches_unknown_runbook(self):
+        self.settings["ai_mode"]="local_first"
+        self.opener.open.side_effect=TimeoutError
+        import sqlite3
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("UPDATE incidents SET event=?",(json.dumps({"labels":{"alertname":"unknown"}}),))
+        self.fixture.tick()
+        self.assertEqual(self.fixture.case()["phase"],"resolving")
+        self.fixture.due()
+        self.fixture.tick()
+        self.assertEqual(self.fixture.case()["phase"],"escalated")
+        self.fixture.rpc.assert_not_called()
+        self.assertEqual(self.fixture.rows("resolver_memory"),[])
+        self.assertEqual(self.opener.open.call_count,2)
+        self.env["reserve_cost"].assert_called_once()
+        self.env["settle_cost"].assert_not_called()
+
+    def test_local_unavailable_and_cloud_budget_exhausted(self):
+        self.settings["ai_mode"]="local_first"
+        self.opener.open.side_effect=TimeoutError
+        self.env["reserve_cost"].side_effect=RuntimeError("budget exhausted")
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_called_once()
+        self.env["settle_cost"].assert_not_called()
