@@ -635,3 +635,43 @@ def verified_knowledge_recommendations(database,fingerprint,verified_repairs,now
             continue
     return [{"repair_id":entry.repair_id,"runbook":entry.runbook,"score":round(score,3),"authority":"none"}
             for entry,score,_ in current.get_recommendations_for_fingerprint(fingerprint,now,max_count=3)]
+
+
+def record_verified_knowledge_feedback(database,fingerprint,repair_id,verdict,now=None):
+    """Authenticated operator feedback, never an execution approval."""
+    import re
+    if not isinstance(fingerprint,str) or not 0<len(fingerprint)<=256 or not isinstance(repair_id,str) or not re.fullmatch(r"[a-f0-9]{64}",repair_id) or verdict not in ("approved","rejected"):
+        raise ValueError("Invalid knowledge feedback")
+    now=time.time() if now is None else now
+    # Revalidate against durable repair evidence, including rejected repairs.
+    if 'infrastructure_knowledge' in globals():
+        projection=infrastructure_knowledge(database,fingerprint,now=now)
+    else:
+        from .infrastructure_knowledge import infrastructure_knowledge as read_knowledge
+        projection=read_knowledge(database,fingerprint,now=now)
+    matched=None
+    for repair in projection["verified_repairs"]:
+        runbook=repair.get("runbook")
+        stamp=repair.get("observed")
+        if repair.get("terminal_verified") is not True or repair.get("authority")!="none" or not isinstance(runbook,str) or runbook=="unclassified" or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<stamp<=now or now-stamp>=14*86400:
+            continue
+        identity=hashlib.sha256(json.dumps([fingerprint,runbook,stamp],separators=(",",":")).encode()).hexdigest()
+        if identity==repair_id:
+            matched=(runbook,stamp)
+            break
+    if matched is None:
+        raise ValueError("Repair evidence unavailable or expired")
+    store=PersistentKnowledgeBridge(database)
+    runbook,stamp=matched
+    def apply(bridge):
+        entry=bridge.record_resolver_repair(repair_id,fingerprint,runbook,1,.8,{"terminal_verified":True})
+        entry.created_at=stamp
+        entry.resolver_timestamp=stamp
+        if entry.chat_feedback==verdict:
+            return
+        if verdict=="approved":
+            bridge.observe_chat_approval(repair_id,"authenticated_operator")
+        else:
+            bridge.observe_chat_rejection(repair_id,"authenticated_operator")
+    revision=store.mutate(apply)
+    return {"status":"recorded","revision":revision,"authority":"none"}
