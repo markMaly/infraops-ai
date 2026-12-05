@@ -54,3 +54,29 @@ class IntegrationChecksTests(unittest.TestCase):
             with patch("resolver.integration_checks.time.time",return_value=100):
                 checks.check("fibaro","hc3")
             self.assertEqual(adapter.call_count,2)
+
+
+    def test_stranded_probe_returns_and_cannot_revalidate_later(self):
+        from threading import Event
+        with tempfile.TemporaryDirectory() as tmp:
+            service=IntegrationService(Path(tmp)/"db.sqlite",Fernet.generate_key())
+            service.change({"action":"save","integration":"fibaro","device":"hc3","endpoint":"https://hc3","credentials":{"username":"test","password":"secret"}})
+            release=Event()
+            entered=Event()
+            def adapter(profile):
+                entered.set()
+                release.wait(5)
+                return True
+            checks=ConnectionChecks(service,{("fibaro","hc3"):adapter},probe_timeout=0.05)
+            try:
+                self.assertEqual(checks.check("fibaro","hc3")["status"],"failed")
+                self.assertTrue(entered.is_set())
+                self.assertEqual(checks.check("fibaro","hc3")["status"],"busy")
+            finally:
+                release.set()
+            self.assertEqual(checks.status("fibaro","hc3")["status"],"failed")
+
+    def test_invalid_probe_timeout(self):
+        for timeout in (True,0,-1,float("nan"),float("inf"),301):
+            with self.assertRaises(ValueError):
+                ConnectionChecks(None,{},probe_timeout=timeout)
