@@ -285,16 +285,18 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	import os
 	import urllib.request
 	import urllib.parse
-	mode = resolver_settings().get('ai_mode', 'local_first')
+	settings = resolver_settings()
+	mode = settings.get('ai_mode', 'local_first')
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
-	model = resolver_settings().get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
+	model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
+	cloud_model = settings[stage+'_model']
 	if mode not in ('local_first', 'local_only', 'cloud_first', 'hybrid'):
 		raise ValueError('Invalid AI routing mode')
 	def record(backend, outcome, latency_ms=0):
 		with resolver_database.connect(DB) as db:
 			resolver_log(db, case['id'], 'ai_backend', {'backend': backend, 'stage': stage, 'outcome': outcome})
 			if 'record_ai_attempt' in globals():
-				selected_model=model if backend=='local' else resolver_settings()[stage+'_model']
+				selected_model=model if backend=='local' else cloud_model
 				record_ai_attempt(db,case,backend,selected_model,stage,outcome if outcome in ('success','circuit_open') else 'failed',latency_ms)
 	def local():
 		url = urllib.parse.urlsplit(endpoint)
@@ -334,7 +336,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		if not callable(project):
 			raise RuntimeError('Cloud privacy projection unavailable')
 		labels=json.loads(case.get('event','{}')).get('labels',{})
-		payload = {'model': resolver_settings()[stage+'_model'], 'input': project(stage,labels,rows), 'store': False, 'max_output_tokens': 1000}
+		payload = {'model': cloud_model, 'input': project(stage,labels,rows), 'store': False, 'max_output_tokens': 1000}
 		request = urllib.request.Request('https://api.openai.com/v1/responses', data=json.dumps(payload).encode(), headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
 		class RejectRedirect(urllib.request.HTTPRedirectHandler):
 			def redirect_request(self, *args, **kwargs):
@@ -370,7 +372,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		# Compatibility with standalone V2.32 regression fixture.
 		decision={'backends':['local'] if mode=='local_only' else ['cloud','local'] if mode=='cloud_first' else ['local','cloud'],'reason':'legacy_route'}
 	if os.environ.get('INFRAOPS_CONTINUOUS_LEARNING_ENABLED')=='1':
-		decision=feedback_route(DB,decision,stage,{'local':model,'cloud':resolver_settings()[stage+'_model']})
+		decision=feedback_route(DB,decision,stage,{'local':model,'cloud':cloud_model})
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,**decision})
 	providers={'local':local,'cloud':cloud}
