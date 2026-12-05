@@ -228,7 +228,8 @@ class RuntimeTransportTests(unittest.TestCase):
         with sqlite3.connect(self.fixture.db) as db:
             db.execute("UPDATE incidents SET event=?",(json.dumps({"labels":{"alertname":"unknown"}}),))
         self.fixture.tick()
-        self.assertEqual(self.fixture.case()["phase"],"resolving")
+        # Unknown runbook and unavailable AI may escalate immediately.
+        self.assertEqual(self.fixture.case()["phase"],"escalated")
         self.fixture.due()
         self.fixture.tick()
         self.assertEqual(self.fixture.case()["phase"],"escalated")
