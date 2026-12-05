@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily InfraOps SQLite backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=300
+Unit=infraops-sqlite-backup.service
+
+[Install]
+WantedBy=timers.target
