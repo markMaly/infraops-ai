@@ -467,7 +467,7 @@ def resolver_jira_publish():
 			uncertain=db.execute("SELECT 1 FROM jira_delivery d JOIN resolver_episodes e ON e.incident=d.incident AND e.generation=d.generation WHERE e.fingerprint=? AND d.state IN ('claimed','uncertain') AND NOT (d.incident=? AND d.generation=?)",(fingerprint,ident,generation)).fetchone()
 		if uncertain:
 			raise RuntimeError('Prior Jira delivery requires fingerprint reconciliation')
-		if opened and opened[0]!='sent' and not prior:
+		if opened and opened[0]!='sent':
 			# Eventual search consistency cannot disprove a timed-out create.
 			raise RuntimeError('Early Jira ticket creation requires reconciliation')
 		if not prior and opened and opened[1]:
