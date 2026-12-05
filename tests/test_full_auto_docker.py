@@ -16,7 +16,7 @@ class DockerRecoveryTests(unittest.TestCase):
         key.chmod(0o600)
         self.before={"service":"loki","id":"a"*64,"running":False,"status":"exited"}
         self.active=dict(self.before,running=True,status="running")
-        self.read=Mock(side_effect=[self.before,self.before,self.active])
+        self.read=Mock(side_effect=[self.before,self.before,self.before,self.active])
         self.start=Mock()
         for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"monitoring_container":self.read,"docker_alloy":self.start,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
