@@ -280,5 +280,16 @@ class DeploymentTests(unittest.TestCase):
 				self.assertEqual(DEPLOY.pending_path(self.config).exists(),remain)
 
 
+	def test_failed_rollback_stop_never_overwrites_or_restarts(self):
+		plan=self.plan()
+		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=[None,None,RuntimeError('stop failed')]) as lifecycle,mock.patch.object(DEPLOY,'check_health',side_effect=RuntimeError('offline')):
+			with self.assertRaisesRegex(RuntimeError,'rollback incomplete'):
+				DEPLOY.install(self.config,plan,sources)
+		self.assertEqual(DEPLOY.installed_sources(self.config),sources)
+		self.assertEqual([c.args[1] for c in lifecycle.call_args_list],['stop_commands','start_commands','stop_commands'])
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
+
 if __name__ == '__main__':
 	unittest.main()
