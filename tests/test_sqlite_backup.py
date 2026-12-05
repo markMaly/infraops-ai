@@ -99,3 +99,46 @@ class SQLiteBackupTests(unittest.TestCase):
         expected=hashlib.sha256(self.dest.read_bytes()).hexdigest()
         with self.assertRaises(sqlite3.DatabaseError):
             BACKUP.verify_backup(self.dest,expected)
+
+
+    def test_stage_recovery_is_byte_identical_and_does_not_modify_source(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.execute("INSERT INTO incidents VALUES ('first')")
+            db.commit()
+        expected=BACKUP.online_backup(self.source,self.dest)
+        candidate=self.root/"recovery.db"
+        original=self.source.read_bytes()
+        self.assertEqual(BACKUP.stage_recovery(self.dest,candidate,expected),expected)
+        self.assertEqual(candidate.read_bytes(),self.dest.read_bytes())
+        self.assertEqual(self.source.read_bytes(),original)
+        self.assertEqual(candidate.stat().st_mode & 0o777,0o600)
+        self.assertEqual(BACKUP.verify_backup(candidate,expected),expected)
+
+    def test_stage_recovery_never_overwrites_live_database_or_sidecars(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.commit()
+        expected=BACKUP.online_backup(self.source,self.dest)
+        original=self.source.read_bytes()
+        with self.assertRaises(FileExistsError):
+            BACKUP.stage_recovery(self.dest,self.source,expected)
+        self.assertEqual(self.source.read_bytes(),original)
+        candidate=self.root/"recovery.db"
+        sidecar=Path(str(candidate)+"-wal")
+        sidecar.write_bytes(b"existing")
+        with self.assertRaises(FileExistsError):
+            BACKUP.stage_recovery(self.dest,candidate,expected)
+        self.assertFalse(candidate.exists())
+        self.assertEqual(sidecar.read_bytes(),b"existing")
+
+    def test_stage_recovery_rejects_bad_checksum_without_publishing(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("CREATE TABLE incidents(id TEXT)")
+            db.commit()
+        BACKUP.online_backup(self.source,self.dest)
+        candidate=self.root/"recovery.db"
+        with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+            BACKUP.stage_recovery(self.dest,candidate,"0"*64)
+        self.assertFalse(candidate.exists())
+        self.assertEqual(list(self.root.glob(".sqlite-recovery-*")),[])
