@@ -94,14 +94,14 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
 def knowledge_prompt_context(context,max_chars=10000):
     """Keep JSON valid while trimming lower-priority evidence."""
     data=dict(context)
-    for name in ("outcomes","verified_repairs","topology","configuration_changes","jira_references","root_cause_candidates","similar_incidents","heuristic_correlations","monitoring_evidence"):
+    for name in ("outcomes","verified_repairs","topology","configuration_changes","jira_references","root_cause_candidates","similar_incidents","heuristic_correlations","knowledge_recommendations","monitoring_evidence"):
         if name in data:
             data[name]=list(data[name])
     while True:
         encoded=json.dumps(data,ensure_ascii=True,separators=(",",":"))
         if len(encoded)<=max_chars:
             return encoded
-        for key in ("topology","jira_references","configuration_changes","similar_incidents","heuristic_correlations","root_cause_candidates","outcomes","verified_repairs","monitoring_evidence"):
+        for key in ("topology","jira_references","configuration_changes","similar_incidents","heuristic_correlations","knowledge_recommendations","root_cause_candidates","outcomes","verified_repairs","monitoring_evidence"):
             if data.get(key):
                 data[key].pop()
                 break
