@@ -1,5 +1,6 @@
 """Conservative exact-target history evaluation, never a source of write authority."""
 import json
+import math
 import re
 import sqlite3
 import time
@@ -25,7 +26,7 @@ def recovery_strategy(database,fingerprint,kind,device,now=None):
     latest=None
     for group in grouped.values():
         classification="unclassified"
-        if any(row[2]=="escalated" for row in group):
+        if any(row[2]=="escalated" for row in group) or (any(row[2]=="observed_recovery" for row in group) and any(row[2]=="verified_repair" for row in group)):
             classification="ambiguous"
         else:
             for _,_,outcome,attempts,operation,stamp,raw in group:
@@ -37,7 +38,7 @@ def recovery_strategy(database,fingerprint,kind,device,now=None):
                     proof=json.loads(raw)
                     if proof.get("runbook")!="service_start" or proof.get("device")!=device or proof.get("kind")!=kind or proof.get("operation")!=operation or proof.get("independent_health") is not True:
                         continue
-                    if kind in ("ubuntu","docker") and type(proof.get("sample_time")) not in (int,float):
+                    if kind in ("ubuntu","docker") and (type(proof.get("sample_time")) not in (int,float) or not math.isfinite(proof["sample_time"]) or not 0<proof["sample_time"]<=stamp+5):
                         continue
                     classification="verified"
                     result["first_attempt_verified"]+=int(attempts==1)
