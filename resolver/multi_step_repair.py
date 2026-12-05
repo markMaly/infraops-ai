@@ -107,6 +107,12 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
                 return persist(i,"precondition_changed",True)
             if store.load(dispatch,snapshot.target,snapshot.adapter_version)!=snapshot:
                 return persist(i,"precondition_changed",True)
+            # Authorization may have changed since preflight while the durable
+            # journal and snapshot were being written.
+            live_checks=dict(adapter["checks"]())
+            live_checks["rollback_ready"]=True
+            if not authorize_auto_write("safe",{"kind":"write","rollback_tested":True},live_checks)[0] or stop() is not False:
+                return persist(i,"precondition_changed",True)
             if adapter["compare_apply"](json.loads(snapshot.before),json.loads(snapshot.expected_after)) is not True:
                 return persist(i,"write_uncertain",True)
         except Exception:
