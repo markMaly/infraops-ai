@@ -117,3 +117,35 @@ class EarlyJiraTests(unittest.TestCase):
         with patch.dict(os.environ,{"INFRAOPS_JIRA_AUTO_CLOSE":"1","INFRAOPS_JIRA_DONE_TRANSITION_ID":"31"}):
             self.env["resolver_jira_close_pending"]()
         self.client.close_verified_incident.assert_not_called()
+
+
+    def test_shared_ticket_uncertain_delivery_blocks_closure(self):
+        import sqlite3
+        import time
+        self.fixture.event()
+        self.fixture.phase("resolved")
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES ('alert-1',1,'fp-1','verified_repair',1,'operation','verified',?)",(time.time(),))
+        self.fixture.event("resolved")
+        self.env["resolver_jira_publish"]()
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("INSERT INTO jira_delivery VALUES ('other-alert',1,'uncertain','OPS-1',?)",(time.time(),))
+        with patch.dict(os.environ,{"INFRAOPS_JIRA_AUTO_CLOSE":"1","INFRAOPS_JIRA_DONE_TRANSITION_ID":"31"}):
+            self.env["resolver_jira_close_pending"]()
+        self.client.close_verified_incident.assert_not_called()
+
+    def test_historical_delivery_does_not_override_ambiguous_open(self):
+        import sqlite3
+        import time
+        stamp=time.time()-10
+        self.fixture.event(received=stamp)
+        self.fixture.phase("escalated")
+        self.env["resolver_jira_publish"]()
+        self.fixture.event("resolved",received=stamp+1)
+        self.fixture.event(received=stamp+2)
+        self.fixture.phase("escalated")
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("INSERT INTO jira_open_cases VALUES ('fp-1','uncertain',NULL,?)",(time.time(),))
+        self.env["resolver_jira_publish"]()
+        self.client.append_episode.assert_called_once()
+        self.client.create_incident.assert_called_once()
