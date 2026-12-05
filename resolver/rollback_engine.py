@@ -79,10 +79,12 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
     generic RPC accepting model-provided commands.
     """
     from .repair_transaction import execute_repair_transaction
+    from .auto_policy import authorize_auto_write
     try:
         if not isinstance(accepted_adapters,dict) or accepted_adapters.get(target)!=adapter_version:
             return "blocked"
-        if stop() is not False or store is None or checks.get("rollback_ready") is not True:
+        initial_checks=checks() if callable(checks) else checks
+        if stop() is not False or store is None or initial_checks.get("rollback_ready") is not True:
             return "blocked"
         if not all(callable(fn) for fn in (read_state,compare_and_apply,compare_and_restore,independent_health,restored_health)):
             return "blocked"
@@ -94,9 +96,13 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
         if loaded!=snapshot:
             raise ValueError("Rollback baseline changed")
         return loaded
+    def admission():
+        # Re-evaluate the trusted evidence at the last durable write boundary.
+        current=checks() if callable(checks) else checks
+        return stop() is False and authorize_auto_write(mode,{"kind":"write","rollback_tested":True},current)[0] and current.get("rollback_ready") is True
     def apply():
         baseline=authenticated()
-        if stop() is not False or canonical_state(read_state())!=baseline.before:
+        if not admission() or canonical_state(read_state())!=baseline.before:
             return False
         return compare_and_apply(json.loads(baseline.before),json.loads(baseline.expected_after)) is True
     def verify():
@@ -110,7 +116,7 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
         return guarded_rollback(baseline,target,adapter_version,read_state,compare_and_restore,stop) in ("rolled_back","already_restored")
     def verify_rollback():
         return canonical_state(read_state())==authenticated().before and restored_health() is True
-    return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot)
+    return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},initial_checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot,admission=admission)
 
 
 # Production registration is deliberately empty until a specific adapter has
