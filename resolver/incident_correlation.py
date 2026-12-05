@@ -160,7 +160,7 @@ class IncidentCorrelation:
 		# Strategy 2: Temporal clustering (via temporal index - O(1))
 		temporal_cluster = self.index.get_temporal_cluster(now, window_seconds=300)
 		if len(temporal_cluster) >= 3:
-			for cluster_id in temporal_cluster[:5]:  # Top 5
+			for cluster_id in sorted((i for i in temporal_cluster if i != incident_id), key=lambda i:self.index.timestamps[i], reverse=True)[:5]:
 				if cluster_id != incident_id:
 					confidence = 0.7 + (0.1 * min(2, len(temporal_cluster) - 3))
 					correlations.append({
@@ -260,3 +260,41 @@ def find_correlated_incidents(incident_id: str, fingerprint: str, observation: s
 							  labels: Dict[str, str]) -> List[Dict[str, Any]]:
 	"""Find incidents correlated with the given incident."""
 	return _correlation_engine.find_correlations_for_incident(incident_id, fingerprint, observation, labels)
+
+
+def active_incident_hypotheses(database, incident_id, generation, now=None):
+    """Rebuild a bounded advisory index from durable active episodes.
+    
+    Never feeds execution priority, authorization or dependency holds.
+    """
+    import json
+    import sqlite3
+    from contextlib import closing
+    now=time.time() if now is None else now
+    engine=IncidentCorrelation(max_incidents=200)
+    current=None
+    with closing(sqlite3.connect(database,timeout=1)) as db:
+        rows=db.execute("""SELECT c.id,c.generation,c.fingerprint,c.started,i.event
+          FROM resolver_cases c JOIN incidents i ON i.id=c.id
+          WHERE c.grafana='firing' AND c.phase NOT IN ('resolved','observing','escalated')
+          AND c.started BETWEEN ? AND ?
+          ORDER BY c.started DESC,c.id LIMIT 200""",(now-86400,now)).fetchall()
+    for ident,gen,fp,stamp,event in rows:
+        try:
+            labels=json.loads(event).get('labels',{})
+            if not isinstance(labels,dict):
+                continue
+            safe={k:v for k,v in labels.items() if k in ('service','instance','job') and isinstance(v,str) and len(v)<=128}
+            key=f'{ident}:{gen}'
+            engine.add_incident(key,fp,'',safe,stamp)
+            if (ident,gen)==(incident_id,generation):
+                current=(key,fp,safe)
+        except (ValueError,TypeError,AttributeError):
+            continue
+    if current is None:
+        return []
+    key,fp,labels=current
+    # Return opaque episode references only; no alert content or inferred fix.
+    return [{"episode":row["correlated_incident_id"],"fingerprint":row["fingerprint"],
+             "confidence":row["confidence"],"authority":"none","source":"heuristic_correlation"}
+            for row in engine.find_correlations_for_incident(key,fp,'',labels,now)]
