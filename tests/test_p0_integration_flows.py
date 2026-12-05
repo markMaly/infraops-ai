@@ -137,3 +137,44 @@ class P0Flows(unittest.TestCase):
             factory.return_value.open.return_value=io.BytesIO(raw)
             with self.assertRaises(ValueError):
                 wan_probe_sample("starlink",now)
+
+
+    def test_duplicate_case_evidence_denies_dispatch_fence(self):
+        self.claim()
+        with legacy.connect(self.f.db) as db:
+            db.execute("ALTER TABLE resolver_cases RENAME TO original_resolver_cases")
+            db.execute("CREATE TABLE resolver_cases AS SELECT * FROM original_resolver_cases")
+            db.execute("INSERT INTO resolver_cases SELECT * FROM original_resolver_cases WHERE id='alert-1'")
+        self.assertFalse(executor_dispatch_fence("service:dns1","a"*64,self.f.db))
+
+    def test_transaction_claim_and_audit_commit_together(self):
+        import sqlite3
+        from contextlib import closing
+        path=self.f.base/"atomic-ledger.db"
+        checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
+        checks["emergency_stop"]=False
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("CREATE TABLE repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+            db.execute("CREATE TRIGGER reject_claim BEFORE INSERT ON repair_transaction_journal WHEN NEW.state='claimed' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END")
+        apply=Mock(return_value=True)
+        with self.assertRaises(sqlite3.Error):
+            execute_repair_transaction(path,"dispatch","full",{"kind":"write"},checks,apply,lambda:True,stop=lambda:False)
+        apply.assert_not_called()
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM repair_transactions").fetchone()[0],0)
+
+    def test_transaction_state_change_prevents_success_overwrite(self):
+        import sqlite3
+        from contextlib import closing
+        path=self.f.base/"fenced-ledger.db"
+        checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
+        checks["emergency_stop"]=False
+        def verify():
+            with closing(sqlite3.connect(path)) as db,db:
+                db.execute("UPDATE repair_transactions SET state='operator_closed' WHERE dispatch_id='dispatch'")
+            return True
+        with self.assertRaises(RuntimeError):
+            execute_repair_transaction(path,"dispatch","full",{"kind":"write"},checks,lambda:True,verify,stop=lambda:False)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT state FROM repair_transactions").fetchone()[0],"operator_closed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM repair_transaction_journal WHERE state='verified'").fetchone()[0],0)
