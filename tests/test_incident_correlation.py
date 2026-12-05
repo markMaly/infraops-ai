@@ -65,3 +65,20 @@ class CorrelationTests(unittest.TestCase):
         self.assertIsNotNone(correlation_engine())
         with patch("resolver.incident_correlation._correlation_engine",self.engine),patch("resolver.incident_correlation.time.time",return_value=1000):
             self.assertEqual(find_correlated_incidents("current","new","failure",{"service":"app"})[0]["correlated_incident_id"],"a")
+
+
+    def test_recent_same_service_not_hidden_by_old_history(self):
+        for i in range(12):
+            self.add("old"+str(i),"app",-100000-i)
+        self.add("fresh","app",999)
+        rows=self.query()
+        self.assertEqual([r["correlated_incident_id"] for r in rows],["fresh"])
+        self.assertEqual(rows[0]["fingerprint"],"fresh-fp")
+
+    def test_invalid_timestamp_does_not_consume_identity(self):
+        with self.assertRaises(ValueError):
+            self.add("retry","app",float("nan"))
+        self.add("retry","app",999)
+        self.assertEqual(self.engine.get_stats()["total_incidents"],1)
+        self.engine.index.get_service_incidents("app").clear()
+        self.assertEqual(self.query()[0]["correlated_incident_id"],"retry")
