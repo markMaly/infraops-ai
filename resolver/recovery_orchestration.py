@@ -31,7 +31,7 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
         row=db.execute("SELECT incident,generation,dispatch,state FROM recovery_reservations WHERE target=?",(target,)).fetchone()
         if row:
             return "quarantined" if row[3]=="quarantined" else "busy"
-        if db.execute("SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,)).fetchone():
+        if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch=? UNION ALL SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,dispatch)).fetchone():
             return "duplicate"
         if plan_advance is not None:
             if not callable(plan_advance):
