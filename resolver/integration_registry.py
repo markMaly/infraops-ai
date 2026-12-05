@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .integration_checks import ConnectionChecks
-from .integration_http_adapters import basic_probe, token_probe
+from .integration_http_adapters import basic_probe, token_probe, qnap_probe
 from .integration_ssh_adapter import ssh_probe
 from .jira_sync import jira_probe
 
@@ -30,6 +30,8 @@ try:
         probe=basic_probe(kind,item["endpoint"],item.get("ca_file"))
     elif kind in ("technitium","cloudflare"):
         probe=token_probe(kind,item["endpoint"],item.get("ca_file"))
+    elif kind=="qnap":
+        probe=qnap_probe(item["endpoint"],item.get("ca_file"))
     elif kind=="ssh":
         probe=ssh_probe(item["endpoint"],item["known_hosts_file"])
     elif kind=="jira":
@@ -69,9 +71,7 @@ def build_connection_checks(service, enrollment):
         elif kind == "jira":
             adapter = jira_probe(item["endpoint"], item["project"])
         elif kind == "qnap":
-            # No verified QTS/QuTS hero authentication contract yet.
-            # Do not mistake an anonymous health response for authentication.
-            continue
+            adapter = qnap_probe(item["endpoint"], item.get("ca_file"))
         else:
             raise ValueError("Unknown integration enrollment")
         # Validate trusted enrollment above; execute only fixed read-only probes in child.
