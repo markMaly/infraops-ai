@@ -604,3 +604,34 @@ class PersistentKnowledgeBridge:
         revision,bridge=self.load()
         callback(bridge)
         return self.save(bridge,revision)
+
+
+def verified_knowledge_recommendations(database,fingerprint,verified_repairs,now=None):
+    """Project current verified history into the bridge; feedback is advisory.
+
+    The caller must supply the independently validated infrastructure knowledge
+    projection. Stored bridge entries cannot manufacture additional repair proof.
+    """
+    now=time.time() if now is None else now
+    store=PersistentKnowledgeBridge(database)
+    revision,stored=store.load()
+    current=KnowledgeBridge()
+    for repair in verified_repairs[:5]:
+        if not isinstance(repair,dict) or repair.get("terminal_verified") is not True or repair.get("authority")!="none":
+            continue
+        runbook=repair.get("runbook")
+        stamp=repair.get("observed")
+        if not isinstance(runbook,str) or not runbook or runbook=="unclassified" or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<stamp<=now:
+            continue
+        identity=hashlib.sha256(json.dumps([fingerprint,runbook,stamp],separators=(",",":")).encode()).hexdigest()
+        entry=current.record_resolver_repair(identity,fingerprint,runbook,1,0.8,{"terminal_verified":True})
+        entry.created_at=stamp
+        entry.resolver_timestamp=stamp
+        prior=stored.memory.get(identity)
+        if prior and (prior.incident_fingerprint,prior.runbook)==(fingerprint,runbook):
+            entry.chat_feedback=prior.chat_feedback
+            entry.chat_timestamp=prior.chat_timestamp
+        if entry.is_expired(now):
+            continue
+    return [{"repair_id":entry.repair_id,"runbook":entry.runbook,"score":round(score,3),"authority":"none"}
+            for entry,score,_ in current.get_recommendations_for_fingerprint(fingerprint,now,max_count=3)]
