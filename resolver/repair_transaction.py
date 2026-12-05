@@ -74,6 +74,15 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     persist("rolling_back")
     if stopped():
         return persist("verification_failed")
+    # Reauthenticate the durable rollback baseline after the journal write.
+    if snapshot_store is not None:
+        try:
+            if snapshot_store.load(dispatch_id,snapshot.target,snapshot.adapter_version)!=snapshot:
+                return persist("rollback_unverified")
+        except Exception:
+            return persist("rollback_unverified")
+    if stopped():
+        return persist("verification_failed")
     try:
         if rollback() is not True:
             return persist("rollback_uncertain")
