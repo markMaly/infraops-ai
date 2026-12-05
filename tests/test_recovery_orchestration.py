@@ -208,3 +208,22 @@ class OrchestrationTests(unittest.TestCase):
                 with sqlite3.connect(self.db) as db:
                     settle_recovery_reservation(db,"one",1,"escalated",102)
                 self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,103),"busy")
+
+
+    def test_transitive_failure_domains_block_quarantined_dependency(self):
+        import json
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("INSERT INTO resolver_settings VALUES (1,?)",(json.dumps({"recovery_failure_domains":[["service:dns1","docker:alloy"],["docker:alloy","service:dns2"]]}),))
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns1","one",1,"a"*64,100),"claimed")
+        with sqlite3.connect(self.db) as db:
+            settle_recovery_reservation(db,"one",1,"escalated",101)
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns2","two",1,"b"*64,102),"busy")
+        self.assertEqual(reserve_recovery_target(self.db,"service:unrelated","two",1,"b"*64,103),"claimed")
+
+    def test_malformed_failure_domain_blocks_reservation(self):
+        import json
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("INSERT INTO resolver_settings VALUES (1,?)",(json.dumps({"recovery_failure_domains":[["invalid"]]}),))
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns1","one",1,"a"*64,100),"busy")
