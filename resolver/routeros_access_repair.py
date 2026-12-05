@@ -9,6 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
+from .executor_guard import executor_dispatch_fence
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -63,6 +64,8 @@ def routeros_access_repair_dispatch(q):
     if stop():
         return {"status":"blocked"}
     with LOCK:
+        if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
+            return {"status":"blocked"}
         config=routeros_cli_config(device,write=True)
         allowed=config.get("automatic_access_ports",{})
         if not isinstance(allowed,dict) or allowed.get(port)!={"role":"access","expected_enabled":True,"management_independent":True,"independent_health_enrolled":True}:
@@ -115,6 +118,8 @@ def routeros_access_repair_dispatch(q):
             save(entry)
             record(dict(entry))
             if stop() or not access_write_accepted(contract) or routeros_cli_identity(config).get("identity")!=identity or routeros_cli_config(device,write=True)!=config or routeros_link_dispatch(query)!=before or stop() or not access_write_accepted(contract):
+                return False
+            if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
                 return False
             result=routeros_cli_run(config,command)
             return result.get("exit_code")==0 and result.get("timed_out") is False
