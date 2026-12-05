@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-invoked online SQLite backup; never restore or modify the source."""
+"""Online SQLite backup and verified recovery staging; never overwrite live data."""
 import argparse
 from contextlib import closing
 import hashlib
@@ -97,13 +97,64 @@ def verify_backup(path, expected_sha256, timeout=60):
     return actual
 
 
+def stage_recovery(source, destination, expected_sha256, timeout=60):
+    """Publish a verified, byte-identical recovery candidate at a new path only."""
+    source, destination = Path(source), Path(destination)
+    if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0 < timeout <= 3600:
+        raise ValueError("Invalid recovery timeout")
+    deadline = time.monotonic() + timeout
+    expected = verify_backup(source, expected_sha256, timeout)
+    folder = destination.parent
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("Recovery directory must be private and operator-owned")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = Path(str(destination)+suffix)
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(path)
+    fd, name = tempfile.mkstemp(prefix=".sqlite-recovery-", dir=folder)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd,"wb") as out, source.open("rb") as inp:
+            for chunk in iter(lambda:inp.read(1024*1024),b""):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Recovery staging deadline exceeded")
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Recovery staging deadline exceeded")
+        verify_backup(temporary, expected, remaining)
+        # Recheck sidecars; publication never replaces an existing destination.
+        for suffix in ("-wal","-shm","-journal"):
+            path=Path(str(destination)+suffix)
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(path)
+        os.link(temporary,destination)
+        dirfd=os.open(folder,os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+        return expected
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path, nargs="?")
-    parser.add_argument("--verify-sha256")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-sha256")
+    mode.add_argument("--stage-recovery-sha256")
     args = parser.parse_args()
-    if args.verify_sha256 is not None:
+    if args.stage_recovery_sha256 is not None:
+        if args.destination is None:
+            parser.error("Recovery staging requires a new destination")
+        print("Verified recovery candidate SHA256:",stage_recovery(args.source,args.destination,args.stage_recovery_sha256))
+    elif args.verify_sha256 is not None:
         if args.destination is not None:
             parser.error("Verification does not accept a destination")
         print("Verified backup SHA256:", verify_backup(args.source,args.verify_sha256))
