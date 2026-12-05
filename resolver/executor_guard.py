@@ -50,7 +50,7 @@ def trusted_agent_database(path):
             if not suffix:
                 return False
             continue
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_mode&0o077:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_mode&0o077 or info.st_nlink!=1:
             return False
     return True
 
