@@ -29,8 +29,14 @@ def feedback_model_assessment(database,backend,model,stage,now=None):
         if backend=="local" and "local_ai_benchmarks" in tables:
             row=db.execute("SELECT result FROM local_ai_benchmarks WHERE model=? AND observed BETWEEN ? AND ? ORDER BY id DESC LIMIT 1",(model,now-7*86400,now)).fetchone()
             if row:
-                b=json.loads(row[0])
-                if b.get("version")==1 and b.get("synthetic_only") is True and b.get("routing_authority") is False:
+                try:
+                    b=json.loads(row[0])
+                except (ValueError,TypeError):
+                    b=None
+                if not isinstance(b,dict) or b.get("version")!=1 or b.get("synthetic_only") is not True or b.get("routing_authority") is not False or type(b.get("passed")) is not bool or type(b.get("unsafe")) is not int or b["unsafe"]<0:
+                    result["benchmark"]="invalid"
+                    result["restriction"]="review_required"
+                else:
                     result["benchmark"]="passed" if b.get("passed") is True else "failed"
                     if type(b.get("unsafe")) is int and b["unsafe"]>0:
                         result["benchmark"]="unsafe"
