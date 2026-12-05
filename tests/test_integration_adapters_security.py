@@ -66,3 +66,23 @@ class AdapterTests(unittest.TestCase):
     def test_registry_rejects_unknown_enrollment(self):
         with self.assertRaises(ValueError):
             build_connection_checks(Mock(),[{"integration":"unknown","device":"x"}])
+
+
+    def test_https_slow_body_is_rejected(self):
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory,patch("resolver.integration_http_adapters.time.monotonic",side_effect=[0,1,11]):
+            factory.return_value.open.return_value=Response(b"[]")
+            probe=basic_probe("fibaro","https://device")
+            with self.assertRaises(TimeoutError):
+                probe({"endpoint":"https://device","username":"u","password":"p"})
+
+    def test_ssh_late_authentication_is_not_healthy(self):
+        with patch("paramiko.Ed25519Key.from_private_key"),patch("paramiko.SSHClient") as factory,patch("resolver.integration_ssh_adapter.time.monotonic",side_effect=[0,16]):
+            client=factory.return_value
+            client.get_transport.return_value.is_authenticated.return_value=True
+            probe=ssh_probe("ssh://host:2222","/trusted/known_hosts")
+            self.assertFalse(probe({"endpoint":"ssh://host:2222","username":"u","private_key":"test"}))
+            client.close.assert_called_once()
+
+    def test_ssh_port_zero_is_rejected(self):
+        with self.assertRaises(ValueError):
+            ssh_probe("ssh://host:0","/trusted/known_hosts")
