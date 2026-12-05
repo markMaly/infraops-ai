@@ -79,3 +79,42 @@ class KnowledgePersistenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.save(bridge,rev)
             self.assertEqual(store.load()[0],0)
+
+
+    def test_verified_review_persists_feedback_and_rejects_stale_evidence(self):
+        import tempfile
+        import sqlite3
+        import time
+        from pathlib import Path
+        from contextlib import closing
+        from resolver.knowledge_bridge import knowledge_reviewable,knowledge_feedback_request,verified_knowledge_recommendations
+        from resolver.infrastructure_knowledge import infrastructure_knowledge
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"knowledge.db"
+            now=time.time()
+            with closing(sqlite3.connect(path)) as db,db:
+                db.execute("CREATE TABLE resolver_memory (id TEXT,incident TEXT,fingerprint TEXT,runbook TEXT,evidence TEXT,created REAL)")
+                db.execute("CREATE TABLE resolver_episodes (incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)")
+                db.execute("CREATE TABLE resolver_outcomes (incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,operation TEXT,detail TEXT,created REAL)")
+                db.execute("INSERT INTO resolver_memory VALUES (?,?,?,?,?,?)",("i:1","i","fp","alloy_start",json.dumps({"runbook":"alloy_start","operation":"op","running":True,"sample":[1,now-30]}),now-20))
+                db.execute("INSERT INTO resolver_episodes VALUES (?,?,?,?,?,?)",("i",1,"fp",now-60,now-10,"resolved"))
+                db.execute("INSERT INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",("i",1,"fp","verified_repair",1,"op","ok",now-20))
+            rows=knowledge_reviewable(path)["rows"]
+            self.assertEqual(len(rows),1)
+            item=rows[0]
+            self.assertIsNone(item["verdict"])
+            body={"fingerprint":"fp","repair_id":item["repair_id"],"verdict":"rejected"}
+            self.assertEqual(knowledge_feedback_request(path,body)["authority"],"none")
+            self.assertEqual(knowledge_reviewable(path)["rows"][0]["verdict"],"rejected")
+            evidence=infrastructure_knowledge(path,"fp")["verified_repairs"]
+            self.assertEqual(verified_knowledge_recommendations(path,"fp",evidence),[])
+            knowledge_feedback_request(path,dict(body,verdict="approved"))
+            self.assertEqual(knowledge_reviewable(path)["rows"][0]["verdict"],"approved")
+            self.assertGreater(verified_knowledge_recommendations(path,"fp",evidence)[0]["score"],.8)
+            with self.assertRaises(ValueError):
+                knowledge_feedback_request(path,dict(body,authority="full"))
+            with closing(sqlite3.connect(path)) as db,db:
+                db.execute("INSERT INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",("i",1,"fp","escalated",1,"op","conflicting",now-5))
+            self.assertEqual(knowledge_reviewable(path)["rows"],[])
+            with self.assertRaises(ValueError):
+                knowledge_feedback_request(path,body)
