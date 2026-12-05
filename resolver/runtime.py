@@ -3,7 +3,7 @@
 RESOLVER_MODELS = ('gpt-4.1-mini', 'gpt-5.4-mini')
 RESOLVER_DEFAULTS = {'analysis_model': 'gpt-5.4-mini', 'resolution_model': 'gpt-5.4-mini',
 					 'verification_model': 'gpt-4.1-mini', 'max_attempts': 3,
-					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False, 'ai_mode': 'local_first', 'local_model': ''}
+					 'retry_seconds': 3600, 'verify_seconds': 180, 'deadline_seconds': 14400, 'auto_mode': 'safe', 'emergency_stop': False, 'ai_mode': 'local_first', 'local_model': '', 'recovery_failure_domains': []}
 
 
 class ResolverConnection(sqlite3.Connection):
@@ -141,9 +141,15 @@ def resolver_test_local_backend():
 
 def resolver_config(body=None):
 	if body is not None:
-		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode', 'local_model'}).issubset(body):
+		if not isinstance(body, dict) or set(body) - set(RESOLVER_DEFAULTS) or not (set(RESOLVER_DEFAULTS) - {'auto_mode', 'emergency_stop', 'ai_mode', 'local_model', 'recovery_failure_domains'}).issubset(body):
 			raise ValueError('Invalid resolver settings fields')
+		provided = dict(body)
 		body = {**resolver_settings(), **body}
+		if 'recovery_failure_domains' in provided:
+			if 'validate_recovery_failure_domains' not in globals() and body['recovery_failure_domains'] != []:
+				raise ValueError('Failure domain validation unavailable')
+			if 'validate_recovery_failure_domains' in globals():
+				validate_recovery_failure_domains(body['recovery_failure_domains'])
 		import re, os
 		if not isinstance(body['local_model'],str) or (body['local_model'] and not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}',body['local_model'])):
 			raise ValueError('Invalid local model name')
@@ -159,6 +165,12 @@ def resolver_config(body=None):
 				raise ValueError('Invalid ' + name)
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
+			row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
+			current_domains=json.loads(row[0]).get('recovery_failure_domains',[]) if row else []
+			if 'recovery_failure_domains' not in provided:
+				body['recovery_failure_domains']=current_domains
+			elif body['recovery_failure_domains']!=current_domains and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservations'").fetchone() and db.execute('SELECT 1 FROM recovery_reservations LIMIT 1').fetchone():
+				raise ValueError('Cannot change failure domains while repairs are reserved')
 			if os.environ.get('INFRAOPS_MANAGED_MODEL_REGISTRY')=='1':
 				row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
 				current=json.loads(row[0]).get('local_model','') if row else ''
