@@ -207,8 +207,12 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **va
 def resolver_ingest():
 	for path in sorted(INBOX.glob('*.json'))[:50]:
 		try:
-			rows = json.loads(path.read_text(encoding='utf-8'))
-			if not isinstance(rows, list):
+			with path.open('rb') as stream:
+				raw=stream.read(4194305)
+			if len(raw)>4194304:
+				raise ValueError('Inbox batch too large')
+			rows = json.loads(raw.decode('utf-8'))
+			if not isinstance(rows, list) or len(rows)>10000:
 				raise ValueError('Expected normalized event list')
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
@@ -233,7 +237,7 @@ def resolver_ingest():
 						ident = row[0]
 						if received <= row[3]:
 							continue
-						if event['status'] == 'firing' and row[4] == 'firing':
+						if event['status'] == row[4]:
 							db.execute('UPDATE resolver_cases SET last_received=? WHERE id=?', (received, ident))
 							continue
 						generation = row[2] + 1
@@ -261,10 +265,17 @@ def resolver_ingest():
 					if index_concepts: index_concepts(db,ident,generation,event['labels'])
 					resolver_log(db, ident, phase, {'received': received, 'generation': generation})
 			path.unlink()
-		except sqlite3.OperationalError:
+		except (sqlite3.OperationalError,OSError):
+			# Retain a committed but not yet removed batch for idempotent retry.
 			continue
 		except Exception:
-			path.rename(path.with_suffix('.bad'))
+			try:
+				bad=path.with_suffix('.bad')
+				if bad.exists():
+					bad=path.with_name(path.name+'.'+uuid.uuid4().hex+'.bad')
+				path.rename(bad)
+			except OSError:
+				continue
 
 
 def _ingest():
