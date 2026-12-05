@@ -63,7 +63,9 @@ class OrchestrationTests(unittest.TestCase):
         parent={"phase":"verifying","grafana":"firing"}
         self.assertEqual(dependency_hold(case,[parent],110),30)
         self.assertEqual(dependency_hold(case,[parent],270),10)
-        self.assertEqual(dependency_hold(case,[parent],281),0)
+        self.assertEqual(dependency_hold(case,[parent],281),-1)
+        self.assertEqual(dependency_hold(case,[dict(parent,phase='escalated')],281),-1)
+        self.assertEqual(dependency_hold(case,[dict(parent,grafana='resolved')],281),0)
         self.assertEqual(dependency_hold(dict(case,attempts=1),[parent],110),0)
         self.assertEqual(dependency_hold(case,[dict(parent,phase="escalated")],110),0)
     def test_target_validation(self):
