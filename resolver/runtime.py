@@ -31,6 +31,9 @@ def resolver_init():
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_episodes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, started REAL NOT NULL, ended REAL, outcome TEXT, PRIMARY KEY(incident,generation))')
 		db.execute("INSERT OR IGNORE INTO resolver_episodes SELECT id,generation,fingerprint,started,NULL,NULL FROM resolver_cases")
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
+		# Terminal episode events are enqueued by SQLite in the same transaction,
+		# including startup recovery, supersession and watchdog transitions.
+		resolver_jira_outbox_schema(db)
 		# A process may have died after dispatch. Never infer that a retry is safe.
 		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
 		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
@@ -523,6 +526,28 @@ def resolver_jira_open():
 			resolver_log(db,ident,'jira_open',{'generation':generation,'state':state,'issue_key':key})
 
 
+def resolver_jira_outbox_schema(db):
+	# Append-only terminal intents. Delivery state remains in jira_delivery:
+	# claimed/uncertain operations are never automatically sent a second time.
+	db.execute("CREATE TABLE IF NOT EXISTS resolver_jira_outbox (incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,outcome TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(incident,generation))")
+	db.execute("""CREATE TRIGGER IF NOT EXISTS resolver_jira_outbox_update
+		AFTER UPDATE OF outcome ON resolver_episodes
+		WHEN NEW.outcome IN ('resolved','escalated','superseded') AND OLD.outcome IS NULL
+		BEGIN
+		INSERT INTO resolver_jira_outbox VALUES (NEW.incident,NEW.generation,NEW.fingerprint,NEW.outcome,COALESCE(NEW.ended,NEW.started));
+		END""")
+	db.execute("""CREATE TRIGGER IF NOT EXISTS resolver_jira_outbox_insert
+		AFTER INSERT ON resolver_episodes
+		WHEN NEW.outcome IN ('resolved','escalated','superseded')
+		BEGIN
+		INSERT INTO resolver_jira_outbox VALUES (NEW.incident,NEW.generation,NEW.fingerprint,NEW.outcome,COALESCE(NEW.ended,NEW.started));
+		END""")
+	# Idempotent migration of terminal episodes from older installations.
+	db.execute("""INSERT OR IGNORE INTO resolver_jira_outbox
+		SELECT incident,generation,fingerprint,outcome,COALESCE(ended,started)
+		FROM resolver_episodes WHERE outcome IN ('resolved','escalated','superseded')""")
+
+
 def resolver_jira_publish():
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
 	import os
@@ -531,7 +556,8 @@ def resolver_jira_publish():
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
 		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
-		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_episodes e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE e.outcome IN ('resolved','escalated','superseded') AND d.incident IS NULL ORDER BY e.started LIMIT 1").fetchone()
+		resolver_jira_outbox_schema(db)
+		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE d.incident IS NULL ORDER BY e.created,e.incident,e.generation LIMIT 1").fetchone()
 		if not row: return
 		ident,generation,fingerprint,outcome,attempts=row
 		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?)",(ident,generation,time.time()))
