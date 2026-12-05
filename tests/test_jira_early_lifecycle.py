@@ -149,3 +149,20 @@ class EarlyJiraTests(unittest.TestCase):
         self.env["resolver_jira_publish"]()
         self.client.append_episode.assert_called_once()
         self.client.create_incident.assert_called_once()
+
+
+    def test_early_open_reuses_durable_late_delivery_when_search_is_empty(self):
+        import time
+        stamp=time.time()-10
+        self.fixture.event(received=stamp)
+        self.fixture.phase("escalated")
+        self.env["resolver_jira_publish"]()
+        self.fixture.event("resolved",received=stamp+1)
+        self.fixture.event(received=stamp+2)
+        self.assertEqual(self.fixture.case()["generation"],2)
+        self.env["resolver_jira_open"]()
+        self.client.create_incident.assert_called_once()
+        self.assertEqual(self.fixture.rows("jira_open_cases")[0][2],"OPS-1")
+        self.fixture.phase("escalated")
+        self.env["resolver_jira_publish"]()
+        self.assertEqual(self.client.append_episode.call_count,2)
