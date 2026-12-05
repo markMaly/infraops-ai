@@ -44,6 +44,7 @@ def application_probe_sample(probe):
     if len(rows)!=2:
         raise ValueError("Expected unique probe")
     values={}
+    evaluation_time=None
     for row in rows:
         metric=row["metric"]
         if metric.get("job")!="infraops-application" or metric.get("instance")!=probe:
@@ -55,9 +56,19 @@ def application_probe_sample(probe):
         if values and labels!=series_labels:
             raise ValueError("Probe evidence series mismatch")
         series_labels=labels
-        values[kind]=float(row["value"][1])
+        sample=row["value"]
+        if not isinstance(sample,list) or len(sample)!=2 or type(sample[0]) not in (int,float) or not math.isfinite(sample[0]):
+            raise ValueError("Invalid probe evaluation timestamp")
+        if evaluation_time is not None and sample[0]!=evaluation_time:
+            raise ValueError("Probe evidence evaluation mismatch")
+        evaluation_time=sample[0]
+        values[kind]=float(sample[1])
+        if not math.isfinite(values[kind]):
+            raise ValueError("Non-finite probe evidence")
     if set(values)!={"value","timestamp"}:
         raise ValueError("Probe evidence missing")
+    if values["timestamp"]>evaluation_time or values["timestamp"]<0:
+        raise ValueError("Probe source timestamp outside evaluation")
     return values["value"],values["timestamp"]
 
 def application_health(probe,after,now=None,reader=application_probe_sample):
