@@ -110,7 +110,10 @@ class DistributedStopTests(unittest.TestCase):
         for path,size,auth,status in [("/bad",len(raw),"",404),("/v1/permit",0,"",400),("/v1/permit",len(raw),"bad",403),("/v1/permit",len(raw),"Bearer "+"a"*64,200)]:
             h=object.__new__(Handler)
             h.path=path
-            h.headers={"Content-Length":str(size),"Authorization":auth}
+            from email.message import Message
+            h.headers=Message()
+            h.headers["Content-Length"]=str(size)
+            h.headers["Authorization"]=auth
             h.rfile=io.BytesIO(raw)
             h.wfile=io.BytesIO()
             h.send_error=Mock()
@@ -159,7 +162,10 @@ class DistributedStopTests(unittest.TestCase):
         from resolver.stop_authority import Handler
         h=object.__new__(Handler)
         h.path="/v1/permit"
-        h.headers={"Content-Length":"2"}
+        from email.message import Message
+        h.headers=Message()
+        h.headers["Content-Length"]="2"
+        h.headers["Authorization"]="Bearer "+"a"*64
         h.rfile=io.BytesIO(b"{}")
         h.deadline=0
         h.send_response=Mock()
