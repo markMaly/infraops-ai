@@ -3,6 +3,9 @@
 import argparse
 from contextlib import closing
 import hashlib
+import hmac
+import math
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -13,7 +16,7 @@ import time
 
 def online_backup(source, destination, timeout=60):
     source, destination = Path(source), Path(destination)
-    if timeout <= 0 or timeout > 3600:
+    if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0 < timeout <= 3600:
         raise ValueError("Invalid backup timeout")
     if not stat.S_ISREG(source.lstat().st_mode):
         raise ValueError("Source must be a regular database file")
@@ -41,6 +44,8 @@ def online_backup(source, destination, timeout=60):
         digest = hashlib.sha256()
         with temporary.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024*1024), b""):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("SQLite backup deadline exceeded")
                 digest.update(chunk)
             os.fsync(stream.fileno())
         # Atomic publication without replacing even a concurrently created file.
@@ -57,12 +62,55 @@ def online_backup(source, destination, timeout=60):
             Path(str(temporary)+suffix).unlink(missing_ok=True)
 
 
+def verify_backup(path, expected_sha256, timeout=60):
+    """Verify a standalone snapshot against an independently retained digest."""
+    path = Path(path)
+    if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0 < timeout <= 3600:
+        raise ValueError("Invalid verification timeout")
+    if not isinstance(expected_sha256,str) or not re.fullmatch(r"[a-fA-F0-9]{64}",expected_sha256):
+        raise ValueError("Expected SHA256 must contain exactly 64 hex digits")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("Expected private operator-owned backup file")
+    for suffix in ("-wal","-shm","-journal"):
+        sidecar=Path(str(path)+suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            raise ValueError("Backup is not a standalone snapshot")
+    deadline=time.monotonic()+timeout
+    def checksum():
+        digest=hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda:stream.read(1024*1024),b""):
+                if time.monotonic()>=deadline:
+                    raise TimeoutError("Backup verification deadline exceeded")
+                digest.update(chunk)
+        return digest.hexdigest()
+    actual=checksum()
+    if not hmac.compare_digest(actual,expected_sha256.lower()):
+        raise ValueError("Backup checksum mismatch")
+    with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro&immutable=1",uri=True,timeout=1)) as db:
+        db.set_progress_handler(lambda:int(time.monotonic()>=deadline),1000)
+        if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
+            raise ValueError("Backup failed SQLite integrity check")
+    if not hmac.compare_digest(checksum(),actual):
+        raise ValueError("Backup changed during verification")
+    return actual
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("destination", type=Path)
+    parser.add_argument("destination", type=Path, nargs="?")
+    parser.add_argument("--verify-sha256")
     args = parser.parse_args()
-    print("Verified backup SHA256:", online_backup(args.source, args.destination))
+    if args.verify_sha256 is not None:
+        if args.destination is not None:
+            parser.error("Verification does not accept a destination")
+        print("Verified backup SHA256:", verify_backup(args.source,args.verify_sha256))
+    else:
+        if args.destination is None:
+            parser.error("Backup requires a destination")
+        print("Verified backup SHA256:", online_backup(args.source,args.destination))
 
 
 if __name__ == "__main__":
