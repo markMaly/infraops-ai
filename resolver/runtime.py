@@ -725,7 +725,7 @@ def resolver_multi_audit_schema(db):
 	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_jira_delivery (plan_id TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,issue_key TEXT NOT NULL,updated REAL NOT NULL,PRIMARY KEY(plan_id,digest))")
 
 
-def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=None):
+def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=None,health_probes=None):
 	"""Bind a trusted, compiled-plan dispatch before RPC. Never call from AI output."""
 	import re
 	if not isinstance(plan_id,str) or not re.fullmatch(r'[a-f0-9]{64}',plan_id) or not isinstance(plan,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}',plan):
@@ -753,7 +753,7 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=N
 		if db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
 			return False
 		db.execute("INSERT INTO recovery_multi_gate VALUES (1,?,?,?,?)",(plan_id,ident,generation,time.time()))
-		resolver_log(db,ident,'multi_repair_dispatch',{'generation':generation,'plan_id':plan_id,'plan':plan,'contract_sha256':contract_sha256})
+		resolver_log(db,ident,'multi_repair_dispatch',{'generation':generation,'plan_id':plan_id,'plan':plan,'contract_sha256':contract_sha256,'health_probes':health_probes})
 	return True
 
 
@@ -1983,11 +1983,11 @@ def resolver_multi_verification_tick(case,settings):
 		plan_id=bound['plan_id']
 		binding={k:bound[k] for k in ('plan','contract_sha256')}
 		probes=resolver_multi_health_probes(case,binding)
-		if case['operation']!=plan_id or audit['plan_id']!=plan_id or audit['state']!='verified' or audit['authority']!='none' or audit['automatic_replay'] is not False or not probes or not resolver_multi_event_sequence(audit['events']):
+		if case['operation']!=plan_id or audit['plan_id']!=plan_id or audit['state']!='verified' or audit['authority']!='none' or audit['automatic_replay'] is not False or not probes or bound.get('health_probes')!=probes or not resolver_multi_event_sequence(audit['events']):
 			raise ValueError('Missing verification contract')
 		after=audit['updated']
 		observations=[application_health(p,after) for p in probes]
-		if all(o.get('status')=='healthy' for o in observations) and resolver_multi_health_probes(case,binding)==probes:
+		if all(o.get('status')=='healthy' and type(o.get('sample_time')) in (int,float) and math.isfinite(o['sample_time']) and after<o['sample_time']<=time.time()+5 and time.time()-o['sample_time']<=120 for o in observations) and resolver_multi_health_probes(case,binding)==probes:
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				current=db.execute('SELECT generation,phase,operation,attempts FROM resolver_cases WHERE id=?',(ident,)).fetchone()
@@ -2019,7 +2019,8 @@ def resolver_multi_dispatch_tick(case,binding):
 	policy=resolver_settings()
 	if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full'):
 		return
-	if not resolver_multi_health_probes(case,binding):
+	probes=resolver_multi_health_probes(case,binding)
+	if not probes:
 		resolver_move(ident,generation,'escalated','Independent multi-step health enrollment missing; no write.')
 		return
 	plan,contract=binding['plan'],binding['contract_sha256']
@@ -2031,11 +2032,11 @@ def resolver_multi_dispatch_tick(case,binding):
 		if ready!={'status':'ready','plan':plan,'contract_sha256':contract,'authority':'none'}:
 			resolver_move(ident,generation,'escalated','Compiled multi-step plan unavailable; no write.')
 			return
-		if resolver_multi_enrollment(case)!=binding:
+		if resolver_multi_enrollment(case)!=binding or resolver_multi_health_probes(case,binding)!=probes:
 			return
 		if not resolver_move(ident,generation,'dispatching','Persisted before multi-step RPC; no replay.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 			return
-		if not resolver_bind_multi_dispatch(ident,generation,dispatch,plan,contract):
+		if not resolver_bind_multi_dispatch(ident,generation,dispatch,plan,contract,probes):
 			resolver_move(ident,generation,'escalated','Multi-step reservation denied; no write.')
 			return
 		if resolver_multi_enrollment(case)!=binding:
@@ -2110,7 +2111,19 @@ def resolver_tick():
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
-	if supported and multi_binding is None and 'ensure_repair_plan' in globals():
+	# Durable dispatch ownership takes precedence over mutable enrollment and
+	# single-target fallback, including after an interrupted process restart.
+	with resolver_database.connect(DB) as db:
+		multi_claims=db.execute("SELECT data FROM resolver_journal WHERE incident=? AND phase='multi_repair_dispatch' AND json_extract(data,'$.generation')=? LIMIT 2",(ident,generation)).fetchall()
+	if multi_claims:
+		if len(multi_claims)!=1 or phase not in ('verifying','verification_review','review_running'):
+			resolver_move(ident,generation,'escalated','Previously dispatched multi-step incident; no replay.')
+			return
+		if phase=='verifying':
+			resolver_multi_verification_tick(c,settings)
+			return
+		supported=True
+	if supported and multi_binding is None and not multi_claims and 'ensure_repair_plan' in globals():
 		try:
 			kind,target=('maintenance',maintenance_target_key(maintenance_target)) if maintenance_target else ('network',network_target_key(network_target)) if network_target else ('docker','cloudflared') if cloudflare_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
 			with resolver_database.connect(DB) as db:
@@ -2319,13 +2332,6 @@ def resolver_tick():
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__,expected_phase=active)
 		return
-	# Route already-bound operations by durable identity even if enrollment was revoked.
-	if phase=='verifying' and c['operation']:
-		with resolver_database.connect(DB) as db:
-			multi_existing=db.execute("SELECT 1 FROM resolver_journal WHERE incident=? AND phase='multi_repair_dispatch' AND json_extract(data,'$.generation')=? AND json_extract(data,'$.plan_id')=?",(ident,generation,c['operation'])).fetchone()
-		if multi_existing:
-			resolver_multi_verification_tick(c,settings)
-			return
 	if multi_binding is not None:
 		resolver_multi_dispatch_tick(c,multi_binding)
 		return
