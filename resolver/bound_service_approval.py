@@ -9,7 +9,7 @@ import sqlite3
 import hashlib
 from pathlib import Path
 from contextlib import closing
-from .executor_guard import trusted_agent_database
+from .executor_guard import trusted_agent_database,recovery_domain_conflict
 from .repair_transaction import execute_repair_transaction
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -20,6 +20,9 @@ def bound_service_agent_case(dispatch,device,phase):
         if not trusted_agent_database(path):
             return False
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? AND (target LIKE 'network:%' OR target=?) LIMIT 1",(dispatch,"docker:"+device)).fetchone() or recovery_domain_conflict(db,"service:"+device,dispatch):
+                return False
             rows=db.execute("""SELECT c.id,c.generation,c.operation FROM recovery_reservations r
               JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation
               WHERE r.dispatch=? AND r.target=? AND r.state='claimed'
@@ -98,7 +101,7 @@ def bound_service_decide(entry,action,source):
                 def verify():
                     state=enrolled_service_state(config)
                     return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
-                status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=store,snapshot=snapshot)
+                status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and 0<=time.time()-entry["created"]<=600,application_verification_required=True,snapshot_store=store,snapshot=snapshot)
                 entry["status"]="executed" if status=="process_verified" else "manual_review"
                 entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
             except Exception:
