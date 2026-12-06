@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 
 from .autonomy_control import autonomy_gate, autonomy_level_enrollment
-from .worker_inputs import live_payload_or_skip, env_json
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 ELIGIBILITY = frozenset((
@@ -128,7 +128,7 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
 
 
 def recovery_eligibility_collect(database, enrollment, incident, policy, autonomy_levels=None, now=None):
-    if incident is None:
+    if not substantive_payload(incident) or policy is None:
         return {
             "status": "unavailable",
             "reason": "live_collector_not_configured",
@@ -176,12 +176,13 @@ def recovery_eligibility_worker():
         try:
             if os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_ENABLED") == "1":
                 incident = live_payload_or_skip("INFRAOPS_RECOVERY_ELIGIBILITY_TEST_INJECT", "INFRAOPS_RECOVERY_ELIGIBILITY_INCIDENT", "{}")
-                if incident:
+                policy = live_payload_or_skip("INFRAOPS_RECOVERY_ELIGIBILITY_TEST_INJECT", "INFRAOPS_RECOVERY_ELIGIBILITY_POLICY", "{}")
+                if substantive_payload(incident) and policy is not None:
                     recovery_eligibility_collect(
                         DB,
                         json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_ENROLLMENT", "[]")),
                         incident,
-                        live_payload_or_skip("INFRAOPS_RECOVERY_ELIGIBILITY_TEST_INJECT", "INFRAOPS_RECOVERY_ELIGIBILITY_POLICY", "{}"),
+                        policy,
                         json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_AUTONOMY", "{}")),
                     )
         except Exception as exc:

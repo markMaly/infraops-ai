@@ -329,6 +329,82 @@ class Aud018ZyxelActionable(unittest.TestCase):
         self.assertFalse(snap["sites"][0]["poe_cycle_authorized"])
 
 
+class AudFollowupBugs(unittest.TestCase):
+    def test_empty_inject_payload_stays_falsy(self):
+        os.environ["INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT"] = "1"
+        os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS", None)
+        try:
+            from resolver.worker_inputs import live_payload_or_skip, substantive_payload
+            payload = live_payload_or_skip(
+                "INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT",
+                "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS",
+                "{}",
+            )
+            self.assertEqual(payload, {})
+            self.assertFalse(substantive_payload(payload))
+            self.assertFalse(bool(payload))
+        finally:
+            os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
+
+    def test_emergency_stop_blocks_ci_commit(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,fingerprint TEXT,phase TEXT,generation INTEGER,attempts INTEGER,operation TEXT,next_at REAL,started REAL,attempt_at REAL,grafana TEXT,last_received REAL,detail TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE incidents (id TEXT PRIMARY KEY,event TEXT,state TEXT,created REAL,updated REAL,delivery TEXT,a TEXT,b TEXT)"
+            )
+            db.execute("CREATE TABLE resolver_settings (id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("INSERT INTO resolver_settings VALUES (1,?)", (json.dumps({"emergency_stop": True}),))
+        result = {
+            "incident_candidate": True,
+            "incidents": [{
+                "target": "dns1", "site": "bernolakovo", "check": "dns_resolution",
+                "status": "down", "observation_time": 1000.0,
+            }],
+        }
+        created = continuous_inspection_commit_incidents(db_path, [result], now=1000.0)
+        self.assertEqual(created, [])
+
+    def test_concurrent_schedule_claims_are_exclusive(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        enrollment = [{
+            "target": "dns1", "site": "bernolakovo", "checks": ["dns_resolution"],
+            "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60,
+        }]
+        obs = {"dns1": {"dns_resolution": {"status": "healthy", "evidence": True, "observed": 1000.0}}}
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                results.append(continuous_inspection_collect(db_path, enrollment, obs, now=1000.0))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        polled = sum(1 for batch in results for item in batch if not item.get("skipped"))
+        skipped = sum(1 for batch in results for item in batch if item.get("skipped"))
+        self.assertEqual(polled, 1)
+        self.assertEqual(skipped, 5)
+
+    def test_offline_shell_embedded_in_upgrade(self):
+        text = Path("upgrades/upgrade-infraops-v235.py").read_text(encoding="utf-8")
+        self.assertIn("offline.html", text)
+        self.assertIn("JARVIS_OFFLINE", text)
+        self.assertTrue(Path("ui/offline.html").is_file())
+
+
 class AudE2EScenarios(unittest.TestCase):
     """Mandatory end-to-end regression slices from the deep audit."""
 

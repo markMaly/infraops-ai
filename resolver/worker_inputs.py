@@ -43,19 +43,33 @@ def live_payload_or_skip(inject_flag, env_name, default):
 
     Without TEST_INJECT, return None so callers report unavailable / not_configured
     and preserve the last valid snapshot instead of writing empty production data.
+
+    Empty dicts stay empty/falsy so `if payload:` gates cannot treat provenance-only
+    objects as live operational input.
     """
     if not test_inject_enabled(inject_flag):
         return None
     payload = env_json(env_name, default)
-    if isinstance(payload, dict):
+    if isinstance(payload, dict) and payload:
         payload = dict(payload)
         payload.setdefault("_provenance", "synthetic_test_inject")
     return payload
 
 
+def substantive_payload(payload):
+    """True when payload carries operational data (ignores synthetic provenance)."""
+    if payload is None:
+        return False
+    if isinstance(payload, dict):
+        return any(key != "_provenance" for key in payload)
+    if isinstance(payload, list):
+        return True
+    return True
+
+
 def require_live_or_unavailable(payload, *, worker=None):
     """Normalize worker payload: None means collection unavailable."""
-    if payload is None:
+    if payload is None or not substantive_payload(payload):
         return {
             "status": "unavailable",
             "reason": "live_collector_not_configured",

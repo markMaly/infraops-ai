@@ -3,6 +3,16 @@
 Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
 HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 
+## 2026-12-06 — Follow-up defect sweep
+
+| ID | Pri | Fix | Status |
+|----|-----|-----|--------|
+| AUD-029 | P0 | Empty TEST_INJECT `{}` no longer becomes truthy via `_provenance` alone | Fixed |
+| AUD-030 | P0 | Continuous inspection polling slots claimed atomically (CAS on `next_due`) | Fixed |
+| AUD-031 | P0 | CI incident commit blocked unless `emergency_stop is False` | Fixed |
+| AUD-032 | P1 | Diagnostic/eligibility workers require substantive incident+evidence payloads | Fixed |
+| AUD-033 | P1 | Upgrade embeds/serves `/offline.html` for SW public shell | Fixed |
+
 ## 2026-12-06 — AUD-001–028 deep audit remediation
 
 | ID | Pri | Fix | Status |

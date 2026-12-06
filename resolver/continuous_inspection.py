@@ -197,61 +197,48 @@ def _inspection_schema(db):
 
 
 def _schedule_allows(db, spec, now):
+    """AUD-013: atomically claim a polling slot before expensive device work."""
     row = db.execute(
         "SELECT next_due,last_attempt,last_success,attempts_hour,window_start FROM continuous_inspection_schedule WHERE site=? AND target=?",
         (spec["site"], spec["target"]),
     ).fetchone()
+    claimed_due = now + spec["interval_seconds"]
     if row is None:
+        try:
+            db.execute(
+                """INSERT INTO continuous_inspection_schedule(site,target,next_due,last_attempt,last_success,attempts_hour,window_start)
+                   VALUES (?,?,?,?,NULL,1,?)""",
+                (spec["site"], spec["target"], claimed_due, now, now),
+            )
+        except sqlite3.IntegrityError:
+            return False, None
         return True, None
     next_due, last_attempt, last_success, attempts_hour, window_start = row
     if now < next_due:
         return False, last_success if last_success is not None else last_attempt
     if now - window_start >= 3600:
         attempts_hour, window_start = 0, now
-        db.execute(
-            "UPDATE continuous_inspection_schedule SET attempts_hour=?,window_start=? WHERE site=? AND target=?",
-            (0, now, spec["site"], spec["target"]),
-        )
     if attempts_hour >= spec["max_poll_per_hour"]:
+        return False, last_success if last_success is not None else last_attempt
+    claimed_attempts = attempts_hour + 1
+    # Compare-and-swap on next_due so concurrent workers cannot double-claim.
+    if db.execute(
+        """UPDATE continuous_inspection_schedule
+           SET next_due=?, last_attempt=?, attempts_hour=?, window_start=?
+           WHERE site=? AND target=? AND next_due=?""",
+        (claimed_due, now, claimed_attempts, window_start, spec["site"], spec["target"], next_due),
+    ).rowcount != 1:
         return False, last_success if last_success is not None else last_attempt
     return True, last_attempt
 
 
 def _schedule_record(db, spec, now, success):
-    row = db.execute(
-        "SELECT attempts_hour,window_start FROM continuous_inspection_schedule WHERE site=? AND target=?",
-        (spec["site"], spec["target"]),
-    ).fetchone()
-    if row is None:
-        attempts_hour, window_start = 0, now
-    else:
-        attempts_hour, window_start = row
-        if now - window_start >= 3600:
-            attempts_hour, window_start = 0, now
-    attempts_hour += 1
-    next_due = now + spec["interval_seconds"]
+    """Update success bookkeeping after a claimed poll; do not re-consume budget."""
     if success:
         db.execute(
-            """INSERT INTO continuous_inspection_schedule(site,target,next_due,last_attempt,last_success,attempts_hour,window_start)
-               VALUES (?,?,?,?,?,?,?)
-               ON CONFLICT(site,target) DO UPDATE SET
-                 next_due=excluded.next_due,
-                 last_attempt=excluded.last_attempt,
-                 last_success=excluded.last_success,
-                 attempts_hour=excluded.attempts_hour,
-                 window_start=excluded.window_start""",
-            (spec["site"], spec["target"], next_due, now, now, attempts_hour, window_start),
-        )
-    else:
-        db.execute(
-            """INSERT INTO continuous_inspection_schedule(site,target,next_due,last_attempt,last_success,attempts_hour,window_start)
-               VALUES (?,?,?,?,?,?,?)
-               ON CONFLICT(site,target) DO UPDATE SET
-                 next_due=excluded.next_due,
-                 last_attempt=excluded.last_attempt,
-                 attempts_hour=excluded.attempts_hour,
-                 window_start=excluded.window_start""",
-            (spec["site"], spec["target"], next_due, now, None, attempts_hour, window_start),
+            """UPDATE continuous_inspection_schedule
+               SET last_success=? WHERE site=? AND target=?""",
+            (now, spec["site"], spec["target"]),
         )
 
 
@@ -390,6 +377,12 @@ def continuous_inspection_commit_incidents(database, results, now=None):
         if "resolver_cases" not in tables or "incidents" not in tables:
             return committed
         db.execute("BEGIN IMMEDIATE")
+        # Fail closed when emergency stop is unknown or engaged.
+        if "resolver_settings" in tables:
+            settings = db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            policy = json.loads(settings[0]) if settings else {}
+            if not isinstance(policy, dict) or policy.get("emergency_stop") is not False:
+                return committed
         for result in results:
             if not result.get("incident_candidate"):
                 continue

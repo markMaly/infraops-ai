@@ -111,6 +111,7 @@ def patch_agent(source):
         'JARVIS_MANIFEST = '+repr((ROOT/'ui/manifest.webmanifest').read_text(encoding='utf-8'))+'\n'
         'JARVIS_SW = '+repr((ROOT/'ui/sw.js').read_text(encoding='utf-8'))+'\n'
         'JARVIS_ICON = '+repr((ROOT/'ui/icon.svg').read_text(encoding='utf-8'))+'\n'
+        'JARVIS_OFFLINE = '+repr((ROOT/'ui/offline.html').read_text(encoding='utf-8'))+'\n'
     )
     lines[n.lineno-1:n.end_lineno]=[pwa]
     source=''.join(lines)
@@ -118,6 +119,7 @@ def patch_agent(source):
         source,
         "if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')",
         "if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')\n"
+        "        if self.path=='/offline.html': return self.respond(200,JARVIS_OFFLINE,'text/html; charset=utf-8')\n"
         "        if self.path=='/manifest.webmanifest': return self.respond(200,JARVIS_MANIFEST,'application/manifest+json; charset=utf-8')\n"
         "        if self.path=='/sw.js': return self.respond(200,JARVIS_SW,'application/javascript; charset=utf-8')\n"
         "        if self.path=='/ui-icon.svg': return self.respond(200,JARVIS_ICON,'image/svg+xml; charset=utf-8')"
