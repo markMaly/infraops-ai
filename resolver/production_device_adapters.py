@@ -25,9 +25,16 @@ def production_dispatch_token(target,dispatch):
             rows=db.execute("""SELECT h.seq FROM forward_step_tokens f
                 JOIN recovery_sequence_steps s ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
                 JOIN recovery_sequences p ON p.id=f.sequence_id AND p.next_step=f.step
+                JOIN forward_sequence_bindings b ON b.sequence_id=p.id
+                JOIN resolver_cases c ON c.id=b.incident AND c.generation=b.generation
+                JOIN resolver_settings settings ON settings.id=1
                 JOIN recovery_reservation_history h ON h.seq=f.token AND h.target=f.target AND h.dispatch=f.dispatch
                 WHERE f.target=? AND f.dispatch=? AND p.state='claimed' AND s.state='claimed'
-                AND h.state='forward_claimed' AND h.incident=f.sequence_id
+                AND h.state='forward_claimed' AND h.incident=b.incident AND h.generation=b.generation
+                AND c.phase='dispatching' AND c.grafana='firing' AND c.attempts=1 AND c.operation IS NULL
+                AND json_type(settings.data,'$.emergency_stop')='false'
+                AND json_extract(settings.data,'$.auto_mode')='full'
+                AND EXISTS (SELECT 1 FROM json_each(b.targets) WHERE value=f.target)
                 AND NOT EXISTS (SELECT 1 FROM recovery_reservations)
                 AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
                 AND NOT EXISTS (SELECT 1 FROM recovery_sequences x WHERE x.id<>p.id AND x.state NOT IN ('completed','blocked'))
