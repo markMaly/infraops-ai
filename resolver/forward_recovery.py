@@ -23,7 +23,15 @@ def sequence_schema(db):
         dispatch TEXT PRIMARY KEY, target TEXT NOT NULL, token INTEGER NOT NULL UNIQUE,
         sequence_id TEXT NOT NULL, step INTEGER NOT NULL)""")
 
-def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time,*,physical_targets=None):
+def forward_case_current(db,incident,generation):
+    """Physical sequences require the exact live firing incident and full policy."""
+    row=db.execute("SELECT generation,phase,grafana,attempts,operation FROM resolver_cases WHERE id=?",(incident,)).fetchone()
+    settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+    policy=json.loads(settings[0]) if settings else {}
+    return row==(generation,"dispatching","firing",1,None) and policy.get("emergency_stop") is False and policy.get("auto_mode")=="full"
+
+
+def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time,*,physical_targets=None,incident=None,generation=None):
     """Advance at most one fixed step; callbacks belong to trusted executor code.
 
     This engine does not grant authorization or enroll physical devices.
@@ -42,6 +50,8 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         if not isinstance(adapter,dict) or set(adapter)!={"observe","start","verify","accepted"} or not all(callable(v) for v in adapter.values()):
             return "blocked"
     if physical_targets is not None:
+        if not isinstance(incident,str) or not 1<=len(incident)<=256 or type(generation) is not int or generation<1:
+            return "blocked"
         if not isinstance(physical_targets,dict) or set(physical_targets)!=set(adapters) or len(set(physical_targets.values()))!=len(adapters):
             return "blocked"
         for step in steps:
@@ -51,15 +61,29 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                 return "blocked"
     def allowed():
         try:
+            if physical_targets is not None:
+                with closing(sqlite3.connect(database,timeout=1)) as db:
+                    if not forward_case_current(db,incident,generation):
+                        return False
             return admission() is True and all(a["accepted"]() is True for a in adapters.values())
         except Exception:
             return False
     if not allowed():
         return "blocked"
     digest=contract["contract_sha256"]
+    binding=json.dumps(physical_targets,sort_keys=True,separators=(",",":")) if physical_targets is not None else None
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         sequence_schema(db)
+        db.execute("CREATE TABLE IF NOT EXISTS forward_sequence_bindings (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,targets TEXT NOT NULL, UNIQUE(incident,generation))")
+        if physical_targets is not None:
+            if not forward_case_current(db,incident,generation):
+                return "blocked"
+            existing=db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence_id,)).fetchone()
+            if existing is not None and existing!=(incident,generation,binding):
+                return "identity_conflict"
+            if db.execute("SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=? AND sequence_id<>?",(incident,generation,sequence_id)).fetchone():
+                return "identity_conflict"
         row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
         # A durable unresolved sequence owns the whole forward-recovery domain.
         # Neither timeout nor a new incident can steal its reservation.
@@ -74,7 +98,13 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                 if table in tables and db.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone():
                     return "busy"
             db.execute("INSERT INTO recovery_sequences VALUES (?,?,'pending',0,?)",(sequence_id,digest,clock()))
+            if physical_targets is not None:
+                db.execute("INSERT INTO forward_sequence_bindings VALUES (?,?,?,?)",(sequence_id,incident,generation,binding))
             row=(digest,"pending",0)
+        elif physical_targets is not None and existing is None:
+            return "identity_conflict"
+        elif physical_targets is None and db.execute("SELECT 1 FROM forward_sequence_bindings WHERE sequence_id=?",(sequence_id,)).fetchone():
+            return "identity_conflict"
         if row[0]!=digest:
             return "identity_conflict"
         if row[1]!="pending":
@@ -107,12 +137,15 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
             return "busy"
         db.execute("INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",(sequence_id,index,dispatch,"claimed",clock()))
         if physical_targets is not None and observation=="stopped":
+            if not forward_case_current(db,incident,generation):
+                db.rollback()
+                return "blocked"
             recovery_reservation_schema(db)
             if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
                 db.rollback()
                 return "busy"
             target=physical_targets[step["target"]]
-            token=db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,sequence_id,1,dispatch,"forward_claimed",clock())).lastrowid
+            token=db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"forward_claimed",clock())).lastrowid
             db.execute("INSERT INTO forward_step_tokens VALUES (?,?,?,?,?)",(dispatch,target,token,sequence_id,index))
         db.execute("UPDATE recovery_sequences SET state='claimed',updated=? WHERE id=?",(clock(),sequence_id))
     # No retry or automatic undo after this durable boundary.
