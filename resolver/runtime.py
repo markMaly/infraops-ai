@@ -2039,7 +2039,7 @@ def resolver_multi_dispatch_tick(case,binding):
 		if not resolver_bind_multi_dispatch(ident,generation,dispatch,plan,contract,probes):
 			resolver_move(ident,generation,'escalated','Multi-step reservation denied; no write.')
 			return
-		if resolver_multi_enrollment(case)!=binding:
+		if resolver_multi_enrollment(case)!=binding or resolver_multi_health_probes(case,binding)!=probes:
 			resolver_move(ident,generation,'escalated','Multi-step enrollment revoked; inspect reservation.')
 			return
 		reply=device_rpc({'_ui':'multi_repair','plan':plan,'dispatch':dispatch})
