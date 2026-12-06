@@ -717,12 +717,110 @@ def resolver_jira_problems():
 		problem_lifecycle_sync(DB,client,issue_type,transition)
 
 
+def resolver_multi_audit_schema(db):
+	# Separate observational memory: uncertain repairs must never become
+	# successful runbook examples in resolver_memory.
+	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_audit (plan_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,audit TEXT NOT NULL,updated REAL NOT NULL)")
+	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_jira_delivery (plan_id TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,issue_key TEXT NOT NULL,updated REAL NOT NULL,PRIMARY KEY(plan_id,digest))")
+
+
+def resolver_record_multi_audit(ident,generation,plan_id):
+	import math
+	import re
+	if not isinstance(plan_id,str) or not re.fullmatch(r'[a-f0-9]{64}',plan_id):
+		return False
+	# Only an exact incident-generation dispatch binding recorded by the
+	# trusted orchestration path grants attribution. Never match by fingerprint.
+	with resolver_database.connect(DB) as db:
+		resolver_multi_audit_schema(db)
+		binding=db.execute("SELECT e.fingerprint FROM resolver_episodes e JOIN resolver_journal j ON j.incident=e.incident WHERE e.incident=? AND e.generation=? AND j.phase='multi_repair_dispatch' AND json_extract(j.data,'$.generation')=? AND json_extract(j.data,'$.plan_id')=? LIMIT 2",(ident,generation,generation,plan_id)).fetchall()
+	if len(binding)!=1:
+		return False
+	reply=device_rpc({'_ui':'multi_repair_audit','plan_id':plan_id})
+	if not isinstance(reply,dict) or reply.get('status')!='observed':
+		return False
+	audit=reply.get('audit')
+	if not isinstance(audit,dict) or set(audit)!={'plan_id','state','updated','events','automatic_replay','authority'} or audit['plan_id']!=plan_id or audit['automatic_replay'] is not False or audit['authority']!='none':
+		return False
+	states={'claimed','applying','verifying','rolling_back','rollback_blocked','rollback_uncertain','rollback_unverified','step_restored','rolled_back','blocked','stopped','precondition_changed','write_uncertain','verification_unknown','step_verified','verified'}
+	if audit['state'] not in states or type(audit['updated']) not in (int,float) or not math.isfinite(audit['updated']) or not 0<audit['updated']<=time.time()+5:
+		return False
+	events=audit['events']
+	if not isinstance(events,list) or not 1<=len(events)<=128:
+		return False
+	last=0
+	for event in events:
+		if not isinstance(event,dict) or set(event)!={'seq','step','state','observed'} or type(event['seq']) is not int or event['seq']<=last or type(event['step']) is not int or not -1<=event['step']<=4 or event['state'] not in states or type(event['observed']) not in (int,float) or not math.isfinite(event['observed']) or not 0<event['observed']<=audit['updated']:
+			return False
+		last=event['seq']
+	if events[-1]['state']!=audit['state'] or events[-1]['observed']!=audit['updated']:
+		return False
+	raw=json.dumps(audit,sort_keys=True,separators=(',',':'),allow_nan=False)
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		resolver_multi_audit_schema(db)
+		# Revalidate attribution after RPC.
+		current=db.execute("SELECT e.fingerprint FROM resolver_episodes e JOIN resolver_journal j ON j.incident=e.incident WHERE e.incident=? AND e.generation=? AND j.phase='multi_repair_dispatch' AND json_extract(j.data,'$.generation')=? AND json_extract(j.data,'$.plan_id')=? LIMIT 2",(ident,generation,generation,plan_id)).fetchall()
+		if current!=binding:
+			return False
+		prior=db.execute("SELECT incident,generation,fingerprint,audit,updated FROM resolver_multi_audit WHERE plan_id=?",(plan_id,)).fetchone()
+		if prior and (prior[:3]!=(ident,generation,binding[0][0]) or prior[4]>=audit['updated']):
+			return prior[:3]==(ident,generation,binding[0][0]) and prior[3]==raw
+		db.execute("INSERT INTO resolver_multi_audit VALUES (?,?,?,?,?,?) ON CONFLICT(plan_id) DO UPDATE SET audit=excluded.audit,updated=excluded.updated",(plan_id,ident,generation,binding[0][0],raw,audit['updated']))
+		resolver_log(db,ident,'multi_repair_audit',{'generation':generation,'plan_id':plan_id,'state':audit['state'],'events':len(events)})
+	return True
+
+
+def resolver_multi_audit_tick():
+	import os
+	if os.environ.get('INFRAOPS_MULTI_AUDIT_ENABLED')!='1':
+		return
+	with resolver_database.connect(DB) as db:
+		resolver_multi_audit_schema(db)
+		rows=db.execute("SELECT j.incident,json_extract(j.data,'$.generation'),json_extract(j.data,'$.plan_id') FROM resolver_journal j LEFT JOIN resolver_multi_audit a ON a.plan_id=json_extract(j.data,'$.plan_id') WHERE j.phase='multi_repair_dispatch' AND (a.plan_id IS NULL OR json_extract(a.audit,'$.state') NOT IN ('verified','rolled_back','blocked')) ORDER BY COALESCE(a.updated,0),j.seq LIMIT 5").fetchall()
+	for ident,generation,plan_id in rows:
+		try:
+			resolver_record_multi_audit(ident,generation,plan_id)
+		except Exception:
+			continue
+
+
+def resolver_jira_multi_publish():
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		resolver_multi_audit_schema(db)
+		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		rows=db.execute("SELECT a.plan_id,a.audit,d.issue_key FROM resolver_multi_audit a JOIN jira_delivery d ON d.incident=a.incident AND d.generation=a.generation WHERE d.state='sent' AND d.issue_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM resolver_multi_jira_delivery x WHERE x.plan_id=a.plan_id AND x.state IN ('claimed','uncertain')) ORDER BY a.updated LIMIT 100").fetchall()
+		selected=None
+		for plan_id,raw,key in rows:
+			digest=hashlib.sha256(raw.encode()).hexdigest()
+			if not db.execute("SELECT 1 FROM resolver_multi_jira_delivery WHERE plan_id=? AND digest=?",(plan_id,digest)).fetchone():
+				selected=(plan_id,raw,key,digest)
+				break
+		if not selected:
+			return
+		plan_id,raw,key,digest=selected
+		db.execute("INSERT INTO resolver_multi_jira_delivery VALUES (?,?,'claimed',?,?)",(plan_id,digest,key,time.time()))
+	state='uncertain'
+	try:
+		resolver_jira_client().append_multi_audit(key,json.loads(raw),digest)
+		state='sent'
+	except Exception:
+		pass
+	with resolver_database.connect(DB) as db:
+		db.execute("UPDATE resolver_multi_jira_delivery SET state=?,updated=? WHERE plan_id=? AND digest=? AND state='claimed'",(state,time.time(),plan_id,digest))
+
+
 def resolver_jira_worker():
 	while True:
 		try:
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
 			resolver_jira_publish()
+			resolver_jira_multi_publish()
 			resolver_jira_reopen_pending()
 			resolver_jira_close_pending()
 			if 'problem_publish' in globals():
@@ -1612,6 +1710,7 @@ def resolver_executor_ack_tick():
 
 def resolver_tick():
 	resolver_executor_ack_tick()
+	resolver_multi_audit_tick()
 	import os
 	global RESOLVER_BACKFILL_NEXT
 	if time.monotonic()>=RESOLVER_BACKFILL_NEXT:
