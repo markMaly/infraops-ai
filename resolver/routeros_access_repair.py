@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .executor_guard import executor_dispatch_fence
-from .production_device_adapters import production_fence_required
+from .production_device_adapters import production_fence_required,production_dispatch_token
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -54,6 +54,30 @@ def access_enable_command(identity,port,object_id):
             ':if ([/interface ethernet get $p disabled] != true) do={ :error "state changed" }; '
             '/interface ethernet set $p disabled=no')
 
+def access_fenced_command(identity,port,object_id,token,dispatch):
+    """Persist a high-water claim in a pre-provisioned RouterOS script comment.
+    Requires exclusive writer acceptance; RouterOS does not expose atomic CAS.
+    An interrupted claim stays applying and must be reconciled by an operator.
+    """
+    base=access_enable_command(identity,port,object_id)
+    if type(token) is not int or not 1<=token<2**63 or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        raise ValueError("Invalid fence")
+    ledger="infraops-fence-"+port
+    pre,write=base.rsplit("; ",1)
+    return (pre+'; :local f [/system script find where name="'+ledger+'"]; '
+            ':if ([:len $f] != 1) do={ :error "fence unavailable" }; '
+            ':local old [/system script get $f comment]; '
+            ':if ([:pick $old 0 5] != "done:") do={ :error "fence quarantined" }; '
+            ':local n [:tonum [:pick $old 5 [:len $old]]]; '
+            ':if ([:typeof $n] != "num") do={ :error "invalid fence" }; '
+            ':if ($n >= '+str(token)+') do={ :error "stale fence" }; '
+            '/system script set $f comment="applying:'+str(token)+':'+dispatch+'"; '
+            ':if ([/system script get $f comment] != "applying:'+str(token)+':'+dispatch+'") do={ :error "fence changed" }; '
+            ':if ([/interface ethernet get $p disabled] != true) do={ :error "state changed" }; '
+            +write+'; '
+            ':if ([/interface ethernet get $p disabled] != false) do={ :error "write unverified" }; '
+            '/system script set $f comment="done:'+str(token)+'"; :put "infraops-applied:'+dispatch+'"')
+
 def routeros_access_repair_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","device","interface","dispatch_id"} or q["_ui"]!="full_auto_access_enable":
         raise ValueError("Invalid access repair request")
@@ -62,12 +86,15 @@ def routeros_access_repair_dispatch(q):
         raise ValueError("Invalid repair identity")
     def stop():
         return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_ACCESS_REPAIR")!="1"
-    if production_fence_required() or stop():
+    if stop():
         return {"status":"blocked"}
     with LOCK:
         if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
             return {"status":"blocked"}
         config=routeros_cli_config(device,write=True)
+        fenced=production_fence_required() or config.get("device_fencing") is not None
+        if fenced and config.get("device_fencing")!="routeros-exclusive-v1":
+            return {"status":"blocked"}
         allowed=config.get("automatic_access_ports",{})
         if not isinstance(allowed,dict) or allowed.get(port)!={"role":"access","expected_enabled":True,"management_independent":True,"independent_health_enrolled":True}:
             return {"status":"blocked"}
@@ -122,6 +149,10 @@ def routeros_access_repair_dispatch(q):
                 return False
             if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
                 return False
+            if fenced:
+                token=production_dispatch_token("network:"+__import__("hashlib").sha256((device+":"+port).encode()).hexdigest(),dispatch)
+                result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
+                return result.get("exit_code")==0 and result.get("timed_out") is False and result.get("stdout","").strip()=="infraops-applied:"+dispatch
             result=routeros_cli_run(config,command)
             return result.get("exit_code")==0 and result.get("timed_out") is False
         def verify():
