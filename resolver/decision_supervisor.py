@@ -62,7 +62,7 @@ def arbitrate_recommendations(recommendations,policy=None):
     selected=None
     if not emergency_stop and auto_mode in ("safe","full") and ranked:
         candidate=ranked[0]
-        if candidate["risk"] in ("low","medium") and not any(c["type"] in ("conflicting_recommendations","resource_ownership_conflict") and c.get("target")==candidate["target"] for c in conflicts):
+        if candidate["risk"] in ("low","medium") and not any(c["type"] in ("conflicting_recommendations","resource_ownership_conflict","duplicate_recovery_requests") and c.get("target")==candidate["target"] for c in conflicts):
             selected={**candidate,"selected":True}
     return {
         "selected":selected,

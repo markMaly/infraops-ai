@@ -104,6 +104,20 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
         return persist("rollback_uncertain")
 
 
+def record_blocked_without_write(database,dispatch_id,now=None):
+    """Persist blocked when policy denied before a device write, avoiding sticky claim quarantine."""
+    if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
+        raise ValueError("Invalid dispatch ID")
+    now=time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        if db.execute("SELECT 1 FROM repair_transactions WHERE dispatch_id=?",(dispatch_id,)).fetchone():
+            return False
+        db.execute("INSERT INTO repair_transactions VALUES (?,'blocked',?)",(dispatch_id,now))
+        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'blocked',?)",(dispatch_id,now))
+    return True
+
 def reconcile_application_verification(db,dispatch,target,agent_database=None,now=None):
     """Promote only an exact agent proof from the shared live database.
     Called under the executor ledger write transaction; never accepts proof via RPC.

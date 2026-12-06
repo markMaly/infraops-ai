@@ -192,6 +192,7 @@ def production_rollback_ready(target,version):
 def production_rollback_status():
     """Report compiled restore readiness without enabling unregistered adapters."""
     registered=[{"target":t,"version":v,"contract_sha256":c,"ready":production_rollback_ready(t,v)} for (t,v),c in sorted(PRODUCTION_ROLLBACK_ADAPTERS.items())]
-    return {"registered_adapters":registered,"production_execution_enabled":bool(registered),
+    return {"registered_adapters":registered,"compiled_adapters":bool(registered),
+            "production_execution_enabled":any(a["ready"] for a in registered),
             "physical_blockers":ROLLBACK_PHYSICAL_BLOCKERS,"authority":"none",
             "automatic_replay":False,"mock_adapters_registered":False}

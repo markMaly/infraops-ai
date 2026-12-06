@@ -28,12 +28,16 @@ def evaluate_error_budget(service,slo,measured,now=None):
         return {"service":service,"status":"unknown","error_budget_remaining":None,"authority":"none"}
     objective=slo["objective"]
     # Higher-is-better SLIs vs lower-is-better SLIs.
+    # Error budget is the allowed miss versus objective on a 0-100 scale.
+    budget=max(0.0,100.0-objective) if slo["sli"] not in ("latency","error_rate","recovery_duration") else objective
     if slo["sli"] in ("latency","error_rate","recovery_duration"):
         status="breached" if measured>objective else "healthy"
-        remaining=max(0.0,100.0-max(0.0,measured-objective))
+        consumed=max(0.0,measured-objective)
+        remaining=max(0.0,budget-consumed)
     else:
         status="breached" if measured<objective else "healthy"
-        remaining=max(0.0,min(100.0,measured-objective))
+        consumed=max(0.0,objective-measured)
+        remaining=max(0.0,budget-consumed)
     return {"service":service,"sli":slo["sli"],"objective":objective,"measured":measured,"status":status,"error_budget_remaining":round(remaining,3),"authority":"none"}
 
 def detect_spofs(dependencies,critical=None,management=None,monitoring=None,recovery=None):

@@ -42,10 +42,17 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
                 AND NOT EXISTS (SELECT 1 FROM recovery_sequences x WHERE x.id<>p.id AND x.state NOT IN ('completed','blocked'))
                 LIMIT 2""",(target,dispatch)).fetchall()
         else:
+            # Ordinary tokens must re-validate live case/stop/auto_mode like forward tokens.
             rows=db.execute("""SELECT h.seq FROM recovery_reservation_history h
                 JOIN recovery_reservations r ON h.target=r.target AND h.dispatch=r.dispatch
                 AND h.incident=r.incident AND h.generation=r.generation
+                JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation
+                JOIN resolver_settings settings ON settings.id=1
                 WHERE h.target=? AND h.dispatch=? AND h.state='claimed' AND r.state='claimed'
+                AND c.phase='dispatching' AND c.grafana='firing' AND c.operation IS NULL
+                AND json_type(settings.data,'$.emergency_stop')='false'
+                AND json_extract(settings.data,'$.auto_mode')='full'
+                AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
                 LIMIT 2""",(target,dispatch)).fetchall()
     if len(rows)!=1 or type(rows[0][0]) is not int or not 1<=rows[0][0]<2**63:
         raise ValueError("Missing or ambiguous token")
@@ -67,7 +74,8 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         return False
     state=before.get("ActiveState")
     invocation=before.get("InvocationID")
-    if state not in ("active","inactive","failed") or not isinstance(invocation,str) or not re.fullmatch(r"[a-f0-9]{0,32}",invocation):
+    # Empty InvocationID must never fence a write; identity must be a non-empty bounded token.
+    if state not in ("active","inactive","failed") or not isinstance(invocation,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",invocation):
         return False
     token=production_dispatch_token("service:"+device,dispatch,forward_only=forward)
     code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)

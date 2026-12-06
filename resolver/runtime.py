@@ -428,9 +428,9 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		data=json.loads(raw)
 		# Failed/ambiguous requests retain their conservative reservation.
 		settle_cost(reservation,data)
-		if data.get('status','completed')!='completed' or data.get('error') or data.get('incomplete_details'):
+		if data.get('status')!='completed' or data.get('error') or data.get('incomplete_details'):
 			raise RuntimeError('Cloud inference incomplete')
-		if any(item.get('status','completed')!='completed' or any(part.get('type')=='refusal' for part in item.get('content',[])) for item in data.get('output',[]) if item.get('type')=='message'):
+		if any(item.get('status')!='completed' or any(part.get('type')=='refusal' for part in item.get('content',[])) for item in data.get('output',[]) if item.get('type')=='message'):
 			raise RuntimeError('Cloud message incomplete or refused')
 		report = '\n'.join(part['text'] for item in data.get('output',[]) if item.get('type')=='message' for part in item.get('content',[]) if part.get('type')=='output_text' and isinstance(part.get('text'),str))
 		if not isinstance(report, str) or not report.strip() or report.startswith('Diagnostika nedokončená:'):
@@ -537,6 +537,8 @@ def resolver_jira_open():
 		client=resolver_jira_client()
 		matches=client.search(fingerprint)
 		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
+		if len(matches)>1:
+			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
 		key=client._validate_key(matches[0]['key']) if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		state='sent'
 	except Exception as exc:
@@ -603,6 +605,8 @@ def resolver_jira_publish():
 		if not prior and opened and opened[1]:
 			prior=(opened[1],)
 		matches=client.search(fingerprint) if not prior else []
+		if not prior and len(matches)>1:
+			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
 		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		client.append_episode(key,marker,outcome,attempts)
 		state='sent'
@@ -1479,9 +1483,22 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 	return resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],next_at=time.time())
 
 
+def resolver_has_bound_repair_plan(ident,generation):
+	"""True only when a durable repair plan exists for this exact episode."""
+	try:
+		with resolver_database.connect(DB) as db:
+			if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_plans'").fetchone():
+				return False
+			return bool(db.execute("SELECT 1 FROM repair_plans WHERE incident=? AND generation=? LIMIT 1",(ident,generation)).fetchone())
+	except (sqlite3.Error,TypeError,ValueError):
+		return False
+
+
 def resolver_reserve_target(c,kind,alias,dispatch):
-	if 'reserve_recovery_target' not in globals():
-		return True
+	# Fail closed: missing orchestration must never authorize exclusive ownership.
+	if 'reserve_recovery_target' not in globals() or 'recovery_target' not in globals():
+		resolver_move(c['id'],c['generation'],'escalated','Repair reservation unavailable; no exclusive ownership.')
+		return False
 	try:
 		result=reserve_recovery_target(DB,recovery_target(kind,alias),c['id'],c['generation'],dispatch,plan_advance=globals().get('advance_repair_plan'),staged=True)
 	except Exception:
@@ -1613,7 +1630,9 @@ def resolver_network_auto_target(labels):
 def resolver_network_auto_impact(target):
 	import os
 	try:
-		return network_auto_impact(target,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),management_verified=True,monitoring=json.loads(os.environ.get('INFRAOPS_MONITORING_DEVICES','[]')),recovery=json.loads(os.environ.get('INFRAOPS_RECOVERY_DEVICES','[]')))
+		# Independent management proof is explicit; never hard-code verified.
+		management_verified=os.environ.get('INFRAOPS_MANAGEMENT_PATH_VERIFIED')=='1'
+		return network_auto_impact(target,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),management_verified=management_verified,monitoring=json.loads(os.environ.get('INFRAOPS_MONITORING_DEVICES','[]')),recovery=json.loads(os.environ.get('INFRAOPS_RECOVERY_DEVICES','[]')))
 	except (ValueError,TypeError,KeyError,NameError):
 		return False
 
@@ -2863,7 +2882,7 @@ def resolver_tick():
 	if phase == 'verifying':
 		if time.time() - (c['attempt_at'] or c['started']) < settings['verify_seconds']:
 			resolver_move(ident, generation, phase, 'Waiting for fresh independent recovery evidence.', next_at=time.time() + 15)
-		elif c['attempts'] >= settings['max_attempts'] or ('ensure_repair_plan' in globals() and c['attempts']>0):
+		elif c['attempts'] >= settings['max_attempts'] or (c['attempts']>0 and resolver_has_bound_repair_plan(ident,generation)):
 			resolver_move(ident, generation, 'escalated', 'Verification failed; no automatic replay of a dispatched repair.')
 		else:
 			resolver_move(ident, generation, 'planning', 'Verification failed; re-plan after runbook cooldown.', next_at=max(time.time(), (c['attempt_at'] or time.time()) + settings['retry_seconds']))
@@ -2936,7 +2955,11 @@ def resolver_tick():
 			'verification': 'pending', 'rollback': 'not_enrolled', 'auto_mode': policy.get('auto_mode')
 		})
 	status = result.get('status')
-	next_phase = 'awaiting_approval' if status == 'pending' else 'verifying' if status == 'executed' else 'escalated'
+	# Require the executor to echo the exact dispatch identity; never treat unbound status as success.
+	if result.get('id')!=aid or status not in ('pending','executed'):
+		resolver_move(ident, generation, 'escalated', 'Executor response identity mismatch or ambiguous; no automatic replay.')
+		return
+	next_phase = 'awaiting_approval' if status == 'pending' else 'verifying'
 	with resolver_database.connect(DB) as db:
 		resolver_log(db, ident, 'executor_result', {'id': result.get('id'), 'status': status})
 		db.execute('UPDATE incidents SET proposal=? WHERE id=?', (json.dumps({'id':result.get('id'),'status':status}), ident))

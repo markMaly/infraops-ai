@@ -33,7 +33,7 @@ def match_network_auto(target,enrollment):
 def network_target_key(target):
     return hashlib.sha256((target["device"]+":"+target["interface"]).encode()).hexdigest()
 
-def network_auto_impact(target,dependencies,critical,management,management_verified=True,monitoring=None,recovery=None):
+def network_auto_impact(target,dependencies,critical,management,management_verified=False,monitoring=None,recovery=None):
     """Fail closed through the shared blast-radius gate before access-port writes."""
     result=change_impact(target["topology_target"],dependencies,critical,management,"connectivity",monitoring=monitoring,recovery=recovery)
     return impact_policy_gate(result,management_verified) and target["device"] in dependencies.get(target["topology_target"],[])

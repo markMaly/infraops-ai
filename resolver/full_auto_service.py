@@ -13,7 +13,7 @@ from contextlib import closing
 from .auto_policy import authorize_auto_write
 from .production_device_adapters import production_fence_required,production_service_write,forward_step_token_authorized
 from .executor_guard import executor_dispatch_fence
-from .repair_transaction import execute_repair_transaction,reconcile_application_verification
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification,record_blocked_without_write
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
@@ -73,7 +73,11 @@ def full_auto_service_dispatch(q,*,forward=False):
         checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
         checks["emergency_stop"]=False
         def stop():
-            return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1"
+            return (executor_stop_active()
+                    or (forward and (os.environ.get("INFRAOPS_EXECUTOR_FORWARD_RECOVERY")!="1"
+                                    or os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")!="1"
+                                    or device not in os.environ.get("INFRAOPS_FORWARD_ACCEPTED_SERVICES","").split(",")))
+                    or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1")
         def apply():
             if enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
                 return False
@@ -94,6 +98,8 @@ def full_auto_service_dispatch(q,*,forward=False):
             state=enrolled_service_state(config)
             return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
         status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and admitted(),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        if status=="blocked":
+            record_blocked_without_write(path,dispatch)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)

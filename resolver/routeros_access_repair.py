@@ -11,7 +11,7 @@ from pathlib import Path
 from contextlib import closing
 from .executor_guard import executor_dispatch_fence
 from .production_device_adapters import production_fence_required,production_dispatch_token
-from .repair_transaction import execute_repair_transaction,reconcile_application_verification
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification,record_blocked_without_write
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
@@ -173,6 +173,8 @@ def routeros_access_repair_dispatch(q):
             current=routeros_link_dispatch(query)
             return current.get("status")=="observed" and current.get("object_id")==before["object_id"] and current.get("disabled") is False
         status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        if status=="blocked":
+            record_blocked_without_write(path,dispatch)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"configuration_verified":status=="process_verified","application_verified":False}
         save(entry)
