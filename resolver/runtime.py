@@ -1988,11 +1988,23 @@ def resolver_forward_tick(case,binding):
 		status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'forward_recovery_progress',{'generation':generation,'sequence':sequence,'status':status})
+		if status=='terminal_review':
+			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:adapters[name]['observe'](),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
 		if status=='completed':
-			# Do not credit causal success until executor application ACK and
-			# all-target terminal verification have been integrated.
-			resolver_move(ident,generation,'escalated','Forward steps completed; operator terminal review required; no replay.',expected_phase='dispatching')
-		elif status in ('pending','waiting_dependency','waiting_evidence'):
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				row=db.execute("SELECT evidence FROM forward_finalizations WHERE sequence_id=? AND incident=? AND generation=? AND contract=?",(sequence,ident,generation,binding['contract_sha256'])).fetchone()
+				current=db.execute("SELECT generation,phase,attempts,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()
+				if not row or current!=(generation,'dispatching',1,None):
+					raise ValueError('Missing terminal evidence')
+				proof=json.loads(row[0])
+				if proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
+					raise ValueError('Invalid terminal evidence')
+				resolver_log(db,ident,'forward_recovery_finalized',{'generation':generation,**proof})
+				# Multi-target proof remains observational; it must not enter
+				# single-target repair learning or authorize a future fast path.
+			resolver_move(ident,generation,'verifying','Forward recovery acknowledged; final incident verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
+		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack'):
 			# A same-phase transition may be forbidden by the generic state
 			# machine; update scheduling only with the exact generation CAS.
 			with resolver_database.connect(DB) as db:
@@ -2001,6 +2013,39 @@ def resolver_forward_tick(case,binding):
 			raise ValueError('Forward recovery blocked or ambiguous')
 	except Exception:
 		resolver_move(ident,generation,'escalated','Forward recovery unavailable or ambiguous; inspect journal; no replay.')
+
+
+def resolver_forward_terminal_tick(case,binding):
+	"""Dedicated terminal route; never invoke legacy single-target verification."""
+	ident,generation=case['id'],case['generation']
+	try:
+		if not binding or case['phase'] not in ('verifying','verification_review') or case['attempts']!=1:
+			raise ValueError('Invalid terminal case')
+		sequence=hashlib.sha256(json.dumps([ident,generation,binding],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+		if case['operation']!=sequence:
+			raise ValueError('Terminal identity mismatch')
+		with resolver_database.connect(DB) as db:
+			row=db.execute("SELECT f.evidence FROM forward_finalizations f JOIN recovery_sequences s ON s.id=f.sequence_id AND s.contract=f.contract WHERE f.sequence_id=? AND f.incident=? AND f.generation=? AND f.contract=? AND s.state='completed'",(sequence,ident,generation,binding['contract_sha256'])).fetchone()
+		if not row:
+			raise ValueError('Missing durable finalization')
+		proof=json.loads(row[0])
+		if proof.get('sequence')!=sequence or proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
+			raise ValueError('Invalid finalization')
+		if any(service_recovery_observe(t,device_rpc,dns_probe).get('status')!='healthy' for t in binding['targets'].values()):
+			raise ValueError('Terminal health lost')
+		if resolver_forward_enrollment(case)!=binding:
+			raise ValueError('Enrollment changed')
+		if case['phase']=='verifying':
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'verifying',sequence):
+					return
+				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False})
+			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and DNS independently healthy.',expected_phase='verifying',next_at=time.time())
+		else:
+			resolver_move(ident,generation,'resolved','Forward recovery completed; independent DNS health confirmed.',expected_phase='verification_review')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Forward terminal verification unavailable; no replay.')
 
 
 def resolver_recovery_scenario_context(case):
@@ -2235,6 +2280,9 @@ def resolver_tick():
 	if forward_claim or forward_binding is not None:
 		if time.time()-c['started']>settings['deadline_seconds']:
 			resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
+			return
+		if forward_claim and phase in ('verifying','verification_review','review_running'):
+			resolver_forward_terminal_tick(c,forward_binding)
 			return
 		if phase in ('resolving','dispatching') or forward_claim:
 			resolver_forward_tick(c,forward_binding)
