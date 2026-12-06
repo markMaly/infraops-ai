@@ -801,6 +801,11 @@ def resolver_record_multi_audit(ident,generation,plan_id):
 			return prior[:3]==(ident,generation,binding[0][0]) and prior[3]==raw
 		db.execute("INSERT INTO resolver_multi_audit VALUES (?,?,?,?,?,?) ON CONFLICT(plan_id) DO UPDATE SET audit=excluded.audit,updated=excluded.updated",(plan_id,ident,generation,binding[0][0],raw,audit['updated']))
 		resolver_log(db,ident,'multi_repair_audit',{'generation':generation,'plan_id':plan_id,'state':audit['state'],'events':len(events)})
+		# Do not release on partial progress, unknown outcome or timeout.
+		# Only an authenticated terminal executor journal can settle the gate.
+		if audit['state'] in ('verified','rolled_back','blocked'):
+			db.execute("CREATE TABLE IF NOT EXISTS recovery_multi_gate (slot INTEGER PRIMARY KEY CHECK(slot=1), plan_id TEXT NOT NULL UNIQUE, incident TEXT NOT NULL, generation INTEGER NOT NULL, created REAL NOT NULL)")
+			db.execute("DELETE FROM recovery_multi_gate WHERE slot=1 AND plan_id=? AND incident=? AND generation=?",(plan_id,ident,generation))
 	return True
 
 
