@@ -1,0 +1,162 @@
+"""F91: cross-site incident coordination with evidence-backed grouping only."""
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+SCOPES = frozenset(("local", "global"))
+
+
+def distributed_incident_enrollment(entries):
+    if not isinstance(entries, list) or len(entries) > 64:
+        raise ValueError("Invalid distributed incident enrollment")
+    result, seen = [], set()
+    for entry in entries:
+        required = {"incident_id", "site_id", "resource_id", "scope"}
+        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"depends_on", "global_id"}:
+            raise ValueError("Invalid incident enrollment")
+        iid, site, resource, scope = entry["incident_id"], entry["site_id"], entry["resource_id"], entry["scope"]
+        if any(not isinstance(v, str) or not _ID.fullmatch(v) for v in (iid, site, resource)):
+            raise ValueError("Invalid incident identity")
+        if site not in ("bernolakovo", "malachov", "shared"):
+            raise ValueError("Invalid site_id")
+        if scope not in SCOPES:
+            raise ValueError("Invalid scope")
+        depends = entry.get("depends_on") or []
+        if not isinstance(depends, list) or len(depends) > 16 or any(
+            not isinstance(d, str) or not _ID.fullmatch(d) for d in depends
+        ):
+            raise ValueError("Invalid depends_on")
+        if iid in seen:
+            raise ValueError("Duplicate incident_id")
+        seen.add(iid)
+        result.append({
+            "incident_id": iid,
+            "site_id": site,
+            "resource_id": resource,
+            "global_id": f"{site}:incident:{iid}",
+            "scope": scope,
+            "depends_on": list(depends),
+        })
+    return result
+
+
+def coordinate_incidents(enrollment, evidence):
+    """Group only when dependency evidence supports a shared cause."""
+    specs = distributed_incident_enrollment(enrollment)
+    if not isinstance(evidence, dict):
+        raise ValueError("Invalid evidence")
+    shared_causes = evidence.get("shared_causes") if isinstance(evidence.get("shared_causes"), list) else []
+    cause_index = {}
+    for cause in shared_causes:
+        if not isinstance(cause, dict):
+            continue
+        dep = cause.get("dependency")
+        if isinstance(dep, str) and _ID.fullmatch(dep):
+            cause_index[dep] = cause
+    groups, local_only = [], []
+    used = set()
+    for spec in specs:
+        matched = None
+        for dep in spec["depends_on"]:
+            if dep in cause_index:
+                matched = cause_index[dep]
+                break
+        item = {
+            **spec,
+            "shared_cause": matched,
+            "recovery_lock": f"lock:{matched['dependency']}" if matched else None,
+            "authority": "none",
+        }
+        if matched:
+            key = matched["dependency"]
+            if key not in used:
+                used.add(key)
+                groups.append({
+                    "dependency": key,
+                    "cause": matched,
+                    "incidents": [item],
+                    "conflicting_recovery_prevented": True,
+                    "authority": "none",
+                })
+            else:
+                for group in groups:
+                    if group["dependency"] == key:
+                        group["incidents"].append(item)
+                        break
+        else:
+            local_only.append(item)
+    return {
+        "groups": groups,
+        "local_incidents": local_only,
+        "globally_unique_ids": True,
+        "conflicting_cross_site_recovery": False,
+        "authority": "none",
+    }
+
+
+def distributed_incidents_collect(database, enrollment, evidence, now=None):
+    now = time.time() if now is None else now
+    result = coordinate_incidents(enrollment, evidence)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS distributed_incidents_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
+        db.execute("BEGIN IMMEDIATE")
+        prior = db.execute("SELECT observed FROM distributed_incidents_latest WHERE scope=?", ("global",)).fetchone()
+        if prior and prior[0] >= now:
+            return
+        db.execute(
+            "INSERT OR REPLACE INTO distributed_incidents_latest VALUES (?,?,?)",
+            ("global", now, json.dumps(result)),
+        )
+
+
+def distributed_incidents_snapshot(database, now=None):
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='distributed_incidents_latest'"
+        ).fetchone():
+            return {
+                "groups": [],
+                "local_incidents": [],
+                "authority": "none",
+                "conflicting_cross_site_recovery": False,
+                "globally_unique_ids": True,
+            }
+        row = db.execute(
+            "SELECT observed,result FROM distributed_incidents_latest WHERE scope=? LIMIT 1", ("global",)
+        ).fetchone()
+    if not row:
+        return {
+            "groups": [],
+            "local_incidents": [],
+            "authority": "none",
+            "conflicting_cross_site_recovery": False,
+            "globally_unique_ids": True,
+        }
+    stamp, raw = row
+    value = json.loads(raw)
+    if not -5 <= now - stamp <= 1800:
+        value["status"] = "stale"
+    value["authority"] = "none"
+    value["conflicting_cross_site_recovery"] = False
+    value["globally_unique_ids"] = True
+    value["observed"] = stamp
+    return value
+
+
+def distributed_incidents_worker():
+    import os
+    while True:
+        try:
+            if os.environ.get("INFRAOPS_DISTRIBUTED_INCIDENTS_ENABLED") == "1":
+                distributed_incidents_collect(
+                    DB,
+                    json.loads(os.environ.get("INFRAOPS_DISTRIBUTED_INCIDENT_ENROLLMENT", "[]")),
+                    json.loads(os.environ.get("INFRAOPS_DISTRIBUTED_INCIDENT_EVIDENCE", "{}")),
+                )
+        except Exception as exc:
+            print("Distributed incidents:", type(exc).__name__, flush=True)
+        time.sleep(120)

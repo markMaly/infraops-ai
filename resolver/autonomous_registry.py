@@ -31,6 +31,12 @@ _AUTONOMOUS_CATALOG={
     "qnap_storage":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "plex_media":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "hdhomerun_tv":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "site_architecture":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "malachov_integration":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "remote_site_agent":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "cross_site_connectivity":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "distributed_incidents":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "cross_site_dr":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
 
@@ -41,8 +47,9 @@ _AGENT_CAPABILITIES={
     "security":{"devices":("certificates","compliance"),"diagnostics":("certificate_health","compliance_read"),"writes":(),"physical_acceptance":False},
     "storage":{"devices":("qnap",),"diagnostics":("nas_health","capacity","qnap_storage","plex_media","hdhomerun_tv"),"writes":("qnap_service_recovery",),"physical_acceptance":False},
     "control_plane":{"devices":("nuc",),"diagnostics":("nuc_control_plane",),"writes":(),"physical_acceptance":False},
+    "multisite":{"devices":("bernolakovo","malachov","remote_agent"),"diagnostics":("site_architecture","malachov_integration","remote_site_agent","cross_site_connectivity","distributed_incidents","cross_site_dr"),"writes":(),"physical_acceptance":False},
     "monitoring":{"devices":("alloy","prometheus","grafana","loki"),"diagnostics":("application","monitoring"),"writes":("alloy_start",),"physical_acceptance":False},
-    "incident":{"devices":("resolver",),"diagnostics":("rca","troubleshooting"),"writes":(),"physical_acceptance":False},
+    "incident":{"devices":("resolver",),"diagnostics":("rca","troubleshooting","distributed_incidents"),"writes":(),"physical_acceptance":False},
     "change":{"devices":("desired_state",),"diagnostics":("change_impact",),"writes":(),"physical_acceptance":False},
     "knowledge":{"devices":("knowledge_graph",),"diagnostics":("infrastructure_knowledge",),"writes":(),"physical_acceptance":False},
     "optimization":{"devices":("capacity",),"diagnostics":("capacity","cost"),"writes":(),"physical_acceptance":False},

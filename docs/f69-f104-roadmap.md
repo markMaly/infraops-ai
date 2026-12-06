@@ -37,11 +37,21 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 | F85 | Plex and Media Infrastructure | partial | `plex_media` playback-safe; correlates storage/network/DNS |
 | F86 | HDHomeRun Television Infrastructure | partial | `hdhomerun_tv` local discover/status only |
 
-## M16–M18
+## M16 – Distributed Multi-Site Infrastructure
+
+| ID | Feature | Status | Extend |
+|----|---------|--------|--------|
+| F87 | Multi-Site Infrastructure Architecture | partial | `site_architecture` site-scoped global IDs |
+| F88 | Malachov Infrastructure Integration | partial | `malachov_integration` local vs management split |
+| F89 | Independent Remote Site Agent | partial | `remote_site_agent` buffer only; no write replay |
+| F90 | Cross-Site Connectivity Intelligence | partial | `cross_site_connectivity` dual-site probes |
+| F91 | Distributed Incident Coordination | partial | `distributed_incidents` evidence-backed groups |
+| F92 | Cross-Site Disaster Recovery | partial | `cross_site_dr` planning/tests; failover off |
+
+## M17–M18
 
 | ID range | Theme | Status |
 |----------|-------|--------|
-| F87–F92 | Multi-site Bernolákovo / Malachov | planned |
 | F93–F98 | Personalized JARVIS | planned |
 | F99–F104 | Local AI / engineering evolution | planned |
 
@@ -56,3 +66,5 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 - Do not auto-restart Smart Home devices, rebuild QNAP pools, or interrupt active Plex/HDHomeRun sessions.
 - NUC self-health must not rely exclusively on its own Grafana/Prometheus.
 - Technitium maintenance must preserve at least one independently verified DNS service.
+- Do not assume identical IP addressing across sites or auto-classify a remote site failed on tunnel loss.
+- Never auto-replay queued remote-site infrastructure writes or enable cross-site failover without verified capacity.
