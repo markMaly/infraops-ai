@@ -220,6 +220,8 @@ def production_multi_dispatch_bound(name,dispatch,contract):
                 return False
             # Until shared multi-target reservations exist, isolate every
             # multi-step plan from all single-target writes and quarantines.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone() and db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone():
+                return False
             if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
                 return False
             return True
