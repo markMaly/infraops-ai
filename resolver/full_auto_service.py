@@ -17,16 +17,21 @@ from .repair_transaction import execute_repair_transaction,reconcile_application
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
-def full_auto_service_dispatch(q):
+def full_auto_service_dispatch(q,*,forward=False):
     if not isinstance(q,dict) or set(q)!={"_ui","device","dispatch_id","expected_unit"} or q["_ui"]!="full_auto_service_start":
         raise ValueError("Invalid automatic service request")
     device,dispatch=q["device"],q["dispatch_id"]
     if not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid automatic service identity")
+    def admitted():
+        if forward:
+            from_forward=globals().get("forward_step_authorized")
+            return callable(from_forward) and from_forward('service:'+device,dispatch) is True
+        return executor_dispatch_fence('service:'+device,dispatch)
     if os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1" or executor_stop_active():
         return {"status":"blocked"}
     with LOCK:
-        if not executor_dispatch_fence('service:'+device,dispatch):
+        if not admitted():
             return {"status":"blocked"}
         config=enrolled_devices().get(device)
         if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("allow_auto_start") is not True or config.get("independent_health_enrolled") is not True or config.get("management_independent") is not True:
@@ -80,16 +85,16 @@ def full_auto_service_dispatch(q):
             # immediately before issuing the fixed write, not just before audit.
             if stop() or enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
                 return False
-            if not executor_dispatch_fence('service:'+device,dispatch):
+            if not admitted():
                 return False
-            if production_fence_required() or config.get("device_fencing") is not None:
+            if forward or production_fence_required() or config.get("device_fencing") is not None:
                 return production_service_write(config,device,unit,"start",dispatch,before,enrolled_ssh)
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
         def verify():
             state=enrolled_service_state(config)
             return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and executor_dispatch_fence('service:'+device,dispatch),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and admitted(),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)
