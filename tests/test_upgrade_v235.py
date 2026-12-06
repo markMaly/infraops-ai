@@ -44,6 +44,22 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('def execute_state_bound_repair(',guard)
             self.assertIn('return production_reconciliation_dispatch(q)',guard)
             self.assertNotIn('from .repair_transaction import',guard)
+            # Execute only the actual staged approval guard, never the legacy
+            # executor bootstrap or a real device operation.
+            import ast
+            tree=ast.parse(guard)
+            decide=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="decide")
+            gate=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Strict fencing requires a bound device adapter" in ast.unparse(n))
+            wrapper=ast.parse("def check(e,action):\\n    pass".replace("\\n","\n"))
+            wrapper.body[0].body=[gate,ast.Return(value=ast.Constant("continue"))]
+            ns={"production_fence_required":lambda:True}
+            exec(compile(ast.fix_missing_locations(wrapper),"approval_guard","exec"),ns)
+            for kind in ("enrolled_device_change","monitoring_container_start","routeros","dns","unknown"):
+                self.assertEqual(ns["check"]({"kind":kind},"approve")["status"],"blocked")
+                self.assertEqual(ns["check"]({"kind":kind},"reject"),"continue")
+            self.assertEqual(ns["check"]({"kind":"bound_service_restart"},"approve"),"continue")
+            ns["production_fence_required"]=lambda:False
+            self.assertEqual(ns["check"]({"kind":"enrolled_device_change"},"approve"),"continue")
             self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
                 upgrade.patch_agent(staged)
