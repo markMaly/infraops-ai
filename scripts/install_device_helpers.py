@@ -138,7 +138,19 @@ def main():
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         files=candidates(a.repo,a.commit,a.signers,a.profile)
-        print(install(dest,root,a.commit,files))
+        state=root/"helpers.json"
+        if state.exists() or state.is_symlink():
+            trusted(state,"file")
+            prior=json.loads(state.read_text())["commit"]
+            if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",prior):
+                raise ValueError("Invalid previous revision")
+            git(a.repo,"merge-base","--is-ancestor",prior,a.commit)
+        write_fd=os.open(root/"writes.sqlite.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            fcntl.flock(write_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            print(install(dest,root,a.commit,files))
+        finally:
+            os.close(write_fd)
     finally:
         os.close(fd)
 
