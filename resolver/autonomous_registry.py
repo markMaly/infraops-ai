@@ -55,11 +55,17 @@ _AUTONOMOUS_CATALOG={
     "diagnostic_workflow_selection":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "incident_evidence_confidence":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "recovery_eligibility":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "mikrotik_router_health":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "mikrotik_port_recovery":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "mikrotik_poe_recovery":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "mikrotik_config_drift_recovery":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "mikrotik_script_recovery":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "mikrotik_management_path":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
 
 _AGENT_CAPABILITIES={
-    "network":{"devices":("mikrotik","wan","zyxel"),"diagnostics":("network_link","wan_health","device_classification","zyxel_wifi","wifi_rf","port_intelligence","multiwan_intelligence","connectivity_investigation"),"writes":("mikrotik_link_recovery",),"physical_acceptance":False},
+    "network":{"devices":("mikrotik","wan","zyxel"),"diagnostics":("network_link","wan_health","device_classification","zyxel_wifi","wifi_rf","port_intelligence","multiwan_intelligence","connectivity_investigation","mikrotik_router_health","mikrotik_port_recovery","mikrotik_poe_recovery","mikrotik_config_drift_recovery","mikrotik_script_recovery","mikrotik_management_path"),"writes":("mikrotik_link_recovery",),"physical_acceptance":False},
     "smarthome":{"devices":("fibaro","netatmo"),"diagnostics":("fibaro_health","fibaro_twin","smarthome_integration_health","netatmo_heating","smarthome_dependency_recovery","smarthome_battery","smarthome_dashboard"),"writes":(),"physical_acceptance":False},
     "dns":{"devices":("technitium","raspberry_pi"),"diagnostics":("dns_udp","dns_dot","dns_doh","technitium_fleet","raspberry_pi_fleet"),"writes":("technitium_service_recovery",),"physical_acceptance":False},
     "security":{"devices":("certificates","compliance"),"diagnostics":("certificate_health","compliance_read"),"writes":(),"physical_acceptance":False},

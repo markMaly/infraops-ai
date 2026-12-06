@@ -42,9 +42,9 @@ class V235StagingTests(unittest.TestCase):
             # and each endpoint once, not apply overlapping incremental hooks.
             import re
             workers=re.findall(r"threading\.Thread\(target=([a-z_]+_worker),daemon=True\)\.start\(\)",staged)
-            for name in ("netatmo_heating_worker","smarthome_dependency_worker","hdhomerun_tv_worker","cross_site_dr_worker","maintenance_calendar_worker","infrastructure_evolution_worker","continuous_inspection_worker","recovery_eligibility_worker"):
+            for name in ("netatmo_heating_worker","smarthome_dependency_worker","hdhomerun_tv_worker","cross_site_dr_worker","maintenance_calendar_worker","infrastructure_evolution_worker","continuous_inspection_worker","recovery_eligibility_worker","mikrotik_router_health_worker","mikrotik_management_path_worker"):
                 self.assertEqual(workers.count(name),1,name)
-            for route in ("netatmo-heating","smarthome-dependency","hdhomerun-tv","cross-site-dr","maintenance-calendar","infrastructure-evolution","continuous-inspection","recovery-eligibility"):
+            for route in ("netatmo-heating","smarthome-dependency","hdhomerun-tv","cross-site-dr","maintenance-calendar","infrastructure-evolution","continuous-inspection","recovery-eligibility","mikrotik-router-health","mikrotik-management-path"):
                 self.assertEqual(staged.count("if self.path=='/"+route+"':"),1,route)
             self.assertEqual(guard.count('def cloudflare_diagnostics(q):'),1)
             self.assertIn('if executor_stop_active():',guard)

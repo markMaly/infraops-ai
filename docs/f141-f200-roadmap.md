@@ -15,11 +15,21 @@ Inventory is architectural context, not enrollment authorization.
 | F145 | Incident Evidence Confidence Engine | partial | `incident_evidence_confidence` freshness/classes |
 | F146 | Autonomous Recovery Eligibility | partial | `recovery_eligibility` over `autonomy_control` |
 
-## M26–M31 (planned batches)
+## M26 – MikroTik Self-Healing
+
+| ID | Feature | Status | Extend |
+|----|---------|--------|--------|
+| F147 | MikroTik Router Health Recovery | partial | `mikrotik_router_health` no generic reboot |
+| F148 | MikroTik Switch Port Recovery | partial | `mikrotik_port_recovery` over `network_recovery` |
+| F149 | MikroTik PoE Recovery | partial | `mikrotik_poe_recovery` mapped endpoints only |
+| F150 | MikroTik Configuration Drift Recovery | partial | `mikrotik_config_drift_recovery` property-level |
+| F151 | MikroTik Script and Scheduler Recovery | partial | `mikrotik_script_recovery` reviewed scripts only |
+| F152 | MikroTik Management Path Protection | partial | `mikrotik_management_path` pre-change gate |
+
+## M27–M31 (planned batches)
 
 | ID range | Theme | Status |
 |----------|-------|--------|
-| F147–F152 | MikroTik self-healing | planned |
 | F153–F158 | Starlink / Teltonika WAN self-healing | planned |
 | F159–F164 | Zyxel Wi-Fi self-healing | planned |
 | F165–F170 | Technitium DNS self-healing | planned |
