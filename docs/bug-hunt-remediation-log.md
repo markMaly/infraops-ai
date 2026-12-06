@@ -151,12 +151,13 @@ Prior audits inspected selected modules only; green CI is not production readine
 
 ### New / residual risks
 
-- BUG-235/BL-PHYS: PoE/port arm only with enrollment `physical_acceptance` + short-lived write attestation (`mikrotik_physical_acceptance`); executor `full_auto_poe_cycle` / `full_auto_port_bounce` dispatch still lab-gated.
-- Nested finalize crash-boundary matrix (BUG-224) still advised beyond the software commit boundaries.
-- Malachov remote writes remain NO-GO despite BUG-220 observation transport.
+- BUG-235/BL-PHYS: PoE/port arm + fail-closed RPC stubs packed; live CRS328 apply still lab-gated (stubs return blocked).
+- BUG-224 escalate-after-terminal: software refuse escalate when resume finds completed/degraded/terminal_review; fuller crash matrix still advised.
+- Malachov remote **writes** remain NO-GO; observation HMAC now requires observed+nonce anti-replay (TEST_INJECT ingest path).
 - DNS peer independence: software fixed on `dns-redundancy-v2` — **bindings must rotate off v1**.
 - Forward “completed” ≠ Jira `verified_repair` / causal success — intentional observational close.
 - Deployment: **NO-GO** for production physical writes until fencing enrollment + lab acceptance on real CRS328.
+- BUG-230: PoE/port/router health ledgers still need full site-scoped keys across multi-site.
 
 ### 2026-12-06 — Business-logic audit follow-up
 

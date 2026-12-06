@@ -88,17 +88,18 @@ class JiraHistory:
     def find_early_open(self, fingerprint):
         """BUG-253: read-only reconcile for timed-out early create. Never POST.
 
-        Exactly one fingerprint-labeled issue in the enrolled project is positive
-        proof. Zero or ambiguous matches stay fail-closed (False).
+        Exactly one *open* fingerprint-labeled issue in the enrolled project is
+        positive proof. Zero, ambiguous, or done-only matches stay fail-closed.
         """
         try:
             matches = self.search(fingerprint)
         except Exception:
             return False
-        if len(matches) != 1:
+        open_matches = [m for m in matches if isinstance(m, dict) and m.get("done") is False]
+        if len(open_matches) != 1:
             return False
         try:
-            return self._validate_key(matches[0].get("key"))
+            return self._validate_key(open_matches[0].get("key"))
         except Exception:
             return False
 

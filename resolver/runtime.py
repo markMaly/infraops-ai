@@ -2433,7 +2433,19 @@ def resolver_forward_tick(case,binding):
 		else:
 			raise ValueError('Forward recovery blocked or ambiguous')
 	except Exception:
-		resolver_move(ident,generation,'escalated','Forward recovery unavailable or ambiguous; inspect journal; no replay.')
+		# BUG-224: never escalate a sequence that already reached a durable terminal state.
+		held=False
+		try:
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if _resume_completed_forward_dispatch(db,ident,generation,None):
+					resolver_log(db,ident,'forward_recovery_hold_terminal',{'generation':generation,'detail':'refuse_escalate_after_terminal'})
+					held=True
+				db.commit()
+		except Exception:
+			held=False
+		if not held:
+			resolver_move(ident,generation,'escalated','Forward recovery unavailable or ambiguous; inspect journal; no replay.')
 
 
 def resolver_forward_terminal_tick(case,binding):

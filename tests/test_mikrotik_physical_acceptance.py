@@ -1,14 +1,19 @@
 """PoE/port physical acceptance gate — advisory until enrollment + attestation."""
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from resolver.mikrotik_physical_acceptance import (
+    mikrotik_poe_cycle_dispatch,
+    mikrotik_port_bounce_dispatch,
     poe_cycle_command,
     poe_write_contract,
     port_bounce_command,
     port_write_contract,
 )
-from resolver.mikrotik_poe_recovery import evaluate_poe_recovery, mikrotik_poe_enrollment
+from resolver.mikrotik_poe_recovery import evaluate_poe_recovery, mikrotik_poe_collect, mikrotik_poe_enrollment
 from resolver.mikrotik_port_recovery import evaluate_port_recovery, mikrotik_port_recovery_enrollment
 
 
@@ -81,6 +86,38 @@ class PhysicalAcceptanceArmingTests(unittest.TestCase):
         self.assertIn("disabled=yes", bounce)
         self.assertEqual(len(poe_write_contract("crs328", "ether10", "ap1")), 64)
         self.assertEqual(len(port_write_contract("crs1", "ether8")), 64)
+
+    def test_armed_collect_does_not_burn_attempts_without_rpc(self):
+        enrollment = [{
+            "switch": "crs328", "port": "ether10", "endpoint": "ap1",
+            "max_attempts": 2, "cooldown_seconds": 120, "physical_acceptance": True,
+            "redundant_group": "wifi",
+        }]
+        obs = [{
+            "switch": "crs328", "port": "ether10", "endpoint_unreachable": True,
+            "endpoint_mapped": True, "endpoint": "ap1", "independent_app_ok": False,
+            "unknown_device": False,
+        }]
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Path(tmp.name) / "poe.sqlite"
+        with patch("resolver.mikrotik_physical_acceptance.poe_write_accepted", return_value=True):
+            mikrotik_poe_collect(db, enrollment, obs, now=1000.0)
+        with sqlite3.connect(db) as conn:
+            attempts = conn.execute("SELECT COUNT(*) FROM mikrotik_poe_attempts").fetchone()[0]
+            raw = conn.execute("SELECT result FROM mikrotik_poe_latest").fetchone()[0]
+        self.assertEqual(attempts, 0)
+        self.assertIn("write_pending_executor", raw)
+
+    def test_fail_closed_rpc_stubs(self):
+        self.assertEqual(
+            mikrotik_poe_cycle_dispatch({"_ui": "full_auto_poe_cycle"})["status"],
+            "blocked",
+        )
+        self.assertEqual(
+            mikrotik_port_bounce_dispatch({"_ui": "full_auto_port_bounce"})["status"],
+            "blocked",
+        )
 
 
 if __name__ == "__main__":

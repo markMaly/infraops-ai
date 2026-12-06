@@ -116,3 +116,17 @@ def port_bounce_command(identity, interface, object_id):
         '/interface ethernet set $p disabled=yes; :delay 2s; '
         '/interface ethernet set $p disabled=no'
     )
+
+
+def mikrotik_poe_cycle_dispatch(q):
+    """Fail-closed PoE cycle RPC until lab-wired access-repair style path exists."""
+    if not isinstance(q, dict) or q.get("_ui") != "full_auto_poe_cycle":
+        raise ValueError("Invalid PoE cycle request")
+    return {"status": "blocked", "reason": "poe_executor_lab_acceptance_required", "authority": "none"}
+
+
+def mikrotik_port_bounce_dispatch(q):
+    """Fail-closed port bounce RPC until lab-wired access-repair style path exists."""
+    if not isinstance(q, dict) or q.get("_ui") != "full_auto_port_bounce":
+        raise ValueError("Invalid port bounce request")
+    return {"status": "blocked", "reason": "port_executor_lab_acceptance_required", "authority": "none"}

@@ -187,6 +187,16 @@ class EarlyJiraTests(unittest.TestCase):
         self.assertEqual(self.fixture.rows("jira_open_cases")[0][1], "uncertain")
         self.client.create_incident.assert_called_once()
 
+    def test_find_early_open_ignores_done_ticket(self):
+        from resolver.jira_sync import JiraHistory
+        client = JiraHistory.__new__(JiraHistory)
+        client.project = "OPS"
+        client.search = Mock(return_value=[{"key": "OPS-9", "done": True}])
+        client._validate_key = lambda key: key
+        self.assertFalse(JiraHistory.find_early_open(client, "f" * 64))
+        client.search = Mock(return_value=[{"key": "OPS-9", "done": False}])
+        self.assertEqual(JiraHistory.find_early_open(client, "f" * 64), "OPS-9")
+
     def test_early_open_reuses_durable_late_delivery_when_search_is_empty(self):
         import time
         stamp=time.time()-10

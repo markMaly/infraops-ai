@@ -12,12 +12,13 @@ from contextlib import closing
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
-def _canonical_observation_body(events, connectivity_up):
-    return json.dumps(
-        {"connectivity_up": connectivity_up, "events": events},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
+def _canonical_observation_body(events, connectivity_up, *, observed=None, nonce=None):
+    payload = {"connectivity_up": connectivity_up, "events": events}
+    if observed is not None:
+        payload["observed"] = observed
+    if nonce is not None:
+        payload["nonce"] = nonce
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def verify_agent_observation_mac(secret, agent_id, body_bytes, provided_mac):
@@ -34,22 +35,42 @@ def verify_agent_observation_mac(secret, agent_id, body_bytes, provided_mac):
     return hmac.compare_digest(expected, provided_mac)
 
 
-def ingest_signed_observations(database, enrollment, agent_id, events, connectivity_up, *, secret, mac, now=None):
+def ingest_signed_observations(database, enrollment, agent_id, events, connectivity_up, *, secret, mac, now=None, observed=None, nonce=None):
     """Verify a signed observation batch and collect for that agent only.
 
     Never processes infrastructure_write kinds (rejected by buffer_observations).
+    Requires finite observed timestamp + unique nonce to block replay.
     """
     if not isinstance(secret, (str, bytes)) or secret == "" or secret == b"":
         raise ValueError("Missing transport secret")
     if not isinstance(agent_id, str) or not _ID.fullmatch(agent_id):
         raise ValueError("Invalid agent_id")
+    now = time.time() if now is None else now
+    if type(observed) not in (int, float) or not (now - 300 <= observed <= now + 30):
+        raise ValueError("Stale or missing observation timestamp")
+    if not isinstance(nonce, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", nonce):
+        raise ValueError("Invalid observation nonce")
     specs = remote_site_agent_enrollment(enrollment)
     entry = next((spec for spec in specs if spec["agent_id"] == agent_id), None)
     if entry is None:
         raise ValueError("Unknown agent_id")
-    body = _canonical_observation_body(events, connectivity_up)
+    body = _canonical_observation_body(events, connectivity_up, observed=observed, nonce=nonce)
     if not verify_agent_observation_mac(secret, agent_id, body, mac):
         raise ValueError("Invalid observation MAC")
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS remote_site_agent_nonces (
+                agent_id TEXT NOT NULL, nonce TEXT NOT NULL, observed REAL NOT NULL,
+                PRIMARY KEY(agent_id, nonce))"""
+        )
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM remote_site_agent_nonces WHERE observed<?", (now - 3600,))
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO remote_site_agent_nonces VALUES (?,?,?)",
+            (agent_id, nonce, observed),
+        ).rowcount
+        if inserted != 1:
+            raise ValueError("Replayed observation nonce")
     buffered = buffer_observations(entry, events, connectivity_up)
     remote_site_agent_collect(
         database,
@@ -226,6 +247,8 @@ def remote_site_agent_worker():
                             payload["connectivity_up"],
                             secret=secret,
                             mac=signed_mac,
+                            observed=payload.get("observed"),
+                            nonce=payload.get("nonce"),
                         )
         except Exception as exc:
             log_worker_failure('remote_site_agent', exc)

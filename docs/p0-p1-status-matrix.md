@@ -11,13 +11,13 @@ Software completeness is tracked separately from physical lab acceptance. Column
 | Worker live feeds | Done | Partial | Inject gated | Done | Live adapters pending | `None` without TEST_INJECT; production forbids inject |
 | PWA authenticated HTML | Done | Done | Deploy ui/ | Browser pending | — | Public offline.html shell only; `/` never cached |
 | Evidence / eligibility gates | Done | Done | Done | Done | N/A | Stop unknown fail-closed; enrollment physical_acceptance |
-| MikroTik mgmt/port/PoE | Acceptance-gated | Advisory until attestation | Off | Done | Enrollment + write-acceptance file | `automatic_write` only when accepted; executor RPC lab still pending |
+| MikroTik mgmt/port/PoE | Acceptance-gated + fail-closed RPC stubs | Advisory until lab apply | Off | Done | Enrollment + write-acceptance + CRS328 drill | Stubs always block until lab-wired apply |
 | Zyxel / WAN / Multi-WAN | Done advisory | Advisory | Off | Done | Nebula + V10 preserve | Unknown≠outage; independent probes |
 | Monitoring forward (Prom/Loki/Grafana/Alloy) | Done | Done | Done | Done | Enrollment + fencing | Bootstrap readiness separate from terminal verify |
 | Device fencing token isolation | Done | Done | Done | Done | Host helper installed | Forward token exact step/op/start-only |
 | Operator quarantine release | Done | Done | CLI docs | Done | Operator procedure | No force-unlock; `release-forward` CLI |
 | Abandoned sequence reconciliation | Done | Done | Done | Done | N/A | Exclude-before-LIMIT; blocked-with-token |
-| Remote site agent | Observation HMAC transport | Writes **NO-GO** | — | Done (obs) | Secret + enrollment | Writes never auto-replayed |
+| Remote site agent | HMAC + anti-replay (observed/nonce) | Writes **NO-GO** | — | Done (obs) | Secret + enrollment | Prod POST ingest still pending; writes never auto-replayed |
 | Production rollback adapters | Explicitly empty | Status API | `/rollback-status` | Done | **Blocker for all platforms** | `PRODUCTION_ROLLBACK_ADAPTERS={}` |
 | Forward incident memory | Done | Done | Done | Done | N/A | Observational only; not `verified_repair` |
 | Forward training export | Done | Done | Via training export | Done | Human curation | `eligible_for_positive_review=false` |
@@ -60,8 +60,9 @@ Software completeness is tracked separately from physical lab acceptance. Column
 
 **Production physical writes: NO-GO** until:
 - Lab enrollment + fencing acceptance on real Bernolákovo/Malachov devices
-- Malachov remote write authority (BUG-220 observations only; writes stay NO-GO)
-- Live CRS328 PoE/port executor dispatch + attestation drill (software gate ready)
+- Malachov remote write authority (observations HMAC only; writes stay NO-GO)
+- Live CRS328 PoE/port apply path replacing fail-closed stubs + attestation drill
+- DNS forward bindings rotated to `dns-redundancy-v2`
 - Operator quarantine release drill with real stop/quiescence
 
 Green unit coverage is necessary but not sufficient for production.

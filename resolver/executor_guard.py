@@ -267,12 +267,14 @@ EXECUTOR_RESTRICTED_READ_RPC = frozenset((
 ))
 EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_poe_cycle","full_auto_port_bounce",
     "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair","forward_recovery_step",
 ))
 # Legacy or untyped write RPCs are never fail-open when fencing is off.
 EXECUTOR_LEGACY_WRITE_RPC = frozenset((
     "incident_runbook","propose_routeros_command","propose_bound_ssh_service_restart",
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_poe_cycle","full_auto_port_bounce",
     "full_auto_enrolled_maintenance","multi_repair","forward_recovery_step",
 ))
 

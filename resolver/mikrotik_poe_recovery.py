@@ -196,18 +196,14 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
                         **result,
                         "reason": "armed_group_claim_reserved" if result.get("automatic_write") else "advisory_group_claim_reserved",
                     }
+            # Never burn attempts on arm alone — durable ledger updates only after
+            # a verified executor write (RPC path still lab-gated).
             if result.get("automatic_write") is True:
-                db.execute(
-                    "INSERT INTO mikrotik_poe_attempts VALUES (?,?,?,?,?)",
-                    (spec["switch"], spec["port"], spec["endpoint"], now, spec["redundant_group"]),
-                )
-                durable_history.insert(0, {
-                    "switch": spec["switch"],
-                    "port": spec["port"],
-                    "endpoint": spec["endpoint"],
-                    "at": now,
-                    "redundant_group": spec["redundant_group"],
-                })
+                result = {
+                    **result,
+                    "write_pending_executor": True,
+                    "reason": result.get("reason") or "armed_awaiting_executor_dispatch",
+                }
             db.execute("INSERT OR REPLACE INTO mikrotik_poe_latest VALUES (?,?,?)", (key, now, json.dumps(result)))
 
 
