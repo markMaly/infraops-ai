@@ -172,3 +172,22 @@ def validate_recovery_failure_domains(groups):
             raise ValueError("Invalid failure domain group")
         domains.append(set(group))
     return domains
+
+
+def executor_multi_quarantine_active():
+    """Global gate for legacy/manual writes, independent of automatic dispatch."""
+    import os
+    import sqlite3
+    from pathlib import Path
+    from contextlib import closing
+    try:
+        path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return True
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone():
+                return False
+            return db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() is not None
+    except Exception:
+        return True
