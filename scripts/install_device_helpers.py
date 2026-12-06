@@ -118,7 +118,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo",type=Path,required=True)
     p.add_argument("--signers",type=Path,required=True)
-    p.add_argument("--commit",required=True)
+    revision=p.add_mutually_exclusive_group(required=True)
+    revision.add_argument("--commit")
+    revision.add_argument("--follow-signed-main",action="store_true")
     p.add_argument("--profile",choices=("linux","qnap"),required=True)
     a=p.parse_args()
     if os.geteuid()!=0:
@@ -137,6 +139,9 @@ def main():
     fd=os.open(root/"install.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if a.follow_signed_main:
+            git(a.repo,"fetch","--no-tags","origin","+refs/heads/main:refs/remotes/origin/main")
+            a.commit=git(a.repo,"rev-parse","--verify","refs/remotes/origin/main^{commit}").decode("ascii").strip()
         files=candidates(a.repo,a.commit,a.signers,a.profile)
         state=root/"helpers.json"
         if state.exists() or state.is_symlink():
