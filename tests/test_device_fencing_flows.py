@@ -104,3 +104,25 @@ class DeviceFencingFlows(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.write(1,"bad")
         self.assertEqual(self.device.read(self.target),(0,self.before))
+
+
+    def test_adapter_compensation_and_aba_protection(self):
+        from resolver.device_fencing import atomic_resource_adapter
+        adapter=atomic_resource_adapter(self.device,self.target,"a"*64,self.after,lambda:{},lambda:False,lambda:True)
+        self.assertTrue(adapter["compare_apply"](self.before,self.after))
+        self.assertTrue(adapter["compare_restore"](self.after,self.before))
+        self.assertEqual(self.device.read(self.target),(2,self.before))
+        adapter=atomic_resource_adapter(self.device,self.target,"b"*64,self.after,lambda:{},lambda:False,lambda:True)
+        self.assertTrue(adapter["compare_apply"](self.before,self.after))
+        self.assertEqual(self.write(4,"c"*64,self.after,self.before),"applied")
+        self.assertEqual(self.write(5,"d"*64),"applied")
+        self.assertFalse(adapter["compare_restore"](self.after,self.before))
+        self.assertEqual(self.device.read(self.target),(5,self.after))
+
+    def test_adapter_forward_aba_denied(self):
+        from resolver.device_fencing import atomic_resource_adapter
+        adapter=atomic_resource_adapter(self.device,self.target,"a"*64,self.after,lambda:{},lambda:True,lambda:True)
+        self.assertEqual(self.write(1,"c"*64),"applied")
+        self.assertEqual(self.write(2,"d"*64,self.after,self.before),"applied")
+        self.assertFalse(adapter["compare_apply"](self.before,self.after))
+        self.assertEqual(self.device.read(self.target),(2,self.before))
