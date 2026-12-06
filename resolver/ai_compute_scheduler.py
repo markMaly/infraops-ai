@@ -1,4 +1,5 @@
 """F100: durable inference scheduling on NUC control plane — extends ai_power, never interrupts protected work."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -175,5 +176,5 @@ def ai_compute_scheduler_worker():
                     live_payload_or_skip("INFRAOPS_AI_COMPUTE_SCHEDULER_TEST_INJECT", "INFRAOPS_AI_COMPUTE_SCHEDULER_READINESS", "{}"),
                 )
         except Exception as exc:
-            print("AI compute scheduler:", type(exc).__name__, flush=True)
+            log_worker_failure('ai_compute_scheduler', exc)
         time.sleep(60)

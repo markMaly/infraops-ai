@@ -1,4 +1,5 @@
 """F77: Netatmo heating intelligence via official API. Observation only; no heating writes."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -242,5 +243,5 @@ def netatmo_heating_worker():
                     service,
                 )
         except Exception as exc:
-            print("Netatmo heating:", type(exc).__name__, flush=True)
+            log_worker_failure('netatmo_heating', exc)
         time.sleep(180)

@@ -1,4 +1,5 @@
 """F148: CRS328/CRS310 port recovery — extends network_recovery; never bounce core uplinks/management."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -146,5 +147,5 @@ def mikrotik_port_recovery_worker():
                     live_payload_or_skip("INFRAOPS_MIKROTIK_PORT_RECOVERY_TEST_INJECT", "INFRAOPS_MIKROTIK_PORT_RECOVERY_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("MikroTik port recovery:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_port_recovery', exc)
         time.sleep(120)

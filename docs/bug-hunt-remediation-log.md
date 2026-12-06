@@ -27,7 +27,8 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | AUD-018 | P1 | Zyxel actionable requires collection/identity/binding; unknown AP never PoE-authorizes | Fixed (software) |
 | AUD-023 | P2 | Bytecode gitignore retained; CI check in workflow | Fixed (software) |
 | AUD-028 | P2 | Docs/status matrix + site migration guide updated; physical writes remain **NO-GO** | Fixed (docs) |
-| AUD-026/027 | P2 | Structured worker diagnostics / restart reconciliation hardening | Partial |
+| AUD-026 | P2 | `worker_diagnostics.log_worker_failure` across workers; credentials sanitized | Fixed (software) |
+| AUD-027 | P2 | Restart reconciliation between finalization and lifecycle | Partial — existing CAS retained; deeper interrupt matrix open |
 | BUG-220/227/234/253 | P1 | Remote transport / runtime smoke / browser / Jira early-open | Still open — physical **NO-GO** |
 
 ## 2026-12-06 — Business/logic audit follow-up

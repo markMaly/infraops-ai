@@ -1,4 +1,5 @@
 """F73: Multi-WAN intelligence layered on wan_health. Never overwrites Multi-WAN V10 routing."""
+from .worker_diagnostics import log_worker_failure
 import json
 import math
 import re
@@ -204,5 +205,5 @@ def multiwan_intelligence_worker():
                         metrics,
                     )
         except Exception as exc:
-            print("Multi-WAN intelligence:", type(exc).__name__, flush=True)
+            log_worker_failure('multi_wan_intelligence', exc)
         time.sleep(60)

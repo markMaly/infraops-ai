@@ -1,4 +1,5 @@
 """F152: verify management path independence before network modifications."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -141,5 +142,5 @@ def mikrotik_management_path_worker():
                         json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_STATUS", "{}")),
                     )
         except Exception as exc:
-            print("MikroTik management path:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_management_path', exc)
         time.sleep(60)

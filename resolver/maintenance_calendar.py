@@ -1,4 +1,5 @@
 """F98: unified maintenance calendar for enrolled equipment with DNS redundancy guards."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -149,5 +150,5 @@ def maintenance_calendar_worker():
                     json.loads(os.environ.get("INFRAOPS_MAINTENANCE_CALENDAR_WINDOWS", "{}")),
                 )
         except Exception as exc:
-            print("Maintenance calendar:", type(exc).__name__, flush=True)
+            log_worker_failure('maintenance_calendar', exc)
         time.sleep(300)

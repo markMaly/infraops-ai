@@ -2,6 +2,7 @@
 
 Never creates a competing Multi-WAN controller. Never replays queued physical writes offline.
 """
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -352,5 +353,5 @@ def wan_autonomous_healing_worker():
                     ),
                 )
         except Exception as exc:
-            print("WAN autonomous healing:", type(exc).__name__, flush=True)
+            log_worker_failure('wan_autonomous_healing', exc)
         time.sleep(120)

@@ -1,4 +1,5 @@
 """F142: discover problems without existing Grafana alert rules — never fabricate observations."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -162,5 +163,5 @@ def hidden_problem_detection_worker():
                     json.loads(os.environ.get("INFRAOPS_HIDDEN_PROBLEM_ALERT_RULES", "[]")),
                 )
         except Exception as exc:
-            print("Hidden problem detection:", type(exc).__name__, flush=True)
+            log_worker_failure('hidden_problem_detection', exc)
         time.sleep(120)

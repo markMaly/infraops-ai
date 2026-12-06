@@ -1,4 +1,5 @@
 """F86: HDHomeRun FLEX QUATRO television infrastructure via documented local discover interfaces."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -171,5 +172,5 @@ def hdhomerun_tv_worker():
                     else None,
                 )
         except Exception as exc:
-            print("HDHomeRun:", type(exc).__name__, flush=True)
+            log_worker_failure('hdhomerun', exc)
         time.sleep(120)

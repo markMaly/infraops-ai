@@ -1,4 +1,5 @@
 """F151: scheduled script / Multi-WAN V10 inspection — never execute AI-generated RouterOS scripts."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -125,5 +126,5 @@ def mikrotik_script_recovery_worker():
                     live_payload_or_skip("INFRAOPS_MIKROTIK_SCRIPT_TEST_INJECT", "INFRAOPS_MIKROTIK_SCRIPT_OBSERVATIONS", "{}"),
                 )
         except Exception as exc:
-            print("MikroTik script recovery:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_script_recovery', exc)
         time.sleep(180)

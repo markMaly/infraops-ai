@@ -2,6 +2,7 @@
 
 Notification automation never grants infrastructure execution authorization. Profiles never bypass Emergency Stop.
 """
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -337,5 +338,5 @@ def personal_automation_worker():
             if os.environ.get("INFRAOPS_PERSONAL_AUTOMATION_ENABLED") == "1":
                 personal_automation_collect(DB, json.loads(os.environ.get("INFRAOPS_PERSONAL_AUTOMATION_PAYLOAD", "{}")))
         except Exception as exc:
-            print("Personal automation:", type(exc).__name__, flush=True)
+            log_worker_failure('personal_automation', exc)
         time.sleep(120)

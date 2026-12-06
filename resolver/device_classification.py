@@ -1,4 +1,5 @@
 """F69: classify network hosts from enrolled evidence without privileged auto-enrollment."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -255,5 +256,5 @@ def device_classification_worker():
                 enrollment = json.loads(os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_ENROLLMENT", "[]"))
                 device_classification_collect(DB, observations, enrollment)
         except Exception as exc:
-            print("Device classification:", type(exc).__name__, flush=True)
+            log_worker_failure('device_classification', exc)
         time.sleep(120)

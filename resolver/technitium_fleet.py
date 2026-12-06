@@ -1,4 +1,5 @@
 """F82: Technitium DNS1/DNS2 fleet intelligence. Compare only; never blind overwrite."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -147,5 +148,5 @@ def technitium_fleet_worker():
                     live_payload_or_skip("INFRAOPS_TECHNITIUM_FLEET_TEST_INJECT", "INFRAOPS_TECHNITIUM_FLEET_OBSERVATIONS", "{}"),
                 )
         except Exception as exc:
-            print("Technitium fleet:", type(exc).__name__, flush=True)
+            log_worker_failure('technitium_fleet', exc)
         time.sleep(120)

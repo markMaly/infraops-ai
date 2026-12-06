@@ -1,4 +1,5 @@
 """F83: NUC control-plane health from independent host probes (not Grafana/Prometheus alone)."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -120,5 +121,5 @@ def nuc_control_plane_worker():
                     json.loads(os.environ.get("INFRAOPS_NUC_CONTROL_PLANE_OBSERVATION", "{}")),
                 )
         except Exception as exc:
-            print("NUC control plane:", type(exc).__name__, flush=True)
+            log_worker_failure('nuc_control_plane', exc)
         time.sleep(60)

@@ -1,4 +1,5 @@
 """F70: Zyxel Nebula OpenAPI Wi-Fi intelligence. Official API only; capability discovery first."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -333,5 +334,5 @@ def zyxel_wifi_worker():
                     service,
                 )
         except Exception as exc:
-            print("Zyxel Wi-Fi:", type(exc).__name__, flush=True)
+            log_worker_failure('zyxel_wi_fi', exc)
         time.sleep(180)

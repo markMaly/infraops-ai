@@ -2,6 +2,7 @@
 
 Never grants write authority. Never weakens firewall/auth for convenience. No plaintext credentials in packages.
 """
+from .worker_diagnostics import log_worker_failure
 import hashlib
 import json
 import re
@@ -238,5 +239,5 @@ def offline_independence_worker():
             if os.environ.get("INFRAOPS_OFFLINE_INDEPENDENCE_ENABLED") == "1":
                 offline_independence_collect(DB, json.loads(os.environ.get("INFRAOPS_OFFLINE_INDEPENDENCE_PAYLOAD", "{}")))
         except Exception as exc:
-            print("Offline independence:", type(exc).__name__, flush=True)
+            log_worker_failure('offline_independence', exc)
         time.sleep(120)

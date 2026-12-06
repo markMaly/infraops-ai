@@ -1,4 +1,5 @@
 """F146: classify whether an incident is autonomously recoverable — extends autonomy_control."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -184,5 +185,5 @@ def recovery_eligibility_worker():
                         json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_AUTONOMY", "{}")),
                     )
         except Exception as exc:
-            print("Recovery eligibility:", type(exc).__name__, flush=True)
+            log_worker_failure('recovery_eligibility', exc)
         time.sleep(60)

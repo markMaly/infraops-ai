@@ -1,4 +1,5 @@
 """F150: MikroTik config drift repair — property-level only; never full RouterOS overwrite."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -122,5 +123,5 @@ def mikrotik_config_drift_worker():
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_APPROVED", "{}")),
                 )
         except Exception as exc:
-            print("MikroTik config drift:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_config_drift', exc)
         time.sleep(300)

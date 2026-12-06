@@ -1,4 +1,5 @@
 """F147: CCR2004 health diagnostics — no generic reboot as first recovery."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -104,5 +105,5 @@ def mikrotik_router_health_worker():
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_ROUTER_HEALTH_OBSERVATION", "{}")),
                 )
         except Exception as exc:
-            print("MikroTik router health:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_router_health', exc)
         time.sleep(120)

@@ -1,4 +1,5 @@
 """F99: future dedicated NVIDIA AI server readiness — NUC remains always-on control plane."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -147,5 +148,5 @@ def local_ai_hardware_worker():
                     live_payload_or_skip("INFRAOPS_LOCAL_AI_HARDWARE_TEST_INJECT", "INFRAOPS_LOCAL_AI_HARDWARE_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Local AI hardware:", type(exc).__name__, flush=True)
+            log_worker_failure('local_ai_hardware', exc)
         time.sleep(300)

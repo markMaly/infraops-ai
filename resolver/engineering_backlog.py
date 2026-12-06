@@ -1,4 +1,5 @@
 """F103: engineering backlog intelligence from recurring problems — proposals only, no self-deploy."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -115,5 +116,5 @@ def engineering_backlog_worker():
                     json.loads(os.environ.get("INFRAOPS_ENGINEERING_BACKLOG_SIGNALS", "[]")),
                 )
         except Exception as exc:
-            print("Engineering backlog:", type(exc).__name__, flush=True)
+            log_worker_failure('engineering_backlog', exc)
         time.sleep(600)

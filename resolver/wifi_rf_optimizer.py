@@ -1,4 +1,5 @@
 """F71: advisory RF/roaming recommendations from observed Zyxel evidence. Never auto-applies changes."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -178,5 +179,5 @@ def wifi_rf_worker():
                 snap = zyxel_wifi_snapshot(DB) if os.environ.get("INFRAOPS_ZYXEL_WIFI_ENABLED") == "1" else {"sites": []}
                 wifi_rf_collect(DB, json.loads(os.environ.get("INFRAOPS_WIFI_RF_ENROLLMENT", "[]")), snap)
         except Exception as exc:
-            print("Wi-Fi RF optimizer:", type(exc).__name__, flush=True)
+            log_worker_failure('wi_fi_rf_optimizer', exc)
         time.sleep(300)

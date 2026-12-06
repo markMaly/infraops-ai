@@ -329,5 +329,55 @@ class Aud018ZyxelActionable(unittest.TestCase):
         self.assertFalse(snap["sites"][0]["poe_cycle_authorized"])
 
 
+class AudE2EScenarios(unittest.TestCase):
+    """Mandatory end-to-end regression slices from the deep audit."""
+
+    def test_starlink_outage_with_working_5g_failover(self):
+        from resolver.wan_autonomous_healing import multiwan_failover_verify
+        enrollment = [
+            {"id": "starlink", "role": "primary", "wan_health_id": "s1", "interface": "ether1", "marks": ["wan1"]},
+            {"id": "teltonika", "role": "backup", "wan_health_id": "t1", "interface": "ether2", "marks": ["wan2"]},
+        ]
+        out = multiwan_failover_verify(
+            enrollment, True, True,
+            {
+                "independent_failure_evidence": True,
+                "routing_via_backup": True,
+                "internet_via_backup": True,
+                "dns_ok": True,
+                "management_ok": True,
+                "hysteresis_respected": True,
+                "starlink_stable_for_failback": False,
+            },
+        )
+        self.assertTrue(out["routing_via_backup"])
+        self.assertFalse(out["failback_ready"])
+        self.assertFalse(out["competing_controller"])
+
+    def test_both_wans_unavailable(self):
+        from resolver.wan_autonomous_healing import complete_internet_outage
+        out = complete_internet_outage({"local_ok": True, "management_ok": True}, [{"kind": "write"}])
+        self.assertFalse(out["replay_queued_physical_writes"])
+        self.assertFalse(out["cloud_ai_required"])
+
+    def test_optical_wan_never_assumed(self):
+        from resolver.multiwan_intelligence import multiwan_collect
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "mw.sqlite")
+        enrollment = [
+            {"id": "starlink", "role": "primary", "wan_health_id": "s1", "interface": "ether1", "marks": ["wan1"]},
+            {"id": "teltonika", "role": "backup", "wan_health_id": "t1", "interface": "ether2", "marks": ["wan2"]},
+        ]
+        result = multiwan_collect(
+            db_path, enrollment,
+            [{"id": "s1", "status": "healthy"}, {"id": "t1", "status": "healthy"}],
+            {"starlink": {"latency_ms": 40, "loss_ratio": 0.0}},
+            now=10,
+        )
+        for path in result["paths"].values():
+            self.assertFalse(path["optical_wan_assumed"])
+
+
 if __name__ == "__main__":
     unittest.main()

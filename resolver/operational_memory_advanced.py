@@ -2,6 +2,7 @@
 
 Previous success never authorizes physical execution. Do not invent historical reasons.
 """
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -284,5 +285,5 @@ def operational_memory_advanced_worker():
             if os.environ.get("INFRAOPS_OPERATIONAL_MEMORY_ADVANCED_ENABLED") == "1":
                 operational_memory_advanced_collect(DB, json.loads(os.environ.get("INFRAOPS_OPERATIONAL_MEMORY_ADVANCED_PAYLOAD", "{}")))
         except Exception as exc:
-            print("Operational memory advanced:", type(exc).__name__, flush=True)
+            log_worker_failure('operational_memory_advanced', exc)
         time.sleep(120)

@@ -1,4 +1,5 @@
 """F145: classify incident evidence confidence/freshness — AI score never replaces physical evidence."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -199,5 +200,5 @@ def incident_evidence_confidence_worker():
                         live_payload_or_skip("INFRAOPS_INCIDENT_EVIDENCE_TEST_INJECT", "INFRAOPS_INCIDENT_EVIDENCE_OBSERVATIONS", "[]"),
                     )
         except Exception as exc:
-            print("Incident evidence confidence:", type(exc).__name__, flush=True)
+            log_worker_failure('incident_evidence_confidence', exc)
         time.sleep(60)

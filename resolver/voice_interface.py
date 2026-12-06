@@ -1,4 +1,5 @@
 """F97: authenticated voice-compatible read-only interaction surface."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -116,5 +117,5 @@ def voice_interface_worker():
                         json.loads(os.environ.get("INFRAOPS_VOICE_DIAGNOSTIC", "null")),
                     )
         except Exception as exc:
-            print("Voice interface:", type(exc).__name__, flush=True)
+            log_worker_failure('voice_interface', exc)
         time.sleep(60)

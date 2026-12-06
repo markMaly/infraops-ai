@@ -1,4 +1,5 @@
 """F90: Bernolákovo ↔ Malachov connectivity intelligence from independent observations."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -120,5 +121,5 @@ def cross_site_connectivity_worker():
                     json.loads(os.environ.get("INFRAOPS_CROSS_SITE_REMOTE_OBS", "{}")),
                 )
         except Exception as exc:
-            print("Cross-site connectivity:", type(exc).__name__, flush=True)
+            log_worker_failure('cross_site_connectivity', exc)
         time.sleep(120)

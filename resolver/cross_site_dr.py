@@ -1,4 +1,5 @@
 """F92: cross-site disaster-recovery planning and isolated tests — no assumed capacity."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -142,5 +143,5 @@ def cross_site_dr_worker():
                     json.loads(os.environ.get("INFRAOPS_CROSS_SITE_DR_TESTS", "[]")),
                 )
         except Exception as exc:
-            print("Cross-site DR:", type(exc).__name__, flush=True)
+            log_worker_failure('cross_site_dr', exc)
         time.sleep(300)

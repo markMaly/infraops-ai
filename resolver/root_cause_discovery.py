@@ -1,4 +1,5 @@
 """F143: investigate underlying cause — extends root_cause; avoid multi-downstream restarts."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -166,5 +167,5 @@ def root_cause_discovery_worker():
                     live_payload_or_skip("INFRAOPS_ROOT_CAUSE_DISCOVERY_TEST_INJECT", "INFRAOPS_ROOT_CAUSE_DISCOVERY_EVIDENCE", "{}"),
                 )
         except Exception as exc:
-            print("Root cause discovery:", type(exc).__name__, flush=True)
+            log_worker_failure('root_cause_discovery', exc)
         time.sleep(60)

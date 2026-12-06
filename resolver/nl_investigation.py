@@ -1,4 +1,5 @@
 """F94: natural-language investigation mapped to bounded diagnostic workflows over real evidence."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -149,5 +150,5 @@ def nl_investigation_worker():
                         live_payload_or_skip("INFRAOPS_NL_INVESTIGATION_TEST_INJECT", "INFRAOPS_NL_INVESTIGATION_EVIDENCE", "{}"),
                     )
         except Exception as exc:
-            print("NL investigation:", type(exc).__name__, flush=True)
+            log_worker_failure('nl_investigation', exc)
         time.sleep(60)

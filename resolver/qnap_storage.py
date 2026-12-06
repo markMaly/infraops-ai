@@ -1,4 +1,5 @@
 """F84: QNAP storage intelligence layered on nas_health evidence. No pool rebuild/delete writes."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -161,5 +162,5 @@ def qnap_storage_worker():
                     live_payload_or_skip("INFRAOPS_QNAP_STORAGE_TEST_INJECT", "INFRAOPS_QNAP_STORAGE_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("QNAP storage:", type(exc).__name__, flush=True)
+            log_worker_failure('qnap_storage', exc)
         time.sleep(180)

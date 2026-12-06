@@ -1,4 +1,5 @@
 """F93: owner-approved infrastructure context — never implicit execution authorization."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -121,5 +122,5 @@ def personalized_awareness_worker():
                     json.loads(os.environ.get("INFRAOPS_PERSONALIZED_AWARENESS_ENROLLMENT", "[]")),
                 )
         except Exception as exc:
-            print("Personalized awareness:", type(exc).__name__, flush=True)
+            log_worker_failure('personalized_awareness', exc)
         time.sleep(300)

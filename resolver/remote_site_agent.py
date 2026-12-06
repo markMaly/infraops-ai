@@ -1,4 +1,5 @@
 """F89: lightweight remote-site agent contract — buffer observations, never auto-replay writes."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -147,5 +148,5 @@ def remote_site_agent_worker():
                     json.loads(os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_CONNECTIVITY", "{}")),
                 )
         except Exception as exc:
-            print("Remote site agent:", type(exc).__name__, flush=True)
+            log_worker_failure('remote_site_agent', exc)
         time.sleep(120)

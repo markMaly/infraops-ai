@@ -1,4 +1,5 @@
 """F91: cross-site incident coordination with evidence-backed grouping only."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -166,5 +167,5 @@ def distributed_incidents_worker():
                     live_payload_or_skip("INFRAOPS_DISTRIBUTED_INCIDENT_TEST_INJECT", "INFRAOPS_DISTRIBUTED_INCIDENT_EVIDENCE", "{}"),
                 )
         except Exception as exc:
-            print("Distributed incidents:", type(exc).__name__, flush=True)
+            log_worker_failure('distributed_incidents', exc)
         time.sleep(120)

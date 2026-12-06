@@ -1,4 +1,5 @@
 """F87: explicit multi-site identities and scoped resource inventory."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -153,5 +154,5 @@ def site_architecture_worker():
                     json.loads(os.environ.get("INFRAOPS_SITE_INVENTORY", "[]")),
                 )
         except Exception as exc:
-            print("Site architecture:", type(exc).__name__, flush=True)
+            log_worker_failure('site_architecture', exc)
         time.sleep(300)

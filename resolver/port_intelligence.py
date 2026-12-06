@@ -1,4 +1,5 @@
 """F72: physical switch port map from enrolled RouterOS evidence. FDB alone never proves attachment."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -198,5 +199,5 @@ def port_intelligence_worker():
                     live_payload_or_skip("INFRAOPS_PORT_INTELLIGENCE_TEST_INJECT", "INFRAOPS_PORT_INTELLIGENCE_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Port intelligence:", type(exc).__name__, flush=True)
+            log_worker_failure('port_intelligence', exc)
         time.sleep(120)

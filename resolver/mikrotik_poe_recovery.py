@@ -1,4 +1,5 @@
 """F149: CRS328 PoE recovery for enrolled powered endpoints — never power-cycle unknowns."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -183,5 +184,5 @@ def mikrotik_poe_recovery_worker():
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ACTIVE_GROUPS", "[]")),
                 )
         except Exception as exc:
-            print("MikroTik PoE:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_poe', exc)
         time.sleep(120)

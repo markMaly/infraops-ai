@@ -2,6 +2,7 @@
 
 Simulation results are never physical acceptance evidence.
 """
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -333,5 +334,5 @@ def infrastructure_simulation_worker():
             if os.environ.get("INFRAOPS_INFRASTRUCTURE_SIMULATION_ENABLED") == "1":
                 infrastructure_simulation_collect(DB, json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_SIMULATION_PAYLOAD", "{}")))
         except Exception as exc:
-            print("Infrastructure simulation:", type(exc).__name__, flush=True)
+            log_worker_failure('infrastructure_simulation', exc)
         time.sleep(120)

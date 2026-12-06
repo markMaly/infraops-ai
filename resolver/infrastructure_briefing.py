@@ -1,4 +1,5 @@
 """F96: personalized daily/weekly infrastructure briefings — changes only, no noise."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -128,5 +129,5 @@ def infrastructure_briefing_worker():
                     json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_BRIEFING_SEEN", "[]")),
                 )
         except Exception as exc:
-            print("Infrastructure briefing:", type(exc).__name__, flush=True)
+            log_worker_failure('infrastructure_briefing', exc)
         time.sleep(3600)

@@ -1,4 +1,5 @@
 """F144: select diagnostic workflows — deterministic runbooks first; AI only when useful and bounded."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -211,5 +212,5 @@ def diagnostic_workflow_selection_worker():
                         json.loads(os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_HISTORY", "[]")),
                     )
         except Exception as exc:
-            print("Diagnostic workflow selection:", type(exc).__name__, flush=True)
+            log_worker_failure('diagnostic_workflow_selection', exc)
         time.sleep(60)

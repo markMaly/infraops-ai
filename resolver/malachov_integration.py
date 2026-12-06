@@ -1,4 +1,5 @@
 """F88: Malachov secondary-site discovery with local vs management reachability split."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -152,5 +153,5 @@ def malachov_integration_worker():
                     intersite_up=os.environ.get("INFRAOPS_INTERSITE_UP") == "1",
                 )
         except Exception as exc:
-            print("Malachov:", type(exc).__name__, flush=True)
+            log_worker_failure('malachov', exc)
         time.sleep(180)

@@ -1,4 +1,5 @@
 """F79: battery and maintenance intelligence for enrolled wireless Smart Home devices."""
+from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
@@ -157,5 +158,5 @@ def smarthome_battery_worker():
                     live_payload_or_skip("INFRAOPS_SMARTHOME_BATTERY_TEST_INJECT", "INFRAOPS_SMARTHOME_BATTERY_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Smart-home battery:", type(exc).__name__, flush=True)
+            log_worker_failure('smart_home_battery', exc)
         time.sleep(300)

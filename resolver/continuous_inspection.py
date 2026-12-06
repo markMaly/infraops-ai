@@ -1,5 +1,6 @@
 """F141: continuous proactive inspection of enrolled infrastructure — not alert-driven only."""
 from .worker_inputs import live_payload_or_skip
+from .worker_diagnostics import log_worker_failure
 import hashlib
 import json
 import math
@@ -620,11 +621,5 @@ def continuous_inspection_worker(observation_reader=None):
                     commit_incidents=os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_COMMIT") == "1",
                 )
         except Exception as exc:
-            # AUD-026: structured sanitized diagnostics — never log credentials.
-            print(
-                "worker=continuous_inspection",
-                f"error_category={type(exc).__name__}",
-                "degraded=true",
-                flush=True,
-            )
+            log_worker_failure("continuous_inspection", exc)
         time.sleep(60)

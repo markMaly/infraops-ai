@@ -2,6 +2,7 @@
 
 Never claims tamper-proof storage under privileged local admin rewrite. Never deletes unresolved physical claims.
 """
+from .worker_diagnostics import log_worker_failure
 import hashlib
 import json
 import re
@@ -334,5 +335,5 @@ def platform_reliability_worker():
             if os.environ.get("INFRAOPS_PLATFORM_RELIABILITY_ENABLED") == "1":
                 platform_reliability_collect(DB, json.loads(os.environ.get("INFRAOPS_PLATFORM_RELIABILITY_PAYLOAD", "{}")))
         except Exception as exc:
-            print("Platform reliability:", type(exc).__name__, flush=True)
+            log_worker_failure('platform_reliability', exc)
         time.sleep(120)
