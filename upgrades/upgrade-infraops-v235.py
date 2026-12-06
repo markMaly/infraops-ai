@@ -70,8 +70,9 @@ def patch_executor(source):
     source=once(source,anchor,route_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_wan_route_read':\n        return routeros_wan_route_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"            result['service'] = enrolled_service_state(config)","            result['unit'] = enrolled_unit(config)\n            result['service'] = enrolled_service_state(config)")
-    source=once(source,"        e = entries[ident]","        e = entries[ident]\n        if action == 'approve' and production_fence_required() and e.get('kind') != 'bound_service_restart':\n            return {'status':'blocked','error':'Strict fencing requires a bound device adapter'}")
+    source=once(source,"        e = entries[ident]","        e = entries[ident]\n        if production_fence_required() and action != 'reject' and (action != 'approve' or e.get('kind') != 'bound_service_restart'):\n            return {'status':'blocked','error':'Strict fencing requires a bound device adapter'}")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_audit':\n        return production_multi_repair_audit(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair':\n        return production_multi_repair_dispatch(q)\n    if op == 'ssh_read':")
     compile(source,'executor.py','exec')
     return source
 
