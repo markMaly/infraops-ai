@@ -55,19 +55,42 @@ def gate_network_modification(enrollment, proposed_change, path_status=None):
     if kind not in DEP_KINDS or not isinstance(name, str) or not _ID.fullmatch(name):
         raise ValueError("Invalid change target")
     path_status = path_status if isinstance(path_status, dict) else {}
+    # BUG-212: empty dependency enrollment cannot authorize disruptive changes.
+    # Explicit graph_complete/graph_fresh flags are required for risky path claims.
+    has_deps = len(spec["depends_on"]) > 0
+    graph_complete = path_status.get("graph_complete") is True if "graph_complete" in path_status else has_deps
+    graph_fresh = path_status.get("graph_fresh") is True if "graph_fresh" in path_status else has_deps
     affects = any(d["kind"] == kind and d["name"] == name for d in spec["depends_on"])
     oob_ok = spec["oob_path"] is True and path_status.get("oob_available") is True
-    independent = path_status.get("independent_recovery") is True or oob_ok
-    blocked = affects and not independent
+    # Independent recovery must be an explicit boolean True from verified enrolled path.
+    independent_flag = path_status.get("independent_recovery")
+    independent = independent_flag is True or oob_ok
+    if not has_deps:
+        blocked, reason = True, "management_graph_incomplete_or_stale"
+    elif "graph_complete" in path_status and path_status.get("graph_complete") is not True:
+        blocked, reason = True, "management_graph_incomplete_or_stale"
+    elif "graph_fresh" in path_status and path_status.get("graph_fresh") is not True:
+        blocked, reason = True, "management_graph_incomplete_or_stale"
+    elif independent_flag not in (True, False, None):
+        blocked, reason = True, "independent_recovery_unverified"
+    elif independent_flag is True and path_status.get("independent_path_verified") is not True and not oob_ok:
+        # Asserted independent_recovery without verified enrolled path evidence.
+        blocked, reason = True, "independent_recovery_unverified"
+    elif affects and not independent:
+        blocked, reason = True, "would_disconnect_executor"
+    else:
+        blocked, reason = False, None
     return {
         "executor_id": eid,
         "management_device": spec["management_device"],
         "change_affects_management_path": affects,
         "oob_path_enrolled": spec["oob_path"],
         "oob_available": path_status.get("oob_available") is True if spec["oob_path"] else None,
-        "independent_recovery": independent,
+        "independent_recovery": independent if independent_flag is True or oob_ok else False,
+        "graph_complete": graph_complete,
+        "graph_fresh": graph_fresh,
         "allowed": not blocked,
-        "reason": "would_disconnect_executor" if blocked else None,
+        "reason": reason,
         "authority": "none",
         "automatic_write": False,
     }

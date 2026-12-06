@@ -56,7 +56,10 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
     rid = incident["resource_id"]
     if not isinstance(rid, str) or not _ID.fullmatch(rid):
         raise ValueError("Invalid resource_id")
-    emergency_stop = policy.get("emergency_stop") is True
+    # BUG-210: missing/null/string emergency_stop must fail closed — only explicit False is clear.
+    stop_raw = policy.get("emergency_stop") if isinstance(policy, dict) else None
+    emergency_stop_clear = stop_raw is False
+    emergency_stop_blocks = not emergency_stop_clear
     fencing_ok = policy.get("fencing_ok") is True
     verification = policy.get("independent_verification") is True
     maintenance = policy.get("maintenance_restricted") is True
@@ -68,9 +71,11 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
         reason = "unregistered_capability"
     else:
         spec = specs[rid]
-        if emergency_stop:
+        # BUG-211: physical acceptance comes from immutable enrollment contract, not incident AI fields.
+        requires_acceptance = spec["physical_acceptance"] is not True
+        if emergency_stop_blocks:
             klass = "operator_approval_required"
-            reason = "emergency_stop"
+            reason = "emergency_stop" if stop_raw is True else "emergency_stop_unknown"
         elif not fencing_ok:
             klass = "operator_approval_required"
             reason = "fencing_unavailable"
@@ -86,7 +91,7 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
         elif incident.get("physical_damage") is True:
             klass = "physical_intervention_required"
             reason = "physical_damage"
-        elif spec["physical_acceptance"] is not True and incident.get("requires_physical_acceptance") is True:
+        elif requires_acceptance:
             klass = "operator_approval_required"
             reason = "physical_acceptance_pending"
         else:
@@ -115,7 +120,7 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
         "capability": specs[rid]["capability"] if rid in specs else None,
         "redundant": specs[rid]["redundant"] if rid in specs else False,
         "physical_acceptance": specs[rid]["physical_acceptance"] if rid in specs else False,
-        "emergency_stop_blocks": emergency_stop,
+        "emergency_stop_blocks": emergency_stop_blocks,
         "authority": "none",
     }
 

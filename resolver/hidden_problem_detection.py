@@ -56,7 +56,15 @@ def detect_hidden_problems(enrollment, observations, existing_alert_rules=None):
         elif kind == "wifi_excessive_retransmissions" and type(obs.get("retry_rate")) in (int, float):
             matched = obs["retry_rate"] >= float(obs.get("threshold", 0.2))
         elif kind == "dns_config_inconsistency":
-            matched = obs.get("dns1") != obs.get("dns2") and obs.get("dns1") is not None
+            # BUG-216: missing DNS2 is unknown, not drift — both sides required and fresh.
+            dns1, dns2 = obs.get("dns1"), obs.get("dns2")
+            matched = (
+                dns1 is not None
+                and dns2 is not None
+                and dns1 != dns2
+                and obs.get("dns1_fresh") is True
+                and obs.get("dns2_fresh") is True
+            )
         elif kind == "container_app_unavailable":
             matched = obs.get("container_running") is True and obs.get("application_ok") is False
         elif kind == "storage_approaching_exhaustion" and type(obs.get("used_percent")) in (int, float):

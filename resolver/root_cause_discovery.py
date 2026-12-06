@@ -57,24 +57,46 @@ def discover_root_causes(enrollment, cases, dependencies, evidence_packs, now=No
                 "confidence": "candidate",
             })
         if config_changes:
-            hypotheses.append({"device": spec["device"], "reason": "recent_config_change", "confidence": "correlated"})
+            # BUG-231: historical correlation alone is not causal proof.
+            hypotheses.append({"device": spec["device"], "reason": "recent_config_change", "confidence": "hypothesis"})
         # Conflict: multiple distinct upstream devices claimed.
         devices = {h.get("device") for h in hypotheses if isinstance(h, dict) and h.get("device")}
         conflict = len(devices) > 1
+        supporting = (
+            topology.get("upstream_failed") is True
+            or metrics.get("local_failure") is True
+            or bool(logs)
+            or any(isinstance(h, dict) and h.get("confidence") in ("candidate", "probable", "confirmed") for h in hypotheses)
+        )
+        # Only promote confirmed/probable with independent supporting evidence.
+        confirmed = [
+            h for h in hypotheses
+            if isinstance(h, dict) and h.get("confidence") in ("confirmed", "probable") and h.get("device")
+        ]
         root = None
-        if len(devices) == 1:
+        confidence = "hypothesis"
+        if conflict:
+            confidence = "investigation_required"
+        elif len(confirmed) == 1 and supporting:
+            root = confirmed[0]["device"]
+            confidence = confirmed[0].get("confidence", "probable")
+        elif len(devices) == 1 and supporting and not (len(hypotheses) == 1 and hypotheses[0].get("reason") == "recent_config_change"):
             root = next(iter(devices))
+            confidence = "probable"
         elif not devices and metrics.get("local_failure") is True:
             root = spec["device"]
+            confidence = "probable"
+        need_more = conflict or root is None or confidence == "hypothesis" or not supporting
         discoveries.append({
             "incident_id": spec["incident_id"],
             "device": spec["device"],
             "symptom": spec["symptom"],
             "site_id": spec["site_id"],
-            "root_cause_device": root,
+            "root_cause_device": root if confidence in ("probable", "confirmed") and not conflict else None,
+            "cause_confidence": confidence,
             "hypotheses": hypotheses[:8],
             "conflict": conflict,
-            "need_more_evidence": conflict or (root is None and not hypotheses),
+            "need_more_evidence": need_more,
             "evidence_sources": {
                 "topology": bool(topology),
                 "logs": bool(logs),

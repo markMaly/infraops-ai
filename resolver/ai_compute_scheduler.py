@@ -69,6 +69,12 @@ def classify_job(job, profile):
     }
 
 
+def _strict_bool(value, name):
+    if value is True or value is False:
+        return value
+    raise ValueError(f"Invalid {name}")
+
+
 def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, protected_active=False):
     profile = ai_compute_scheduler_enrollment(enrollment)[0]
     if not isinstance(jobs, list) or len(jobs) > 64:
@@ -76,8 +82,12 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
     if any(x is not True and x is not False for x in (compute_ready, model_ready, protected_active)):
         raise ValueError("Invalid readiness flags")
     queued, deferred, rejected = [], [], []
+    seen_ids = set()
     for job in jobs:
         classified = classify_job(job, profile)
+        if classified["job_id"] in seen_ids:
+            raise ValueError("Duplicate job_id")
+        seen_ids.add(classified["job_id"])
         if protected_active and classified["route"] == "dedicated_gpu" and classified["priority"] != "protected":
             deferred.append({**classified, "reason": "protected_workload_active"})
             continue
@@ -90,6 +100,7 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
         if classified["route"] not in ROUTES:
             rejected.append(classified)
             continue
+        # Snapshot label only — durable lease/claim lives in ai_compute_scheduler_jobs.
         queued.append({**classified, "state": "queued", "persistent": True})
     return {
         "control_plane": profile["control_plane"],
@@ -105,12 +116,13 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
 def ai_compute_scheduler_collect(database, enrollment, jobs, readiness=None, now=None):
     now = time.time() if now is None else now
     readiness = readiness if isinstance(readiness, dict) else {}
+    # BUG-233: string "false" must not coerce to True.
     result = schedule_jobs(
         enrollment,
         jobs,
-        compute_ready=bool(readiness.get("compute_ready")),
-        model_ready=bool(readiness.get("model_ready")),
-        protected_active=bool(readiness.get("protected_active")),
+        compute_ready=_strict_bool(readiness.get("compute_ready", False), "compute_ready"),
+        model_ready=_strict_bool(readiness.get("model_ready", False), "model_ready"),
+        protected_active=_strict_bool(readiness.get("protected_active", False), "protected_active"),
     )
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS ai_compute_scheduler_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")

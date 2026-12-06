@@ -122,33 +122,70 @@ def select_diagnostic_workflow(enrollment, incident, evidence, previous_incident
 
 
 def diagnostic_workflow_collect(database, enrollment, incident, evidence, previous_incidents=None, now=None):
+    """BUG-232: persist per incident/generation; refuse out-of-order overwrite."""
     now = time.time() if now is None else now
     result = select_diagnostic_workflow(enrollment, incident, evidence, previous_incidents)
+    incident_id = incident.get("incident_id") or incident.get("id")
+    generation = incident.get("generation", 1)
+    if not isinstance(incident_id, str) or not _ID.fullmatch(incident_id):
+        raise ValueError("Invalid incident identity for persistence")
+    if type(generation) is not int or generation < 1:
+        raise ValueError("Invalid generation")
+    # History must match the live incident context.
+    previous_incidents = previous_incidents if isinstance(previous_incidents, list) else []
+    for prior in previous_incidents:
+        if not isinstance(prior, dict):
+            raise ValueError("Invalid previous incident history")
+        if prior.get("incident_id") not in (None, incident_id) and prior.get("site_id") not in (None, incident.get("site_id")):
+            raise ValueError("History not scoped to live incident context")
+    scope = f"{incident.get('site_id') or 'default'}:{incident_id}:{generation}"
+    result = {**result, "incident_id": incident_id, "generation": generation, "scope": scope}
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS diagnostic_workflow_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
-        db.execute("BEGIN IMMEDIATE")
         db.execute(
-            "INSERT OR REPLACE INTO diagnostic_workflow_latest VALUES (?,?,?)",
-            ("latest", now, json.dumps(result)),
+            """CREATE TABLE IF NOT EXISTS diagnostic_workflow_latest (
+                scope TEXT PRIMARY KEY, observed REAL, result TEXT, generation INTEGER NOT NULL)"""
+        )
+        db.execute("BEGIN IMMEDIATE")
+        prior = db.execute(
+            "SELECT observed,generation FROM diagnostic_workflow_latest WHERE scope=?", (scope,)
+        ).fetchone()
+        if prior and (prior[0] > now or prior[1] > generation):
+            return result
+        db.execute(
+            "INSERT OR REPLACE INTO diagnostic_workflow_latest VALUES (?,?,?,?)",
+            (scope, now, json.dumps(result), generation),
         )
     return result
 
 
-def diagnostic_workflow_snapshot(database, now=None):
+def diagnostic_workflow_snapshot(database, now=None, incident_id=None, generation=None):
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnostic_workflow_latest'").fetchone():
-            return {"latest": None, "authority": "none", "bounded": True}
-        row = db.execute("SELECT observed,result FROM diagnostic_workflow_latest WHERE scope=? LIMIT 1", ("latest",)).fetchone()
-    if not row:
-        return {"latest": None, "authority": "none", "bounded": True}
-    stamp, raw = row
-    value = json.loads(raw)
-    if not -5 <= now - stamp <= 3600:
-        value["status"] = "stale"
-    value["authority"] = "none"
-    value["bounded"] = True
-    return {"latest": value, "observed": stamp, "authority": "none", "bounded": True}
+            return {"latest": None, "workflows": [], "authority": "none", "bounded": True}
+        cols = {r[1] for r in db.execute("PRAGMA table_info(diagnostic_workflow_latest)")}
+        if incident_id is not None:
+            rows = db.execute(
+                "SELECT scope,observed,result FROM diagnostic_workflow_latest WHERE scope LIKE ? ORDER BY observed DESC LIMIT 16",
+                (f"%:{incident_id}:%",),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT scope,observed,result FROM diagnostic_workflow_latest ORDER BY observed DESC LIMIT 64"
+            ).fetchall()
+    workflows = []
+    latest = None
+    for scope, stamp, raw in rows:
+        value = json.loads(raw)
+        if not -5 <= now - stamp <= 3600:
+            value["status"] = "stale"
+        value["authority"] = "none"
+        value["bounded"] = True
+        entry = {"scope": scope, "observed": stamp, **value}
+        workflows.append(entry)
+        if latest is None:
+            latest = entry
+    return {"latest": latest, "workflows": workflows, "authority": "none", "bounded": True}
 
 
 def diagnostic_workflow_selection_worker():

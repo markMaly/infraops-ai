@@ -40,13 +40,19 @@ def incident_evidence_enrollment(entries):
 
 def classify_observation(observation, now=None):
     now = time.time() if now is None else now
+    # BUG-228: missing/non-finite timestamps cannot become independent evidence.
     if not isinstance(observation, dict):
-        return {"class": "unknown", "freshness": None, "ai_confidence_accepted_as_physical": False}
+        return {"class": "unknown", "freshness": None, "ai_confidence_accepted_as_physical": False, "valid": False}
     stamp = observation.get("observed")
-    fresh = type(stamp) in (int, float) and -5 <= now - stamp <= 300
+    import math
+    if type(stamp) not in (int, float) or not math.isfinite(stamp):
+        return {"class": "unknown", "freshness": None, "ai_confidence_accepted_as_physical": False, "valid": False, "reason": "missing_timestamp"}
+    if stamp > now + 5:
+        return {"class": "stale", "freshness": stamp, "ai_confidence_accepted_as_physical": False, "valid": False, "reason": "future_timestamp"}
+    fresh = -5 <= now - stamp <= 300
     if observation.get("contradicts") is True:
         klass = "contradictory"
-    elif not fresh and stamp is not None:
+    elif not fresh:
         klass = "stale"
     elif observation.get("independently_verified") is True:
         klass = "independently_verified"
@@ -60,21 +66,63 @@ def classify_observation(observation, now=None):
         klass = "unknown"
     return {
         "class": klass,
-        "freshness": stamp if type(stamp) in (int, float) else None,
+        "freshness": stamp,
         "ai_score": observation.get("ai_score") if type(observation.get("ai_score")) in (int, float) else None,
         "ai_confidence_accepted_as_physical": False,
+        "valid": True,
+        "target": observation.get("target") if isinstance(observation.get("target"), str) else None,
     }
 
 
-def evaluate_evidence_gate(enrollment, action, observations, now=None):
+def evaluate_evidence_gate(enrollment, action, observations, now=None, *, required_target=None):
     policies = {e["action"]: e for e in incident_evidence_enrollment(enrollment)}
     if action not in policies:
         raise ValueError("Unenrolled action")
     if not isinstance(observations, list) or len(observations) > 64:
         raise ValueError("Invalid observations")
+    # Reject non-dict observations instead of crashing on attribute access.
+    for o in observations:
+        if not isinstance(o, dict):
+            raise ValueError("Invalid observation")
     classified = [classify_observation(o, now) for o in observations]
     present = {c["class"] for c in classified}
     required = set(policies[action]["minimum_classes"])
+    if any(c.get("valid") is not True for c in classified):
+        return {
+            "action": action,
+            "required": sorted(required),
+            "present": sorted(present),
+            "observations": classified,
+            "allowed": False,
+            "ai_confidence_accepted_as_physical": False,
+            "reason": "invalid_or_missing_timestamp",
+            "authority": "none",
+        }
+    if "contradictory" in present:
+        return {
+            "action": action,
+            "required": sorted(required),
+            "present": sorted(present),
+            "observations": classified,
+            "allowed": False,
+            "ai_confidence_accepted_as_physical": False,
+            "reason": "unresolved_contradiction",
+            "authority": "none",
+        }
+    if required_target is not None:
+        if not isinstance(required_target, str) or not _ID.fullmatch(required_target):
+            raise ValueError("Invalid required_target")
+        if any(c.get("target") not in (None, required_target) for c in classified):
+            return {
+                "action": action,
+                "required": sorted(required),
+                "present": sorted(present),
+                "observations": classified,
+                "allowed": False,
+                "ai_confidence_accepted_as_physical": False,
+                "reason": "target_mismatch",
+                "authority": "none",
+            }
     # High AI confidence cannot substitute for physical evidence.
     ai_only = all(
         (o.get("ai_score") is not None) and o.get("independently_verified") is not True and o.get("direct_device") is not True
