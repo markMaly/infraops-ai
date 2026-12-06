@@ -105,3 +105,33 @@ def atomic_resource_adapter(fence,target,dispatch,desired,checks,verify,verify_r
             "read":lambda:fence.read(target)[1],"desired":json.loads(canonical_state(desired)),
             "checks":checks,"verify":verify,"verify_restore":verify_restore,
             "compare_apply":apply,"compare_restore":restore}
+
+
+def atomic_resource_runbook(fence,plan_id,specifications,steps):
+    """Compile fresh per-dispatch adapters from trusted resource definitions.
+
+    This builder never enrolls resources, accepts commands, or changes state.
+    Callers must supply a reviewed fixed specification and live health checks.
+    """
+    import hashlib
+    if not isinstance(plan_id,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_id):
+        raise ValueError("Invalid plan identity")
+    if not isinstance(steps,list) or not 1<=len(steps)<=4 or not all(isinstance(k,str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",k) for k in steps) or len(set(steps))!=len(steps):
+        raise ValueError("Invalid step list")
+    registry={}
+    targets=set()
+    for i,key in enumerate(steps):
+        spec=specifications[key]
+        if set(spec)!={"target","desired","checks","verify","verify_restore","depends_on"}:
+            raise ValueError("Invalid resource definition")
+        dependencies=spec["depends_on"]
+        if not isinstance(dependencies,list) or not all(isinstance(d,str) for d in dependencies) or len(set(dependencies))!=len(dependencies) or not set(dependencies)<=set(registry):
+            raise ValueError("Invalid dependency order")
+        if spec["target"] in targets or not all(callable(spec[k]) for k in ("checks","verify","verify_restore")):
+            raise ValueError("Invalid adapter contract")
+        dispatch=hashlib.sha256((plan_id+":"+str(i)).encode()).hexdigest()
+        adapter=atomic_resource_adapter(fence,spec["target"],dispatch,spec["desired"],spec["checks"],spec["verify"],spec["verify_restore"])
+        adapter["depends_on"]=list(dependencies)
+        registry[key]=adapter
+        targets.add(spec["target"])
+    return registry
