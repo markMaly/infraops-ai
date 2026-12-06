@@ -10,6 +10,7 @@ from unittest.mock import Mock,patch
 import test_upgrade_v232 as legacy
 
 DATA=json.loads((legacy.ROOT/"tests/fixtures/synthetic_incidents.json").read_text())
+CID="a"*64
 
 class SyntheticIncidentReplay(unittest.TestCase):
     def replay(self,scenario):
@@ -29,15 +30,16 @@ class SyntheticIncidentReplay(unittest.TestCase):
             nonlocal audit
             op=q["_ui"]
             if op=="runbook_check":
-                return {"running":mode=="executed" and bool(writes),"status":"running" if mode=="executed" and writes else "exited","id":"container-1"}
-            if op=="incident_runbook":
+                return {"running":mode=="executed" and bool(writes),"status":"running" if mode=="executed" and writes else "exited","id":CID}
+            if op=="full_auto_docker_start":
                 writes.append(q)
                 if mode=="timeout":
                     raise TimeoutError("synthetic transport loss")
                 if mode=="none":
                     self.fail("Unexpected write for unsupported incident")
-                audit={"id":q["incident"],"status":"executed" if mode=="executed" else "rejected","kind":"incident_runbook","request":{"incident":q["incident"],"action":"start_alloy","alertname":"InfraOps Alloy stopped"},"before":{"id":"container-1","running":False,"status":"exited"}}
-                return {"id":q["incident"],"status":"executed" if mode=="executed" else "pending"}
+                status="executed" if mode=="executed" else "blocked"
+                audit={"id":q["dispatch_id"],"status":status,"kind":"automatic_docker_start","request":{"selector":"alloy","operation":"Start stopped container"},"before":{"id":CID,"running":False,"status":"exited"}}
+                return {"id":q["dispatch_id"],"status":status}
             if op=="list":
                 return [audit] if audit else []
             self.fail("Unexpected RPC: "+op)

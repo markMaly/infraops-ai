@@ -51,6 +51,8 @@ class ForwardTokenIsolationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             db.execute("DELETE FROM forward_step_tokens")
             db.execute("DELETE FROM recovery_reservation_history")
+            db.execute("DELETE FROM recovery_sequences")
+            db.execute("DELETE FROM forward_sequence_bindings")
             db.execute("INSERT INTO recovery_reservations VALUES (?,'case',1,?,1,'claimed')",(self.target,self.dispatch))
             db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,'case',1,?,'claimed',1)",(self.target,self.dispatch))
         with patch.dict(os.environ,self.env,clear=False),patch("resolver.production_device_adapters.trusted_agent_database",return_value=True):

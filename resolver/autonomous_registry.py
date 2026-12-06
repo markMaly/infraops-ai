@@ -82,7 +82,8 @@ def match_registered_runbook(labels):
     if not isinstance(labels,dict):
         return None
     for name,spec in _AUTONOMOUS_CATALOG.items():
-        if spec["execution_status"]=="legacy_approval" and labels.get("alertname")==spec["alertname"] and labels.get("infraops_action")==spec["action"]:
+        # Identify enrolled actions by alert labels; execution_status still gates write RPCs.
+        if "alertname" in spec and "action" in spec and labels.get("alertname")==spec["alertname"] and labels.get("infraops_action")==spec["action"]:
             return name
     return None
 

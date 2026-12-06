@@ -1495,6 +1495,8 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],runbook,json.dumps(proof),time.time()))
 		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
 		resolver_log(db,ident,'independent_service_health_verified',proof)
+		if 'settle_recovery_reservation' in globals():
+			settle_recovery_reservation(db,ident,generation,'verification_review',time.time())
 		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
 	return True
@@ -2878,6 +2880,8 @@ def resolver_tick():
 			resolver_log(db, ident, 'independent_health_verified', proof)
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 				(ident, generation, c['fingerprint'], 'verified_repair' if operation else 'observed_recovery', c['attempts'], c['operation'], 'Independent health checks passed', time.time()))
+			if 'settle_recovery_reservation' in globals():
+				settle_recovery_reservation(db,ident,generation,'verification_review',time.time())
 		return
 	# A recovered Grafana alert is not permission to repair a possibly unrelated target.
 	current = resolver_case(ident)

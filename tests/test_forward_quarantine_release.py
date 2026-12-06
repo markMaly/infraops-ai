@@ -99,7 +99,7 @@ class ForwardQuarantineReleaseTests(unittest.TestCase):
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]["sequence_id"],self.sequence)
         self.assertEqual(rows[0]["disposition"],"operator_review")
-        self.assertEqual(rows[0]["claims"],[{"dispatch_id":self.dispatch,"target":self.target}])
+        self.assertEqual(rows[0]["claims"],[{"dispatch":self.dispatch,"target":self.target,"kind":"service","dispatch_id":self.dispatch}])
         self.assertTrue(rows[0]["physical_claims"])
 
     def test_reconcile_abandoned_then_release(self):

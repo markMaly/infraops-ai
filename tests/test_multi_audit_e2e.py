@@ -16,7 +16,7 @@ class MultiAuditE2E(unittest.TestCase):
         self.agent.setUp()
         self.agent.event()
         self.env=self.agent.env
-        self.agent.phase("dispatching")
+        self.agent.phase("resolving")
         with legacy.connect(self.agent.db) as db:
             db.execute("INSERT OR REPLACE INTO resolver_settings VALUES (1,?)",(json.dumps(self.env["RESOLVER_DEFAULTS"]),))
         self.fx=MultiStepTests("test_success_and_dedup")
@@ -25,6 +25,7 @@ class MultiAuditE2E(unittest.TestCase):
         self.plan="a"*64
         self.assertFalse(self.env["resolver_bind_multi_dispatch"]("alert-1",1,self.plan,"test-plan"))
         self.assertTrue(self.env["resolver_bind_multi_dispatch"]("alert-1",1,self.plan,"test-plan","b"*64))
+        self.agent.phase("dispatching")
         self.fx.registry["two"]["verify"]=lambda:False
         self.assertEqual(self.fx.run_plan(),"rolled_back")
         self.agent.rpc.side_effect=lambda q:{"status":"observed","audit":multi_repair_audit(self.fx.db,q["plan_id"])}

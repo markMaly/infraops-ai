@@ -147,11 +147,18 @@ def settle_recovery_reservation(db,incident,generation,phase,now):
     for target,dispatch,state in rows:
         if state=="quarantined":
             continue
-        next_state="quarantined"
-        if phase in ("resolved","verification_review"):
+        if phase=="verification_review":
+            # Phase CAS precedes verified_repair insert. Keep claimed until proof
+            # exists; the verifier re-settles after committing the outcome.
             proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation=?",(incident,generation,dispatch)).fetchone()
-            if proof:
-                next_state="awaiting_executor_ack"
+            if not proof:
+                continue
+            next_state="awaiting_executor_ack"
+        elif phase=="resolved":
+            proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation=?",(incident,generation,dispatch)).fetchone()
+            next_state="awaiting_executor_ack" if proof else "quarantined"
+        else:
+            next_state="quarantined"
         if state==next_state:
             continue
         db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,next_state,now))

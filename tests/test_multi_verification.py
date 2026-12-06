@@ -13,13 +13,15 @@ class MultiVerificationTests(unittest.TestCase):
         self.agent.setUp()
         self.agent.event()
         self.env=self.agent.env
-        self.agent.phase("dispatching",attempts=1,attempt_at=time.time())
+        self.agent.phase("resolving")
         self.plan="a"*64
         self.binding={"plan":"test-plan","contract_sha256":"b"*64}
         self.probes=["dns1","dns2"]
         with legacy.connect(self.agent.db) as db:
             db.execute("INSERT OR REPLACE INTO resolver_settings VALUES (1,?)",(json.dumps(self.env["RESOLVER_DEFAULTS"]),))
+        # Bind before dispatching so mark_recovery_dispatch can see the multi gate.
         self.assertTrue(self.env["resolver_bind_multi_dispatch"]("alert-1",1,self.plan,"test-plan","b"*64,self.probes))
+        self.agent.phase("dispatching",attempts=1,attempt_at=time.time())
         self.stamp=time.time()-1
         events=[{"seq":i+1,"step":step,"state":state,"observed":self.stamp} for i,(step,state) in enumerate([(-1,"claimed"),(0,"applying"),(0,"verifying"),(0,"step_verified"),(1,"verified")])]
         audit={"plan_id":self.plan,"state":"verified","updated":self.stamp,"events":events,"automatic_replay":False,"authority":"none"}

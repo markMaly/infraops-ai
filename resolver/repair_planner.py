@@ -91,7 +91,15 @@ def repair_plan_transition(db,incident,generation,phase,now=None):
             return True
         return advance_repair_plan(db,incident,generation,"verify",now)
     if phase=="verification_review":
-        return advance_repair_plan(db,incident,generation,"review",now)
+        # Runtime advances phase before inserting verified_repair proof. Require
+        # the verify stage, then bump to review without the outcome gate that
+        # still protects completed/resolved transitions.
+        if current!="verify":
+            return False
+        now=time.time() if now is None else now
+        db.execute("UPDATE repair_plans SET stage=?,updated=? WHERE incident=? AND generation=?",("review",now,incident,generation))
+        db.execute("INSERT INTO repair_plan_events(incident,generation,stage,observed,detail) VALUES (?,?,?,?,?)",(incident,generation,"review",now,"phase_before_verified_proof"))
+        return True
     if phase=="resolved":
         return advance_repair_plan(db,incident,generation,"completed",now)
     if phase=="escalated":

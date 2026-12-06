@@ -33,7 +33,6 @@
       "expected": [
         "planning",
         "resolving",
-        "awaiting_approval",
         "escalated"
       ],
       "writes": 1,
