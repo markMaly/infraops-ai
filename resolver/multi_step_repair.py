@@ -209,8 +209,12 @@ def production_multi_repair_dispatch(q):
         # The local multi-plan reservation alone does not cover legacy writes.
         if not callable(plan.get("exclusive")) or plan["exclusive"]() is not True:
             return {"status":"blocked","automatic_replay":False}
-        registry=plan["registry"]
-        steps=list(plan["steps"])
+        # Each dispatch needs fresh generation-bound callbacks, not a reused baseline.
+        try:
+            registry=plan["build"](dispatch)
+            steps=list(plan["steps"])
+        except Exception:
+            return {"status":"blocked","automatic_replay":False}
         if not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps):
             return {"status":"blocked","automatic_replay":False}
         def stop():
@@ -219,6 +223,15 @@ def production_multi_repair_dispatch(q):
             except Exception:
                 return True
         database=Path(BASE)/"automatic-multi-repair.sqlite"
+        import stat
+        try:
+            fd=os.open(database,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+            os.close(fd)
+        except FileExistsError:
+            pass
+        info=database.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
+            return {"status":"blocked","automatic_replay":False}
         # Store factory belongs exclusively to compiled adapter registration.
         store=plan["store"](database)
         status=multi_step_repair(database,dispatch,steps,registry,store,stop)
