@@ -1,4 +1,5 @@
 """F81: Raspberry Pi fleet management for enrolled DNS1/DNS2 style hosts."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -134,7 +135,7 @@ def raspberry_pi_fleet_worker():
                 raspberry_pi_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_RASPBERRY_PI_FLEET_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_RASPBERRY_PI_FLEET_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_RASPBERRY_PI_FLEET_TEST_INJECT", "INFRAOPS_RASPBERRY_PI_FLEET_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             print("Raspberry Pi fleet:", type(exc).__name__, flush=True)

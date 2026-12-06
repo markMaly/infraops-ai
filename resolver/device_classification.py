@@ -1,4 +1,5 @@
 """F69: classify network hosts from enrolled evidence without privileged auto-enrollment."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -243,7 +244,7 @@ def device_classification_worker():
         try:
             if os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_ENABLED") == "1":
                 # Observations are supplied by enrolled collectors; empty batch keeps table stable.
-                observations = json.loads(os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_OBSERVATIONS", "[]"))
+                observations = live_payload_or_skip("INFRAOPS_DEVICE_CLASSIFICATION_TEST_INJECT", "INFRAOPS_DEVICE_CLASSIFICATION_OBSERVATIONS", "[]")
                 enrollment = json.loads(os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_ENROLLMENT", "[]"))
                 device_classification_collect(DB, observations, enrollment)
         except Exception as exc:

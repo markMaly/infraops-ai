@@ -1,4 +1,5 @@
 """F85: Plex media intelligence. Reuses qnap_plex observation concepts; no playback-interrupting auto restarts."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -117,7 +118,7 @@ def plex_media_worker():
                 plex_media_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_PLEX_MEDIA_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_PLEX_MEDIA_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_PLEX_MEDIA_TEST_INJECT", "INFRAOPS_PLEX_MEDIA_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             print("Plex media:", type(exc).__name__, flush=True)

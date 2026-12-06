@@ -1,4 +1,5 @@
 """F79: battery and maintenance intelligence for enrolled wireless Smart Home devices."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -146,7 +147,7 @@ def smarthome_battery_worker():
                 smarthome_battery_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_SMARTHOME_BATTERY_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_SMARTHOME_BATTERY_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_SMARTHOME_BATTERY_TEST_INJECT", "INFRAOPS_SMARTHOME_BATTERY_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             print("Smart-home battery:", type(exc).__name__, flush=True)

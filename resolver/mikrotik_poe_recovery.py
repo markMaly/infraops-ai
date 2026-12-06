@@ -1,4 +1,5 @@
 """F149: CRS328 PoE recovery for enrolled powered endpoints — never power-cycle unknowns."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -170,7 +171,7 @@ def mikrotik_poe_recovery_worker():
                 mikrotik_poe_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_MIKROTIK_POE_TEST_INJECT", "INFRAOPS_MIKROTIK_POE_OBSERVATIONS", "[]"),
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ATTEMPTS", "[]")),
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ACTIVE_GROUPS", "[]")),
                 )

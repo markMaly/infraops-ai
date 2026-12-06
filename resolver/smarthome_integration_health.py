@@ -1,4 +1,5 @@
 """F76: multi-vendor smart-home integration health. Distinguishes integration vs device failure."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -166,7 +167,7 @@ def smarthome_health_worker():
                 smarthome_health_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_SMARTHOME_HEALTH_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_SMARTHOME_HEALTH_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_SMARTHOME_HEALTH_TEST_INJECT", "INFRAOPS_SMARTHOME_HEALTH_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             print("Smart-home health:", type(exc).__name__, flush=True)

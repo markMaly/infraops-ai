@@ -28,6 +28,32 @@ def sequence_schema(db):
     if "operation" not in cols:
         db.execute("ALTER TABLE forward_step_tokens ADD COLUMN operation TEXT")
 
+
+def ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
+    """Fill observed_healthy rows for healthy peers skipped by peer selection (BUG-203 finalize)."""
+    stamp = clock()
+    for i, step in enumerate(steps):
+        existing = db.execute(
+            "SELECT state FROM recovery_sequence_steps WHERE sequence_id=? AND step=?",
+            (sequence_id, i),
+        ).fetchone()
+        if existing is not None:
+            if existing[0] not in ("verified", "observed_healthy"):
+                return False
+            continue
+        try:
+            obs = adapters[step["target"]]["observe"]()
+        except Exception:
+            return False
+        if obs != "healthy":
+            return False
+        dispatch = hashlib.sha256((sequence_id + ":" + str(i)).encode()).hexdigest()
+        db.execute(
+            "INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",
+            (sequence_id, i, dispatch, "observed_healthy", stamp),
+        )
+    return True
+
 def forward_case_current(db,incident,generation,*,write=True):
     """BUG-225: separate write admission from read-only terminal verification.
 
@@ -167,6 +193,8 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
             )
             # Protect surviving healthy DNS — never stop them to compensate.
             if selection["redundancy_complete"]:
+                if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
+                    return "waiting_evidence"
                 if physical_targets is not None:
                     db.execute("UPDATE recovery_sequences SET state='terminal_review',next_step=?,updated=? WHERE id=? AND state='pending'",(len(steps),clock(),sequence_id))
                     return "terminal_review"
@@ -300,8 +328,12 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                     state="degraded"
                     next_step=len(steps)
                 else:
-                    state=("terminal_review" if physical_targets is not None else "completed")
-                    next_step=len(steps)
+                    if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
+                        state="pending"
+                        next_step=index+1
+                    else:
+                        state=("terminal_review" if physical_targets is not None else "completed")
+                        next_step=len(steps)
             else:
                 state=("terminal_review" if physical_targets is not None else "completed") if next_step==len(steps) else "pending"
         else:

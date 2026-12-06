@@ -41,7 +41,7 @@ class HiddenProblemTests(unittest.TestCase):
         self.assertEqual(empty["problems"], [])  # no evidence flag
         found = detect_hidden_problems(
             enrollment,
-            {"d1": {"evidence": True, "container_running": True, "application_ok": False}},
+            {"d1": {"evidence": True, "container_running": True, "application_ok": False, "observed": 1000.0}},
             existing_alert_rules=[],
         )
         self.assertEqual(len(found["problems"]), 1)

@@ -6,6 +6,7 @@ import time
 from contextlib import closing
 
 from .network_recovery import network_recovery_diagnose, network_recovery_enrollment
+from .worker_inputs import live_payload_or_skip, env_json
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 PROTECTED_ROLES = frozenset(("uplink", "management", "wan"))
@@ -135,7 +136,7 @@ def mikrotik_port_recovery_worker():
                 mikrotik_port_recovery_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_PORT_RECOVERY_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_MIKROTIK_PORT_RECOVERY_TEST_INJECT", "INFRAOPS_MIKROTIK_PORT_RECOVERY_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             print("MikroTik port recovery:", type(exc).__name__, flush=True)

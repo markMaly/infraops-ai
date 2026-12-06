@@ -1,4 +1,5 @@
 """F91: cross-site incident coordination with evidence-backed grouping only."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -155,7 +156,7 @@ def distributed_incidents_worker():
                 distributed_incidents_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_DISTRIBUTED_INCIDENT_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_DISTRIBUTED_INCIDENT_EVIDENCE", "{}")),
+                    live_payload_or_skip("INFRAOPS_DISTRIBUTED_INCIDENT_TEST_INJECT", "INFRAOPS_DISTRIBUTED_INCIDENT_EVIDENCE", "{}"),
                 )
         except Exception as exc:
             print("Distributed incidents:", type(exc).__name__, flush=True)

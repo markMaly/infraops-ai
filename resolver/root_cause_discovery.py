@@ -6,6 +6,7 @@ import time
 from contextlib import closing
 
 from .root_cause import root_cause_candidates
+from .worker_inputs import live_payload_or_skip, env_json
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
@@ -158,9 +159,9 @@ def root_cause_discovery_worker():
                 root_cause_discovery_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_CASES", "[]")),
+                    live_payload_or_skip("INFRAOPS_ROOT_CAUSE_DISCOVERY_TEST_INJECT", "INFRAOPS_ROOT_CAUSE_DISCOVERY_CASES", "[]"),
                     json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_DEPS", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_EVIDENCE", "{}")),
+                    live_payload_or_skip("INFRAOPS_ROOT_CAUSE_DISCOVERY_TEST_INJECT", "INFRAOPS_ROOT_CAUSE_DISCOVERY_EVIDENCE", "{}"),
                 )
         except Exception as exc:
             print("Root cause discovery:", type(exc).__name__, flush=True)

@@ -6,6 +6,7 @@ import time
 from contextlib import closing
 
 from .autonomy_control import autonomy_gate, autonomy_level_enrollment
+from .worker_inputs import live_payload_or_skip, env_json
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 ELIGIBILITY = frozenset((
@@ -166,13 +167,13 @@ def recovery_eligibility_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_ENABLED") == "1":
-                incident = json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_INCIDENT", "{}"))
+                incident = live_payload_or_skip("INFRAOPS_RECOVERY_ELIGIBILITY_TEST_INJECT", "INFRAOPS_RECOVERY_ELIGIBILITY_INCIDENT", "{}")
                 if incident:
                     recovery_eligibility_collect(
                         DB,
                         json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_ENROLLMENT", "[]")),
                         incident,
-                        json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_POLICY", "{}")),
+                        live_payload_or_skip("INFRAOPS_RECOVERY_ELIGIBILITY_TEST_INJECT", "INFRAOPS_RECOVERY_ELIGIBILITY_POLICY", "{}"),
                         json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_AUTONOMY", "{}")),
                     )
         except Exception as exc:

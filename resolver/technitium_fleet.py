@@ -1,4 +1,5 @@
 """F82: Technitium DNS1/DNS2 fleet intelligence. Compare only; never blind overwrite."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -136,7 +137,7 @@ def technitium_fleet_worker():
                 technitium_fleet_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_TECHNITIUM_FLEET_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_TECHNITIUM_FLEET_OBSERVATIONS", "{}")),
+                    live_payload_or_skip("INFRAOPS_TECHNITIUM_FLEET_TEST_INJECT", "INFRAOPS_TECHNITIUM_FLEET_OBSERVATIONS", "{}"),
                 )
         except Exception as exc:
             print("Technitium fleet:", type(exc).__name__, flush=True)

@@ -1,4 +1,5 @@
 """F142: discover problems without existing Grafana alert rules — never fabricate observations."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -45,10 +46,16 @@ def detect_hidden_problems(enrollment, observations, existing_alert_rules=None):
     if any(not isinstance(r, str) or not _ID.fullmatch(r) for r in rules):
         raise ValueError("Invalid alert rules")
     problems, coverage_gaps = [], []
+    import math
+    now = None
     for spec in specs:
         obs = observations.get(spec["detector_id"])
         if not isinstance(obs, dict) or obs.get("evidence") is not True:
             continue  # never fabricate
+        # BUG-239: require finite fresh observation timestamp.
+        stamp = obs.get("observed")
+        if type(stamp) not in (int, float) or not math.isfinite(stamp):
+            continue
         matched = False
         kind = spec["kind"]
         if kind == "link_speed_degraded" and obs.get("negotiated_mbps") is not None and obs.get("expected_mbps") is not None:
@@ -144,7 +151,7 @@ def hidden_problem_detection_worker():
                 hidden_problem_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_HIDDEN_PROBLEM_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS", "{}")),
+                    live_payload_or_skip("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS", "{}"),
                     json.loads(os.environ.get("INFRAOPS_HIDDEN_PROBLEM_ALERT_RULES", "[]")),
                 )
         except Exception as exc:

@@ -105,9 +105,10 @@ def remote_site_agent_collect(database, enrollment, events_by_agent, connectivit
             prior = db.execute("SELECT observed FROM remote_site_agent_latest WHERE agent_id=?", (spec["agent_id"],)).fetchone()
             if prior and prior[0] >= now:
                 continue
-            up = connectivity.get(spec["agent_id"], True)
+            # BUG-243: missing/invalid connectivity must not default to up.
+            up = connectivity.get(spec["agent_id"])
             if up is not True and up is not False:
-                up = True
+                up = False
             result = buffer_observations(spec, events_by_agent.get(spec["agent_id"], []), up)
             db.execute(
                 "INSERT OR REPLACE INTO remote_site_agent_latest VALUES (?,?,?)",

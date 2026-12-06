@@ -1,4 +1,5 @@
 """F141: continuous proactive inspection of enrolled infrastructure — not alert-driven only."""
+from .worker_inputs import live_payload_or_skip, env_json
 import hashlib
 import json
 import math
@@ -373,7 +374,15 @@ def continuous_inspection_worker(observation_reader=None):
                 enrollment = json.loads(os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT", "[]"))
                 # Explicit test injection only — never treat OBSERVATIONS as production live feed.
                 inject = os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_TEST_INJECT") == "1"
-                observations = json.loads(os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_OBSERVATIONS", "{}")) if inject else None
+                observations = (
+                    live_payload_or_skip(
+                        "INFRAOPS_CONTINUOUS_INSPECTION_TEST_INJECT",
+                        "INFRAOPS_CONTINUOUS_INSPECTION_OBSERVATIONS",
+                        "{}",
+                    )
+                    if inject
+                    else None
+                )
                 continuous_inspection_collect(
                     DB,
                     enrollment,

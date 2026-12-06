@@ -1,4 +1,5 @@
 """F72: physical switch port map from enrolled RouterOS evidence. FDB alone never proves attachment."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -187,7 +188,7 @@ def port_intelligence_worker():
                 port_intelligence_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_PORT_INTELLIGENCE_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_PORT_INTELLIGENCE_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_PORT_INTELLIGENCE_TEST_INJECT", "INFRAOPS_PORT_INTELLIGENCE_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             print("Port intelligence:", type(exc).__name__, flush=True)

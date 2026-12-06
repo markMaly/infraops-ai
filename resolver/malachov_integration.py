@@ -1,4 +1,5 @@
 """F88: Malachov secondary-site discovery with local vs management reachability split."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -135,7 +136,7 @@ def malachov_integration_worker():
                 malachov_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_MALACHOV_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MALACHOV_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_MALACHOV_TEST_INJECT", "INFRAOPS_MALACHOV_OBSERVATIONS", "[]"),
                     intersite_up=os.environ.get("INFRAOPS_INTERSITE_UP", "1") == "1",
                 )
         except Exception as exc:

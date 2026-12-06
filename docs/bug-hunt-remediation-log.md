@@ -1,7 +1,21 @@
 # Bug-hunt remediation log (continuation)
 
 Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
-HEAD: `d167807` (pushed). Commits: `4c748d4`, `5e56a95`, `3a4fe45`, `03e68c0`, `7cd1c27`, `d167807`.
+HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
+
+## 2026-12-06 — Deep prod-readiness audit follow-up (BUG-235+)
+
+| ID | Pri | Fix | Status |
+|----|-----|-----|--------|
+| BUG-203 residual | P0 | Peer-selection fills `observed_healthy` ledger before `terminal_review` so finalize can complete | Fixed |
+| BUG-225 residual | P0 | `resolver_forward_tick` allows read-only finalize after alert resolve when sequence is `terminal_review` | Fixed |
+| BUG-235 | P0 | Shared `worker_inputs.live_payload_or_skip`; 24+ workers ignore OBSERVATIONS/EVIDENCE env unless `*_TEST_INJECT=1` | Fixed |
+| BUG-236 | P0 | WAN probes require finite `observed` timestamps | Fixed |
+| BUG-237 | P0 | Failback hysteresis requires explicit `True` | Fixed |
+| BUG-239 | P1 | Hidden-problem detectors require finite `observed` | Fixed |
+| BUG-243 | P1 | Remote-site connectivity missing/invalid ⇒ disconnected | Fixed |
+| BUG-244 | P1 | Management path requires explicit `graph_complete`/`graph_fresh` | Fixed |
+| BUG-220/227/234 | P1 | Remote transport / generated-runtime smoke / browser matrix | Still open — **prod NO-GO** for those surfaces |
 
 ## 2026-12-06 — BUG-201–234 software remediation batch
 

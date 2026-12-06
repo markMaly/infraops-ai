@@ -53,4 +53,13 @@ Software completeness is tracked separately from physical lab acceptance. Column
 
 ## Deployment readiness
 
-Software/deploy wiring for forward recovery, fencing, quarantine release, Jira forward evidence, training export and ops snapshots is ready for staged non-production validation. Production physical writes and rollback registration remain blocked pending lab acceptance.
+**Software GO for staged non-production validation** of fencing, quarantine, DNS peer v2, inspection gates, and advisory collectors.
+
+**Production physical writes: NO-GO** until:
+- Lab enrollment + fencing acceptance on real Bernolákovo/Malachov devices
+- BUG-220 authenticated remote-site transport
+- BUG-227 generated agent/executor smoke on CI host for this HEAD
+- BUG-234 browser/PWA matrix
+- Operator quarantine release drill with real stop/quiescence
+
+Green unit coverage is necessary but not sufficient for production.

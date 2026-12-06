@@ -2210,11 +2210,19 @@ def resolver_forward_tick(case,binding):
 	try:
 		if not binding or resolver_multi_enrollment(case) is not None:
 			raise ValueError('Missing or conflicting enrollment')
-		if case['phase'] not in ('resolving','dispatching') or case['operation'] is not None or case['grafana']!='firing':
+		if case['phase'] not in ('resolving','dispatching') or case['operation'] is not None:
 			raise ValueError('Ineligible phase')
 		if resolver_settings().get('auto_mode')!='full' or resolver_settings().get('emergency_stop') is not False:
 			raise ValueError('Policy revoked')
 		sequence=hashlib.sha256(json.dumps([ident,generation,binding],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+		# BUG-225: once terminal_review is durable, allow read-only finalize after alert resolves.
+		# New physical writes still require grafana=firing below.
+		terminal_only=False
+		with resolver_database.connect(DB) as db:
+			seq_row=db.execute("SELECT state FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+			terminal_only=bool(seq_row and seq_row[0]=='terminal_review' and case['phase']=='dispatching' and case['attempts']==1)
+		if not terminal_only and case['grafana']!='firing':
+			raise ValueError('Ineligible phase')
 		targets=binding['targets']
 		physical={name:('docker:'+t['service'] if t['kind']=='docker' else 'service:'+t['device']) for name,t in targets.items()}
 		def admitted():
@@ -2230,14 +2238,18 @@ def resolver_forward_tick(case,binding):
 				return reply=={'id':dispatch,'status':'executed'}
 			return {'observe':observe,'start':start,'verify':lambda after: resolver_forward_observe(target,after,bootstrap=True)=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':key,**identity})=={'status':'ready','authority':'none'}}
 		adapters={name:adapter(target) for name,target in targets.items()}
-		if case['phase']=='resolving':
+		if terminal_only:
+			status='terminal_review'
+		elif case['phase']=='resolving':
 			if case['attempts']!=0 or not all(a['accepted']() for a in adapters.values()):
 				raise ValueError('Executor not ready')
 			if not resolver_move(ident,generation,'dispatching','Forward recovery started; no replay of claimed steps.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 				return
+			status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
 		elif case['attempts']!=1:
 			raise ValueError('Invalid attempt')
-		status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
+		else:
+			status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'forward_recovery_progress',{'generation':generation,'sequence':sequence,'status':status})
 		if status=='terminal_review':

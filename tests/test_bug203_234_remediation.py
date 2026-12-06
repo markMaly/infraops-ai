@@ -92,6 +92,40 @@ class Bug203DnsPeerSelection(unittest.TestCase):
         self.assertFalse(out["redundancy_complete"])
         self.assertTrue(out["degraded_redundancy"])
 
+    def test_v2_healthy_peer_ledger_allows_terminal_review(self):
+        # DNS1 already healthy, DNS2 stopped → restore DNS2 then complete ledger.
+        self.state = {"dns1": "healthy", "dns2": "stopped"}
+        self.accepted = {"dns1": True, "dns2": True}
+        for name in self.physical:
+            def start(dispatch, n=name):
+                self.state[n] = "healthy"
+                return True
+
+            self.adapters[name] = {
+                "observe": Mock(side_effect=lambda n=name: self.state[n]),
+                "start": Mock(side_effect=start),
+                "verify": Mock(return_value=True),
+                "accepted": Mock(side_effect=lambda n=name: self.accepted[n]),
+            }
+        result = forward_recovery_tick(
+            self.db,
+            self.sequence,
+            "dns-redundancy-v2",
+            self.adapters,
+            Mock(return_value=True),
+            physical_targets=self.physical,
+            incident="case",
+            generation=1,
+        )
+        self.assertEqual(result, "terminal_review")
+        with sqlite3.connect(self.db) as db:
+            steps = db.execute(
+                "SELECT step,state FROM recovery_sequence_steps WHERE sequence_id=? ORDER BY step",
+                (self.sequence,),
+            ).fetchall()
+        self.assertEqual(len(steps), 2)
+        self.assertEqual({s[1] for s in steps}, {"verified", "observed_healthy"})
+
 
 class Bug202StarvationSlots(unittest.TestCase):
     def test_new_abandoned_processed_after_101_reconciled(self):
@@ -364,8 +398,8 @@ class Bug216219WanDns(unittest.TestCase):
         out = wan_failure_diagnosis(
             binding,
             [
-                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
-                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "observed": 1000.0},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "observed": 1000.0},
             ],
             {"dns": True, "starlink": True},
         )
@@ -391,6 +425,33 @@ class Bug221222ServiceWorker(unittest.TestCase):
         self.assertIn("isOwnedShellCache", text)
         self.assertIn("redirect: 'manual'", text)
         self.assertIn("Live infrastructure status is unavailable", text)
+
+
+class Bug235WorkerInject(unittest.TestCase):
+    def test_observations_ignored_without_inject(self):
+        import os
+        from resolver.worker_inputs import live_payload_or_skip
+        os.environ["INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS"] = '{"d1":{"evidence":true}}'
+        os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
+        self.assertEqual(
+            live_payload_or_skip(
+                "INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT",
+                "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS",
+                "{}",
+            ),
+            {},
+        )
+        os.environ["INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT"] = "1"
+        self.assertEqual(
+            live_payload_or_skip(
+                "INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT",
+                "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS",
+                "{}",
+            )["d1"]["evidence"],
+            True,
+        )
+        os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
+        os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS", None)
 
 
 if __name__ == "__main__":

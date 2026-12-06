@@ -24,6 +24,7 @@ def wan_failure_diagnosis(binding, probes, components):
         raise ValueError("At least two independent destinations required")
     if not isinstance(components, dict):
         raise ValueError("Invalid components")
+    import math
     valid = []
     seen = set()
     for p in probes:
@@ -38,8 +39,9 @@ def wan_failure_diagnosis(binding, probes, components):
         key = (dest, path)
         if key in seen:
             continue
+        # BUG-236: missing/non-finite timestamps cannot establish independent probes.
         stamp = p.get("observed")
-        if stamp is not None and type(stamp) not in (int, float):
+        if type(stamp) not in (int, float) or not math.isfinite(stamp):
             continue
         seen.add(key)
         valid.append(p)
@@ -83,14 +85,17 @@ def starlink_degradation(observation, enrolled_actions=None):
         raise ValueError("Invalid enrolled actions")
     if "continuous_reboot" in enrolled_actions:
         raise ValueError("Continuous Starlink reboot is not an allowed enrolled action")
+    import math
+    def _finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
     loss = obs.get("packet_loss")
-    temporary = type(loss) in (int, float) and 0 < loss < 0.3 and obs.get("outage") is not True
+    temporary = _finite(loss) and 0 < loss < 0.3 and obs.get("outage") is not True
     local = obs.get("ethernet_ok") is False or obs.get("router_ok") is False
     return {
         "reachability": obs.get("reachability"),
-        "latency_ms": obs.get("latency_ms") if type(obs.get("latency_ms")) in (int, float) else None,
-        "packet_loss": loss if type(loss) in (int, float) else None,
-        "throughput_mbps": obs.get("throughput_mbps") if type(obs.get("throughput_mbps")) in (int, float) else None,
+        "latency_ms": obs.get("latency_ms") if _finite(obs.get("latency_ms")) else None,
+        "packet_loss": loss if _finite(loss) else None,
+        "throughput_mbps": obs.get("throughput_mbps") if _finite(obs.get("throughput_mbps")) else None,
         "obstruction": obs.get("obstruction"),
         "terminal_available": obs.get("terminal_available"),
         "router_available": obs.get("router_available"),
@@ -160,7 +165,8 @@ def multiwan_failover_verify(enrollment, starlink_failed, teltonika_available, o
     management = obs.get("management_ok") is True
     duration = obs.get("failover_duration_s") if type(obs.get("failover_duration_s")) in (int, float) else None
     failback_stable = obs.get("starlink_stable_for_failback") is True
-    hysteresis_ok = obs.get("hysteresis_respected") is not False
+    # BUG-237: missing/"false" hysteresis must not fail open.
+    hysteresis_ok = obs.get("hysteresis_respected") is True
     return {
         "paths": sorted(paths),
         "starlink_failed": starlink_failed,
@@ -171,7 +177,7 @@ def multiwan_failover_verify(enrollment, starlink_failed, teltonika_available, o
         "dns_ok": dns,
         "management_ok": management,
         "failover_duration_s": duration,
-        "failback_ready": bool(failback_stable and hysteresis_ok),
+        "failback_ready": failback_stable and hysteresis_ok,
         "repeated_switching_prevented": hysteresis_ok,
         "competing_controller": False,
         "authority": "none",
@@ -277,10 +283,18 @@ def wan_autonomous_snapshot(database, now=None):
 
 def wan_autonomous_healing_worker():
     import os
+    from .worker_inputs import live_payload_or_skip
     while True:
         try:
             if os.environ.get("INFRAOPS_WAN_AUTONOMOUS_ENABLED") == "1":
-                wan_autonomous_collect(DB, json.loads(os.environ.get("INFRAOPS_WAN_AUTONOMOUS_PAYLOAD", "{}")))
+                wan_autonomous_collect(
+                    DB,
+                    live_payload_or_skip(
+                        "INFRAOPS_WAN_AUTONOMOUS_TEST_INJECT",
+                        "INFRAOPS_WAN_AUTONOMOUS_PAYLOAD",
+                        "{}",
+                    ),
+                )
         except Exception as exc:
             print("WAN autonomous healing:", type(exc).__name__, flush=True)
         time.sleep(120)

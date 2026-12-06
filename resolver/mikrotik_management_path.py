@@ -55,21 +55,16 @@ def gate_network_modification(enrollment, proposed_change, path_status=None):
     if kind not in DEP_KINDS or not isinstance(name, str) or not _ID.fullmatch(name):
         raise ValueError("Invalid change target")
     path_status = path_status if isinstance(path_status, dict) else {}
-    # BUG-212: empty dependency enrollment cannot authorize disruptive changes.
-    # Explicit graph_complete/graph_fresh flags are required for risky path claims.
+    # BUG-212/244: empty graph or missing freshness flags cannot authorize changes.
     has_deps = len(spec["depends_on"]) > 0
-    graph_complete = path_status.get("graph_complete") is True if "graph_complete" in path_status else has_deps
-    graph_fresh = path_status.get("graph_fresh") is True if "graph_fresh" in path_status else has_deps
+    graph_complete = path_status.get("graph_complete") is True
+    graph_fresh = path_status.get("graph_fresh") is True
     affects = any(d["kind"] == kind and d["name"] == name for d in spec["depends_on"])
     oob_ok = spec["oob_path"] is True and path_status.get("oob_available") is True
     # Independent recovery must be an explicit boolean True from verified enrolled path.
     independent_flag = path_status.get("independent_recovery")
     independent = independent_flag is True or oob_ok
-    if not has_deps:
-        blocked, reason = True, "management_graph_incomplete_or_stale"
-    elif "graph_complete" in path_status and path_status.get("graph_complete") is not True:
-        blocked, reason = True, "management_graph_incomplete_or_stale"
-    elif "graph_fresh" in path_status and path_status.get("graph_fresh") is not True:
+    if not has_deps or not graph_complete or not graph_fresh:
         blocked, reason = True, "management_graph_incomplete_or_stale"
     elif independent_flag not in (True, False, None):
         blocked, reason = True, "independent_recovery_unverified"

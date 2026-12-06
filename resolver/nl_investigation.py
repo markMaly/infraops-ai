@@ -1,4 +1,5 @@
 """F94: natural-language investigation mapped to bounded diagnostic workflows over real evidence."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -143,7 +144,7 @@ def nl_investigation_worker():
                         DB,
                         json.loads(os.environ.get("INFRAOPS_NL_INVESTIGATION_ENROLLMENT", "[]")),
                         question,
-                        json.loads(os.environ.get("INFRAOPS_NL_INVESTIGATION_EVIDENCE", "{}")),
+                        live_payload_or_skip("INFRAOPS_NL_INVESTIGATION_TEST_INJECT", "INFRAOPS_NL_INVESTIGATION_EVIDENCE", "{}"),
                     )
         except Exception as exc:
             print("NL investigation:", type(exc).__name__, flush=True)

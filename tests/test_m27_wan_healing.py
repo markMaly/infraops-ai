@@ -20,8 +20,8 @@ class WanFailureDiagnosisTests(unittest.TestCase):
         result = wan_failure_diagnosis(
             binding,
             [
-                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
-                {"ok": True, "destination": "8.8.8.8", "path_id": "starlink"},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "observed": 1000.0},
+                {"ok": True, "destination": "8.8.8.8", "path_id": "starlink", "observed": 1000.0},
             ],
             {},
         )
@@ -29,12 +29,21 @@ class WanFailureDiagnosisTests(unittest.TestCase):
         dup = wan_failure_diagnosis(
             binding,
             [
-                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
-                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "observed": 1000.0},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "observed": 1000.0},
             ],
             {"dns": True},
         )
         self.assertEqual(dup["reason"], "independent_probes_required")
+        missing_ts = wan_failure_diagnosis(
+            binding,
+            [
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
+                {"ok": False, "destination": "8.8.8.8", "path_id": "starlink"},
+            ],
+            {"dns": True},
+        )
+        self.assertEqual(missing_ts["reason"], "independent_probes_required")
 
 
 class StarlinkTests(unittest.TestCase):
@@ -64,10 +73,17 @@ class MultiwanVerifyTests(unittest.TestCase):
         ]
         result = multiwan_failover_verify(
             enrollment, True, True,
-            {"independent_failure_evidence": True, "routing_via_backup": True, "internet_via_backup": True, "dns_ok": True, "management_ok": True, "hysteresis_respected": True},
+            {"independent_failure_evidence": True, "routing_via_backup": True, "internet_via_backup": True, "dns_ok": True, "management_ok": True, "hysteresis_respected": True, "starlink_stable_for_failback": True},
         )
         self.assertFalse(result["competing_controller"])
         self.assertTrue(result["repeated_switching_prevented"])
+        self.assertTrue(result["failback_ready"])
+        open_hyst = multiwan_failover_verify(
+            enrollment, True, True,
+            {"independent_failure_evidence": True, "routing_via_backup": True, "internet_via_backup": True, "dns_ok": True, "management_ok": True, "starlink_stable_for_failback": True},
+        )
+        self.assertFalse(open_hyst["failback_ready"])
+        self.assertFalse(open_hyst["repeated_switching_prevented"])
 
 
 class PerformanceAndOutageTests(unittest.TestCase):

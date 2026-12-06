@@ -1,4 +1,5 @@
 """F86: HDHomeRun FLEX QUATRO television infrastructure via documented local discover interfaces."""
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -158,7 +159,7 @@ def hdhomerun_tv_worker():
                 hdhomerun_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_HDHOMERUN_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_HDHOMERUN_OBSERVATIONS", "[]"))
+                    live_payload_or_skip("INFRAOPS_HDHOMERUN_TEST_INJECT", "INFRAOPS_HDHOMERUN_OBSERVATIONS", "[]")
                     if os.environ.get("INFRAOPS_HDHOMERUN_OBSERVATIONS")
                     else None,
                 )

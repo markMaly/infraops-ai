@@ -6,6 +6,7 @@ import time
 from contextlib import closing
 
 from .troubleshooting import DIAGNOSTIC_CHECKS, investigation_plan
+from .worker_inputs import live_payload_or_skip, env_json
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 RUNBOOKS = frozenset((
@@ -193,13 +194,13 @@ def diagnostic_workflow_selection_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_ENABLED") == "1":
-                incident = json.loads(os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_INCIDENT", "{}"))
+                incident = live_payload_or_skip("INFRAOPS_DIAGNOSTIC_WORKFLOW_TEST_INJECT", "INFRAOPS_DIAGNOSTIC_WORKFLOW_INCIDENT", "{}")
                 if incident:
                     diagnostic_workflow_collect(
                         DB,
                         json.loads(os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_ENROLLMENT", "[]")),
                         incident,
-                        json.loads(os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_EVIDENCE", "{}")),
+                        live_payload_or_skip("INFRAOPS_DIAGNOSTIC_WORKFLOW_TEST_INJECT", "INFRAOPS_DIAGNOSTIC_WORKFLOW_EVIDENCE", "{}"),
                         json.loads(os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_HISTORY", "[]")),
                     )
         except Exception as exc:
