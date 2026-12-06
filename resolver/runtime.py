@@ -724,7 +724,7 @@ def resolver_multi_audit_schema(db):
 	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_jira_delivery (plan_id TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,issue_key TEXT NOT NULL,updated REAL NOT NULL,PRIMARY KEY(plan_id,digest))")
 
 
-def resolver_bind_multi_dispatch(ident,generation,plan_id,plan):
+def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=None):
 	"""Bind a trusted, compiled-plan dispatch before RPC. Never call from AI output."""
 	import re
 	if not isinstance(plan_id,str) or not re.fullmatch(r'[a-f0-9]{64}',plan_id) or not isinstance(plan,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}',plan):
@@ -744,7 +744,9 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan):
 		prior=db.execute("SELECT incident,data FROM resolver_journal WHERE phase='multi_repair_dispatch' AND (json_extract(data,'$.plan_id')=? OR (incident=? AND json_extract(data,'$.generation')=?)) LIMIT 2",(plan_id,ident,generation)).fetchall()
 		if prior:
 			return False
-		resolver_log(db,ident,'multi_repair_dispatch',{'generation':generation,'plan_id':plan_id,'plan':plan})
+		if contract_sha256 is not None and (not isinstance(contract_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',contract_sha256)):
+			return False
+		resolver_log(db,ident,'multi_repair_dispatch',{'generation':generation,'plan_id':plan_id,'plan':plan,'contract_sha256':contract_sha256})
 	return True
 
 
@@ -1874,6 +1876,12 @@ def resolver_tick():
 			context['change_impact']=resolver_impact_context(c)
 			if strategy is not None:
 				context['recovery_strategy']=strategy
+			# Operator-enrolled contracts are advisory only, never dispatch authority.
+			if 'multi_runbook_recommendation' in globals():
+				bindings=json.loads(os.environ.get('INFRAOPS_MULTI_RUNBOOK_RECOMMENDATIONS','{}'))
+				enrolled=bindings.get(c['fingerprint']) if isinstance(bindings,dict) else None
+				if isinstance(enrolled,dict) and set(enrolled)=={'plan','contract_sha256'}:
+					context['multi_runbook_recommendation']=multi_runbook_recommendation(DB,c['fingerprint'],enrolled['plan'],enrolled['contract_sha256'])
 			if 'incident_monitoring_evidence' in globals():
 				try:
 					context['monitoring_evidence']=incident_monitoring_evidence(DB,labels.get('instance'),json.loads(os.environ.get('INFRAOPS_MONITOR_BINDINGS','{}')),time.time())
