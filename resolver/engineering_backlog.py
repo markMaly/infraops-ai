@@ -1,5 +1,6 @@
 """F103: engineering backlog intelligence from recurring problems — proposals only, no self-deploy."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -110,11 +111,17 @@ def engineering_backlog_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_ENGINEERING_BACKLOG_ENABLED") == "1":
-                engineering_backlog_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_ENGINEERING_BACKLOG_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_ENGINEERING_BACKLOG_SIGNALS", "[]")),
+                signals = live_payload_or_skip(
+                    "INFRAOPS_ENGINEERING_BACKLOG_TEST_INJECT",
+                    "INFRAOPS_ENGINEERING_BACKLOG_SIGNALS",
+                    "[]",
                 )
+                if signals is not None:
+                    engineering_backlog_collect(
+                        DB,
+                        env_json("INFRAOPS_ENGINEERING_BACKLOG_ENROLLMENT", "[]"),
+                        signals,
+                    )
         except Exception as exc:
             log_worker_failure('engineering_backlog', exc)
         time.sleep(600)

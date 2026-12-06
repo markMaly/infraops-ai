@@ -185,10 +185,20 @@ def wifi_rf_collect(database, enrollment, zyxel_snapshot, now=None):
         # REM-005: never invent RF advice from non-actionable / stale Zyxel snapshots.
         # RES-007: invalidate prior advice when live evidence is no longer actionable.
         if not isinstance(snap, dict) or snap.get("actionable") is not True or snap.get("historical_only") is True:
+            # NEW-006: clear advice (not just age stamp) when Zyxel is non-actionable.
+            cleared = {
+                "site": spec["site"],
+                "recommendations": [],
+                "affected_devices": [],
+                "authority": "none",
+                "automatic_apply": False,
+                "status": "stale",
+                "historical_only": True,
+            }
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute(
-                    "UPDATE wifi_rf_latest SET observed=? WHERE site=?",
-                    (now - 1801, spec["site"]),
+                    "INSERT OR REPLACE INTO wifi_rf_latest VALUES (?,?,?)",
+                    (spec["site"], now - 1801, json.dumps(cleared)),
                 )
             continue
         result = wifi_rf_recommendations(snap, spec)
@@ -214,7 +224,14 @@ def wifi_rf_snapshot(database, now=None):
     for site, stamp, raw in rows:
         value = json.loads(raw)
         if not -5 <= now - stamp <= 1800:
-            value["status"] = "stale"
+            # NEW-006: stale RF advice must not keep recommendations actionable.
+            value = {
+                **value,
+                "status": "stale",
+                "historical_only": True,
+                "recommendations": [],
+                "affected_devices": [],
+            }
         value["automatic_apply"] = False
         value["authority"] = "none"
         out.append({"site": site, "observed": stamp, **value})

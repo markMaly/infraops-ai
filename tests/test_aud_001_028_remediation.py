@@ -724,6 +724,40 @@ class AudE2EScenarios(unittest.TestCase):
             self.assertIsNone(row[1])
             self.assertIn("terminal_review", row[2])
 
+    def test_resume_review_running_holds_completed_forward(self):
+        """NEW-001: review_running after completed forward must not escalate."""
+        resume = self._resume_helper()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        seq = "d" * 64
+        contract = "e" * 64
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,fingerprint TEXT,phase TEXT,generation INTEGER,attempts INTEGER,operation TEXT,next_at REAL,started REAL,attempt_at REAL,grafana TEXT,last_received REAL,detail TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE recovery_sequences (id TEXT PRIMARY KEY,contract TEXT,state TEXT,next_step INTEGER,updated REAL)"
+            )
+            db.execute(
+                "CREATE TABLE forward_finalizations (sequence_id TEXT PRIMARY KEY,incident TEXT,generation INTEGER,contract TEXT,evidence TEXT,created REAL)"
+            )
+            db.execute(
+                "CREATE TABLE forward_sequence_bindings (sequence_id TEXT PRIMARY KEY,incident TEXT,generation INTEGER,targets TEXT)"
+            )
+            db.execute(
+                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("case-3", "fp", "review_running", 1, 1, seq, 0, 0, 0, "firing", 0, "fwd"),
+            )
+            db.execute("INSERT INTO recovery_sequences VALUES (?,?,?,?,?)", (seq, contract, "completed", 2, 1.0))
+            db.execute("INSERT INTO forward_finalizations VALUES (?,?,?,?,?,?)", (seq, "case-3", 1, contract, "{}", 1.0))
+            db.execute("INSERT INTO forward_sequence_bindings VALUES (?,?,?,?)", (seq, "case-3", 1, "{}"))
+            self.assertTrue(resume(db, "case-3", 1, seq))
+            row = db.execute("SELECT phase,operation,detail FROM resolver_cases WHERE id='case-3'").fetchone()
+            self.assertEqual(row[0], "review_running")
+            self.assertEqual(row[1], seq)
+            self.assertIn("terminal", row[2])
+
     def test_poe_group_claim_releases_after_cooldown(self):
         from resolver.mikrotik_poe_recovery import mikrotik_poe_collect, mikrotik_poe_snapshot
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

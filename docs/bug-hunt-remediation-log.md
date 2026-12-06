@@ -27,6 +27,15 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | RES-010 | P2 | Degraded terminal observe floor uses last step stamp | Fixed |
 | ENV-001 | P1 | Gate remaining OBS/PAYLOAD workers behind TEST_INJECT (drift/router/cross-site/NUC/remote/diag/sim/memory/offline/platform/personal) | Fixed |
 | ENV-002 | P1 | PoE worker no longer fabricates attempts/groups from env | Fixed |
+| NEW-001 | P1 | Resume holds completed/degraded forward in review_running (no escalate) | Fixed |
+| NEW-002 | P1 | Forward `identity_conflict`/`case_changed` hold like uncertain | Fixed |
+| NEW-003 | P1 | Deadline skip also covers claimed/uncertain/blocked/pending | Fixed |
+| NEW-004 | P1 | Voice utterance/diagnostic gated by TEST_INJECT | Fixed |
+| NEW-005 | P1 | Briefing findings/seen + backlog signals gated by TEST_INJECT | Fixed |
+| NEW-006 | P2 | Non-actionable/stale Wi-Fi RF clears recommendations | Fixed |
+| NEW-008 | P2 | HDHomeRun always uses live_payload_or_skip | Fixed |
+| NEW-009 | P2 | PoE claim expiry runs without live observations | Fixed |
+| NEW-010 | P2 | CI evaluate trusts schedule CAS (no interval double-skip) | Fixed |
 
 ## 2026-12-06 — Follow-up defect sweep
 

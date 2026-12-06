@@ -1,5 +1,6 @@
 """F97: authenticated voice-compatible read-only interaction surface."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, test_inject_enabled
 import json
 import re
 import sqlite3
@@ -107,14 +108,23 @@ def voice_interface_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_VOICE_INTERFACE_ENABLED") == "1":
+                # NEW-004: utterance/diagnostic are live feeds — only under TEST_INJECT.
+                if not test_inject_enabled("INFRAOPS_VOICE_TEST_INJECT"):
+                    time.sleep(60)
+                    continue
                 utterance = os.environ.get("INFRAOPS_VOICE_UTTERANCE", "")
                 if utterance:
+                    diagnostic = live_payload_or_skip(
+                        "INFRAOPS_VOICE_TEST_INJECT",
+                        "INFRAOPS_VOICE_DIAGNOSTIC",
+                        "null",
+                    )
                     voice_interface_collect(
                         DB,
-                        json.loads(os.environ.get("INFRAOPS_VOICE_ENROLLMENT", "[]")),
+                        env_json("INFRAOPS_VOICE_ENROLLMENT", "[]"),
                         os.environ.get("INFRAOPS_VOICE_INTENT", "read_only_question"),
                         utterance,
-                        json.loads(os.environ.get("INFRAOPS_VOICE_DIAGNOSTIC", "null")),
+                        diagnostic,
                     )
         except Exception as exc:
             log_worker_failure('voice_interface', exc)

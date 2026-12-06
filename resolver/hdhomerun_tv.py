@@ -166,10 +166,8 @@ def hdhomerun_tv_worker():
             if os.environ.get("INFRAOPS_HDHOMERUN_ENABLED") == "1":
                 hdhomerun_collect(
                     DB,
-                    json.loads(os.environ.get("INFRAOPS_HDHOMERUN_ENROLLMENT", "[]")),
-                    live_payload_or_skip("INFRAOPS_HDHOMERUN_TEST_INJECT", "INFRAOPS_HDHOMERUN_OBSERVATIONS", "[]")
-                    if os.environ.get("INFRAOPS_HDHOMERUN_OBSERVATIONS")
-                    else None,
+                    env_json("INFRAOPS_HDHOMERUN_ENROLLMENT", "[]"),
+                    live_payload_or_skip("INFRAOPS_HDHOMERUN_TEST_INJECT", "INFRAOPS_HDHOMERUN_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
             log_worker_failure('hdhomerun', exc)

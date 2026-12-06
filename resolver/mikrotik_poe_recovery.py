@@ -94,18 +94,9 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
 
 def mikrotik_poe_collect(database, enrollment, observations, attempt_history=None, active_group_recoveries=None, now=None):
     """BUG-213: durable attempt/cooldown ledger and atomic redundancy-group claim."""
-    if observations is None:
-        return {
-            "status": "unavailable",
-            "reason": "live_collector_not_configured",
-            "authority": "none",
-            "fabricated": False,
-        }
     now = time.time() if now is None else now
     specs = mikrotik_poe_enrollment(enrollment)
-    if not isinstance(observations, list) or len(observations) > 64:
-        raise ValueError("Invalid PoE observations")
-    index = {(o.get("switch"), o.get("port")): o for o in observations if isinstance(o, dict)}
+    # NEW-009: expire cooldown claims even when live observations are unavailable.
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_poe_latest (key TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute(
@@ -118,6 +109,34 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
                 group_name TEXT PRIMARY KEY, switch TEXT NOT NULL, port TEXT NOT NULL, claimed REAL NOT NULL)"""
         )
         db.execute("BEGIN IMMEDIATE")
+        cooldown_by_port = {(s["switch"], s["port"]): s["cooldown_seconds"] for s in specs}
+        index = {}
+        if observations is not None:
+            if not isinstance(observations, list) or len(observations) > 64:
+                raise ValueError("Invalid PoE observations")
+            index = {(o.get("switch"), o.get("port")): o for o in observations if isinstance(o, dict)}
+        for group_name, switch, port, claimed in db.execute(
+            "SELECT group_name,switch,port,claimed FROM mikrotik_poe_group_claims"
+        ).fetchall():
+            cooldown = cooldown_by_port.get((switch, port), 3600)
+            obs = index.get((switch, port), {})
+            recovered = (
+                isinstance(obs, dict)
+                and obs
+                and obs.get("endpoint_unreachable") is not True
+                and obs.get("overload") is not True
+                and obs.get("power_delivery_failed") is not True
+                and obs.get("independent_app_ok") is True
+            )
+            if recovered or (type(claimed) in (int, float) and now - claimed >= cooldown):
+                db.execute("DELETE FROM mikrotik_poe_group_claims WHERE group_name=?", (group_name,))
+        if observations is None:
+            return {
+                "status": "unavailable",
+                "reason": "live_collector_not_configured",
+                "authority": "none",
+                "fabricated": False,
+            }
         durable_history = [
             {"switch": s, "port": p, "endpoint": e, "at": at, "redundant_group": g}
             for s, p, e, at, g in db.execute(
@@ -126,22 +145,6 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
         ]
         if attempt_history:
             durable_history = list(attempt_history) + durable_history
-        # Release stale/recovered group claims so redundant peers are not starved forever.
-        cooldown_by_port = {(s["switch"], s["port"]): s["cooldown_seconds"] for s in specs}
-        for group_name, switch, port, claimed in db.execute(
-            "SELECT group_name,switch,port,claimed FROM mikrotik_poe_group_claims"
-        ).fetchall():
-            cooldown = cooldown_by_port.get((switch, port), 3600)
-            obs = index.get((switch, port), {})
-            recovered = (
-                isinstance(obs, dict)
-                and obs.get("endpoint_unreachable") is not True
-                and obs.get("overload") is not True
-                and obs.get("power_delivery_failed") is not True
-                and obs.get("independent_app_ok") is True
-            )
-            if recovered or (type(claimed) in (int, float) and now - claimed >= cooldown):
-                db.execute("DELETE FROM mikrotik_poe_group_claims WHERE group_name=?", (group_name,))
         active_groups = set(active_group_recoveries or [])
         for (group_name,) in db.execute("SELECT group_name FROM mikrotik_poe_group_claims").fetchall():
             active_groups.add(group_name)

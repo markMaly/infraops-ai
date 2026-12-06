@@ -554,9 +554,9 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
             })
             # BUG-215: retain last valid evidence on skip — do not overwrite latest.
             continue
-        polled_key = _device_key(spec["site"], spec["target"])
-        polled = last_polled.get(polled_key, last_polled.get(spec["target"], schedule_last))
-        result = evaluate_inspection(spec, obs, now, polled)
+        # NEW-010: schedule CAS already claimed next_due — do not re-skip on interval
+        # (that would burn the slot without _schedule_record refund).
+        result = evaluate_inspection(spec, obs, now, None)
         results.append(result)
         if result.get("skipped"):
             continue

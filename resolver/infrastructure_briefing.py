@@ -1,5 +1,6 @@
 """F96: personalized daily/weekly infrastructure briefings — changes only, no noise."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -122,12 +123,23 @@ def infrastructure_briefing_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_INFRASTRUCTURE_BRIEFING_ENABLED") == "1":
-                infrastructure_briefing_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_BRIEFING_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_BRIEFING_FINDINGS", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_BRIEFING_SEEN", "[]")),
+                findings = live_payload_or_skip(
+                    "INFRAOPS_INFRASTRUCTURE_BRIEFING_TEST_INJECT",
+                    "INFRAOPS_INFRASTRUCTURE_BRIEFING_FINDINGS",
+                    "[]",
                 )
+                seen = live_payload_or_skip(
+                    "INFRAOPS_INFRASTRUCTURE_BRIEFING_TEST_INJECT",
+                    "INFRAOPS_INFRASTRUCTURE_BRIEFING_SEEN",
+                    "[]",
+                )
+                if findings is not None and seen is not None:
+                    infrastructure_briefing_collect(
+                        DB,
+                        env_json("INFRAOPS_INFRASTRUCTURE_BRIEFING_ENROLLMENT", "[]"),
+                        findings,
+                        seen,
+                    )
         except Exception as exc:
             log_worker_failure('infrastructure_briefing', exc)
         time.sleep(3600)

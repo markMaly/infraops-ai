@@ -118,10 +118,19 @@ def _resume_completed_forward_dispatch(db,ident,generation,operation):
 			).rowcount==1
 	if not sequence:
 		return False
-	return db.execute(
+	# Dispatch crash window: advance into verifying.
+	if db.execute(
 		"""UPDATE resolver_cases SET phase='verifying',detail=?,next_at=?,operation=COALESCE(operation,?)
 		   WHERE id=? AND generation=? AND phase='dispatching'""",
 		('Interrupted after forward terminal commit; resume verification.',time.time(),sequence,ident,generation),
+	).rowcount==1:
+		return True
+	# NEW-001: already in forward terminal phases — hold for terminal tick; never escalate.
+	return db.execute(
+		"""UPDATE resolver_cases SET next_at=?,detail=?,operation=COALESCE(operation,?)
+		   WHERE id=? AND generation=? AND phase IN ('verifying','verification_review','review_running')
+		     AND (operation IS NULL OR operation=?)""",
+		(time.time(),'Resume forward terminal after interrupt.',sequence,ident,generation,sequence),
 	).rowcount==1
 
 
@@ -2383,8 +2392,8 @@ def resolver_forward_tick(case,binding):
 					"UPDATE resolver_cases SET next_at=?,detail=? WHERE id=? AND generation=? AND phase='dispatching'",
 					(time.time()+15,'Forward recovery '+status+'; wait for settle/reconcile.',ident,generation),
 				)
-		elif status in ('uncertain','blocked'):
-			# Physical ambiguity stays quarantined; hold the case for operator review.
+		elif status in ('uncertain','blocked','identity_conflict','case_changed'):
+			# NEW-002: identity/ledger conflicts stay quarantined — hold, never escalate.
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				resolver_log(db,ident,'forward_recovery_'+status,{'generation':generation,'sequence':sequence,'status':status})
@@ -2747,7 +2756,7 @@ def resolver_tick():
 	with resolver_database.connect(DB) as db:
 		forward_claim=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_sequence_bindings'").fetchone() and db.execute("SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=?",(ident,generation)).fetchone())
 	if forward_claim or forward_binding is not None:
-		# RES-005: do not orphan terminal_review/degraded/completed behind a deadline escalate.
+		# RES-005 / NEW-003: do not orphan terminal or quarantined mid-claim behind deadline escalate.
 		if time.time()-c['started']>settings['deadline_seconds']:
 			seq_state=None
 			with resolver_database.connect(DB) as db:
@@ -2759,7 +2768,7 @@ def resolver_tick():
 						(ident,generation),
 					).fetchone()
 					seq_state=row[0] if row else None
-			if seq_state not in ('terminal_review','degraded','completed'):
+			if seq_state not in ('terminal_review','degraded','completed','claimed','uncertain','blocked','pending'):
 				resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
 				return
 		if forward_claim and phase in ('verifying','verification_review','review_running'):
