@@ -213,7 +213,7 @@ EXECUTOR_RESTRICTED_READ_RPC = frozenset((
 ))
 EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
-    "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair",
+    "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair","forward_recovery_step",
 ))
 
 def executor_rpc_admitted(op):
@@ -224,7 +224,7 @@ def executor_rpc_admitted(op):
     # Global quarantine applies even if legacy compatibility mode is enabled.
     # The multi-repair executor itself checks the exact incident/plan binding.
     if executor_multi_quarantine_active():
-        return op=="multi_repair"
+        return op in ("multi_repair","forward_recovery_step")
     import os
     if os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1":
         return op in EXECUTOR_RESTRICTED_WRITE_RPC
