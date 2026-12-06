@@ -17,8 +17,24 @@ class WanFailureDiagnosisTests(unittest.TestCase):
         binding = wan_recovery_enrollment([{
             "instance": "home", "primary": "starlink", "backup": "teltonika", "lan_probe": "lan",
         }])["home"]
-        result = wan_failure_diagnosis(binding, [{"ok": False}, {"ok": True}], {})
+        result = wan_failure_diagnosis(
+            binding,
+            [
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
+                {"ok": True, "destination": "8.8.8.8", "path_id": "starlink"},
+            ],
+            {},
+        )
         self.assertEqual(result["reason"], "single_probe_failure_not_outage")
+        dup = wan_failure_diagnosis(
+            binding,
+            [
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink"},
+            ],
+            {"dns": True},
+        )
+        self.assertEqual(dup["reason"], "independent_probes_required")
 
 
 class StarlinkTests(unittest.TestCase):

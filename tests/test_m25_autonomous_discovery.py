@@ -22,9 +22,12 @@ class ContinuousInspectionTests(unittest.TestCase):
             "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical", "interval_seconds": 120,
         }])[0]
         no_inc = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": False}})
+        self.assertFalse(no_inc["incident_candidate"])
         self.assertFalse(no_inc["incident_created"])
         yes = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": True, "observed": 100}}, now=100)
-        self.assertTrue(yes["incident_created"])
+        self.assertTrue(yes["incident_candidate"])
+        self.assertFalse(yes["incident_committed"])
+        self.assertFalse(yes["incident_created"])
         self.assertFalse(yes["grafana_required"])
         skipped = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": True}}, now=150, last_polled=100)
         self.assertTrue(skipped["skipped"])

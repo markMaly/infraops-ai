@@ -91,6 +91,7 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
 
 
 def mikrotik_poe_collect(database, enrollment, observations, attempt_history=None, active_group_recoveries=None, now=None):
+    """BUG-213: durable attempt/cooldown ledger and atomic redundancy-group claim."""
     now = time.time() if now is None else now
     specs = mikrotik_poe_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 64:
@@ -98,7 +99,27 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
     index = {(o.get("switch"), o.get("port")): o for o in observations if isinstance(o, dict)}
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_poe_latest (key TEXT PRIMARY KEY, observed REAL, result TEXT)")
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS mikrotik_poe_attempts (
+                switch TEXT NOT NULL, port TEXT NOT NULL, endpoint TEXT NOT NULL,
+                at REAL NOT NULL, group_name TEXT, PRIMARY KEY(switch, port, at))"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS mikrotik_poe_group_claims (
+                group_name TEXT PRIMARY KEY, switch TEXT NOT NULL, port TEXT NOT NULL, claimed REAL NOT NULL)"""
+        )
         db.execute("BEGIN IMMEDIATE")
+        durable_history = [
+            {"switch": s, "port": p, "endpoint": e, "at": at, "redundant_group": g}
+            for s, p, e, at, g in db.execute(
+                "SELECT switch,port,endpoint,at,group_name FROM mikrotik_poe_attempts ORDER BY at DESC LIMIT 512"
+            ).fetchall()
+        ]
+        if attempt_history:
+            durable_history = list(attempt_history) + durable_history
+        active_groups = set(active_group_recoveries or [])
+        for (group_name,) in db.execute("SELECT group_name FROM mikrotik_poe_group_claims").fetchall():
+            active_groups.add(group_name)
         for spec in specs:
             key = spec["switch"] + ":" + spec["port"]
             prior = db.execute("SELECT observed FROM mikrotik_poe_latest WHERE key=?", (key,)).fetchone()
@@ -106,7 +127,21 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
                 continue
             obs = dict(index.get((spec["switch"], spec["port"]), {}))
             obs.setdefault("now", now)
-            result = evaluate_poe_recovery(spec, obs, attempt_history, active_group_recoveries)
+            result = evaluate_poe_recovery(spec, obs, durable_history, list(active_groups))
+            # Advisory-only until accepted adapter exists — record claim reservation only.
+            if result["automatic_recover"] is True and spec["redundant_group"]:
+                claimed = db.execute(
+                    "INSERT OR IGNORE INTO mikrotik_poe_group_claims VALUES (?,?,?,?)",
+                    (spec["redundant_group"], spec["switch"], spec["port"], now),
+                ).rowcount
+                if claimed != 1:
+                    result = {**result, "automatic_recover": False, "reason": "redundant_group_claimed"}
+                else:
+                    active_groups.add(spec["redundant_group"])
+                    db.execute(
+                        "INSERT INTO mikrotik_poe_attempts VALUES (?,?,?,?,?)",
+                        (spec["switch"], spec["port"], spec["endpoint"], now, spec["redundant_group"]),
+                    )
             db.execute("INSERT OR REPLACE INTO mikrotik_poe_latest VALUES (?,?,?)", (key, now, json.dumps(result)))
 
 

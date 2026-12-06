@@ -34,7 +34,10 @@ def multiwan_enrollment(entries):
 
 
 def evaluate_path_quality(metrics):
-    """Classify path quality from independently measured samples. Missing data stays unknown."""
+    """Classify path quality from independently measured samples. Missing data stays unknown.
+
+    BUG-219: throughput-only or out-of-range ratios never become verified acceptable.
+    """
     if not isinstance(metrics, dict):
         return {"quality": "unknown", "authority": "none"}
     latency = metrics.get("latency_ms")
@@ -43,11 +46,20 @@ def evaluate_path_quality(metrics):
     throughput = metrics.get("throughput_mbps")
     saturation = metrics.get("saturation_ratio")
     out = {"authority": "none", "metrics": {}}
-    for key, value in (("latency_ms", latency), ("jitter_ms", jitter), ("loss_ratio", loss), ("throughput_mbps", throughput), ("saturation_ratio", saturation)):
-        if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+    for key, value, upper in (
+        ("latency_ms", latency, None),
+        ("jitter_ms", jitter, None),
+        ("loss_ratio", loss, 1.0),
+        ("throughput_mbps", throughput, None),
+        ("saturation_ratio", saturation, 1.0),
+    ):
+        if type(value) in (int, float) and math.isfinite(value) and value >= 0 and (upper is None or value <= upper):
             out["metrics"][key] = value
-    if not out["metrics"]:
-        return {**out, "quality": "unknown"}
+        elif type(value) in (int, float):
+            return {**out, "quality": "unknown", "reason": "invalid_metric_bounds"}
+    # Require at least latency or loss for an acceptability verdict.
+    if "latency_ms" not in out["metrics"] and "loss_ratio" not in out["metrics"]:
+        return {**out, "quality": "partial" if out["metrics"] else "unknown", "reason": "incomplete_metrics"}
     loss_v = out["metrics"].get("loss_ratio")
     lat = out["metrics"].get("latency_ms")
     jit = out["metrics"].get("jitter_ms")

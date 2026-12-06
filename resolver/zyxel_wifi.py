@@ -176,11 +176,22 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
     }
 
 
+_AP_ONLINE = frozenset(("ONLINE", "online", "Online"))
+_AP_OFFLINE = frozenset(("OFFLINE", "offline", "Offline", "DOWN", "down"))
+
+
 def _detect_wifi_issues(access_points, clients):
+    """BUG-204/205: distinguish unknown vs offline; client density is not RF congestion."""
     detections = []
-    offline = [ap for ap in access_points if (ap.get("status") or "").upper() not in ("ONLINE", "")]
-    for ap in offline:
-        detections.append({"kind": "access_point_outage", "ap_id": ap.get("dev_id"), "evidence": ap.get("status")})
+    for ap in access_points:
+        status = ap.get("status")
+        if not isinstance(status, str) or not status.strip():
+            detections.append({"kind": "access_point_status_unknown", "ap_id": ap.get("dev_id"), "evidence": status})
+            continue
+        if status in _AP_OFFLINE or status.upper() == "OFFLINE":
+            detections.append({"kind": "access_point_outage", "ap_id": ap.get("dev_id"), "evidence": status})
+        elif status not in _AP_ONLINE and status.upper() != "ONLINE":
+            detections.append({"kind": "access_point_status_unknown", "ap_id": ap.get("dev_id"), "evidence": status})
     weak = [c for c in clients if type(c.get("rssi")) in (int, float) and c["rssi"] <= -80]
     if weak:
         detections.append({"kind": "weak_coverage", "count": len(weak), "sample_macs": [c.get("mac") for c in weak[:5]]})
@@ -189,9 +200,22 @@ def _detect_wifi_issues(access_points, clients):
         if type(c.get("channel")) is int and isinstance(c.get("band"), str):
             key = (c["band"], c["channel"])
             channels[key] = channels.get(key, 0) + 1
-    congested = [({"band": b, "channel": ch, "clients": n}) for (b, ch), n in channels.items() if n >= 12]
-    if congested:
-        detections.append({"kind": "congested_channels", "channels": congested[:8]})
+    dense = [({"band": b, "channel": ch, "clients": n}) for (b, ch), n in channels.items() if n >= 12]
+    if dense:
+        # Client count alone is density, not measured RF congestion.
+        detections.append({"kind": "high_client_density", "channels": dense[:8]})
+    for c in clients:
+        util = c.get("airtime_utilization") if c.get("airtime_utilization") is not None else c.get("utilization")
+        retries = c.get("retry_rate")
+        if type(util) in (int, float) and util >= 0.7 and type(retries) in (int, float) and retries >= 0.2:
+            detections.append({
+                "kind": "rf_congestion",
+                "band": c.get("band"),
+                "channel": c.get("channel"),
+                "utilization": util,
+                "retry_rate": retries,
+            })
+            break
     return detections
 
 
@@ -240,8 +264,24 @@ def zyxel_wifi_snapshot(database, now=None):
     sites = []
     for device, stamp, raw in rows:
         value = json.loads(raw)
+        # BUG-206: stale snapshots are historical only — clear actionable detections/bindings.
         if not -5 <= now - stamp <= 900:
-            value["limitations"] = list(value.get("limitations") or []) + ["stale"]
+            value = {
+                **value,
+                "detections": [],
+                "switch_port_bindings": [],
+                "clients": [],
+                "actionable": False,
+                "freshness": "stale",
+                "historical_only": True,
+            }
+            value.setdefault("limitations", [])
+            if "stale_snapshot" not in value["limitations"]:
+                value["limitations"] = list(value["limitations"]) + ["stale_snapshot"]
+        else:
+            value["actionable"] = True
+            value["freshness"] = "fresh"
+            value["historical_only"] = False
         sites.append({"device": device, "observed": stamp, **value})
     return {"sites": sites, "authority": "none", "automatic_repair": False}
 

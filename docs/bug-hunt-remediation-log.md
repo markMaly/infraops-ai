@@ -1,25 +1,56 @@
 # Bug-hunt remediation log (continuation)
 
-Branch: `fix/f4-coverage-completion`.
+Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
 
-## 2026-12-06 — P0/P1 fencing and lifecycle
+## 2026-12-06 — BUG-201–234 software remediation batch
 
-Audits: [Audit P0 safety paths](f09c5dbf-3df4-48e2-85cf-dc2ecc6cf34c), [Audit lifecycle and persistence](a6b58e6e-b4db-44c0-aa28-669daf6983d2).
+Prior audits inspected selected modules only; green CI is not production readiness. Unsupported recovery and physical writes remain disabled. Physical acceptance is a separate column.
 
-| ID | Fix |
-|----|-----|
-| BUG-ALLOY-FENCE-RPC | Alloy dispatch uses `full_auto_docker_start`; one attempt only |
-| BUG-ALLOY-ATTEMPTS-IDENTITY | Attempts locked to 1; verification hashes `:1` |
-| BUG-DOCKER-APPLY-TRUE | Unfenced Docker apply re-reads running state before success |
-| BUG-TOKEN-ORDINARY-WEAK | Ordinary tokens require `attempts=1`, block active forward sequences; allow awaiting_approval mint |
-| BUG-RPC-FENCE-FAILOPEN | Unfenced writes require `INFRAOPS_ALLOW_UNFENCED_WRITES=1` |
-| BUG-FWD-CLAIM-SCHEMA | Inventory emits `{dispatch,target,kind}`; release accepts `dispatch_id` alias |
-| BUG-SOURCE-HEALING-DRIFT | Legacy auto Alloy writes disabled; proposals require `id==aid` |
-| Fenced manual approval token | Ordinary token SQL includes awaiting_approval + operation bind |
-| Incident supersession wipe | Preserve session/report/proposal on incident upsert |
-| verified_repair before CAS | Phase move first; outcomes only after verification_review |
-| mark_recovery empty fail-open | Empty reservations fail closed unless multi/forward gate owns episode |
-| Multi bind after dispatching | Bind multi gate while resolving, then advance phase |
-| Local finish_reason fail-open | Require explicit `finish_reason==stop` |
+| ID | Pri | Evidence | Location | Reproduction | Fix | Regression test | Status |
+|----|-----|----------|----------|--------------|-----|-----------------|--------|
+| BUG-201 | P0 | Static + unit | `forward_recovery.py`, `executor_guard.py`, `production_device_adapters.py` | Physical claim then blocked settlement released quarantine | Shared quarantine predicate; blocked-with-token → uncertain; migrate conservatively | `tests/test_bug201_202_forward_quarantine.py` | Fixed (software) |
+| BUG-202 | P1 | Static + unit | `forward_reconcile_abandoned` | LIMIT before skip starved new rows | Schema first; exclude reconciled before LIMIT; ASC + CAS | same + 101 reconciled slots | Fixed (software) |
+| BUG-203 | P1 | Static + unit | `recovery_scenarios.py`, `forward_recovery.py`, `runtime.py` | Unreachable DNS1 blocked DNS2 | `dns-redundancy-v2` peer selection; persist order; degraded ≠ complete; v1 hash unchanged | `tests/test_bug203_234_remediation.py` | Fixed (software) |
+| BUG-204 | P1 | Static | `zyxel_wifi._detect_wifi_issues` | Unknown status → outage | Enum offline vs unknown | same | Fixed (software) |
+| BUG-205 | P1 | Static | `zyxel_wifi._detect_wifi_issues` | 12 clients → congestion | Density ≠ RF congestion; require util+retry | same | Fixed (software) |
+| BUG-206 | P1 | Static | `zyxel_wifi_snapshot` | Stale findings actionable | Clear detections/bindings; historical_only | same | Fixed (software) |
+| BUG-207 | P2 | Tracked files | `**/__pycache__` | .pyc in index | Untrack + `.gitignore` `**/__pycache__/` `*.pyc` | `git ls-files` empty for pyc | Fixed |
+| BUG-208 | P0 | Integration | `continuous_inspection` | Env OBSERVATIONS as live feed | Reader/DB path; env config/test-inject only | same | Fixed (software) |
+| BUG-209 | P0 | Integration | `continuous_inspection` | `incident_created` without durable case | Candidate vs commit; fingerprint dedup into resolver_cases | same | Fixed (software) |
+| BUG-210 | P0 | Static | `recovery_eligibility` | Missing stop treated off | Only explicit `False` clears stop | same | Fixed (software) |
+| BUG-211 | P0 | Static | `recovery_eligibility` | Acceptance from incident flag | Enrollment `physical_acceptance` only | same | Fixed (software) |
+| BUG-212 | P0 | Static | `mikrotik_management_path` | Empty deps safe | Incomplete graph / unverified independent block | same | Fixed (software) |
+| BUG-213 | P1 | Static | `mikrotik_poe_recovery` | Env history/cooldown | Durable attempts + group claims (advisory) | m26 + collect ledger | Fixed (software/advisory) |
+| BUG-214 | P1 | Static | continuous collectors | `time.time()` restamp | Preserve observation_time; TTL | same | Fixed (software) |
+| BUG-215 | P1 | Static | `continuous_inspection` | Non-durable poll budget | Schedule table next_due/attempts_hour; keep latest on skip | same | Fixed (software) |
+| BUG-216 | P1 | Static | `hidden_problem_detection` | Missing DNS2 = drift | Require both fresh sides | same | Fixed (software) |
+| BUG-217 | P1 | Static | `wan_failure_diagnosis` | Duplicate probes count | Unique dest+path identity | same | Fixed (software) |
+| BUG-218 | P1 | Static | `wan_failure_diagnosis` | First truthy cause | Competing hypotheses / ambiguous | same | Fixed (software) |
+| BUG-219 | P1 | Static | `multiwan_intelligence` | Throughput-only acceptable | Completeness + ratio bounds | same | Fixed (software) |
+| BUG-220 | P1 | Integration | `remote_site_agent` | Projection only | **Blocked**: needs authenticated transport design; no forged write path added | — | Open / NO-GO for Malachov writes |
+| BUG-221 | P2 | Static | `ui/sw.js` | Deletes all caches | Owned `jarvis-shell-*` only | same | Fixed (software) |
+| BUG-222 | P1 | Static | `ui/sw.js` | Caches arbitrary shell responses | Exact URL + MIME + no redirect/query/API | same | Fixed (software) |
+| BUG-223 | P0 | Contract | `production_device_adapters` | Token not step/op bound | Exact logical_step→target; start-only forward | existing forward token tests + SQL bind | Fixed (software) |
+| BUG-224 | P1 | Risk | `runtime.resolver_forward_tick` | Nested SQLite finalize | **Open**: needs isolated SQLite boundary proof without mocking move | — | Open |
+| BUG-225 | P1 | Risk | forward observe/tick/terminal | Fresh verify vs resolved alert | **Open**: end-to-end fixture pending | — | Open |
+| BUG-226 | P0 | Verify | `reconciliation_cli` / `operator_release_forward_quarantine` | Remote quiescence flag | Existing fail-closed claim/ledger/stop checks retained; no force unlock | `test_forward_quarantine_release` | Verified / keep operator procedure |
+| BUG-227 | P0 | Regression | upgrade v235 assembly | Symbol/route collisions | **Open**: isolated generated runtime smoke still required on CI host | `test_upgrade_v235` | Partial |
+| BUG-228 | P0 | Advisory gate | `incident_evidence_confidence` | Missing ts + spoofed verified | Require finite fresh ts; contradiction veto; non-dict reject | same | Fixed (software) |
+| BUG-229 | P1 | Static | `mikrotik_port_recovery` | Historical CRC auto | Deltas/sustained; strict bool; return blocked_reason | same + m26 | Fixed (software) |
+| BUG-230 | P1 | Cross-cut | site keys | Bare target collisions | Partial: continuous/diagnostic scopes gain site; full matrix pending | — | Partial |
+| BUG-231 | P1 | Static | `root_cause_discovery` | Weak correlation promoted | Hypothesis vs probable/confirmed; config-alone needs more evidence | m25 | Fixed (software) |
+| BUG-232 | P1 | Static | `diagnostic_workflow_selection` | Global latest overwrite | Per incident/generation CAS scope | — | Fixed (software) |
+| BUG-233 | P1 | Static | `ai_compute_scheduler` | Truthy string readiness | Strict bool; duplicate job_id reject | m18 | Fixed (software) |
+| BUG-234 | P1 | UI audit | `ui/index.html` | Browser matrix | **Open**: needs 320–1440 browser suite | — | Open |
 
-Local full `unittest discover` on Windows previously reported many chmod/environment errors; GitHub Actions remains the acceptance suite.
+### New / residual risks
+
+- BUG-235 (new): PoE/port recovery remain advisory (`automatic_write=False`); no accepted physical adapter.
+- Remote-site transport (BUG-220) and nested finalize (BUG-224) remain release blockers for those features.
+- Deployment: **NO-GO** for production physical writes until fencing enrollment + lab acceptance.
+
+### CI
+
+Run: `coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p "test_*.py"; coverage report -m --fail-under=70`
+
+Local Windows may still hit chmod/path noise; GitHub Actions is acceptance.

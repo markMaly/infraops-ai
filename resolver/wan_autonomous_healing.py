@@ -15,13 +15,43 @@ _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
 def wan_failure_diagnosis(binding, probes, components):
-    """F153: multi-destination WAN failure origin — one ping is insufficient."""
+    """F153: multi-destination WAN failure origin — one ping is insufficient.
+
+    BUG-217/218: require unique independent probe identities; return competing
+    hypotheses instead of first-truthy cause selection.
+    """
     if not isinstance(probes, list) or len(probes) < 2 or len(probes) > 16:
         raise ValueError("At least two independent destinations required")
     if not isinstance(components, dict):
         raise ValueError("Invalid components")
-    failed = sum(1 for p in probes if isinstance(p, dict) and p.get("ok") is False)
-    ok = sum(1 for p in probes if isinstance(p, dict) and p.get("ok") is True)
+    valid = []
+    seen = set()
+    for p in probes:
+        if not isinstance(p, dict) or p.get("ok") not in (True, False):
+            continue
+        dest = p.get("destination")
+        path = p.get("path_id") or p.get("source_interface") or p.get("routing_table")
+        if not isinstance(dest, str) or not _ID.fullmatch(dest):
+            continue
+        if path is not None and (not isinstance(path, str) or not _ID.fullmatch(path)):
+            continue
+        key = (dest, path)
+        if key in seen:
+            continue
+        stamp = p.get("observed")
+        if stamp is not None and type(stamp) not in (int, float):
+            continue
+        seen.add(key)
+        valid.append(p)
+    if len(valid) < 2:
+        return {
+            "origin": "insufficient_evidence",
+            "reason": "independent_probes_required",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    failed = sum(1 for p in valid if p.get("ok") is False)
+    ok = sum(1 for p in valid if p.get("ok") is True)
     if failed == 1 and ok >= 1:
         return {
             "origin": "insufficient_evidence",
@@ -29,9 +59,18 @@ def wan_failure_diagnosis(binding, probes, components):
             "authority": "none",
             "automatic_write": False,
         }
-    for name in ("starlink", "teltonika", "mikrotik_routing", "physical_wan", "dns", "nat", "conntrack", "external", "local_client"):
-        if components.get(name) is True:
-            return {"origin": name, "probe_failures": failed, "probe_ok": ok, "authority": "none", "automatic_write": False}
+    hypotheses = [name for name in ("starlink", "teltonika", "mikrotik_routing", "physical_wan", "dns", "nat", "conntrack", "external", "local_client") if components.get(name) is True]
+    if len(hypotheses) > 1:
+        return {
+            "origin": "ambiguous",
+            "hypotheses": hypotheses,
+            "probe_failures": failed,
+            "probe_ok": ok,
+            "authority": "none",
+            "automatic_write": False,
+        }
+    if len(hypotheses) == 1:
+        return {"origin": hypotheses[0], "probe_failures": failed, "probe_ok": ok, "authority": "none", "automatic_write": False}
     diagnosed = wan_recovery_diagnose(binding, components.get("snapshot") or [], components.get("lan") or {})
     return {"origin": diagnosed.get("status", "unknown"), "detail": diagnosed, "authority": "none", "automatic_write": False}
 

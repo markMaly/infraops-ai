@@ -18,15 +18,22 @@ def mikrotik_port_recovery_enrollment(entries):
 
 
 def evaluate_port_recovery(target, observation, impact=None, independent_path=False):
+    """BUG-229: require sustained/delta evidence; strict boolean independent_path."""
     obs = observation if isinstance(observation, dict) else {}
+    if independent_path is not True and independent_path is not False:
+        raise ValueError("independent_path must be boolean")
     role = target["role"]
     detections = []
     if obs.get("link_down") is True:
         detections.append("link_down")
     if obs.get("flapping") is True:
         detections.append("port_flapping")
-    if type(obs.get("crc_errors")) in (int, float) and obs["crc_errors"] > 0:
+    # Absolute historical CRC counts are diagnostic only; require sustained delta.
+    crc_delta = obs.get("crc_errors_delta")
+    if type(crc_delta) in (int, float) and crc_delta > 0 and obs.get("crc_sustained") is True:
         detections.append("crc_errors")
+    elif type(obs.get("crc_errors")) in (int, float) and obs["crc_errors"] > 0:
+        detections.append("crc_errors_historical")
     if type(obs.get("speed_mbps")) in (int, float) and type(obs.get("expected_mbps")) in (int, float) and obs["speed_mbps"] < obs["expected_mbps"]:
         detections.append("speed_degradation")
     if obs.get("duplex_problem") is True:
@@ -47,12 +54,21 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
 
     auto = False
     blocked_reason = None
+    actionable = [d for d in detections if d not in ("crc_errors_historical",)]
     if role in PROTECTED_ROLES:
         blocked_reason = "protected_role"
         if independent_path is not True:
             blocked_reason = "no_independent_recovery_path"
-    elif detections and target.get("expected_enabled") is True and role in ("access", "standby"):
-        auto = True  # still requires executor fencing at runtime
+    elif obs.get("cable_fault_suspected") is True or obs.get("unused_unplugged") is True:
+        blocked_reason = "diagnostic_only_not_automatic_bounce"
+    elif actionable and target.get("expected_enabled") is True and role in ("access", "standby"):
+        # Only sustained link/flap faults authorize candidate recovery — not historical CRC alone.
+        if any(d in ("link_down", "port_flapping", "crc_errors") for d in actionable):
+            auto = True
+        else:
+            blocked_reason = "insufficient_sustained_evidence"
+    elif detections and not actionable:
+        blocked_reason = "historical_counters_only"
 
     return {
         "device": target["device"],
@@ -60,11 +76,12 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
         "role": role,
         "detections": detections,
         "diagnosed": diagnosed,
-        "automatic_recover": auto and role not in PROTECTED_ROLES,
+        "automatic_recover": auto and role not in PROTECTED_ROLES and blocked_reason is None,
+        "blocked_reason": blocked_reason,
         "bounce_core_uplink": False,
         "bounce_management": False,
         "requires_independent_path": role in PROTECTED_ROLES,
-        "independent_path_verified": bool(independent_path) if role in PROTECTED_ROLES else None,
+        "independent_path_verified": independent_path if role in PROTECTED_ROLES else None,
         "authority": "none",
         "automatic_write": False,
     }
@@ -85,7 +102,10 @@ def mikrotik_port_recovery_collect(database, enrollment, observations, now=None)
             if prior and prior[0] >= now:
                 continue
             obs = index.get((spec["device"], spec["interface"]), {})
-            result = evaluate_port_recovery(spec, obs, independent_path=bool(obs.get("independent_path")))
+            path = obs.get("independent_path")
+            if path is not True and path is not False:
+                path = False
+            result = evaluate_port_recovery(spec, obs, independent_path=path)
             db.execute("INSERT OR REPLACE INTO mikrotik_port_recovery_latest VALUES (?,?,?)", (key, now, json.dumps(result)))
 
 

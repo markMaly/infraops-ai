@@ -37,8 +37,11 @@ class PortRecoveryTests(unittest.TestCase):
             "instance": "crs1:ether8", "device": "crs1", "interface": "ether8",
             "expected_enabled": True, "role": "access",
         }])[0]
-        ok = evaluate_port_recovery(access, {"disabled": True})
+        ok = evaluate_port_recovery(access, {"link_down": True})
         self.assertTrue(ok["automatic_recover"])
+        hist = evaluate_port_recovery(access, {"crc_errors": 50})
+        self.assertFalse(hist["automatic_recover"])
+        self.assertEqual(hist["blocked_reason"], "historical_counters_only")
 
 
 class PoeRecoveryTests(unittest.TestCase):
@@ -103,12 +106,19 @@ class ManagementPathTests(unittest.TestCase):
         blocked = gate_network_modification(
             enrollment,
             {"executor_id": "nuc", "target_kind": "interface", "target_name": "bridge-lan"},
-            {"independent_recovery": False},
+            {"independent_recovery": False, "graph_complete": True, "graph_fresh": True},
         )
         self.assertFalse(blocked["allowed"])
         self.assertEqual(blocked["reason"], "would_disconnect_executor")
         allowed = gate_network_modification(
             enrollment,
             {"executor_id": "nuc", "target_kind": "interface", "target_name": "ether8"},
+            {"independent_recovery": False, "graph_complete": True, "graph_fresh": True},
         )
         self.assertTrue(allowed["allowed"])
+        unverified = gate_network_modification(
+            enrollment,
+            {"executor_id": "nuc", "target_kind": "interface", "target_name": "ether8"},
+            {"independent_recovery": True, "graph_complete": True, "graph_fresh": True},
+        )
+        self.assertFalse(unverified["allowed"])
