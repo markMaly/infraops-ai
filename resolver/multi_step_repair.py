@@ -210,6 +210,8 @@ def production_multi_dispatch_bound(name,dispatch,contract):
             rows=db.execute("""SELECT c.phase,c.grafana,c.operation,c.attempts
                 FROM resolver_journal j JOIN resolver_cases c ON c.id=j.incident
                 AND c.generation=json_extract(j.data,'$.generation')
+                JOIN recovery_multi_gate g ON g.slot=1 AND g.incident=c.id AND g.generation=c.generation
+                AND g.plan_id=json_extract(j.data,'$.plan_id')
                 WHERE j.phase='multi_repair_dispatch'
                 AND json_extract(j.data,'$.plan_id')=?
                 AND json_extract(j.data,'$.plan')=?
