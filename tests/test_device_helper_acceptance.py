@@ -75,13 +75,13 @@ class QnapAcceptance(unittest.TestCase):
         self.smart=True
         self.running=False
         self.starts=0
-    def run(self,argv):
+    def run_command(self,argv):
         if argv[0]=="/sbin/zpool":
             return self.pool
         if argv[0]=="/sbin/smartctl":
             return json.dumps({"serial_number":self.serial,"smart_status":{"passed":self.smart}})
         if argv[0]==self.plex_policy["storage_probe"]:
-            return json.dumps(storage.collect(self.storage_policy,self.run,now=lambda:100))
+            return json.dumps(storage.collect(self.storage_policy,self.run_command,now=lambda:100))
         if argv[0]==self.plex_policy["package_script"]:
             if argv[1]=="status":
                 return "running" if self.running else "stopped"
@@ -91,7 +91,7 @@ class QnapAcceptance(unittest.TestCase):
             return ""
         self.fail("Unexpected command")
     def recovery(self,action):
-        return plex.recovery(self.plex_policy,action,"plex",runner=self.run,now=lambda:100)
+        return plex.recovery(self.plex_policy,action,"plex",runner=self.run_command,now=lambda:100)
     def test_fenced_plex_start_and_no_replay(self):
         def run(argv):
             self.assertEqual(argv[0],host.MAINTENANCE_HELPERS["plex"])
@@ -121,6 +121,6 @@ class QnapAcceptance(unittest.TestCase):
                 calls+=1
                 if calls==2:
                     self.smart=False
-            return self.run(argv)
+            return self.run_command(argv)
         self.assertEqual(plex.recovery(self.plex_policy,"apply","plex",runner=run,now=lambda:100),"blocked")
         self.assertEqual(self.starts,0)
