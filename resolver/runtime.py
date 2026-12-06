@@ -1376,7 +1376,10 @@ def resolver_impact_context(case):
 		if not isinstance(device,str):
 			return {'risk':'unknown','authority':'none'}
 		# Alert alias identifies a diagnostic subject, not the executor's actual write target.
-		return change_impact(device,redundancy_enrollment(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_REDUNDANT_DEPENDENCIES','{}'))),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'service')
+		edge_kinds=json.loads(os.environ.get('INFRAOPS_DEPENDENCY_EDGE_KINDS','{}'))
+		monitoring=json.loads(os.environ.get('INFRAOPS_MONITORING_DEVICES','[]'))
+		recovery=json.loads(os.environ.get('INFRAOPS_RECOVERY_DEVICES','[]'))
+		return change_impact(device,redundancy_enrollment(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_REDUNDANT_DEPENDENCIES','{}'))),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),'service',edge_kinds=edge_kinds or None,monitoring=monitoring,recovery=recovery)
 	except (ValueError,TypeError,KeyError,AttributeError,NameError):
 		return {'risk':'unknown','authority':'none'}
 
@@ -1600,7 +1603,7 @@ def resolver_network_auto_target(labels):
 def resolver_network_auto_impact(target):
 	import os
 	try:
-		return network_auto_impact(target,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')))
+		return network_auto_impact(target,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),management_verified=True,monitoring=json.loads(os.environ.get('INFRAOPS_MONITORING_DEVICES','[]')),recovery=json.loads(os.environ.get('INFRAOPS_RECOVERY_DEVICES','[]')))
 	except (ValueError,TypeError,KeyError,NameError):
 		return False
 
@@ -2498,6 +2501,10 @@ def resolver_tick():
 	except (NameError,ValueError,TypeError):
 		correlation_map={}
 		c=candidates[0]
+	try:
+		storm_links=storm_parent_links(correlation_map,candidates) if 'storm_parent_links' in globals() else {}
+	except (NameError,ValueError,TypeError,KeyError):
+		storm_links={}
 	ident, generation, phase = c['id'], c['generation'], c['phase']
 	event = json.loads(c['event'])
 	labels = event['labels']
@@ -2701,6 +2708,8 @@ def resolver_tick():
 			if 'retrieve_related_incidents' in globals():
 				context['similar_incidents']=retrieve_related_incidents(DB,labels,c['fingerprint'])
 			context['root_cause_candidates']=correlation_map.get(ident,[])[:5]
+			if storm_links.get(ident):
+				context['storm_parent']=storm_links[ident]
 			if 'active_incident_hypotheses' in globals():
 				try:
 					context['heuristic_correlations']=active_incident_hypotheses(DB,ident,generation)
@@ -2866,7 +2875,8 @@ def resolver_tick():
 		for upstream in upstreams:
 			parent=resolver_case(upstream['incident'])
 			upstream['active_repair']=bool(parent and parent['generation']==upstream['generation'] and parent['grafana']=='firing' and parent['phase']=='verifying' and parent['operation'])
-		wait=upstream_wait_seconds(c,upstreams,time.time())
+		links=storm_parent_links(resolver_correlations(),[c]+[{'id':u['incident'],'generation':u['generation'],'grafana':'firing','phase':'verifying'} for u in upstreams]) if 'storm_parent_links' in globals() else {}
+		wait=first_write_deferred_for_storm(c,links,upstreams,time.time()) if 'first_write_deferred_for_storm' in globals() else upstream_wait_seconds(c,upstreams,time.time())
 	except (NameError,ValueError,TypeError,KeyError):
 		wait=0
 	if wait>0:

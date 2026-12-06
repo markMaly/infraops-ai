@@ -5,8 +5,8 @@ import sqlite3
 import hashlib
 import time
 from contextlib import closing
-from .change_impact import change_impact,redundancy_enrollment,redundant_change_impact
-from .topology_graph import topology_graph_snapshot
+from .change_impact import change_impact,redundancy_enrollment,redundant_change_impact,dependency_edge_kinds
+from .topology_graph import topology_graph_snapshot,topology_graph_at
 
 def digital_twin_snapshot(database):
     graph=topology_graph_snapshot(database)
@@ -35,7 +35,18 @@ def digital_twin_snapshot(database):
                 alerts[target]=alerts.get(target,0)+1
     except (ValueError,TypeError,AttributeError,sqlite3.Error):
         alerts={}
-    return {**graph,"dependency_status":"enrolled" if devices else "not_configured","dependency_history":dependency_memory_history(database),"redundant_dependencies":groups,"dependencies":[{"source":parent,"target":device,"kind":"enrolled_dependency","confidence":"administrator_enrolled"} for device in sorted(dependencies) for parent in sorted(set(dependencies[device]))],"enrolled_devices":sorted(devices),"critical_devices":sorted(set(critical)),"management_devices":sorted(set(management)),"active_alerts":alerts,"authority":"none"}
+    try:
+        edge_kinds=json.loads(os.environ.get("INFRAOPS_DEPENDENCY_EDGE_KINDS","{}"))
+        typed=[{**edge,"confidence":"administrator_enrolled"} for edge in dependency_edge_kinds(dependencies,edge_kinds or None)]
+    except (ValueError,TypeError):
+        typed=[{"source":parent,"target":device,"kind":"enrolled_dependency","confidence":"administrator_enrolled"} for device in sorted(dependencies) for parent in sorted(set(dependencies[device]))]
+    return {**graph,"dependency_status":"enrolled" if devices else "not_configured","dependency_history":dependency_memory_history(database),"redundant_dependencies":groups,"dependencies":typed,"enrolled_devices":sorted(devices),"critical_devices":sorted(set(critical)),"management_devices":sorted(set(management)),"active_alerts":alerts,"authority":"none"}
+
+def digital_twin_at(database, at, max_age=3600):
+    """Historical twin slice. Never upgrades observational edges to physical confirmation."""
+    snap=topology_graph_at(database,at,max_age=max_age)
+    live=digital_twin_snapshot(database)
+    return {**snap,"dependency_status":live.get("dependency_status"),"dependencies":live.get("dependencies",[]),"enrolled_devices":live.get("enrolled_devices",[]),"critical_devices":live.get("critical_devices",[]),"management_devices":live.get("management_devices",[]),"active_alerts":{},"historical":True,"physical_attachment_verified":False,"authority":"none"}
 
 def simulate_twin_change(target,scope):
     dependencies=json.loads(os.environ.get("INFRAOPS_DEPENDENCIES","{}"))

@@ -84,3 +84,49 @@ def upstream_wait_seconds(case, candidates, now, max_wait=120):
         return 0
     age=max(0,now-case["started"])
     return min(30,max(0,max_wait-age)) if any(p.get("active_repair") is True for p in candidates) else 0
+
+def storm_parent_links(correlations, cases):
+    """Advisory parent-incident links for alert storms. Children stay independent episodes."""
+    by_id={c["id"]:c for c in cases if isinstance(c,dict) and isinstance(c.get("id"),str)}
+    links={}
+    for child_id,hypotheses in (correlations or {}).items():
+        if not isinstance(child_id,str) or not isinstance(hypotheses,list) or not hypotheses:
+            continue
+        child=by_id.get(child_id)
+        if not child or child.get("grafana")!="firing":
+            continue
+        parent=None
+        for item in hypotheses[:5]:
+            if not isinstance(item,dict):
+                continue
+            candidate=by_id.get(item.get("incident"))
+            if not candidate or candidate.get("generation")!=item.get("generation"):
+                continue
+            if candidate.get("grafana")!="firing" or candidate.get("phase") in ("resolved","observing"):
+                continue
+            parent=item
+            break
+        if parent is None:
+            continue
+        siblings=sum(1 for other,rows in correlations.items() if other!=child_id and isinstance(rows,list)
+                     and any(isinstance(r,dict) and r.get("incident")==parent["incident"] and r.get("generation")==parent.get("generation") for r in rows))
+        links[child_id]={
+            "parent_incident":parent["incident"],
+            "parent_generation":parent.get("generation"),
+            "parent_device":parent.get("device"),
+            "reason":"enrolled_upstream_storm",
+            "confidence":"candidate",
+            "related_children":siblings,
+            "suppress_child":False,
+            "authority":"none",
+        }
+    return links
+
+def first_write_deferred_for_storm(case, storm_links, candidates, now):
+    """Defer only the first unresolved write while a storm parent is actively repairing."""
+    if case.get("attempts") or case.get("operation"):
+        return 0
+    link=(storm_links or {}).get(case.get("id"))
+    if not isinstance(link,dict) or link.get("suppress_child") is not False:
+        return 0
+    return upstream_wait_seconds(case,candidates,now)

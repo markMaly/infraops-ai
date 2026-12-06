@@ -13,6 +13,7 @@ class DriftTests(unittest.TestCase):
             rows=config_drift_history(db,"core",0,300)
             self.assertEqual(len(rows),1)
             self.assertEqual(rows[0]["first_observed"],100)
+            self.assertIn(rows[0]["overall_impact"],("limited","elevated","critical","none"))
             self.assertNotIn("secret",str(rows))
             self.assertEqual(config_drift_history(db,"other",0,300),[])
             self.assertEqual(config_drift_history(db,"core",101,300),[])

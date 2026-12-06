@@ -5,7 +5,9 @@ The result is a planning hypothesis, never independent management-path proof.
 """
 import re
 
-def change_impact(target, dependencies, critical, management, operation_scope):
+DEPENDENCY_KINDS=frozenset(("mandatory","optional","redundant","management","network","storage","authentication"))
+
+def change_impact(target, dependencies, critical, management, operation_scope, edge_kinds=None, monitoring=None, recovery=None):
     def valid(value):
         return isinstance(value,str) and bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",value))
     if not valid(target) or not isinstance(dependencies,dict) or len(dependencies)>200:
@@ -14,6 +16,10 @@ def change_impact(target, dependencies, critical, management, operation_scope):
         raise ValueError("Unknown operation scope")
     if any(not isinstance(group,list) or len(group)>200 or not all(valid(v) for v in group) for group in (critical,management)):
         raise ValueError("Invalid protected inventory")
+    monitoring=[] if monitoring is None else monitoring
+    recovery=[] if recovery is None else recovery
+    if any(not isinstance(group,list) or len(group)>200 or not all(valid(v) for v in group) for group in (monitoring,recovery)):
+        raise ValueError("Invalid impact inventory")
     nodes=set(dependencies)
     reverse={}
     for device,parents in dependencies.items():
@@ -40,22 +46,56 @@ def change_impact(target, dependencies, critical, management, operation_scope):
                 queue.append(child)
     if visited!=len(nodes):
         raise ValueError("Dependency cycle")
+    typed=dependency_edge_kinds(dependencies,edge_kinds)
     affected=set()
+    depth={target:0}
     todo=[target]
     while todo:
         node=todo.pop()
         if node not in affected:
             affected.add(node)
-            todo.extend(reverse.get(node,()))
+            for child in reverse.get(node,()):
+                depth[child]=max(depth.get(child,0),depth[node]+1)
+                todo.append(child)
     enrolled=target in nodes
     protected=sorted(affected.intersection(critical))
     management_affected=sorted(affected.intersection(management))
-    risk="unknown" if not enrolled else "critical" if protected or management_affected else "elevated" if len(affected)>1 or operation_scope!="service" else "limited"
-    return {"target":target,"scope":operation_scope,"enrolled":enrolled,"affected":sorted(affected),"critical_affected":protected,"management_affected":management_affected,"risk":risk,"requires_independent_management_check":True,"authority":"none"}
+    monitoring_affected=sorted(affected.intersection(monitoring))
+    recovery_affected=sorted(affected.intersection(recovery))
+    risk="unknown" if not enrolled else "critical" if protected or management_affected or recovery_affected else "elevated" if len(affected)>1 or operation_scope!="service" or monitoring_affected else "limited"
+    cascading_depth=max(depth.values()) if depth else 0
+    downtime="unknown" if risk=="unknown" else "extended" if risk=="critical" or cascading_depth>=3 else "brief" if risk=="elevated" or cascading_depth>=1 else "minimal"
+    return {"target":target,"scope":operation_scope,"enrolled":enrolled,"affected":sorted(affected),"critical_affected":protected,"management_affected":management_affected,"monitoring_affected":monitoring_affected,"recovery_capability_affected":recovery_affected,"cascading_depth":cascading_depth,"expected_downtime_class":downtime,"edge_kinds":typed,"risk":risk,"requires_independent_management_check":True,"authority":"none"}
+
+def dependency_edge_kinds(dependencies,edge_kinds=None):
+    """Optional typed edges for enrolled dependencies. Missing kinds default to mandatory."""
+    if edge_kinds is None:
+        return [{"source":p,"target":d,"kind":"mandatory"} for d,parents in sorted(dependencies.items()) for p in sorted(parents)]
+    if not isinstance(edge_kinds,dict) or len(edge_kinds)>200:
+        raise ValueError("Invalid dependency edge kinds")
+    result=[]
+    for device,parents in dependencies.items():
+        kinds=edge_kinds.get(device,{})
+        if not isinstance(kinds,dict) or len(kinds)>32:
+            raise ValueError("Invalid dependency edge kinds")
+        for parent in parents:
+            kind=kinds.get(parent,"mandatory")
+            if kind not in DEPENDENCY_KINDS:
+                raise ValueError("Unknown dependency kind")
+            result.append({"source":parent,"target":device,"kind":kind})
+        if set(kinds)-set(parents):
+            raise ValueError("Edge kind without enrolled parent")
+    return sorted(result,key=lambda e:(e["target"],e["source"],e["kind"]))
 
 def impact_policy_gate(result, management_verified):
-    """For future executor adapters. Unknown/critical blast radius fails closed."""
-    return isinstance(result,dict) and result.get("enrolled") is True and result.get("risk") in ("limited","elevated") and not result.get("critical_affected") and not result.get("management_affected") and management_verified is True
+    """Enrolled write precheck. Unknown/critical blast radius and recovery-path loss fail closed."""
+    return (isinstance(result,dict) and result.get("enrolled") is True and result.get("risk") in ("limited","elevated")
+            and not result.get("critical_affected") and not result.get("management_affected")
+            and not result.get("recovery_capability_affected") and management_verified is True)
+
+def enrolled_write_impact_gate(target, dependencies, critical, management, operation_scope, management_verified, monitoring=None, recovery=None, edge_kinds=None):
+    """Shared precheck for enrolled automatic writes. Never grants authority by itself."""
+    return impact_policy_gate(change_impact(target,dependencies,critical,management,operation_scope,edge_kinds=edge_kinds,monitoring=monitoring,recovery=recovery),management_verified)
 
 
 def redundancy_enrollment(dependencies,groups):

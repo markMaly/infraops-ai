@@ -63,4 +63,28 @@ def recovery_strategy_fast_path(decision,case,settings,upstream_candidates):
             and not case.get("operation")
             and settings.get("auto_mode")=="full"
             and settings.get("emergency_stop") is False
-            and not upstream_candidates)
+            and not upstream_candidates
+            and decision.get("failed_attempt_blocked") is not True)
+
+def recovery_strategy_with_negatives(database,fingerprint,kind,device,operation,target_hash,enrollment_digest,now=None):
+    """Consult contextual failed-attempt memory before offering fast-path reuse."""
+    import importlib
+    decision=recovery_strategy(database,fingerprint,kind,device,now)
+    checker=globals().get("failed_attempt_blocks")
+    if checker is None:
+        try:
+            checker=importlib.import_module("resolver.learning_quality").failed_attempt_blocks
+        except Exception:
+            checker=None
+    blocked=False
+    if callable(checker):
+        try:
+            blocked=checker(database,fingerprint,operation,target_hash,enrollment_digest,now)
+        except Exception:
+            blocked=False
+    decision["failed_attempt_blocked"]=bool(blocked)
+    if blocked:
+        decision["eligible_fast_path"]=False
+        decision["strategy"]="diagnose_prior_failure"
+        decision["negative_memory"]="contextual_failed_attempt"
+    return decision

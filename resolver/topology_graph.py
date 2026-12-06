@@ -84,3 +84,26 @@ def topology_graph_snapshot(database):
     result["changes"]=topology_change_history(database)
     result["configuration_changes"]=config_drift_history(database)
     return result
+
+def topology_graph_at(database, at, max_age=3600):
+    """Reconstitute a bounded twin slice from observations at a historical timestamp.
+
+    Inferred links remain observational. Physical confirmation is never backfilled.
+    """
+    import math
+    if type(at) not in (int,float) or not math.isfinite(at) or at<0:
+        raise ValueError("Invalid topology timestamp")
+    if type(max_age) not in (int,float) or not 60<=max_age<=86400:
+        raise ValueError("Invalid topology max age")
+    with closing(sqlite3.connect(database)) as db:
+        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
+        rows=db.execute("""SELECT device,relation,peer,source,observed FROM topology_observations
+            WHERE observed>=? AND observed<=? ORDER BY observed DESC LIMIT 2001""",(at-max_age,at)).fetchall() if exists else []
+    result=build_topology_graph(rows[:2000],at,max_age=max_age)
+    result["as_of"]=at
+    result["historical"]=True
+    result["truncated"]=len(rows)>2000
+    result["physical_attachment_verified"]=False
+    result["changes"]=[row for row in topology_change_history(database) if type(row.get("observed")) in (int,float) and at-max_age<=row["observed"]<=at][:100]
+    result["authority"]="none"
+    return result
