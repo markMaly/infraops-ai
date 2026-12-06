@@ -70,6 +70,7 @@ def patch_executor(source):
     source=once(source,anchor,route_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_wan_route_read':\n        return routeros_wan_route_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"            result['service'] = enrolled_service_state(config)","            result['unit'] = enrolled_unit(config)\n            result['service'] = enrolled_service_state(config)")
+    source=once(source,"        if e.get('kind') == 'bound_service_restart':","        if action == 'approve' and production_fence_required() and e.get('kind') != 'bound_service_restart':\n            return {'status':'blocked','error':'Strict fencing requires a bound device adapter'}\n        if e.get('kind') == 'bound_service_restart':")
     compile(source,'executor.py','exec')
     return source
 
