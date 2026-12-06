@@ -757,6 +757,73 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=N
 	return True
 
 
+def resolver_multi_event_sequence(events):
+	"""Validate the actual forward/compensation journal before gate settlement."""
+	if not events or events[0]['step']!=-1 or events[0]['state']!='claimed':
+		return False
+	verified=[]
+	pending=None
+	restored=[]
+	rolling=False
+	terminal=False
+	last_state='claimed'
+	last_stamp=events[0]['observed']
+	for event in events[1:]:
+		step,state=event['step'],event['state']
+		if terminal or event['observed']<last_stamp:
+			return False
+		last_stamp=event['observed']
+		if state=='applying':
+			if rolling or pending is not None or step!=len(verified) or not 0<=step<4:
+				return False
+			pending=step
+		elif state=='verifying':
+			if rolling or pending!=step or last_state!='applying':
+				return False
+		elif state=='step_verified':
+			if rolling or pending!=step or last_state!='verifying':
+				return False
+			verified.append(step)
+			pending=None
+		elif state=='rolling_back':
+			if not rolling:
+				if pending is not None:
+					if last_state!='verifying':
+						return False
+					verified.append(pending)
+					pending=None
+				rolling=True
+			remaining=[s for s in verified if s not in restored]
+			if not remaining or step!=remaining[-1] or last_state=='rolling_back':
+				return False
+		elif state=='step_restored':
+			remaining=[s for s in verified if s not in restored]
+			if not rolling or last_state!='rolling_back' or not remaining or step!=remaining[-1]:
+				return False
+			restored.append(step)
+		elif state=='verified':
+			if rolling or pending is not None or not verified or step!=len(verified):
+				return False
+			terminal=True
+		elif state=='rolled_back':
+			if not rolling or not verified or len(restored)!=len(verified) or pending is not None:
+				return False
+			terminal=True
+		elif state=='blocked':
+			if verified or pending is not None or rolling or step!=0:
+				return False
+			terminal=True
+		elif state in ('stopped','precondition_changed','write_uncertain','verification_unknown','rollback_blocked','rollback_uncertain','rollback_unverified'):
+			# Ambiguous terminals are evidence only and cannot release claims.
+			if not 0<=step<4:
+				return False
+			terminal=True
+		else:
+			return False
+		last_state=state
+	return True
+
+
 def resolver_record_multi_audit(ident,generation,plan_id):
 	import math
 	import re
@@ -786,6 +853,8 @@ def resolver_record_multi_audit(ident,generation,plan_id):
 		if not isinstance(event,dict) or set(event)!={'seq','step','state','observed'} or type(event['seq']) is not int or event['seq']<=last or type(event['step']) is not int or not -1<=event['step']<=4 or event['state'] not in states or type(event['observed']) not in (int,float) or not math.isfinite(event['observed']) or not 0<event['observed']<=audit['updated']:
 			return False
 		last=event['seq']
+	if not resolver_multi_event_sequence(events):
+		return False
 	if events[-1]['state']!=audit['state'] or events[-1]['observed']!=audit['updated']:
 		return False
 	raw=json.dumps(audit,sort_keys=True,separators=(',',':'),allow_nan=False)
@@ -799,6 +868,10 @@ def resolver_record_multi_audit(ident,generation,plan_id):
 		prior=db.execute("SELECT incident,generation,fingerprint,audit,updated FROM resolver_multi_audit WHERE plan_id=?",(plan_id,)).fetchone()
 		if prior and (prior[:3]!=(ident,generation,binding[0][0]) or prior[4]>=audit['updated']):
 			return prior[:3]==(ident,generation,binding[0][0]) and prior[3]==raw
+		if prior:
+			old=json.loads(prior[3])
+			if old['state'] in ('verified','rolled_back','blocked','stopped','precondition_changed','write_uncertain','verification_unknown','rollback_blocked','rollback_uncertain','rollback_unverified') or events[:len(old['events'])]!=old['events']:
+				return False
 		db.execute("INSERT INTO resolver_multi_audit VALUES (?,?,?,?,?,?) ON CONFLICT(plan_id) DO UPDATE SET audit=excluded.audit,updated=excluded.updated",(plan_id,ident,generation,binding[0][0],raw,audit['updated']))
 		resolver_log(db,ident,'multi_repair_audit',{'generation':generation,'plan_id':plan_id,'state':audit['state'],'events':len(events)})
 		# Do not release on partial progress, unknown outcome or timeout.
