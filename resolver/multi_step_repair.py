@@ -280,3 +280,38 @@ def reconcile_multi_repair(database,plan_id,registry,store,quiescent):
         return result("observed",observations)
     except Exception:
         return result("evidence_unavailable")
+
+
+def multi_repair_audit(database,plan_id):
+    """Bounded read-only projection of the durable plan journal; no snapshots."""
+    if not isinstance(plan_id,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_id):
+        raise ValueError("Invalid plan identity")
+    from pathlib import Path
+    with closing(sqlite3.connect(Path(database).absolute().as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+        db.execute("BEGIN")
+        row=db.execute("SELECT state,updated FROM multi_repair_plans WHERE id=?",(plan_id,)).fetchone()
+        if row is None:
+            return None
+        events=db.execute("SELECT seq,step,state,observed FROM multi_repair_events WHERE plan_id=? ORDER BY seq LIMIT 129",(plan_id,)).fetchall()
+        if len(events)>128:
+            raise ValueError("Plan journal exceeds bound")
+        return {"plan_id":plan_id,"state":row[0],"updated":row[1],
+                "events":[dict(zip(("seq","step","state","observed"),e)) for e in events],
+                "automatic_replay":False,"authority":"none"}
+
+def production_multi_repair_audit(q):
+    import os
+    import stat
+    from pathlib import Path
+    if not isinstance(q,dict) or set(q)!={"_ui","plan_id"} or q["_ui"]!="multi_repair_audit":
+        raise ValueError("Invalid audit request")
+    with LOCK:
+        path=Path(BASE)/"automatic-multi-repair.sqlite"
+        try:
+            info=path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
+                return {"status":"unavailable"}
+            audit=multi_repair_audit(path,q["plan_id"])
+            return {"status":"observed","audit":audit} if audit else {"status":"not_found"}
+        except (OSError,ValueError,sqlite3.Error):
+            return {"status":"unavailable"}
