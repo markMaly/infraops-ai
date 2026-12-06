@@ -1961,15 +1961,20 @@ def resolver_recovery_scenario_context(case):
 					return None
 				targets[target]=enrolled
 			else:
-				if alias!=target or target not in probes:
+				if alias!=target or (target not in probes and os.environ.get('INFRAOPS_MONITORING_DIRECT_HEALTH_ENABLED')!='1'):
 					return None
 				targets[target]=target
 		if len({v['device'] for v in targets.values() if isinstance(v,dict)})!=sum(isinstance(v,dict) for v in targets.values()):
 			return None
+		def monitoring_health(target):
+			sample=application_health(probes[target],case['started']) if target in probes else {'status':'unknown'}
+			if sample.get('status')=='unknown' and os.environ.get('INFRAOPS_MONITORING_DIRECT_HEALTH_ENABLED')=='1':
+				return monitoring_direct_health(target)
+			return sample
 		return recovery_scenario_observe(entry['scenario'],targets,
 			lambda target:service_recovery_observe(target,device_rpc,dns_probe),
 			lambda service:device_rpc({'_ui':'docker_service_status','service':service}),
-			lambda target:application_health(probes[target],case['started']))
+			monitoring_health)
 	except Exception:
 		return None
 
