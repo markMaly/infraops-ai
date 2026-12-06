@@ -81,7 +81,18 @@ def multi_runbook_recommendation(database,fingerprint,plan,contract_sha256,now=N
             # binding is adverse evidence rather than an omitted attempt.
             rows=db.execute("""SELECT a.audit,e.outcome,j.data,j.incident,e.generation,
                 EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident
-                AND o.generation=e.generation AND o.outcome IN ('escalated','observed_recovery'))
+                AND o.generation=e.generation AND o.outcome IN ('escalated','observed_recovery')),
+                EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident
+                AND o.generation=e.generation AND o.fingerprint=e.fingerprint
+                AND o.outcome='verified_repair' AND o.attempts=1
+                AND o.operation=json_extract(j.data,'$.plan_id') AND o.created BETWEEN e.started AND e.ended),
+                EXISTS(SELECT 1 FROM resolver_journal h WHERE h.incident=e.incident
+                AND h.phase='multi_independent_health_verified'
+                AND json_extract(h.data,'$.generation')=e.generation
+                AND json_extract(h.data,'$.plan_id')=json_extract(j.data,'$.plan_id')
+                AND json_extract(h.data,'$.contract_sha256')=json_extract(j.data,'$.contract_sha256')
+                AND json_extract(h.data,'$.independent_health')=1
+                AND json_extract(h.data,'$.audit_updated')=json_extract(a.audit,'$.updated'))
                 FROM resolver_journal j JOIN resolver_episodes e
                 ON e.incident=j.incident AND e.generation=json_extract(j.data,'$.generation')
                 LEFT JOIN resolver_multi_audit a ON a.incident=e.incident
@@ -95,7 +106,7 @@ def multi_runbook_recommendation(database,fingerprint,plan,contract_sha256,now=N
             return result
         seen=set()
         plans=set()
-        for raw,outcome,binding,incident,generation,adverse in rows:
+        for raw,outcome,binding,incident,generation,adverse,verified_outcome,independent_proof in rows:
             binding=json.loads(binding)
             identity=(incident,generation)
             plan_id=binding.get("plan_id")
@@ -104,7 +115,7 @@ def multi_runbook_recommendation(database,fingerprint,plan,contract_sha256,now=N
                 continue
             seen.add(identity)
             plans.add(plan_id)
-            if binding.get("contract_sha256")!=contract_sha256 or not raw or adverse:
+            if binding.get("contract_sha256")!=contract_sha256 or not raw or adverse or not verified_outcome or not independent_proof:
                 result["ambiguous"]+=1
                 continue
             audit=json.loads(raw)
