@@ -10,6 +10,7 @@ import sqlite3
 import time
 from contextlib import closing
 from .auto_policy import authorize_auto_write
+from .executor_guard import trusted_agent_database
 from .rollback_engine import capture_rollback, canonical_state, guarded_rollback
 
 def multi_step_repair(database,plan_id,steps,registry,store,stop):
@@ -240,19 +241,19 @@ def production_multi_repair_dispatch(q):
             return {"status":"blocked","automatic_replay":False}
         # A reviewed compiled plan must supply a cross-writer exclusion contract.
         # The local multi-plan reservation alone does not cover legacy writes.
-        if not callable(plan.get("exclusive")) or plan["exclusive"]() is not True:
-            return {"status":"blocked","automatic_replay":False}
         # Each dispatch needs fresh generation-bound callbacks, not a reused baseline.
         try:
+            if not callable(plan.get("exclusive")) or plan["exclusive"]() is not True:
+                return {"status":"blocked","automatic_replay":False}
             registry=plan["build"](dispatch)
             steps=list(plan["steps"])
+            if not 1<=len(steps)<=4 or len(set(steps))!=len(steps) or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps):
+                return {"status":"blocked","automatic_replay":False}
         except Exception:
-            return {"status":"blocked","automatic_replay":False}
-        if not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps):
             return {"status":"blocked","automatic_replay":False}
         def stop():
             try:
-                return executor_stop_active() is not False or not production_multi_dispatch_bound(name,dispatch,contract) or plan["exclusive"]() is not True or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps)
+                return os.environ.get("INFRAOPS_EXECUTOR_MULTI_REPAIR")!="1" or executor_stop_active() is not False or not production_multi_dispatch_bound(name,dispatch,contract) or plan["exclusive"]() is not True or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps)
             except Exception:
                 return True
         database=Path(BASE)/"automatic-multi-repair.sqlite"
