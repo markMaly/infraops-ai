@@ -52,8 +52,9 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
     if physical_targets is not None:
         if not isinstance(incident,str) or not 1<=len(incident)<=256 or type(generation) is not int or generation<1:
             return "blocked"
-        if not isinstance(physical_targets,dict) or set(physical_targets)!=set(adapters) or len(set(physical_targets.values()))!=len(adapters):
+        if not isinstance(physical_targets,dict) or set(physical_targets)!=set(adapters) or any(not isinstance(v,str) for v in physical_targets.values()) or len(set(physical_targets.values()))!=len(adapters):
             return "blocked"
+        physical_targets=dict(physical_targets)
         for step in steps:
             target=physical_targets[step["target"]]
             prefix="service:" if step["kind"]=="technitium" else "docker:"
@@ -269,3 +270,41 @@ def forward_finalize(database,sequence,incident,generation,contract,physical,obs
             db.rollback()
             return "case_changed"
     return "completed"
+
+
+def forward_reconcile_abandoned(database,clock=time.time):
+    """Classify abandoned physical sequences without performing device writes.
+
+    A sequence without any physical claim is safe to abandon. Once a token
+    exists, retain quarantine until an offline operator reconciles the device
+    and executor ledgers. Never infer execution from current availability.
+    """
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"recovery_sequences","forward_sequence_bindings","forward_step_tokens","resolver_cases"}<=tables:
+            return []
+        rows=db.execute("""SELECT s.id,s.state,s.updated,b.incident,b.generation
+            FROM recovery_sequences s JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+            LEFT JOIN resolver_cases c ON c.id=b.incident
+            WHERE s.state IN ('pending','claimed','uncertain','terminal_review')
+            AND (c.id IS NULL OR c.generation<>b.generation OR c.phase IN ('escalated','resolved','observing'))
+            ORDER BY s.updated LIMIT 100""").fetchall()
+        db.execute("""CREATE TABLE IF NOT EXISTS forward_reconciliation (
+            sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
+            previous_state TEXT NOT NULL,disposition TEXT NOT NULL,observed REAL NOT NULL)""")
+        result=[]
+        for sequence,state,updated,incident,generation in rows:
+            claimed=db.execute("SELECT 1 FROM forward_step_tokens WHERE sequence_id=? LIMIT 1",(sequence,)).fetchone()
+            # Even a claimed step with no token is not authorized to write.
+            # Retain quarantine for every physical claim, including verified starts.
+            disposition="operator_review" if claimed else "no_physical_claim"
+            new_state="uncertain" if claimed else "blocked"
+            if db.execute("SELECT 1 FROM forward_reconciliation WHERE sequence_id=?",(sequence,)).fetchone():
+                continue
+            changed=db.execute("UPDATE recovery_sequences SET state=?,updated=? WHERE id=? AND state=? AND updated=?",(new_state,clock(),sequence,state,updated)).rowcount
+            if changed!=1:
+                continue
+            db.execute("INSERT INTO forward_reconciliation VALUES (?,?,?,?,?,?)",(sequence,incident,generation,state,disposition,clock()))
+            result.append({"sequence":sequence,"incident":incident,"generation":generation,"disposition":disposition,"automatic_replay":False})
+        return result
