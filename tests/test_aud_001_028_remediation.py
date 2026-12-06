@@ -404,6 +404,26 @@ class AudFollowupBugs(unittest.TestCase):
         self.assertIn("JARVIS_OFFLINE", text)
         self.assertTrue(Path("ui/offline.html").is_file())
 
+    def test_missing_observations_do_not_wipe_latest(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        enrollment = [{
+            "target": "ap1", "site": "bernolakovo", "checks": ["wireless_availability"],
+            "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60,
+        }]
+        continuous_inspection_collect(
+            db_path,
+            enrollment,
+            {"ap1": {"wireless_availability": {"status": "healthy", "evidence": True, "observed": 1000.0}}},
+            now=1000.0,
+        )
+        skipped = continuous_inspection_collect(db_path, enrollment, None, now=1100.0)
+        self.assertTrue(skipped[0]["skipped"])
+        self.assertEqual(skipped[0]["reason"], "observation_unavailable")
+        snap = continuous_inspection_snapshot(db_path, now=1100.0)
+        self.assertEqual(snap["targets"][0]["findings"][0]["status"], "healthy")
+
 
 class AudE2EScenarios(unittest.TestCase):
     """Mandatory end-to-end regression slices from the deep audit."""

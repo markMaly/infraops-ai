@@ -474,6 +474,27 @@ def continuous_inspection_collect(
     return results
 
 
+def _usable_observation(obs):
+    """Require at least one check sample dict; empty/missing must not wipe history."""
+    return isinstance(obs, dict) and any(isinstance(value, dict) for value in obs.values())
+
+
+def _resolve_observation(spec, observations, observation_reader, target_counts):
+    if observation_reader is not None:
+        try:
+            return observation_reader(spec)
+        except Exception:
+            return None
+    obs_map = observations or {}
+    canonical = f"{spec['site']}:{spec['target']}"
+    obs = obs_map.get(canonical)
+    if obs is None and isinstance(obs_map.get(spec["site"]), dict):
+        obs = obs_map[spec["site"]].get(spec["target"])
+    if obs is None and target_counts.get(spec["target"], 0) == 1:
+        obs = obs_map.get(spec["target"])
+    return obs
+
+
 def _continuous_inspection_collect_locked(db, specs, observations, last_polled, now, observation_reader):
     results = []
     active = set()
@@ -482,6 +503,22 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
         target_counts[spec["target"]] = target_counts.get(spec["target"], 0) + 1
     for spec in specs:
         active.add((spec["site"], spec["target"]))
+        # Resolve observation before claiming budget so missing feeds cannot burn slots
+        # or overwrite the last valid snapshot with fabricated unknowns.
+        obs = _resolve_observation(spec, observations, observation_reader, target_counts)
+        if not _usable_observation(obs):
+            results.append({
+                "target": spec["target"],
+                "site": spec["site"],
+                "skipped": True,
+                "reason": "observation_unavailable",
+                "incident_created": False,
+                "incident_candidate": False,
+                "incident_committed": False,
+                "authority": "none",
+                "processed_at": now,
+            })
+            continue
         allowed, schedule_last = _schedule_allows(db, spec, now)
         if not allowed:
             results.append({
@@ -497,20 +534,6 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
             })
             # BUG-215: retain last valid evidence on skip — do not overwrite latest.
             continue
-        if observation_reader is not None:
-            try:
-                obs = observation_reader(spec)
-            except Exception:
-                obs = {}
-        else:
-            obs_map = observations or {}
-            # Canonical site-scoped keys first; legacy target-only only if unique in enrollment.
-            canonical = f"{spec['site']}:{spec['target']}"
-            obs = obs_map.get(canonical)
-            if obs is None and isinstance(obs_map.get(spec["site"]), dict):
-                obs = obs_map[spec["site"]].get(spec["target"])
-            if obs is None and target_counts.get(spec["target"], 0) == 1:
-                obs = obs_map.get(spec["target"])
         polled_key = _device_key(spec["site"], spec["target"])
         polled = last_polled.get(polled_key, last_polled.get(spec["target"], schedule_last))
         result = evaluate_inspection(spec, obs, now, polled)
