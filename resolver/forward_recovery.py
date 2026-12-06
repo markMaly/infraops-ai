@@ -1,0 +1,114 @@
+"""Durable forward-only recovery sequence for service availability.
+
+Unlike configuration transactions, successful service starts are not undone.
+Every step requires an enrolled writer and independent verification. A crash
+after claiming a step is ambiguous and never permits a second write.
+"""
+import hashlib
+import json
+import sqlite3
+import time
+from contextlib import closing
+from .recovery_scenarios import recovery_scenario
+
+def sequence_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS recovery_sequences (
+        id TEXT PRIMARY KEY, contract TEXT NOT NULL, state TEXT NOT NULL,
+        next_step INTEGER NOT NULL, updated REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS recovery_sequence_steps (
+        sequence_id TEXT NOT NULL, step INTEGER NOT NULL, dispatch TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(sequence_id,step))""")
+
+def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time):
+    """Advance at most one fixed step; callbacks belong to trusted executor code.
+
+    This engine does not grant authorization or enroll physical devices.
+    An adapter must supply observe(), start(dispatch), verify(after) and an
+    acceptance callback. A separate executor must enforce global exclusion.
+    """
+    import re
+    if not isinstance(sequence_id,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence_id):
+        raise ValueError("Invalid sequence identity")
+    contract=recovery_scenario(name)
+    steps=contract["steps"]
+    if not isinstance(adapters,dict) or set(adapters)!={s["target"] for s in steps}:
+        return "blocked"
+    for step in steps:
+        adapter=adapters[step["target"]]
+        if not isinstance(adapter,dict) or set(adapter)!={"observe","start","verify","accepted"} or not all(callable(v) for v in adapter.values()):
+            return "blocked"
+    def allowed():
+        try:
+            return admission() is True and all(a["accepted"]() is True for a in adapters.values())
+        except Exception:
+            return False
+    if not allowed():
+        return "blocked"
+    digest=contract["contract_sha256"]
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        sequence_schema(db)
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
+        if row is None:
+            db.execute("INSERT INTO recovery_sequences VALUES (?,?,'pending',0,?)",(sequence_id,digest,clock()))
+            row=(digest,"pending",0)
+        if row[0]!=digest:
+            return "identity_conflict"
+        if row[1]!="pending":
+            return row[1]
+        index=row[2]
+        if not 0<=index<len(steps):
+            return "blocked"
+    # Check all preceding dependencies again; a past successful step is not
+    # a guarantee that its service is still available.
+    step=steps[index]
+    adapter=adapters[step["target"]]
+    try:
+        for dependency in step["depends_on"]:
+            if adapters[dependency]["observe"]()!="healthy":
+                return "waiting_dependency"
+        observation=adapter["observe"]()
+        if observation not in ("healthy","stopped"):
+            return "waiting_evidence"
+        if not allowed():
+            return "blocked"
+    except Exception:
+        return "waiting_evidence"
+    dispatch=hashlib.sha256((sequence_id+":"+str(index)).encode()).hexdigest()
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
+        if row!=(digest,"pending",index):
+            return "busy"
+        db.execute("INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",(sequence_id,index,dispatch,"claimed",clock()))
+        db.execute("UPDATE recovery_sequences SET state='claimed',updated=? WHERE id=?",(clock(),sequence_id))
+    # No retry or automatic undo after this durable boundary.
+    status="uncertain"
+    try:
+        if not allowed():
+            status="blocked"
+        elif any(adapters[d]["observe"]()!="healthy" for d in step["depends_on"]):
+            status="blocked"
+        elif adapter["observe"]()!=observation or not allowed():
+            status="blocked"
+        elif observation=="healthy":
+            status="observed_healthy"
+        else:
+            before=clock()
+            if adapter["start"](dispatch) is True and adapter["verify"](before) is True:
+                status="verified"
+    except Exception:
+        pass
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        changed=db.execute("UPDATE recovery_sequence_steps SET state=?,updated=? WHERE sequence_id=? AND step=? AND state='claimed'",(status,clock(),sequence_id,index)).rowcount
+        if changed!=1:
+            return "uncertain"
+        if status in ("verified","observed_healthy"):
+            next_step=index+1
+            state="completed" if next_step==len(steps) else "pending"
+        else:
+            next_step=index
+            state=status
+        db.execute("UPDATE recovery_sequences SET state=?,next_step=?,updated=? WHERE id=? AND state='claimed' AND next_step=?",(state,next_step,clock(),sequence_id,index))
+    return state
