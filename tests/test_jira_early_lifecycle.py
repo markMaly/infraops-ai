@@ -151,6 +151,42 @@ class EarlyJiraTests(unittest.TestCase):
         self.client.create_incident.assert_called_once()
 
 
+    def test_uncertain_early_open_reconciles_via_search_without_create(self):
+        """BUG-253: timed-out open becomes sent when exactly one issue appears."""
+        import sqlite3
+        import time
+        self.fixture.event()
+        self.client.create_incident.side_effect = TimeoutError
+        self.env["resolver_jira_open"]()
+        self.assertEqual(self.fixture.rows("jira_open_cases")[0][1], "uncertain")
+        self.client.create_incident.side_effect = None
+        self.client.find_early_open = Mock(return_value="OPS-9")
+        # Age the claim so reconcile is eligible.
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("UPDATE jira_open_cases SET updated=?", (time.time() - 120,))
+        self.env["resolver_jira_open_reconcile"]()
+        row = self.fixture.rows("jira_open_cases")[0]
+        self.assertEqual(row[1], "sent")
+        self.assertEqual(row[2], "OPS-9")
+        self.client.create_incident.assert_called_once()
+        self.fixture.phase("escalated")
+        self.env["resolver_jira_publish"]()
+        self.client.append_episode.assert_called_once()
+        self.assertEqual(self.client.append_episode.call_args.args[0], "OPS-9")
+
+    def test_early_open_reconcile_empty_search_stays_uncertain(self):
+        import sqlite3
+        import time
+        self.fixture.event()
+        self.client.create_incident.side_effect = TimeoutError
+        self.env["resolver_jira_open"]()
+        self.client.find_early_open = Mock(return_value=False)
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("UPDATE jira_open_cases SET updated=?", (time.time() - 120,))
+        self.env["resolver_jira_open_reconcile"]()
+        self.assertEqual(self.fixture.rows("jira_open_cases")[0][1], "uncertain")
+        self.client.create_incident.assert_called_once()
+
     def test_early_open_reuses_durable_late_delivery_when_search_is_empty(self):
         import time
         stamp=time.time()-10

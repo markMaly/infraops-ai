@@ -16,7 +16,7 @@ def mikrotik_poe_enrollment(entries):
     result, seen = [], set()
     for entry in entries:
         required = {"switch", "port", "endpoint", "max_attempts", "cooldown_seconds"}
-        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"redundant_group"}:
+        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"redundant_group", "physical_acceptance"}:
             raise ValueError("Invalid PoE target")
         switch, port, endpoint = entry["switch"], entry["port"], entry["endpoint"]
         if any(not isinstance(v, str) or not _ID.fullmatch(v) for v in (switch, port, endpoint)):
@@ -31,6 +31,9 @@ def mikrotik_poe_enrollment(entries):
         group = entry.get("redundant_group")
         if group is not None and (not isinstance(group, str) or not _ID.fullmatch(group)):
             raise ValueError("Invalid redundant_group")
+        physical = entry.get("physical_acceptance", False)
+        if physical is not True and physical is not False:
+            raise ValueError("Invalid physical_acceptance")
         seen.add(key)
         result.append({
             "switch": switch,
@@ -39,11 +42,14 @@ def mikrotik_poe_enrollment(entries):
             "max_attempts": entry["max_attempts"],
             "cooldown_seconds": entry["cooldown_seconds"],
             "redundant_group": group,
+            "physical_acceptance": physical,
         })
     return result
 
 
-def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_recoveries=None):
+def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_recoveries=None, acceptance_path=None):
+    from .mikrotik_physical_acceptance import poe_write_accepted
+
     obs = observation if isinstance(observation, dict) else {}
     history = attempt_history if isinstance(attempt_history, list) else []
     active = set(active_group_recoveries or [])
@@ -76,6 +82,18 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
         and not group_conflict
         and obs.get("unknown_device") is not True
     )
+    # Arm only with enrollment physical_acceptance + short-lived write attestation.
+    accepted = (
+        allowed
+        and spec.get("physical_acceptance") is True
+        and poe_write_accepted(
+            spec["switch"],
+            spec["port"],
+            spec["endpoint"],
+            path=acceptance_path,
+            now=obs.get("now") if type(obs.get("now")) in (int, float) else None,
+        )
+    )
     return {
         "switch": spec["switch"],
         "port": spec["port"],
@@ -85,12 +103,12 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
         "attempts": attempts,
         "cooldown_ok": cooldown_ok,
         "redundant_group_protected": not group_conflict,
-        # Advisory-only: candidate ≠ armed automatic write (no accepted PoE adapter).
         "recovery_candidate": allowed,
-        "automatic_recover": False,
+        "automatic_recover": accepted,
         "power_cycle_unknown": False,
         "authority": "none",
-        "automatic_write": False,
+        "automatic_write": accepted,
+        "physical_acceptance": spec.get("physical_acceptance") is True,
     }
 
 
@@ -158,18 +176,38 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
             obs = dict(index.get((spec["switch"], spec["port"]), {}))
             obs.setdefault("now", now)
             result = evaluate_poe_recovery(spec, obs, durable_history, list(active_groups))
-            # Advisory-only until accepted adapter exists — claim reservation only.
-            # Do not burn attempt budget for advisory claims without a physical write.
+            # Group claim for candidates; burn attempts only when write is armed.
             if result.get("recovery_candidate") is True and spec["redundant_group"]:
                 claimed = db.execute(
                     "INSERT OR IGNORE INTO mikrotik_poe_group_claims VALUES (?,?,?,?)",
                     (spec["redundant_group"], spec["switch"], spec["port"], now),
                 ).rowcount
                 if claimed != 1:
-                    result = {**result, "recovery_candidate": False, "automatic_recover": False, "reason": "redundant_group_claimed"}
+                    result = {
+                        **result,
+                        "recovery_candidate": False,
+                        "automatic_recover": False,
+                        "automatic_write": False,
+                        "reason": "redundant_group_claimed",
+                    }
                 else:
                     active_groups.add(spec["redundant_group"])
-                    result = {**result, "reason": "advisory_group_claim_reserved"}
+                    result = {
+                        **result,
+                        "reason": "armed_group_claim_reserved" if result.get("automatic_write") else "advisory_group_claim_reserved",
+                    }
+            if result.get("automatic_write") is True:
+                db.execute(
+                    "INSERT INTO mikrotik_poe_attempts VALUES (?,?,?,?,?)",
+                    (spec["switch"], spec["port"], spec["endpoint"], now, spec["redundant_group"]),
+                )
+                durable_history.insert(0, {
+                    "switch": spec["switch"],
+                    "port": spec["port"],
+                    "endpoint": spec["endpoint"],
+                    "at": now,
+                    "redundant_group": spec["redundant_group"],
+                })
             db.execute("INSERT OR REPLACE INTO mikrotik_poe_latest VALUES (?,?,?)", (key, now, json.dumps(result)))
 
 

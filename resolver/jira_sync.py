@@ -85,6 +85,23 @@ class JiraHistory:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
 
+    def find_early_open(self, fingerprint):
+        """BUG-253: read-only reconcile for timed-out early create. Never POST.
+
+        Exactly one fingerprint-labeled issue in the enrolled project is positive
+        proof. Zero or ambiguous matches stay fail-closed (False).
+        """
+        try:
+            matches = self.search(fingerprint)
+        except Exception:
+            return False
+        if len(matches) != 1:
+            return False
+        try:
+            return self._validate_key(matches[0].get("key"))
+        except Exception:
+            return False
+
     def find_forward_evidence(self,key,sequence,proof):
         """Read-only positive reconciliation; require original integration author."""
         key=self._validate_key(key)

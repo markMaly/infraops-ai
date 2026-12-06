@@ -14,13 +14,28 @@ PROTECTED_ROLES = frozenset(("uplink", "management", "wan"))
 
 
 def mikrotik_port_recovery_enrollment(entries):
-    # Reuse network_recovery enrollment shape; add flap/CRC detectors.
-    base = network_recovery_enrollment(entries)
-    return list(base.values())
+    # Reuse network_recovery enrollment shape; optional physical_acceptance arms writes.
+    if not isinstance(entries, list) or len(entries) > 30:
+        raise ValueError("Invalid port recovery enrollment")
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid port recovery enrollment")
+        physical = entry.get("physical_acceptance", False)
+        if physical is not True and physical is not False:
+            raise ValueError("Invalid physical_acceptance")
+        base_entry = {k: entry[k] for k in ("instance", "device", "interface", "expected_enabled", "role") if k in entry}
+        if set(base_entry) != {"instance", "device", "interface", "expected_enabled", "role"}:
+            raise ValueError("Invalid network enrollment")
+        spec = network_recovery_enrollment([base_entry])[base_entry["instance"]]
+        result.append({**spec, "physical_acceptance": physical})
+    return result
 
 
-def evaluate_port_recovery(target, observation, impact=None, independent_path=False):
+def evaluate_port_recovery(target, observation, impact=None, independent_path=False, acceptance_path=None, now=None):
     """BUG-229: require sustained/delta evidence; strict boolean independent_path."""
+    from .mikrotik_physical_acceptance import port_write_accepted
+
     obs = observation if isinstance(observation, dict) else {}
     if independent_path is not True and independent_path is not False:
         raise ValueError("independent_path must be boolean")
@@ -73,22 +88,27 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
         blocked_reason = "historical_counters_only"
 
     candidate = auto and role not in PROTECTED_ROLES and blocked_reason is None
+    accepted = (
+        candidate
+        and target.get("physical_acceptance") is True
+        and port_write_accepted(target["device"], target["interface"], path=acceptance_path, now=now)
+    )
     return {
         "device": target["device"],
         "interface": target["interface"],
         "role": role,
         "detections": detections,
         "diagnosed": diagnosed,
-        # Advisory-only: candidate ≠ armed automatic write (no accepted port adapter).
         "recovery_candidate": candidate,
-        "automatic_recover": False,
+        "automatic_recover": accepted,
         "blocked_reason": blocked_reason,
         "bounce_core_uplink": False,
         "bounce_management": False,
         "requires_independent_path": role in PROTECTED_ROLES,
         "independent_path_verified": independent_path if role in PROTECTED_ROLES else None,
         "authority": "none",
-        "automatic_write": False,
+        "automatic_write": accepted,
+        "physical_acceptance": target.get("physical_acceptance") is True,
     }
 
 

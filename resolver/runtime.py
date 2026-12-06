@@ -1058,6 +1058,36 @@ def resolver_multi_reconciliation_tick():
 		return
 
 
+def resolver_jira_open_reconcile():
+	"""BUG-253: heal uncertain/claimed early-open via GET-only search; never create."""
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_OPEN_ON_FIRING')):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		db.execute("CREATE TABLE IF NOT EXISTS jira_open_cases (fingerprint TEXT PRIMARY KEY,state TEXT,issue_key TEXT,updated REAL)")
+		rows=db.execute(
+			"SELECT fingerprint,state FROM jira_open_cases WHERE state IN ('claimed','uncertain') AND updated<=? ORDER BY updated LIMIT 3",
+			(time.time()-60,),
+		).fetchall()
+		stamp=time.time()
+		for fingerprint,state in rows:
+			db.execute("UPDATE jira_open_cases SET updated=? WHERE fingerprint=? AND state=?",(stamp,fingerprint,state))
+	for fingerprint,state in rows:
+		try:
+			key=resolver_jira_client().find_early_open(fingerprint)
+			if not key:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute(
+					"UPDATE jira_open_cases SET state='sent',issue_key=?,updated=? WHERE fingerprint=? AND state=? AND updated=?",
+					(key,time.time(),fingerprint,state,stamp),
+				)
+				resolver_log(db,fingerprint,'jira_open_reconciled',{'state':'sent','issue_key':key})
+		except Exception:
+			continue
+
+
 def resolver_jira_forward_reconcile():
 	"""Confirm ambiguous deliveries using exact positive evidence, never POST."""
 	import os
@@ -1191,6 +1221,7 @@ def resolver_jira_worker():
 		try:
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
+			resolver_jira_open_reconcile()
 			resolver_jira_publish()
 			resolver_jira_multi_reconcile()
 			resolver_jira_multi_publish()
