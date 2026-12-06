@@ -946,6 +946,40 @@ def resolver_multi_reconciliation_tick():
 		return
 
 
+def resolver_jira_forward_publish():
+	"""Publish observational forward evidence once, with durable delivery claim."""
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_forward_memory'").fetchone():
+			return
+		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+		db.execute("CREATE TABLE IF NOT EXISTS resolver_forward_jira_delivery (sequence_id TEXT PRIMARY KEY,state TEXT NOT NULL,issue_key TEXT NOT NULL,updated REAL NOT NULL)")
+		row=db.execute("""SELECT m.sequence_id,m.evidence,d.issue_key FROM resolver_forward_memory m
+			JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation AND e.outcome='resolved'
+			JOIN jira_delivery d ON d.incident=m.incident AND d.generation=m.generation
+			WHERE d.state='sent' AND d.issue_key IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM resolver_forward_jira_delivery x WHERE x.sequence_id=m.sequence_id)
+			ORDER BY m.created LIMIT 1""").fetchone()
+		if not row:
+			return
+		sequence,raw,key=row
+		db.execute("INSERT INTO resolver_forward_jira_delivery VALUES (?,'claimed',?,?)",(sequence,key,time.time()))
+	state='uncertain'
+	try:
+		proof=json.loads(raw)
+		if proof.get('sequence')!=sequence or proof.get('causal_attribution') is not False or proof.get('independent_health') is not True:
+			raise ValueError('Invalid forward evidence')
+		resolver_jira_client().append_forward_evidence(key,sequence,proof)
+		state='sent'
+	except Exception:
+		pass
+	with resolver_database.connect(DB) as db:
+		db.execute("UPDATE resolver_forward_jira_delivery SET state=?,updated=? WHERE sequence_id=? AND state='claimed'",(state,time.time(),sequence))
+
+
 def resolver_jira_multi_publish():
 	import os
 	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
@@ -1000,6 +1034,7 @@ def resolver_jira_worker():
 			resolver_jira_publish()
 			resolver_jira_multi_reconcile()
 			resolver_jira_multi_publish()
+			resolver_jira_forward_publish()
 			resolver_jira_reopen_pending()
 			resolver_jira_close_pending()
 			if 'problem_publish' in globals():
@@ -2078,6 +2113,9 @@ def resolver_forward_terminal_tick(case,binding):
 				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'verifying',sequence):
 					return
 				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False})
+				# Separate observational memory from verified single-target repairs.
+				db.execute("CREATE TABLE IF NOT EXISTS resolver_forward_memory (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)")
+				db.execute("INSERT OR IGNORE INTO resolver_forward_memory VALUES (?,?,?,?,?,?)",(sequence,ident,generation,case['fingerprint'],json.dumps(proof,sort_keys=True),time.time()))
 			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and applications independently healthy.',expected_phase='verifying',next_at=time.time())
 		else:
 			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='verification_review')
