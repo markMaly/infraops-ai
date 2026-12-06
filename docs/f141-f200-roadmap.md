@@ -1,6 +1,6 @@
 # JARVIS Autonomous Self-Healing Roadmap (F141–F200)
 
-Branch: `fix/f4-coverage-completion`. Extends F01–F140 for continuous diagnosis and recovery.
+Branch: `fix/f4-coverage-completion`. Extends F01–F140 (`docs/f105-f140-roadmap.md`) for continuous diagnosis and recovery.
 Statuses: `done` | `partial` | `planned`. Physical acceptance defaults to `pending`.
 Inventory is architectural context, not enrollment authorization.
 

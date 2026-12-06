@@ -1,6 +1,7 @@
 # JARVIS Owner Infrastructure Roadmap (F69–F104)
 
 Branch: `fix/f4-coverage-completion`. Extends F01–F68 for Bernolákovo / Malachov inventory.
+Advanced diagnostics / independence / automation: see `docs/f105-f140-roadmap.md`.
 Autonomous self-healing continuation: see `docs/f141-f200-roadmap.md`.
 Statuses: `done` | `partial` | `planned`. Physical acceptance defaults to `pending`.
 Inventory listed in the feature brief is architectural context, not enrollment authorization.
