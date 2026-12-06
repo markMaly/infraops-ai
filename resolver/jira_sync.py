@@ -108,6 +108,32 @@ class JiraHistory:
         message="InfraOps multi-step "+audit["plan_id"]+" audit "+digest+": "+audit["state"]+"; "+", ".join(lines)+". Observational evidence only; no automatic replay."
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(message)})
 
+    def find_multi_audit(self,key,plan_id,digest):
+        """Read-only positive reconciliation; absence never authorizes replay."""
+        key=self._validate_key(key)
+        if not all(isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v) for v in (plan_id,digest)):
+            raise ValueError("Invalid audit identity")
+        prefix="InfraOps multi-step "+plan_id+" audit "+digest+": "
+        found=set()
+        for start in range(0,500,50):
+            page=self._read("/rest/api/3/issue/"+key+"/comment?startAt="+str(start)+"&maxResults=50&orderBy=-created")
+            comments=page.get("comments")
+            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start:
+                return False
+            for comment in comments:
+                if isinstance(comment,dict) and isinstance(comment.get("id"),str):
+                    body=self.text_from_document(comment.get("body"),8192)
+                    if body.startswith(prefix) and body.endswith("Observational evidence only; no automatic replay."):
+                        found.add(comment["id"])
+            total=page.get("total")
+            if type(total) is not int or total<start+len(comments):
+                return False
+            if start+len(comments)>=total:
+                return len(found)==1
+            if len(comments)!=50:
+                return False
+        return False
+
     def _read(self, path):
         request=urllib.request.Request(self.origin+path,headers={"Authorization":self.authorization,"Accept":"application/json"},method="GET")
         with self.opener.open(request,timeout=10) as response:
