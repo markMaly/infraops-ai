@@ -13,11 +13,21 @@ _AUTONOMOUS_CATALOG={
     "mikrotik_link_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
     "ubuntu_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},
     "fibaro_health":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "device_classification":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "zyxel_wifi":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "wifi_rf_optimizer":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "port_intelligence":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "multiwan_intelligence":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "connectivity_investigation":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "fibaro_twin":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "smarthome_integration_health":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "netatmo_heating":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
 
 _AGENT_CAPABILITIES={
-    "network":{"devices":("mikrotik","wan"),"diagnostics":("network_link","wan_health"),"writes":("mikrotik_link_recovery",),"physical_acceptance":False},
+    "network":{"devices":("mikrotik","wan","zyxel"),"diagnostics":("network_link","wan_health","device_classification","zyxel_wifi","wifi_rf","port_intelligence","multiwan_intelligence","connectivity_investigation"),"writes":("mikrotik_link_recovery",),"physical_acceptance":False},
+    "smarthome":{"devices":("fibaro","netatmo"),"diagnostics":("fibaro_health","fibaro_twin","smarthome_integration_health","netatmo_heating"),"writes":(),"physical_acceptance":False},
     "dns":{"devices":("technitium",),"diagnostics":("dns_udp","dns_dot","dns_doh"),"writes":("technitium_service_recovery",),"physical_acceptance":False},
     "security":{"devices":("certificates","compliance"),"diagnostics":("certificate_health","compliance_read"),"writes":(),"physical_acceptance":False},
     "storage":{"devices":("qnap",),"diagnostics":("nas_health","capacity"),"writes":("qnap_service_recovery",),"physical_acceptance":False},

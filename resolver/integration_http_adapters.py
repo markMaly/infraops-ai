@@ -91,6 +91,62 @@ def token_probe(integration, enrolled_endpoint, ca_file=None):
     return probe
 
 
+def zyxel_nebula_probe(enrolled_endpoint, ca_file=None):
+    """Official Nebula OpenAPI key check against enrolled origin only."""
+    parsed = urlsplit(enrolled_endpoint)
+    if parsed.scheme != "https" or parsed.hostname != "api.nebula.zyxel.com" or parsed.port not in (None, 443) or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise ValueError("Invalid enrolled Nebula origin")
+    origin = enrolled_endpoint.rstrip("/")
+    context = ssl.create_default_context(cafile=ca_file)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=context))
+    def probe(profile):
+        if profile["endpoint"].rstrip("/") != origin:
+            return False
+        # Site list is documented; absence of sites still proves authentication if HTTP 200 JSON returns.
+        request = urllib.request.Request(origin + "/v1/nebula/sites", headers={
+            "X-ZyxelNebula-API-Key": profile["api_key"],
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }, method="GET")
+        deadline = time.monotonic() + 10
+        with opener.open(request, timeout=5) as response:
+            if response.status != 200:
+                return False
+            raw = read_bounded_response(response, deadline)
+            if raw is None:
+                return False
+            data = json.loads(raw)
+            return isinstance(data, (list, dict))
+    return probe
+
+
+def netatmo_probe(enrolled_endpoint, ca_file=None):
+    """Official Netatmo token verification; never enables heating writes."""
+    parsed = urlsplit(enrolled_endpoint)
+    if parsed.scheme != "https" or parsed.hostname != "api.netatmo.com" or parsed.port not in (None, 443) or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise ValueError("Invalid enrolled Netatmo origin")
+    origin = enrolled_endpoint.rstrip("/")
+    context = ssl.create_default_context(cafile=ca_file)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=context))
+    def probe(profile):
+        if profile["endpoint"].rstrip("/") != origin:
+            return False
+        request = urllib.request.Request(origin + "/api/getuser", headers={
+            "Authorization": "Bearer " + profile["access_token"],
+            "Accept": "application/json",
+        }, method="GET")
+        deadline = time.monotonic() + 10
+        with opener.open(request, timeout=5) as response:
+            if response.status != 200:
+                return False
+            raw = read_bounded_response(response, deadline)
+            if raw is None:
+                return False
+            data = json.loads(raw)
+            return isinstance(data, dict) and (data.get("status") == "ok" or isinstance(data.get("body"), dict))
+    return probe
+
+
 def qnap_probe(enrolled_endpoint, ca_file=None):
     """Authenticate against the enrolled QTS origin; never authorize NAS writes."""
     from urllib.parse import urlencode
