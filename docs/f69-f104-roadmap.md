@@ -48,11 +48,21 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 | F91 | Distributed Incident Coordination | partial | `distributed_incidents` evidence-backed groups |
 | F92 | Cross-Site Disaster Recovery | partial | `cross_site_dr` planning/tests; failover off |
 
-## M17–M18
+## M17 – Advanced Personal JARVIS Intelligence
+
+| ID | Feature | Status | Extend |
+|----|---------|--------|--------|
+| F93 | Personalized Infrastructure Awareness | partial | `personalized_awareness` confirmed vs planned; no auth |
+| F94 | Infrastructure Natural Language Investigation | partial | `nl_investigation` evidence-backed workflows only |
+| F95 | Context-Aware Personal Dashboard | partial | `personal_dashboard` en/sk; critical over generic |
+| F96 | Proactive Infrastructure Briefing | partial | `infrastructure_briefing` change-only digests |
+| F97 | Voice-Ready JARVIS Interface | partial | `voice_interface` authenticated read-only |
+| F98 | Personalized Maintenance Calendar | partial | `maintenance_calendar` DNS redundancy guard |
+
+## M18
 
 | ID range | Theme | Status |
 |----------|-------|--------|
-| F93–F98 | Personalized JARVIS | planned |
 | F99–F104 | Local AI / engineering evolution | planned |
 
 ## Safety invariants
@@ -68,3 +78,5 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 - Technitium maintenance must preserve at least one independently verified DNS service.
 - Do not assume identical IP addressing across sites or auto-classify a remote site failed on tunnel loss.
 - Never auto-replay queued remote-site infrastructure writes or enable cross-site failover without verified capacity.
+- Personal preferences and voice requests never authorize writes or security-sensitive Smart Home actions.
+- NL answers must not invent device data; maintenance calendar must not schedule DNS1 and DNS2 together.

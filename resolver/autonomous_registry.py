@@ -37,6 +37,12 @@ _AUTONOMOUS_CATALOG={
     "cross_site_connectivity":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "distributed_incidents":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "cross_site_dr":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "personalized_awareness":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "nl_investigation":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "personal_dashboard":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "infrastructure_briefing":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "voice_interface":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "maintenance_calendar":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
 
@@ -48,6 +54,7 @@ _AGENT_CAPABILITIES={
     "storage":{"devices":("qnap",),"diagnostics":("nas_health","capacity","qnap_storage","plex_media","hdhomerun_tv"),"writes":("qnap_service_recovery",),"physical_acceptance":False},
     "control_plane":{"devices":("nuc",),"diagnostics":("nuc_control_plane",),"writes":(),"physical_acceptance":False},
     "multisite":{"devices":("bernolakovo","malachov","remote_agent"),"diagnostics":("site_architecture","malachov_integration","remote_site_agent","cross_site_connectivity","distributed_incidents","cross_site_dr"),"writes":(),"physical_acceptance":False},
+    "personal":{"devices":("owner_context",),"diagnostics":("personalized_awareness","nl_investigation","personal_dashboard","infrastructure_briefing","voice_interface","maintenance_calendar"),"writes":(),"physical_acceptance":False},
     "monitoring":{"devices":("alloy","prometheus","grafana","loki"),"diagnostics":("application","monitoring"),"writes":("alloy_start",),"physical_acceptance":False},
     "incident":{"devices":("resolver",),"diagnostics":("rca","troubleshooting","distributed_incidents"),"writes":(),"physical_acceptance":False},
     "change":{"devices":("desired_state",),"diagnostics":("change_impact",),"writes":(),"physical_acceptance":False},
