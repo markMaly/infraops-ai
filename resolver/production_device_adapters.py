@@ -21,6 +21,17 @@ def production_dispatch_token(target,dispatch):
             AND h.incident=r.incident AND h.generation=r.generation
             WHERE h.target=? AND h.dispatch=? AND h.state='claimed' AND r.state='claimed'
             LIMIT 2""",(target,dispatch)).fetchall()
+        if not rows and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_step_tokens'").fetchone():
+            rows=db.execute("""SELECT h.seq FROM forward_step_tokens f
+                JOIN recovery_sequence_steps s ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
+                JOIN recovery_sequences p ON p.id=f.sequence_id AND p.next_step=f.step
+                JOIN recovery_reservation_history h ON h.seq=f.token AND h.target=f.target AND h.dispatch=f.dispatch
+                WHERE f.target=? AND f.dispatch=? AND p.state='claimed' AND s.state='claimed'
+                AND h.state='forward_claimed' AND h.incident=f.sequence_id
+                AND NOT EXISTS (SELECT 1 FROM recovery_reservations)
+                AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
+                AND NOT EXISTS (SELECT 1 FROM recovery_sequences x WHERE x.id<>p.id AND x.state NOT IN ('completed','blocked'))
+                LIMIT 2""",(target,dispatch)).fetchall()
     if len(rows)!=1 or type(rows[0][0]) is not int or not 1<=rows[0][0]<2**63:
         raise ValueError("Missing or ambiguous token")
     return rows[0][0]
