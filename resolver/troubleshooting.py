@@ -43,6 +43,32 @@ def parse_diagnostic_choice(text,allowed):
         return None
     return value["next_check"] if value["next_check"] in allowed or value["next_check"]=="finish" else None
 
+def investigation_plan(observations,remaining,hypotheses=None,tool_budget=4,cost_budget=1.0):
+    """Choose the next diagnostic that best reduces uncertainty under budgets."""
+    if not isinstance(remaining,list) or any(r not in DIAGNOSTIC_CHECKS for r in remaining):
+        raise ValueError("Invalid investigation remaining set")
+    if type(tool_budget) is not int or tool_budget<0 or type(cost_budget) not in (int,float) or not 0<=cost_budget<=100:
+        raise ValueError("Invalid investigation budget")
+    seen={o.get("check") for o in observations if isinstance(o,dict)}
+    redundant=[c for c in remaining if c in seen]
+    useful=[c for c in remaining if c not in seen]
+    hyp_needs=[]
+    if isinstance(hypotheses,list):
+        for hyp in hypotheses[:10]:
+            if isinstance(hyp,dict):
+                for need in hyp.get("required_observations",[])[:5]:
+                    if isinstance(need,dict) and need.get("check") in useful:
+                        hyp_needs.append(need["check"])
+    ordered=list(dict.fromkeys(hyp_needs+useful))
+    if tool_budget<=0 or cost_budget<=0:
+        return {"next_check":None,"stop":True,"reason":"budget_exhausted","redundant":redundant,"authority":"none"}
+    if not ordered:
+        return {"next_check":None,"stop":True,"reason":"sufficient_or_exhausted","redundant":redundant,"authority":"none"}
+    unknown=sum(1 for o in observations if isinstance(o,dict) and o.get("status")=="unknown")
+    if len(observations)>=1 and unknown==0 and not hyp_needs:
+        return {"next_check":None,"stop":True,"reason":"sufficient_evidence","redundant":redundant,"authority":"none"}
+    return {"next_check":ordered[0],"stop":False,"reason":"information_gain","redundant":redundant,"authority":"none"}
+
 def diagnostic_loop(checks,choose=None,clock=time.monotonic,limit=4,max_seconds=60):
     """Call only pre-bound trusted read callbacks. Each check executes at most once.
     Deadline prevents new calls, not cancellation of an existing bounded adapter call.

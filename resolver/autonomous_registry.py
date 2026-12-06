@@ -15,8 +15,58 @@ _AUTONOMOUS_CATALOG={
     "fibaro_health":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
+
+_AGENT_CAPABILITIES={
+    "network":{"devices":("mikrotik","wan"),"diagnostics":("network_link","wan_health"),"writes":("mikrotik_link_recovery",),"physical_acceptance":False},
+    "dns":{"devices":("technitium",),"diagnostics":("dns_udp","dns_dot","dns_doh"),"writes":("technitium_service_recovery",),"physical_acceptance":False},
+    "security":{"devices":("certificates","compliance"),"diagnostics":("certificate_health","compliance_read"),"writes":(),"physical_acceptance":False},
+    "storage":{"devices":("qnap",),"diagnostics":("nas_health","capacity"),"writes":("qnap_service_recovery",),"physical_acceptance":False},
+    "monitoring":{"devices":("alloy","prometheus","grafana","loki"),"diagnostics":("application","monitoring"),"writes":("alloy_start",),"physical_acceptance":False},
+    "incident":{"devices":("resolver",),"diagnostics":("rca","troubleshooting"),"writes":(),"physical_acceptance":False},
+    "change":{"devices":("desired_state",),"diagnostics":("change_impact",),"writes":(),"physical_acceptance":False},
+    "knowledge":{"devices":("knowledge_graph",),"diagnostics":("infrastructure_knowledge",),"writes":(),"physical_acceptance":False},
+    "optimization":{"devices":("capacity",),"diagnostics":("capacity","cost"),"writes":(),"physical_acceptance":False},
+    "supervisor":{"devices":("all",),"diagnostics":("arbitrate","review"),"writes":(),"physical_acceptance":False},
+}
+
 def autonomous_catalog():
     return [{"id":name,**deepcopy(spec)} for name,spec in _AUTONOMOUS_CATALOG.items()]
+
+def agent_capability_registry(availability=None,reliability=None):
+    """Registry of agent capabilities. Unregistered operations must be rejected by callers."""
+    availability=availability if isinstance(availability,dict) else {}
+    reliability=reliability if isinstance(reliability,dict) else {}
+    rows=[]
+    for agent,spec in _AGENT_CAPABILITIES.items():
+        writes=[]
+        for op in spec["writes"]:
+            catalog=_AUTONOMOUS_CATALOG.get(op)
+            if not catalog:
+                continue
+            writes.append({"operation":op,"execution_status":catalog.get("execution_status","diagnostic_only"),"permissions":catalog.get("kind","read")})
+        rows.append({
+            "agent":agent,
+            "supported_devices":list(spec["devices"]),
+            "supported_diagnostics":list(spec["diagnostics"]),
+            "supported_writes":writes,
+            "required_permissions":sorted({w["permissions"] for w in writes}) or ["read"],
+            "adapter_version":"v235",
+            "physical_acceptance":bool(spec["physical_acceptance"]),
+            "historical_reliability":reliability.get(agent,"unknown"),
+            "current_availability":availability.get(agent,"unknown"),
+            "authority":"none",
+        })
+    return rows
+
+def agent_operation_registered(agent,operation,kind="diagnostics"):
+    if agent not in _AGENT_CAPABILITIES or not isinstance(operation,str):
+        return False
+    spec=_AGENT_CAPABILITIES[agent]
+    if kind=="writes":
+        return operation in spec["writes"] and operation in _AUTONOMOUS_CATALOG
+    if kind=="diagnostics":
+        return operation in spec["diagnostics"]
+    return False
 
 def match_registered_runbook(labels):
     if not isinstance(labels,dict):
