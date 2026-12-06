@@ -151,7 +151,9 @@ def reconcile_application_verification(db,dispatch,target,agent_database=None,no
                     observed,step_updated,incident,generation=forward[0]
                     if not all(type(v) in (int,float) and math.isfinite(v) for v in (observed,step_updated,row[1],now)) or not row[1]<=step_updated<=observed<=now or now-observed>120:
                         return False
-                    proofs=[(json.dumps({"operation":dispatch,"independent_health":True,"device":target.split(":",1)[1],"kind":"technitium"}),observed,observed,observed)] if target.startswith("service:") else []
+                    kind,alias=target.split(":",1)
+                    if kind=="service" or (kind=="docker" and alias in ("prometheus","loki","alloy","grafana")):
+                        proofs=[(json.dumps({"operation":dispatch,"independent_health":True,"device":alias,"kind":"technitium" if kind=="service" else "docker"}),observed,observed,observed)]
         if len(proofs)!=1:
             return False
         raw,created,ended,outcome_created=proofs[0]
