@@ -1,6 +1,6 @@
 # JARVIS Owner Infrastructure Roadmap (F69–F104)
 
-Branch: `fix/f4-coverage-completion`. Extends F01–F61 for Bernolákovo / Malachov inventory.
+Branch: `fix/f4-coverage-completion`. Extends F01–F68 for Bernolákovo / Malachov inventory.
 Statuses: `done` | `partial` | `planned`. Physical acceptance defaults to `pending`.
 Inventory listed in the feature brief is architectural context, not enrollment authorization.
 
@@ -22,6 +22,28 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 | F75 | Fibaro HC3 Smart Home Digital Twin | partial | `fibaro_twin` projects enrolled rooms/devices without secrets |
 | F76 | Smart Home Integration Health | partial | `smarthome_integration_health` multi-vendor aggregator |
 | F77 | Netatmo Heating Intelligence | partial | `netatmo_heating` official API, observation only |
+| F78 | Smart Home Dependency Recovery | partial | `smarthome_dependency_recovery` correlates AP/integration causes |
+| F79 | Battery and Maintenance Intelligence | partial | `smarthome_battery` sparse-safe predictions |
+| F80 | Smart Home Operational Dashboard | partial | `smarthome_dashboard` read-only; locks/cameras blocked |
+
+## M15 – Autonomous System Management
+
+| ID | Feature | Status | Extend |
+|----|---------|--------|--------|
+| F81 | Raspberry Pi Fleet Management | partial | `raspberry_pi_fleet` DNS1/DNS2 redundancy-safe proposals |
+| F82 | Technitium DNS Fleet Intelligence | partial | `technitium_fleet` drift compare; no blind overwrite |
+| F83 | NUC Control Plane Health | partial | `nuc_control_plane` independent probes required |
+| F84 | QNAP Storage Intelligence | partial | `qnap_storage` layered on `nas_health`; no rebuild writes |
+| F85 | Plex and Media Infrastructure | partial | `plex_media` playback-safe; correlates storage/network/DNS |
+| F86 | HDHomeRun Television Infrastructure | partial | `hdhomerun_tv` local discover/status only |
+
+## M16–M18
+
+| ID range | Theme | Status |
+|----------|-------|--------|
+| F87–F92 | Multi-site Bernolákovo / Malachov | planned |
+| F93–F98 | Personalized JARVIS | planned |
+| F99–F104 | Local AI / engineering evolution | planned |
 
 ## Safety invariants
 
@@ -31,3 +53,6 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 - Wireless / heating / lock changes require supported adapters, enrollment, and explicit authorization.
 - Do not expose household device names or values to cloud AI providers.
 - Do not assume disconnected optical WAN or undocumented vendor endpoints.
+- Do not auto-restart Smart Home devices, rebuild QNAP pools, or interrupt active Plex/HDHomeRun sessions.
+- NUC self-health must not rely exclusively on its own Grafana/Prometheus.
+- Technitium maintenance must preserve at least one independently verified DNS service.
