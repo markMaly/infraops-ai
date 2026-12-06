@@ -750,6 +750,8 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=N
 		# Version-bound dispatch and global write reservation commit together.
 		db.execute("CREATE TABLE IF NOT EXISTS recovery_multi_gate (slot INTEGER PRIMARY KEY CHECK(slot=1), plan_id TEXT NOT NULL UNIQUE, incident TEXT NOT NULL, generation INTEGER NOT NULL, created REAL NOT NULL)")
 		db.execute("CREATE TABLE IF NOT EXISTS recovery_reservations (target TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,dispatch TEXT UNIQUE NOT NULL,created REAL NOT NULL,state TEXT NOT NULL)")
+		if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone() and db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone():
+			return False
 		if db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
 			return False
 		db.execute("INSERT INTO recovery_multi_gate VALUES (1,?,?,?,?)",(plan_id,ident,generation,time.time()))
