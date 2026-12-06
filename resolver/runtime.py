@@ -1933,25 +1933,58 @@ def resolver_executor_ack_tick():
 
 
 def resolver_forward_enrollment(case):
-	"""Explicit fingerprint binding; DNS only until monitoring is accepted."""
-	import os
+	"""Explicit fingerprint binding and independent monitoring probe enrollment."""
+	import os,re
 	try:
 		if os.environ.get('INFRAOPS_FORWARD_RECOVERY_ENABLED')!='1':
 			return None
 		entries=json.loads(os.environ.get('INFRAOPS_FORWARD_RECOVERY_BINDINGS','{}'))
+		if not isinstance(entries,dict) or len(entries)>128:
+			return None
 		entry=entries.get(case['fingerprint'])
-		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario']!='dns-redundancy-v1':
+		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario'] not in ('dns-redundancy-v1','monitoring-recovery-v1'):
 			return None
 		contract=recovery_scenario(entry['scenario'])
-		if entry['contract_sha256']!=contract['contract_sha256'] or set(entry['targets'])!={'dns1','dns2'}:
+		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict) or set(entry['targets'])!={s['target'] for s in contract['steps']}:
 			return None
-		services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
-		targets={name:services[alias] for name,alias in entry['targets'].items()}
-		if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:
-			return None
+		if entry['scenario']=='dns-redundancy-v1':
+			services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+			targets={name:services[alias] for name,alias in entry['targets'].items()}
+			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:
+				return None
+		else:
+			if os.environ.get('INFRAOPS_FORWARD_MONITORING_ENABLED')!='1':
+				return None
+			probes=application_health_enrollment(json.loads(os.environ.get('INFRAOPS_APPLICATION_HEALTH_ENROLLMENT','[]')))
+			# Freeze the container identity in operator enrollment, not discovery.
+			targets={}
+			for name,ident in entry['targets'].items():
+				if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{64}',ident) or name not in probes:
+					return None
+				targets[name]={'kind':'docker','service':name,'id':ident,'probe':probes[name]}
+			if len({t['id'] for t in targets.values()})!=len(targets):
+				return None
 		return {'scenario':entry['scenario'],'contract_sha256':entry['contract_sha256'],'targets':targets}
 	except Exception:
 		return None
+
+
+def resolver_forward_observe(target,after):
+	if target['kind']=='technitium':
+		result=service_recovery_observe(target,device_rpc,dns_probe)
+		return result['status'] if result['status'] in ('healthy','stopped') else 'unknown'
+	state=device_rpc({'_ui':'docker_service_status','service':target['service']})
+	if not isinstance(state,dict) or state.get('service')!=target['service'] or state.get('id')!=target['id']:
+		return 'unknown'
+	# A fixed direct application request is independent of the Docker state.
+	# Require a fresh enrolled blackbox probe as well for positive health.
+	direct=monitoring_direct_health(target['service'])
+	app=application_health(target['probe'],after)
+	if state.get('running') is True and state.get('status')=='running' and direct.get('status')=='healthy' and app.get('status')=='healthy':
+		return 'healthy'
+	if state.get('running') is False and state.get('status')=='exited' and app.get('status')=='unhealthy' and direct.get('status')!='healthy':
+		return 'stopped'
+	return 'unknown'
 
 
 def resolver_forward_tick(case,binding):
@@ -1966,17 +1999,19 @@ def resolver_forward_tick(case,binding):
 			raise ValueError('Policy revoked')
 		sequence=hashlib.sha256(json.dumps([ident,generation,binding],sort_keys=True,separators=(',',':')).encode()).hexdigest()
 		targets=binding['targets']
-		physical={name:'service:'+t['device'] for name,t in targets.items()}
+		physical={name:('docker:'+t['service'] if t['kind']=='docker' else 'service:'+t['device']) for name,t in targets.items()}
 		def admitted():
 			return resolver_forward_enrollment(case)==binding and resolver_multi_enrollment(case) is None
 		def adapter(target):
+			is_docker=target['kind']=='docker'
+			key='docker:'+target['service'] if is_docker else 'service:'+target['device']
+			identity={'expected_id':target['id']} if is_docker else {'expected_unit':target['unit']}
 			def observe():
-				result=service_recovery_observe(target,device_rpc,dns_probe)
-				return result['status'] if result['status'] in ('healthy','stopped') else 'unknown'
+				return resolver_forward_observe(target,case['started'])
 			def start(dispatch):
-				reply=device_rpc({'_ui':'forward_recovery_step','target':'service:'+target['device'],'dispatch_id':dispatch,'expected_unit':target['unit']})
+				reply=device_rpc({'_ui':'forward_recovery_step','target':key,'dispatch_id':dispatch,**identity})
 				return reply=={'id':dispatch,'status':'executed'}
-			return {'observe':observe,'start':start,'verify':lambda after: time.time()>=after and observe()=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':'service:'+target['device'],'expected_unit':target['unit']})=={'status':'ready','authority':'none'}}
+			return {'observe':observe,'start':start,'verify':lambda after: resolver_forward_observe(target,after)=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':key,**identity})=={'status':'ready','authority':'none'}}
 		adapters={name:adapter(target) for name,target in targets.items()}
 		if case['phase']=='resolving':
 			if case['attempts']!=0 or not all(a['accepted']() for a in adapters.values()):
@@ -2031,7 +2066,7 @@ def resolver_forward_terminal_tick(case,binding):
 		proof=json.loads(row[0])
 		if proof.get('sequence')!=sequence or proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
 			raise ValueError('Invalid finalization')
-		if any(service_recovery_observe(t,device_rpc,dns_probe).get('status')!='healthy' for t in binding['targets'].values()):
+		if any(resolver_forward_observe(t,proof['observed'])!='healthy' for t in binding['targets'].values()):
 			raise ValueError('Terminal health lost')
 		if resolver_forward_enrollment(case)!=binding:
 			raise ValueError('Enrollment changed')
@@ -2041,9 +2076,9 @@ def resolver_forward_terminal_tick(case,binding):
 				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'verifying',sequence):
 					return
 				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False})
-			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and DNS independently healthy.',expected_phase='verifying',next_at=time.time())
+			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and applications independently healthy.',expected_phase='verifying',next_at=time.time())
 		else:
-			resolver_move(ident,generation,'resolved','Forward recovery completed; independent DNS health confirmed.',expected_phase='verification_review')
+			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='verification_review')
 	except Exception:
 		resolver_move(ident,generation,'escalated','Forward terminal verification unavailable; no replay.')
 
