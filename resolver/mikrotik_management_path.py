@@ -99,10 +99,14 @@ def mikrotik_management_path_collect(database, enrollment, proposed_change, path
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_management_path_latest (executor_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
         prior = db.execute(
-            "SELECT observed FROM mikrotik_management_path_latest WHERE executor_id=?", (result["executor_id"],)
+            "SELECT observed,result FROM mikrotik_management_path_latest WHERE executor_id=?", (result["executor_id"],)
         ).fetchone()
+        # REM-007 class: monotonic skip must return durable snapshot, not discarded payload.
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"executor_id": result.get("executor_id"), "allowed": False, "authority": "none", "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO mikrotik_management_path_latest VALUES (?,?,?)",
             (result["executor_id"], now, json.dumps(result)),

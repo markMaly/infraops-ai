@@ -302,9 +302,12 @@ def platform_reliability_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS platform_reliability_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM platform_reliability_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM platform_reliability_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "automatic_write": False, "tamper_proof_claimed": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO platform_reliability_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 

@@ -123,9 +123,12 @@ def hidden_problem_collect(database, enrollment, observations, existing_alert_ru
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS hidden_problem_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM hidden_problem_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM hidden_problem_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"problems": [], "missing_monitoring_proposals": [], "authority": "none", "fabricated": False, "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO hidden_problem_latest VALUES (?,?,?)",
             ("global", now, json.dumps(result)),

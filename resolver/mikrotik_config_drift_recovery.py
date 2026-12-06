@@ -86,9 +86,12 @@ def mikrotik_config_drift_collect(database, enrollment, observed, approved, now=
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_config_drift_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM mikrotik_config_drift_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM mikrotik_config_drift_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"repairs": [], "blocked": [], "authority": "none", "full_config_overwrite": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO mikrotik_config_drift_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 

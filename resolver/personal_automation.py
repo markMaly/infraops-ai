@@ -305,9 +305,12 @@ def personal_automation_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS personal_automation_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM personal_automation_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM personal_automation_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "execution_authorization": False, "automatic_write": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO personal_automation_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 

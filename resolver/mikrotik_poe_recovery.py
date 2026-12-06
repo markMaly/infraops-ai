@@ -126,6 +126,22 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
         ]
         if attempt_history:
             durable_history = list(attempt_history) + durable_history
+        # Release stale/recovered group claims so redundant peers are not starved forever.
+        cooldown_by_port = {(s["switch"], s["port"]): s["cooldown_seconds"] for s in specs}
+        for group_name, switch, port, claimed in db.execute(
+            "SELECT group_name,switch,port,claimed FROM mikrotik_poe_group_claims"
+        ).fetchall():
+            cooldown = cooldown_by_port.get((switch, port), 3600)
+            obs = index.get((switch, port), {})
+            recovered = (
+                isinstance(obs, dict)
+                and obs.get("endpoint_unreachable") is not True
+                and obs.get("overload") is not True
+                and obs.get("power_delivery_failed") is not True
+                and obs.get("independent_app_ok") is True
+            )
+            if recovered or (type(claimed) in (int, float) and now - claimed >= cooldown):
+                db.execute("DELETE FROM mikrotik_poe_group_claims WHERE group_name=?", (group_name,))
         active_groups = set(active_group_recoveries or [])
         for (group_name,) in db.execute("SELECT group_name FROM mikrotik_poe_group_claims").fetchall():
             active_groups.add(group_name)
@@ -137,7 +153,8 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
             obs = dict(index.get((spec["switch"], spec["port"]), {}))
             obs.setdefault("now", now)
             result = evaluate_poe_recovery(spec, obs, durable_history, list(active_groups))
-            # Advisory-only until accepted adapter exists — record claim reservation only.
+            # Advisory-only until accepted adapter exists — claim reservation only.
+            # Do not burn attempt budget for advisory claims without a physical write.
             if result["automatic_recover"] is True and spec["redundant_group"]:
                 claimed = db.execute(
                     "INSERT OR IGNORE INTO mikrotik_poe_group_claims VALUES (?,?,?,?)",
@@ -147,10 +164,7 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
                     result = {**result, "automatic_recover": False, "reason": "redundant_group_claimed"}
                 else:
                     active_groups.add(spec["redundant_group"])
-                    db.execute(
-                        "INSERT INTO mikrotik_poe_attempts VALUES (?,?,?,?,?)",
-                        (spec["switch"], spec["port"], spec["endpoint"], now, spec["redundant_group"]),
-                    )
+                    result = {**result, "reason": "advisory_group_claim_reserved"}
             db.execute("INSERT OR REPLACE INTO mikrotik_poe_latest VALUES (?,?,?)", (key, now, json.dumps(result)))
 
 

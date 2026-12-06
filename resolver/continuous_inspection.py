@@ -380,12 +380,16 @@ def continuous_inspection_commit_incidents(database, results, now=None):
         if "resolver_cases" not in tables or "incidents" not in tables:
             return committed
         db.execute("BEGIN IMMEDIATE")
-        # Fail closed when emergency stop is unknown or engaged.
-        if "resolver_settings" in tables:
-            settings = db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+        # Fail closed when settings are missing, unknown, or emergency stop is engaged.
+        if "resolver_settings" not in tables:
+            return committed
+        settings = db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+        try:
             policy = json.loads(settings[0]) if settings else {}
-            if not isinstance(policy, dict) or policy.get("emergency_stop") is not False:
-                return committed
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return committed
+        if not isinstance(policy, dict) or policy.get("emergency_stop") is not False:
+            return committed
         for result in results:
             if not result.get("incident_candidate"):
                 continue

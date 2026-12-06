@@ -197,6 +197,11 @@ class Aud003004ResolveLifecycle(unittest.TestCase):
             db.execute(
                 "CREATE TABLE resolver_episodes (incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)"
             )
+            db.execute("CREATE TABLE resolver_settings (id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute(
+                "INSERT INTO resolver_settings VALUES (1,?)",
+                (json.dumps({"emergency_stop": False}),),
+            )
         return db_path
 
     def test_blocks_close_during_active_dispatch(self):
@@ -359,6 +364,27 @@ class AudFollowupBugs(unittest.TestCase):
             )
             db.execute("CREATE TABLE resolver_settings (id INTEGER PRIMARY KEY,data TEXT)")
             db.execute("INSERT INTO resolver_settings VALUES (1,?)", (json.dumps({"emergency_stop": True}),))
+        result = {
+            "incident_candidate": True,
+            "incidents": [{
+                "target": "dns1", "site": "bernolakovo", "check": "dns_resolution",
+                "status": "down", "observation_time": 1000.0,
+            }],
+        }
+        created = continuous_inspection_commit_incidents(db_path, [result], now=1000.0)
+        self.assertEqual(created, [])
+
+    def test_missing_settings_table_blocks_ci_commit(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,fingerprint TEXT,phase TEXT,generation INTEGER,attempts INTEGER,operation TEXT,next_at REAL,started REAL,attempt_at REAL,grafana TEXT,last_received REAL,detail TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE incidents (id TEXT PRIMARY KEY,event TEXT,state TEXT,created REAL,updated REAL,delivery TEXT,a TEXT,b TEXT)"
+            )
         result = {
             "incident_candidate": True,
             "incidents": [{
@@ -562,6 +588,114 @@ class AudE2EScenarios(unittest.TestCase):
         )
         for path in result["paths"].values():
             self.assertFalse(path["optical_wan_assumed"])
+
+    def test_multiwan_same_second_returns_durable(self):
+        from resolver.multiwan_intelligence import multiwan_collect, multiwan_snapshot
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "mw.sqlite")
+        enrollment = [
+            {"id": "starlink", "role": "primary", "wan_health_id": "s1", "interface": "ether1", "marks": ["wan1"]},
+            {"id": "teltonika", "role": "backup", "wan_health_id": "t1", "interface": "ether2", "marks": ["wan2"]},
+        ]
+        multiwan_collect(
+            db_path, enrollment,
+            [{"id": "s1", "status": "healthy"}, {"id": "t1", "status": "healthy"}],
+            {"starlink": {"latency_ms": 40, "loss_ratio": 0.0}},
+            now=10,
+        )
+        second = multiwan_collect(
+            db_path, enrollment,
+            [{"id": "s1", "status": "path_unreachable"}, {"id": "t1", "status": "healthy"}],
+            {"starlink": {"latency_ms": 500, "loss_ratio": 0.5}},
+            now=10,
+        )
+        snap = multiwan_snapshot(db_path, now=10)
+        self.assertEqual(second["paths"]["starlink"]["wan_status"], "healthy")
+        self.assertEqual(snap["paths"]["starlink"]["wan_status"], "healthy")
+
+    def test_resume_forward_with_null_operation(self):
+        """REM-002 crash window: finalization committed, operation still NULL."""
+        import time as time_mod
+        source = Path("resolver/runtime.py").read_text(encoding="utf-8")
+        start = source.index("def _resume_completed_forward_dispatch")
+        end = source.index("\ndef resolver_worker_restarted")
+        ns = {"sqlite3": sqlite3, "time": time_mod}
+        exec(compile(source[start:end], "runtime.py", "exec"), ns)
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        seq = "a" * 64
+        contract = "c" * 64
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,fingerprint TEXT,phase TEXT,generation INTEGER,attempts INTEGER,operation TEXT,next_at REAL,started REAL,attempt_at REAL,grafana TEXT,last_received REAL,detail TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE recovery_sequences (id TEXT PRIMARY KEY,contract TEXT,state TEXT,next_step INTEGER,updated REAL)"
+            )
+            db.execute(
+                "CREATE TABLE forward_finalizations (sequence_id TEXT PRIMARY KEY,incident TEXT,generation INTEGER,contract TEXT,evidence TEXT,created REAL)"
+            )
+            db.execute(
+                "CREATE TABLE forward_sequence_bindings (sequence_id TEXT PRIMARY KEY,incident TEXT,generation INTEGER,targets TEXT)"
+            )
+            db.execute(
+                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("case-1", "fp", "dispatching", 1, 1, None, 0, 0, 0, "firing", 0, "fwd"),
+            )
+            db.execute("INSERT INTO recovery_sequences VALUES (?,?,?,?,?)", (seq, contract, "completed", 2, 1.0))
+            db.execute("INSERT INTO forward_finalizations VALUES (?,?,?,?,?,?)", (seq, "case-1", 1, contract, "{}", 1.0))
+            db.execute("INSERT INTO forward_sequence_bindings VALUES (?,?,?,?)", (seq, "case-1", 1, "{}"))
+            self.assertTrue(ns["_resume_completed_forward_dispatch"](db, "case-1", 1, None))
+            row = db.execute("SELECT phase,operation,detail FROM resolver_cases WHERE id='case-1'").fetchone()
+            self.assertEqual(row[0], "verifying")
+            self.assertEqual(row[1], seq)
+            self.assertIn("terminal", row[2])
+
+    def test_poe_group_claim_releases_after_cooldown(self):
+        from resolver.mikrotik_poe_recovery import mikrotik_poe_collect, mikrotik_poe_snapshot
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "poe.sqlite")
+        enr = [
+            {
+                "switch": "crs1", "port": "ether3", "endpoint": "ap1",
+                "max_attempts": 3, "cooldown_seconds": 60, "redundant_group": "ap-pair",
+            },
+            {
+                "switch": "crs1", "port": "ether4", "endpoint": "ap2",
+                "max_attempts": 3, "cooldown_seconds": 60, "redundant_group": "ap-pair",
+            },
+        ]
+        obs = [
+            {
+                "switch": "crs1", "port": "ether3", "endpoint": "ap1",
+                "endpoint_mapped": True, "endpoint_unreachable": True, "independent_app_ok": False,
+            },
+            {
+                "switch": "crs1", "port": "ether4", "endpoint": "ap2",
+                "endpoint_mapped": True, "endpoint_unreachable": True, "independent_app_ok": False,
+            },
+        ]
+        mikrotik_poe_collect(db_path, enr, obs, now=100.0)
+        with sqlite3.connect(db_path) as db:
+            self.assertEqual(db.execute("SELECT claimed FROM mikrotik_poe_group_claims").fetchone()[0], 100.0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM mikrotik_poe_attempts").fetchone()[0], 0)
+        # Within cooldown the claim remains and blocks the peer.
+        mikrotik_poe_collect(db_path, enr, obs, now=130.0)
+        with sqlite3.connect(db_path) as db:
+            self.assertEqual(db.execute("SELECT claimed FROM mikrotik_poe_group_claims").fetchone()[0], 100.0)
+        snap = mikrotik_poe_snapshot(db_path, now=130.0)
+        ports = {p["key"]: p for p in snap["ports"]}
+        self.assertFalse(ports["crs1:ether4"]["automatic_recover"])
+        # After cooldown the stale claim is released and may be re-acquired.
+        mikrotik_poe_collect(db_path, enr, obs, now=200.0)
+        with sqlite3.connect(db_path) as db:
+            claimed = db.execute("SELECT claimed FROM mikrotik_poe_group_claims").fetchone()
+            self.assertIsNotNone(claimed)
+            self.assertEqual(claimed[0], 200.0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM mikrotik_poe_attempts").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

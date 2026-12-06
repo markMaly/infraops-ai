@@ -271,6 +271,11 @@ class Bug209IncidentCommit(unittest.TestCase):
             db.execute(
                 "CREATE TABLE resolver_episodes (id TEXT,generation INTEGER,fingerprint TEXT,started REAL,a TEXT,b TEXT)"
             )
+            db.execute("CREATE TABLE resolver_settings (id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute(
+                "INSERT INTO resolver_settings VALUES (1,?)",
+                (json.dumps({"emergency_stop": False}),),
+            )
         result = {
             "incident_candidate": True,
             "incidents": [{

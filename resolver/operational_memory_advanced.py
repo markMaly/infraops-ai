@@ -252,9 +252,12 @@ def operational_memory_advanced_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS operational_memory_advanced_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM operational_memory_advanced_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM operational_memory_advanced_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "authorizes_physical_execution": False, "automatic_write": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO operational_memory_advanced_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 

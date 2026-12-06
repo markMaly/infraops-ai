@@ -126,9 +126,12 @@ def root_cause_discovery_collect(database, enrollment, cases, dependencies, evid
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS root_cause_discovery_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM root_cause_discovery_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM root_cause_discovery_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"discoveries": [], "authority": "none", "restart_all_downstream": False, "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO root_cause_discovery_latest VALUES (?,?,?)",
             ("global", now, json.dumps(result)),

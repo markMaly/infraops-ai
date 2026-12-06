@@ -90,9 +90,12 @@ def mikrotik_script_collect(database, enrollment, observations, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_script_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM mikrotik_script_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM mikrotik_script_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"findings": [], "authority": "none", "ai_generated_script_execution": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO mikrotik_script_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 

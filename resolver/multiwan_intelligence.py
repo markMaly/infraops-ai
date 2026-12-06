@@ -158,9 +158,13 @@ def multiwan_collect(database, enrollment, wan_snapshot_rows, path_metrics=None,
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS multiwan_intelligence (id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM multiwan_intelligence WHERE id='current'").fetchone()
+        prior = db.execute("SELECT observed,result FROM multiwan_intelligence WHERE id='current'").fetchone()
+        # REM-007 class: monotonic skip must return durable snapshot, not discarded payload.
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"paths": {}, "recommendations": [], "authority": "none", "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO multiwan_intelligence VALUES (?,?,?)", ("current", now, json.dumps(result)))
     return result
 

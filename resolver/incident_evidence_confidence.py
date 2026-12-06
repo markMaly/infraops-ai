@@ -159,9 +159,12 @@ def incident_evidence_collect(database, enrollment, action, observations, now=No
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS incident_evidence_latest (action TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM incident_evidence_latest WHERE action=?", (action,)).fetchone()
+        prior = db.execute("SELECT observed,result FROM incident_evidence_latest WHERE action=?", (action,)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "ai_confidence_accepted_as_physical": False, "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO incident_evidence_latest VALUES (?,?,?)",
             (action, now, json.dumps(result)),

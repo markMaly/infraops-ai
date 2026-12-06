@@ -3,6 +3,16 @@
 Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
 HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 
+## 2026-12-06 — Deep audit residual sweep
+
+| ID | Pri | Fix | Status |
+|----|-----|-----|--------|
+| REM-009 | P0 | Forward resume covers `operation=NULL` crash window + degraded sequences; worker_restart parity | Fixed |
+| REM-010 | P0 | Busy/uncertain/blocked forward ticks hold (no escalate); degraded terminal holds on unsafe claims | Fixed |
+| REM-011 | P0 | CI commit fail-closed when `resolver_settings` table missing/invalid | Fixed |
+| REM-012 | P1 | MultiWAN / management-path / 13 collectors return durable snapshot on same-second skip | Fixed |
+| REM-013 | P1 | PoE group claims expire on cooldown/recovery; advisory claims no longer burn attempts | Fixed |
+
 ## 2026-12-06 — Follow-up defect sweep
 
 | ID | Pri | Fix | Status |

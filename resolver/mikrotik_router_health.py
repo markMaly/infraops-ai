@@ -70,9 +70,12 @@ def mikrotik_router_health_collect(database, enrollment, observation, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_router_health_latest (device TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM mikrotik_router_health_latest WHERE device=?", (result["device"],)).fetchone()
+        prior = db.execute("SELECT observed,result FROM mikrotik_router_health_latest WHERE device=?", (result["device"],)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "generic_reboot_first": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO mikrotik_router_health_latest VALUES (?,?,?)", (result["device"], now, json.dumps(result)))
     return result
 

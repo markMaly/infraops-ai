@@ -141,10 +141,13 @@ def recovery_eligibility_collect(database, enrollment, incident, policy, autonom
         db.execute("CREATE TABLE IF NOT EXISTS recovery_eligibility_latest (resource_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
         prior = db.execute(
-            "SELECT observed FROM recovery_eligibility_latest WHERE resource_id=?", (result["resource_id"],)
+            "SELECT observed,result FROM recovery_eligibility_latest WHERE resource_id=?", (result["resource_id"],)
         ).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO recovery_eligibility_latest VALUES (?,?,?)",
             (result["resource_id"], now, json.dumps(result)),
