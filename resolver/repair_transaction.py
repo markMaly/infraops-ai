@@ -63,7 +63,9 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     persist("applying")
     if stopped():
         return persist("blocked")
-    if admission is not None and not authorize_live_auto_write(mode,operation,checks,admission)[0]:
+    if (application_verification_required or admission is not None) and not authorize_live_auto_write(mode,operation,checks,admission)[0]:
+        return persist("blocked")
+    if stopped():
         return persist("blocked")
     try:
         # Only explicit applied=True establishes completed execution.
