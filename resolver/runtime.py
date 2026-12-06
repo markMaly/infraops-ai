@@ -745,15 +745,14 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=N
 		prior=db.execute("SELECT incident,data FROM resolver_journal WHERE phase='multi_repair_dispatch' AND (json_extract(data,'$.plan_id')=? OR (incident=? AND json_extract(data,'$.generation')=?)) LIMIT 2",(plan_id,ident,generation)).fetchall()
 		if prior:
 			return False
-		if contract_sha256 is not None and (not isinstance(contract_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',contract_sha256)):
+		if not isinstance(contract_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',contract_sha256):
 			return False
-		# Only version-bound production dispatches acquire the shared write gate.
-		# Historical audit-only bindings cannot authorize executor writes.
-		if contract_sha256 is not None:
-			db.execute("CREATE TABLE IF NOT EXISTS recovery_multi_gate (slot INTEGER PRIMARY KEY CHECK(slot=1), plan_id TEXT NOT NULL UNIQUE, incident TEXT NOT NULL, generation INTEGER NOT NULL, created REAL NOT NULL)")
-			if db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
-				return False
-			db.execute("INSERT INTO recovery_multi_gate VALUES (1,?,?,?,?)",(plan_id,ident,generation,time.time()))
+		# Version-bound dispatch and global write reservation commit together.
+		db.execute("CREATE TABLE IF NOT EXISTS recovery_multi_gate (slot INTEGER PRIMARY KEY CHECK(slot=1), plan_id TEXT NOT NULL UNIQUE, incident TEXT NOT NULL, generation INTEGER NOT NULL, created REAL NOT NULL)")
+		db.execute("CREATE TABLE IF NOT EXISTS recovery_reservations (target TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,dispatch TEXT UNIQUE NOT NULL,created REAL NOT NULL,state TEXT NOT NULL)")
+		if db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
+			return False
+		db.execute("INSERT INTO recovery_multi_gate VALUES (1,?,?,?,?)",(plan_id,ident,generation,time.time()))
 		resolver_log(db,ident,'multi_repair_dispatch',{'generation':generation,'plan_id':plan_id,'plan':plan,'contract_sha256':contract_sha256})
 	return True
 
