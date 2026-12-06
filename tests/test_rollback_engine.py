@@ -105,3 +105,12 @@ class StateBoundRepairTests(unittest.TestCase):
         self.restore.assert_not_called()
         health.assert_not_called()
         self.assertEqual(self.state,{"enabled":False})
+
+
+    def test_revoked_authority_before_rollback_quarantines(self):
+        def health():
+            self.checks["target_authorized"]=False
+            return False
+        self.assertEqual(self.execute(health),"rollback_uncertain")
+        self.restore.assert_not_called()
+        self.assertEqual(self.state,{"enabled":True})
