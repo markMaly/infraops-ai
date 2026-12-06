@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .executor_guard import executor_dispatch_fence
+from .production_device_adapters import production_fence_required,production_docker_write
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -71,6 +72,8 @@ def full_auto_docker_dispatch(q):
                 return False
             if not executor_dispatch_fence('docker:'+service,dispatch):
                 return False
+            if production_fence_required():
+                return production_docker_write(service,ident,dispatch)
             docker_alloy("start",ident)
             return True
         def verify():
