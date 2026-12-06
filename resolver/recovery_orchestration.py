@@ -8,7 +8,7 @@ import math
 import time
 import re
 from contextlib import closing
-from .executor_guard import recovery_domain_conflict
+from .executor_guard import recovery_domain_conflict, forward_recovery_quarantine
 
 def recovery_target(kind,alias):
     if kind not in ("service","docker","network","maintenance") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
@@ -29,7 +29,7 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         recovery_reservation_schema(db)
-        if db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
+        if forward_recovery_quarantine(db) or db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
             return "busy"
         # Revalidate the actual case in the same transaction before reservation.
         case=db.execute("SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",(incident,)).fetchone()
