@@ -40,7 +40,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.env["reserve_cost"].assert_not_called()
     def test_cloud_payload_excludes_private_data(self):
         self.settings["ai_mode"]="cloud_first"
-        self.opener.open.return_value=self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        self.opener.open.return_value=self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
         self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
         req=self.opener.open.call_args.args[0]
         payload=json.loads(req.data)
@@ -51,7 +51,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.env["settle_cost"].assert_called_once()
     def test_local_failure_fallback_and_circuit(self):
         self.settings["ai_mode"]="local_first"
-        self.opener.open.side_effect=[TimeoutError(),self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]
+        self.opener.open.side_effect=[TimeoutError(),self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]
         self.assertIn("fallback",self.ai(self.case,"analysis","private","session"))
         self.assertIn(("local","test-model","http://localhost:11434/v1"),self.env["RESOLVER_BACKEND_FAILURES"])
         self.settings["ai_mode"]="local_only"
@@ -199,7 +199,7 @@ class RuntimeTransportTests(unittest.TestCase):
             return decision
         self.env["feedback_route"]=route
         self.env["record_ai_attempt"]=Mock()
-        self.opener.open.return_value=self.response({"output":[{"type":"message","content":[{"type":"output_text","text":"Cloud model diagnostic report."}]}]})
+        self.opener.open.return_value=self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud model diagnostic report."}]}]})
         with patch.dict(os.environ,{"INFRAOPS_CONTINUOUS_LEARNING_ENABLED":"1"}):
             self.ai(self.case,"analysis","private","session")
         self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)["model"],initial)
