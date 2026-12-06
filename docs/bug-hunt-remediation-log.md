@@ -1,6 +1,7 @@
 # Bug-hunt remediation log (continuation)
 
 Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
+HEAD: `d167807` (pushed). Commits: `4c748d4`, `5e56a95`, `3a4fe45`, `03e68c0`, `7cd1c27`, `d167807`.
 
 ## 2026-12-06 — BUG-201–234 software remediation batch
 
