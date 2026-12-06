@@ -1,0 +1,46 @@
+"""Opt-in host-side write fencing for enrolled service and Docker operations."""
+import os
+import re
+import sqlite3
+import subprocess
+from pathlib import Path
+from contextlib import closing
+from .executor_guard import trusted_agent_database
+
+def production_fence_required():
+    return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
+
+def production_dispatch_token(target,dispatch):
+    """Read the exact durable claimed history event; never mint a token from RPC."""
+    path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+    if not trusted_agent_database(path):
+        raise ValueError("Untrusted dispatch ledger")
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+        rows=db.execute("""SELECT h.seq FROM recovery_reservation_history h
+            JOIN recovery_reservations r ON h.target=r.target AND h.dispatch=r.dispatch
+            AND h.incident=r.incident AND h.generation=r.generation
+            WHERE h.target=? AND h.dispatch=? AND h.state='claimed' AND r.state='claimed'
+            LIMIT 2""",(target,dispatch)).fetchall()
+    if len(rows)!=1 or type(rows[0][0]) is not int or not 1<=rows[0][0]<2**63:
+        raise ValueError("Missing or ambiguous token")
+    return rows[0][0]
+
+def production_service_write(config,device,unit,action,dispatch,before,ssh):
+    if config.get("device_fencing")!="host-helper-v1":
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service",unit) or action not in ("start","restart") or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return False
+    state=before.get("ActiveState")
+    invocation=before.get("InvocationID")
+    if state not in ("active","inactive","failed") or not isinstance(invocation,str) or not re.fullmatch(r"[a-f0-9]{0,32}",invocation):
+        return False
+    token=production_dispatch_token("service:"+device,dispatch)
+    code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
+    return code==0 and raw=="applied"
+
+def production_docker_write(service,ident,dispatch):
+    if not re.fullmatch(r"[a-f0-9]{64}",ident) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return False
+    token=production_dispatch_token("docker:"+service,dispatch)
+    result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
+    return result.returncode==0 and result.stdout.strip()=="applied"
