@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .auto_policy import authorize_auto_write
+from .production_device_adapters import production_fence_required,production_service_write
 from .executor_guard import executor_dispatch_fence
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
@@ -81,6 +82,8 @@ def full_auto_service_dispatch(q):
                 return False
             if not executor_dispatch_fence('service:'+device,dispatch):
                 return False
+            if production_fence_required() or config.get("device_fencing") is not None:
+                return production_service_write(config,device,unit,"start",dispatch,before,enrolled_ssh)
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
         def verify():
