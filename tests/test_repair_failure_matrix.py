@@ -46,7 +46,13 @@ class FailureMatrixTests(unittest.TestCase):
         self.assertEqual(execute_repair_transaction(self.db,"stop1","safe",self.op,self.gates,apply,Mock(),Mock(),Mock(),Mock(side_effect=[False,True])),"blocked")
         apply.assert_not_called()
         rollback=Mock()
-        self.assertEqual(execute_repair_transaction(self.db,"stop2","safe",self.op,self.gates,apply,Mock(return_value=False),rollback,Mock(),Mock(side_effect=[False,False,False,True])),"verification_failed")
+        stopped=False
+        def fail_health():
+            nonlocal stopped
+            stopped=True
+            return False
+        self.assertEqual(execute_repair_transaction(self.db,"stop2","safe",self.op,self.gates,apply,fail_health,rollback,Mock(),lambda:stopped),"verification_failed")
+        apply.assert_called_once()
         rollback.assert_not_called()
     def test_snapshot_roundtrip_before_write(self):
         snap=capture_rollback("device","v1",lambda:{"x":False},{"x":True})
