@@ -16,11 +16,12 @@ class DockerRecoveryTests(unittest.TestCase):
         key.chmod(0o600)
         self.before={"service":"loki","id":"a"*64,"running":False,"status":"exited"}
         self.active=dict(self.before,running=True,status="running")
-        self.read=Mock(side_effect=[self.before,self.before,self.before,self.active])
+        # Extra reads cover preflight + post-start apply confirmation + verify.
+        self.read=Mock(side_effect=[self.before,self.before,self.before,self.active,self.active,self.active])
         self.start=Mock()
         for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"monitoring_container":self.read,"docker_alloy":self.start,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
-        p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER":"1","INFRAOPS_EXECUTOR_DOCKER_SERVICES":"loki"});p.start();self.addCleanup(p.stop)
+        p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER":"1","INFRAOPS_EXECUTOR_DOCKER_SERVICES":"loki","INFRAOPS_REQUIRE_DEVICE_FENCING":"0"});p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_docker_start","service":"loki","dispatch_id":"b"*64,"expected_id":"a"*64}
     def test_fixed_start(self):
         self.assertEqual(mod.full_auto_docker_dispatch(self.q)["status"],"executed")

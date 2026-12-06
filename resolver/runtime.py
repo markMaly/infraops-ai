@@ -324,7 +324,7 @@ def resolver_ingest():
 					session=existing[0] if existing and isinstance(existing[0],str) and existing[0] else str(uuid.uuid4())
 					report=existing[1] if existing and isinstance(existing[1],str) else ''
 					proposal=existing[2] if existing and isinstance(existing[2],str) else ''
-					db.execute('INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET event=excluded.event,state=excluded.state,created=excluded.created,updated=excluded.updated',
+					db.execute('INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?)',
 							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, session, report, proposal))
 					if event['status'] == 'firing':
 						db.execute('INSERT OR IGNORE INTO resolver_episodes VALUES (?,?,?,?,NULL,NULL)', (ident,generation,fingerprint,now))
