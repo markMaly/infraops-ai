@@ -59,3 +59,40 @@ def recovery_scenario_assess(name,observations):
     return {"scenario":name,"contract_sha256":contract["contract_sha256"],
             "findings":findings,"healthy":all(s=="healthy" for s in states.values()),
             "authority":"none","automatic_replay":False,"requires_operator_review":any(s!="healthy" for s in states.values())}
+
+
+def recovery_scenario_observe(name,targets,service_reader,docker_reader,health_reader):
+    """Observe fixed targets using trusted, separately enrolled identities."""
+    contract=recovery_scenario(name)
+    if not isinstance(targets,dict) or set(targets)!={s["target"] for s in contract["steps"]}:
+        raise ValueError("Incomplete scenario enrollment")
+    observations={}
+    for step in contract["steps"]:
+        target=step["target"]
+        enrollment=targets[target]
+        process=application="unknown"
+        try:
+            if step["kind"]=="technitium":
+                if not isinstance(enrollment,dict) or enrollment.get("kind")!="technitium" or enrollment.get("dns_server")!=target:
+                    raise ValueError("DNS enrollment mismatch")
+                result=service_reader(enrollment)
+                if result.get("status")=="healthy" and result.get("independent_health") is True:
+                    process,application="running","healthy"
+                elif result.get("status")=="stopped":
+                    process,application="stopped","unhealthy"
+            else:
+                if enrollment!=target:
+                    raise ValueError("Container enrollment mismatch")
+                result=docker_reader(target)
+                if result.get("service")==target:
+                    if result.get("running") is True and result.get("status")=="running":
+                        process="running"
+                    elif result.get("running") is False and result.get("status")=="exited":
+                        process="stopped"
+                health=health_reader(target)
+                if health.get("status") in ("healthy","unhealthy"):
+                    application=health["status"]
+        except Exception:
+            pass
+        observations[target]={"process":process,"application":application}
+    return recovery_scenario_assess(name,observations)
