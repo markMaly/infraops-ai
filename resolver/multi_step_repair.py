@@ -17,6 +17,17 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
         raise ValueError("Invalid multi-step plan")
     if not callable(stop) or stop() is not False:
         return "blocked"
+    # A compiled dependency graph is part of the runbook contract.
+    # Reject missing dependencies, cycles and incorrect ordering before claiming.
+    seen=set()
+    for key in steps:
+        adapter=registry.get(key)
+        if not isinstance(adapter,dict):
+            return "blocked"
+        dependencies=adapter.get("depends_on",[])
+        if not isinstance(dependencies,list) or not all(isinstance(d,str) for d in dependencies) or len(set(dependencies))!=len(dependencies) or not set(dependencies)<=seen:
+            return "blocked"
+        seen.add(key)
     adapters=[]
     targets=set()
     for key in steps:
