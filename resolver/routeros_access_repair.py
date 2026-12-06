@@ -78,6 +78,20 @@ def access_fenced_command(identity,port,object_id,token,dispatch):
             ':if ([/interface ethernet get $p disabled] != false) do={ :error "write unverified" }; '
             '/system script set $f comment="done:'+str(token)+'"; :put "infraops-applied:'+dispatch+'"')
 
+def access_fenced_receipt(result,dispatch):
+    import stat
+    try:
+        if result.get("exit_code")!=0 or result.get("timed_out") is not False:
+            return False
+        fd=os.open(result["output"]["stdout"]["path"],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            info=os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+                return False
+            return stream.read(1025).strip()==("infraops-applied:"+dispatch).encode("ascii")
+    except (OSError,ValueError,TypeError,KeyError):
+        return False
+
 def routeros_access_repair_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","device","interface","dispatch_id"} or q["_ui"]!="full_auto_access_enable":
         raise ValueError("Invalid access repair request")
@@ -152,7 +166,7 @@ def routeros_access_repair_dispatch(q):
             if fenced:
                 token=production_dispatch_token("network:"+__import__("hashlib").sha256((device+":"+port).encode()).hexdigest(),dispatch)
                 result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
-                return result.get("exit_code")==0 and result.get("timed_out") is False and result.get("stdout","").strip()=="infraops-applied:"+dispatch
+                return access_fenced_receipt(result,dispatch)
             result=routeros_cli_run(config,command)
             return result.get("exit_code")==0 and result.get("timed_out") is False
         def verify():
