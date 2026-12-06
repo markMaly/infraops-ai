@@ -60,3 +60,46 @@ class ForwardRecoveryTests(unittest.TestCase):
         self.admission.side_effect=[True,True,False]
         self.assertEqual(self.tick(),"blocked")
         self.adapters["dns1"]["start"].assert_not_called()
+
+
+    def test_second_sequence_blocked_until_first_completes(self):
+        self.assertEqual(self.tick(),"pending")
+        other="b"*64
+        self.assertEqual(forward_recovery_tick(self.db,other,"dns-redundancy-v1",self.adapters,self.admission),"busy")
+        self.assertEqual(self.tick(),"completed")
+        self.assertEqual(forward_recovery_tick(self.db,other,"dns-redundancy-v1",self.adapters,self.admission),"pending")
+
+    def test_shared_single_target_and_multi_gate_block_forward(self):
+        import sqlite3
+        from resolver.recovery_orchestration import recovery_reservation_schema
+        with sqlite3.connect(self.db) as db:
+            recovery_reservation_schema(db)
+            db.execute("INSERT INTO recovery_reservations VALUES ('service:dns1','case',1,?,1,'quarantined')",("c"*64,))
+        self.assertEqual(self.tick(),"busy")
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM recovery_reservations")
+            db.execute("INSERT INTO recovery_multi_gate VALUES (1,?,'case',1,1)",("d"*64,))
+        self.assertEqual(self.tick(),"busy")
+        self.adapters["dns1"]["start"].assert_not_called()
+
+    def test_forward_quarantine_blocks_single_target_reservation(self):
+        import sqlite3
+        from resolver.recovery_orchestration import reserve_recovery_target
+        from resolver.executor_guard import forward_recovery_quarantine
+        self.assertEqual(self.tick(),"pending")
+        with sqlite3.connect(self.db) as db:
+            self.assertTrue(forward_recovery_quarantine(db))
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns2","case",1,"c"*64),"busy")
+        self.assertEqual(self.tick(),"completed")
+        with sqlite3.connect(self.db) as db:
+            self.assertFalse(forward_recovery_quarantine(db))
+
+    def test_uncertain_forward_quarantine_blocks_new_writes(self):
+        import sqlite3
+        from resolver.executor_guard import forward_recovery_quarantine
+        self.adapters["dns1"]["start"].side_effect=TimeoutError
+        self.assertEqual(self.tick(),"uncertain")
+        with sqlite3.connect(self.db) as db:
+            self.assertTrue(forward_recovery_quarantine(db))
+        self.assertEqual(forward_recovery_tick(self.db,"b"*64,"dns-redundancy-v1",self.adapters,self.admission),"busy")
+        self.adapters["dns1"]["start"].assert_called_once()
