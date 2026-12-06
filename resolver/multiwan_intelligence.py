@@ -53,6 +53,9 @@ def evaluate_path_quality(metrics):
         ("throughput_mbps", throughput, None),
         ("saturation_ratio", saturation, 1.0),
     ):
+        # AUD-012: reject bools, NaN/Inf, and negatives; ratios must be <= 1.
+        if type(value) is bool:
+            return {**out, "quality": "unknown", "reason": "invalid_metric_bounds"}
         if type(value) in (int, float) and math.isfinite(value) and value >= 0 and (upper is None or value <= upper):
             out["metrics"][key] = value
         elif type(value) in (int, float):

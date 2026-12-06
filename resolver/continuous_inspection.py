@@ -620,5 +620,11 @@ def continuous_inspection_worker(observation_reader=None):
                     commit_incidents=os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_COMMIT") == "1",
                 )
         except Exception as exc:
-            print("Continuous inspection:", type(exc).__name__, flush=True)
+            # AUD-026: structured sanitized diagnostics — never log credentials.
+            print(
+                "worker=continuous_inspection",
+                f"error_category={type(exc).__name__}",
+                "degraded=true",
+                flush=True,
+            )
         time.sleep(60)

@@ -29,8 +29,11 @@ def sequence_schema(db):
         db.execute("ALTER TABLE forward_step_tokens ADD COLUMN operation TEXT")
 
 
-def ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
-    """Fill observed_healthy rows for healthy peers skipped by peer selection (BUG-203 finalize)."""
+def ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock, observations=None):
+    """Fill observed_healthy rows for healthy peers skipped by peer selection (BUG-203 finalize).
+
+    AUD-014: prefer pre-collected observations so callers avoid network I/O under a write lock.
+    """
     stamp = clock()
     for i, step in enumerate(steps):
         existing = db.execute(
@@ -41,10 +44,13 @@ def ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock)
             if existing[0] not in ("verified", "observed_healthy"):
                 return False
             continue
-        try:
-            obs = adapters[step["target"]]["observe"]()
-        except Exception:
-            return False
+        if observations is not None and step["target"] in observations:
+            obs = observations[step["target"]]
+        else:
+            try:
+                obs = adapters[step["target"]]["observe"]()
+            except Exception:
+                return False
         if obs != "healthy":
             return False
         dispatch = hashlib.sha256((sequence_id + ":" + str(i)).encode()).hexdigest()
@@ -193,7 +199,7 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
             )
             # Protect surviving healthy DNS — never stop them to compensate.
             if selection["redundancy_complete"]:
-                if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
+                if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock, observations=observations):
                     return "waiting_evidence"
                 if physical_targets is not None:
                     db.execute("UPDATE recovery_sequences SET state='terminal_review',next_step=?,updated=? WHERE id=? AND state='pending'",(len(steps),clock(),sequence_id))
@@ -205,15 +211,41 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                     db.execute("UPDATE recovery_sequences SET state='degraded',next_step=?,updated=? WHERE id=? AND state='pending'",(len(steps),clock(),sequence_id))
                     return "degraded"
                 return "waiting_evidence"
-        # Choose any enrolled recoverable peer not already verified/observed_healthy.
+        # Choose any enrolled recoverable peer not already finalized for this incident.
+        # AUD-015: observed_healthy peers that fail again may be re-selected only when no
+        # physical token exists for that step. Verified writes never replay.
         finished=set()
-        with closing(sqlite3.connect(database,timeout=5)) as db:
-            for step_i, step_state in db.execute(
-                "SELECT step,state FROM recovery_sequence_steps WHERE sequence_id=?",
+        recurrent=set()
+        with closing(sqlite3.connect(database,timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for step_i, step_state, step_dispatch in db.execute(
+                "SELECT step,state,dispatch FROM recovery_sequence_steps WHERE sequence_id=?",
                 (sequence_id,),
             ).fetchall():
-                if step_state in ("verified", "observed_healthy"):
+                if step_state == "verified":
                     finished.add(step_i)
+                    continue
+                if step_state == "observed_healthy":
+                    target_name = steps[step_i]["target"]
+                    current = observations.get(target_name)
+                    if current == "healthy":
+                        finished.add(step_i)
+                    elif current == "stopped" and accepted_map.get(target_name) is True:
+                        token = db.execute(
+                            "SELECT 1 FROM forward_step_tokens WHERE sequence_id=? AND step=? LIMIT 1",
+                            (sequence_id, step_i),
+                        ).fetchone()
+                        if token:
+                            finished.add(step_i)  # physical claim exists — no replay
+                        else:
+                            recurrent.add(step_i)
+                            # Drop stale observed_healthy so a new claim can be written.
+                            db.execute(
+                                "DELETE FROM recovery_sequence_steps WHERE sequence_id=? AND step=? AND state='observed_healthy' AND dispatch=?",
+                                (sequence_id, step_i, step_dispatch),
+                            )
+                    else:
+                        finished.add(step_i)
         pick=None
         for name in selection["selected_order"]:
             for i,candidate in enumerate(steps):
@@ -223,8 +255,15 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
             if pick is not None:
                 break
         if pick is None:
-            # All recoverable peers processed; remaining unreachable → degraded.
+            # All recoverable peers processed; remaining unreachable → degraded only when
+            # no recurrent unfinished physical claim remains.
             with closing(sqlite3.connect(database,timeout=5)) as db,db:
+                if recurrent:
+                    db.execute(
+                        "UPDATE recovery_sequences SET state='uncertain',next_step=?,updated=? WHERE id=? AND state='pending'",
+                        (len(steps), clock(), sequence_id),
+                    )
+                    return "uncertain"
                 db.execute("UPDATE recovery_sequences SET state='degraded',next_step=?,updated=? WHERE id=? AND state='pending'",(len(steps),clock(),sequence_id))
             return "degraded"
         index=pick
@@ -301,6 +340,17 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                 status="verified"
     except Exception:
         pass
+    # AUD-014: collect peer observations outside the write lock.
+    post_obs={}
+    post_acc={}
+    if peer_selection and status in ("verified","observed_healthy"):
+        for candidate in steps:
+            try:
+                post_obs[candidate["target"]]=adapters[candidate["target"]]["observe"]()
+                post_acc[candidate["target"]]=adapters[candidate["target"]]["accepted"]() is True
+            except Exception:
+                post_obs[candidate["target"]]=None
+                post_acc[candidate["target"]]=False
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         changed=db.execute("UPDATE recovery_sequence_steps SET state=?,updated=? WHERE sequence_id=? AND step=? AND state='claimed'",(status,clock(),sequence_id,index)).rowcount
@@ -316,10 +366,9 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                 for j,candidate in enumerate(steps):
                     if j==index:
                         continue  # just recovered / observed healthy
-                    try:
-                        obs=adapters[candidate["target"]]["observe"]()
-                        acc=adapters[candidate["target"]]["accepted"]() is True
-                    except Exception:
+                    obs=post_obs.get(candidate["target"])
+                    acc=post_acc.get(candidate["target"]) is True
+                    if obs is None:
                         unreachable_remain=True
                         continue
                     if obs=="stopped" and acc:
@@ -337,7 +386,7 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                     state="degraded"
                     next_step=len(steps)
                 else:
-                    if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
+                    if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock, observations=post_obs):
                         state="pending"
                         next_step=0
                     else:

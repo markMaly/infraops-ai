@@ -162,6 +162,17 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
             bind = spec["switch_bindings"][ap_id]
             if isinstance(bind, dict) and isinstance(bind.get("switch"), str) and isinstance(bind.get("port"), str):
                 bindings.append({"ap_id": ap_id, "switch": bind["switch"], "port": bind["port"], "basis": "administrator_enrolled"})
+    # AUD-018: collection success and verified AP identity — freshness alone is insufficient.
+    status_read_ok = "online-status" not in spec["reads"] or "online-status_unavailable" not in limitations
+    clients_read_ok = "ap-clients" not in spec["reads"] or "ap-clients_unavailable" not in limitations
+    collection_ok = status_read_ok and clients_read_ok and "api_unavailable" not in limitations
+    ap_identity_verified = bool(access_points) and all(
+        isinstance(ap.get("dev_id"), str) and ap["dev_id"] for ap in access_points
+    )
+    required_bindings = set(spec.get("switch_bindings", {}))
+    bound_ids = {b["ap_id"] for b in bindings}
+    switch_port_binding_verified = required_bindings <= bound_ids if required_bindings else True
+    unknown_ap = any(d.get("kind") == "access_point_status_unknown" for d in detections)
     return {
         "device": spec["device"],
         "site_id": spec["site_id"],
@@ -171,8 +182,14 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
         "detections": detections,
         "switch_port_bindings": bindings,
         "limitations": limitations,
+        "collection_ok": collection_ok,
+        "ap_identity_verified": ap_identity_verified,
+        "switch_port_binding_verified": switch_port_binding_verified,
+        "topology_conflict": False,
+        "unknown_ap_status": unknown_ap,
         "authority": "none",
         "automatic_repair": False,
+        "poe_cycle_authorized": False,
     }
 
 
@@ -240,8 +257,14 @@ def zyxel_wifi_collect(database, entries, integration_enrollment, service, reade
                 "detections": [],
                 "switch_port_bindings": [],
                 "limitations": ["api_unavailable"],
+                "collection_ok": False,
+                "ap_identity_verified": False,
+                "switch_port_binding_verified": False,
+                "topology_conflict": False,
+                "unknown_ap_status": True,
                 "authority": "none",
                 "automatic_repair": False,
+                "poe_cycle_authorized": False,
             }
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -279,11 +302,22 @@ def zyxel_wifi_snapshot(database, now=None):
             if "stale_snapshot" not in value["limitations"]:
                 value["limitations"] = list(value["limitations"]) + ["stale_snapshot"]
         else:
-            value["actionable"] = True
+            # AUD-018: fresh alone never authorizes PoE or repair decisions.
+            collection_ok = value.get("collection_ok") is True
+            identity_ok = value.get("ap_identity_verified") is True
+            binding_ok = value.get("switch_port_binding_verified") is True
+            no_conflict = value.get("topology_conflict") is not True
+            unknown_ap = value.get("unknown_ap_status") is True or any(
+                isinstance(d, dict) and d.get("kind") == "access_point_status_unknown"
+                for d in (value.get("detections") or [])
+            )
+            site_ok = isinstance(value.get("site_id"), str) and bool(value.get("site_id"))
+            value["actionable"] = collection_ok and identity_ok and binding_ok and no_conflict and site_ok and not unknown_ap
             value["freshness"] = "fresh"
             value["historical_only"] = False
+            value["poe_cycle_authorized"] = False
         sites.append({"device": device, "observed": stamp, **value})
-    return {"sites": sites, "authority": "none", "automatic_repair": False}
+    return {"sites": sites, "authority": "none", "automatic_repair": False, "poe_cycle_authorized": False}
 
 
 def zyxel_wifi_worker():

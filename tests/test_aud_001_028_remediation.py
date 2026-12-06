@@ -286,5 +286,48 @@ class Aud013PollingBudget(unittest.TestCase):
             }])
 
 
+class Aud011012TelemetryValidation(unittest.TestCase):
+    def test_strict_bool_and_metric_bounds(self):
+        from resolver.telemetry_validation import strict_bool, packet_loss_ratio, latency_ms, rssi_dbm
+        self.assertTrue(strict_bool(True, "x"))
+        for bad in (0, 1, "true", "false", None, [], {}):
+            with self.assertRaises(ValueError):
+                strict_bool(bad, "x")
+        self.assertEqual(packet_loss_ratio(0.1), 0.1)
+        with self.assertRaises(ValueError):
+            packet_loss_ratio(1.5)
+        with self.assertRaises(ValueError):
+            latency_ms(-1)
+        with self.assertRaises(ValueError):
+            rssi_dbm(float("nan"))
+
+
+class Aud018ZyxelActionable(unittest.TestCase):
+    def test_fresh_without_collection_not_actionable(self):
+        from resolver.zyxel_wifi import zyxel_wifi_snapshot
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "wifi.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute("CREATE TABLE zyxel_wifi_latest (device TEXT PRIMARY KEY, observed REAL, result TEXT)")
+            db.execute(
+                "INSERT INTO zyxel_wifi_latest VALUES ('ap',1000,?)",
+                (json.dumps({
+                    "site_id": "site1",
+                    "detections": [{"kind": "access_point_status_unknown", "ap_id": "ap1"}],
+                    "clients": [],
+                    "switch_port_bindings": [],
+                    "limitations": [],
+                    "collection_ok": True,
+                    "ap_identity_verified": True,
+                    "switch_port_binding_verified": True,
+                    "unknown_ap_status": True,
+                }),),
+            )
+        snap = zyxel_wifi_snapshot(db_path, now=1000.0)
+        self.assertFalse(snap["sites"][0]["actionable"])
+        self.assertFalse(snap["sites"][0]["poe_cycle_authorized"])
+
+
 if __name__ == "__main__":
     unittest.main()

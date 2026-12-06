@@ -21,8 +21,13 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | AUD-017 | P1 | Per-check resolve ignores aggregate `incident_candidate` | Fixed (software) |
 | AUD-021 | P1 | TEST_INJECT forbidden when `INFRAOPS_DEPLOYMENT/ENV=production` | Fixed (software) |
 | AUD-022 | P1 | Legacy NULL logical_step/operation preserved; never inferred for auth | Fixed (software) |
-| AUD-023 | P2 | Bytecode gitignore retained; CI check in workflow | Partial — see workflow |
-| AUD-028 | P2 | Docs/status matrix updated; physical writes remain **NO-GO** | In progress |
+| AUD-011/012 | P1 | Shared `telemetry_validation` strict bool/metric helpers; Multi-WAN rejects bool metrics | Fixed (software) |
+| AUD-014 | P1 | Peer observe/accept collected outside SQLite write locks; ledger uses pre-fetched observations | Fixed (software) |
+| AUD-015 | P1 | Recurrent DNS peer failure: re-select observed_healthy without token; never replay verified writes | Fixed (software) |
+| AUD-018 | P1 | Zyxel actionable requires collection/identity/binding; unknown AP never PoE-authorizes | Fixed (software) |
+| AUD-023 | P2 | Bytecode gitignore retained; CI check in workflow | Fixed (software) |
+| AUD-028 | P2 | Docs/status matrix + site migration guide updated; physical writes remain **NO-GO** | Fixed (docs) |
+| AUD-026/027 | P2 | Structured worker diagnostics / restart reconciliation hardening | Partial |
 | BUG-220/227/234/253 | P1 | Remote transport / runtime smoke / browser / Jira early-open | Still open — physical **NO-GO** |
 
 ## 2026-12-06 — Business/logic audit follow-up
