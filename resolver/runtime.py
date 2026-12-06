@@ -2448,10 +2448,13 @@ def resolver_multi_dispatch_tick(case,binding):
 def resolver_forward_reconciliation_tick():
 	"""Reconcile abandoned sequences, never replay physical operations."""
 	try:
-		for item in forward_reconcile_abandoned(DB):
+		reconcile=globals().get('forward_reconcile_abandoned')
+		if not callable(reconcile):
+			return
+		for item in reconcile(DB):
 			with resolver_database.connect(DB) as db:
 				resolver_log(db,item['incident'],'forward_reconciliation',item)
-	except (ValueError,TypeError,KeyError,sqlite3.Error):
+	except (NameError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error):
 		print('Forward reconciliation unavailable; quarantine retained',flush=True)
 
 
