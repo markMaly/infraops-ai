@@ -74,6 +74,7 @@ def patch_executor(source):
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_audit':\n        return production_multi_repair_audit(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair':\n        return production_multi_repair_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_reconcile':\n        return production_multi_reconcile_dispatch(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_readiness':\n        return production_multi_readiness(q)\n    if op == 'ssh_read':")
     compile(source,'executor.py','exec')
     return source
 
