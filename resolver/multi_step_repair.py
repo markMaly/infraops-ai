@@ -41,16 +41,26 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
             return "duplicate"
         if any(db.execute("SELECT 1 FROM multi_repair_targets WHERE target=?",(t,)).fetchone() for t in targets):
             return "target_reserved"
-        db.execute("INSERT INTO multi_repair_plans VALUES (?,?,?,?)",(plan_id,encoded,"claimed",time.time()))
+        stamp=time.time()
+        db.execute("INSERT INTO multi_repair_plans VALUES (?,?,?,?)",(plan_id,encoded,"claimed",stamp))
+        db.execute("INSERT INTO multi_repair_events(plan_id,step,state,observed) VALUES (?,-1,'claimed',?)",(plan_id,stamp))
         db.executemany("INSERT INTO multi_repair_targets VALUES (?,?)",[(t,plan_id) for t in sorted(targets)])
+    previous="claimed"
     def persist(index,state,terminal=False,release=False):
+        nonlocal previous
         with closing(sqlite3.connect(database)) as db,db:
             db.execute("BEGIN IMMEDIATE")
             stamp=time.time()
             db.execute("INSERT INTO multi_repair_events(plan_id,step,state,observed) VALUES (?,?,?,?)",(plan_id,index,state,stamp))
-            db.execute("UPDATE multi_repair_plans SET state=?,updated=? WHERE id=?",(state,stamp,plan_id))
+            changed=db.execute("UPDATE multi_repair_plans SET state=?,updated=? WHERE id=? AND state=?",(state,stamp,plan_id,previous)).rowcount
+            if changed!=1:
+                raise RuntimeError("Multi-step plan state changed")
+            owned={row[0] for row in db.execute("SELECT target FROM multi_repair_targets WHERE plan_id=?",(plan_id,))}
+            if owned!=targets:
+                raise RuntimeError("Multi-step reservation changed")
             if terminal and release:
                 db.execute("DELETE FROM multi_repair_targets WHERE plan_id=?",(plan_id,))
+        previous=state
         return state
     applied=[]
     def compensate(index):
