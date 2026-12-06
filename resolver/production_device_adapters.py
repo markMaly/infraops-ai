@@ -44,3 +44,16 @@ def production_docker_write(service,ident,dispatch):
     token=production_dispatch_token("docker:"+service,dispatch)
     result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
     return result.returncode==0 and result.stdout.strip()=="applied"
+
+
+def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
+    import hashlib
+    if config.get("device_fencing")!="host-helper-v1" or kind not in ("plex","certificate","fibaro","wan"):
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}",resource) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return False
+    target="maintenance:"+hashlib.sha256((kind+":"+device+":"+resource).encode()).hexdigest()
+    token=production_dispatch_token(target,dispatch)
+    command="sudo -n /usr/local/sbin/infraops-device-write "+kind+" "+resource+" apply "+str(token)+" "+dispatch+" ready"
+    code,raw=ssh(config,command)
+    return code==0 and raw=="applied"
