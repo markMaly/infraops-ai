@@ -133,3 +133,48 @@ class MultiStepTests(unittest.TestCase):
         self.assertEqual(self.run_plan(),"rollback_blocked")
         self.assertEqual(self.calls,[("apply","one"),("apply","two")])
         self.assertEqual(self.run_plan("b"*64),"target_reserved")
+
+
+    def test_interrupted_plan_reconciles_without_replay(self):
+        import sqlite3
+        from resolver.multi_step_repair import reconcile_multi_repair
+        def lost(before,after):
+            self.state["two"]=after["enabled"]
+            raise TimeoutError("response lost")
+        self.registry["two"]["compare_apply"]=lost
+        self.assertEqual(self.run_plan(),"write_uncertain")
+        calls=list(self.calls)
+        for _ in range(2):
+            proof=reconcile_multi_repair(self.db,"a"*64,self.registry,self.store,lambda:True)
+            self.assertEqual(proof["status"],"observed")
+            self.assertFalse(proof["automatic_replay"])
+            self.assertEqual([s["observation"] for s in proof["steps"]],["desired_state_observed","desired_state_observed"])
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM multi_repair_reconciliation").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM multi_repair_targets").fetchone()[0],2)
+        self.assertEqual(self.calls,calls)
+        self.assertEqual(self.run_plan("b"*64),"target_reserved")
+
+    def test_reconciliation_requires_quiescence_and_matching_reservation(self):
+        import sqlite3
+        from resolver.multi_step_repair import reconcile_multi_repair
+        self.registry["two"]["verify"]=lambda:None
+        self.assertEqual(self.run_plan(),"verification_unknown")
+        self.assertEqual(reconcile_multi_repair(self.db,"a"*64,self.registry,self.store,lambda:False)["status"],"executor_not_quiescent")
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM multi_repair_targets WHERE target='two'")
+        self.assertEqual(reconcile_multi_repair(self.db,"a"*64,self.registry,self.store,lambda:True)["status"],"reservation_changed")
+
+    def test_plan_cas_prevents_overwriting_external_disposition(self):
+        import sqlite3
+        def health():
+            with sqlite3.connect(self.db) as db:
+                db.execute("UPDATE multi_repair_plans SET state='operator_closed'")
+            return True
+        self.registry["one"]["verify"]=health
+        with self.assertRaises(RuntimeError):
+            self.run_plan()
+        self.assertEqual(self.calls,[("apply","one")])
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT state FROM multi_repair_plans").fetchone()[0],"operator_closed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM multi_repair_targets").fetchone()[0],2)
