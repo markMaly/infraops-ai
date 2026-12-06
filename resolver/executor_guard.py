@@ -143,6 +143,8 @@ def recovery_domain_conflict(db,target,dispatch=None):
     if "resolver_settings" not in tables:
         return False
     rows=db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+    if not rows:
+        return False  # Fresh installation: no configured failure domains.
     if len(rows)!=1:
         return True
     settings=json.loads(rows[0][0])
