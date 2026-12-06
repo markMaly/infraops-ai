@@ -49,6 +49,11 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         db.execute("BEGIN IMMEDIATE")
         sequence_schema(db)
         row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
+        # A durable unresolved sequence owns the whole forward-recovery domain.
+        # Neither timeout nor a new incident can steal its reservation.
+        other=db.execute("SELECT id FROM recovery_sequences WHERE id<>? AND state IN ('pending','claimed','uncertain') LIMIT 1",(sequence_id,)).fetchone()
+        if other:
+            return "busy"
         if row is None:
             db.execute("INSERT INTO recovery_sequences VALUES (?,?,'pending',0,?)",(sequence_id,digest,clock()))
             row=(digest,"pending",0)
@@ -78,6 +83,8 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
+        if db.execute("SELECT 1 FROM recovery_sequences WHERE id<>? AND state IN ('pending','claimed','uncertain') LIMIT 1",(sequence_id,)).fetchone():
+            return "busy"
         if row!=(digest,"pending",index):
             return "busy"
         db.execute("INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",(sequence_id,index,dispatch,"claimed",clock()))
@@ -110,5 +117,7 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         else:
             next_step=index
             state=status
-        db.execute("UPDATE recovery_sequences SET state=?,next_step=?,updated=? WHERE id=? AND state='claimed' AND next_step=?",(state,next_step,clock(),sequence_id,index))
+        if db.execute("UPDATE recovery_sequences SET state=?,next_step=?,updated=? WHERE id=? AND state='claimed' AND next_step=?",(state,next_step,clock(),sequence_id,index)).rowcount!=1:
+            db.rollback()
+            return "uncertain"
     return state
