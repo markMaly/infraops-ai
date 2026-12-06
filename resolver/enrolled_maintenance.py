@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .executor_guard import executor_dispatch_fence
+from .production_device_adapters import production_fence_required
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 MAINTENANCE_COMMANDS={
@@ -48,7 +49,7 @@ def enrolled_maintenance_dispatch(q):
         raise ValueError("Invalid maintenance identity")
     def stop():
         return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_MAINTENANCE")!="1" or kind not in os.environ.get("INFRAOPS_EXECUTOR_MAINTENANCE_KINDS","").split(",")
-    if stop():
+    if production_fence_required() or stop():
         return {"status":"blocked"}
     with LOCK:
         if not executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch):
