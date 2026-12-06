@@ -43,9 +43,10 @@ def diagnose_router_health(spec, observation):
     scripts = obs.get("scheduled_scripts") if isinstance(obs.get("scheduled_scripts"), list) else []
     logs = obs.get("logs") if isinstance(obs.get("logs"), list) else []
     reason = findings[0]["kind"] if findings else None
+    kinds = {f["kind"] for f in findings}
     # Automatic recovery only for enrolled low-risk ops when physically accepted.
     recoverable = []
-    if spec["physical_acceptance"] and reason in ("dns_misconfigured",) and "restore_dns_property" in spec["low_risk_ops"]:
+    if spec["physical_acceptance"] and "dns_misconfigured" in kinds and "restore_dns_property" in spec["low_risk_ops"]:
         recoverable.append("restore_dns_property")
     return {
         "device": spec["device"],
