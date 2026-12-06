@@ -85,6 +85,25 @@ class JiraHistory:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
 
+    def append_forward_evidence(self,key,sequence,proof):
+        key=self._validate_key(key)
+        if not isinstance(sequence,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence):
+            raise ValueError("Invalid sequence")
+        if not isinstance(proof,dict) or proof.get("sequence")!=sequence or proof.get("independent_health") is not True or proof.get("causal_attribution") is not False:
+            raise ValueError("Invalid forward evidence")
+        contract=proof.get("contract_sha256")
+        operations=proof.get("operations")
+        if not isinstance(contract,str) or not re.fullmatch(r"[a-f0-9]{64}",contract) or not isinstance(operations,list) or len(operations)>4:
+            raise ValueError("Invalid forward contract")
+        seen=set()
+        for op in operations:
+            if not isinstance(op,dict) or set(op)!={"dispatch_id","target","status"} or op["status"]!="application_verified" or not isinstance(op["dispatch_id"],str) or not re.fullmatch(r"[a-f0-9]{64}",op["dispatch_id"]) or op["dispatch_id"] in seen or not isinstance(op["target"],str) or not re.fullmatch(r"(?:service|docker):[A-Za-z0-9_.-]{1,128}",op["target"]):
+                raise ValueError("Invalid operation")
+            seen.add(op["dispatch_id"])
+        digest=hashlib.sha256(json.dumps(proof,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        message="InfraOps forward sequence "+sequence+" evidence "+digest+": independent application health confirmed; "+str(len(operations))+" acknowledged starts. Observational evidence only; no automatic replay."
+        self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(message)})
+
     def append_multi_audit(self,key,audit,digest):
         key=self._validate_key(key)
         if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
