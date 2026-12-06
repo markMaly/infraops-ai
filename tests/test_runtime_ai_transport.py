@@ -15,7 +15,9 @@ class RuntimeTransportTests(unittest.TestCase):
         self.fixture.setUp()
         self.env=self.fixture.env
         # The original function is recovered from the same runtime source, not a fake implementation.
-        exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
+        exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(encoding="utf-8"),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
+        for fn in legacy._RESERVATION_GLOBALS:
+            self.env[fn.__name__]=fn
         self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
         self.fixture.event()
         self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}

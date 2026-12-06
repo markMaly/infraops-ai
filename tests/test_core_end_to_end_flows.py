@@ -46,7 +46,7 @@ class CoreEndToEndFlows(unittest.TestCase):
         def stopped(q):
             if q["_ui"]=="runbook_check":
                 return {"running":False,"status":"exited","id":"container-1"}
-            return {"id":"op-1","status":"executed"}
+            return {"id":q["incident"],"status":"executed"}
         self.f.rpc.side_effect=stopped
         self.advance("verifying")
         self.assertEqual(len(self.writes()),1)
@@ -54,7 +54,7 @@ class CoreEndToEndFlows(unittest.TestCase):
         # The real dispatch already persisted operation_audit. Do not insert
         # a second audit record through the legacy verification fixture.
         dispatch=self.writes()[0].args[0]["incident"]
-        audit={"id":"op-1","status":"executed","kind":"incident_runbook","request":{"incident":dispatch,"action":"start_alloy","alertname":"InfraOps Alloy stopped"},"before":{"id":"container-1","running":False,"status":"exited"}}
+        audit={"id":dispatch,"status":"executed","kind":"incident_runbook","request":{"incident":dispatch,"action":"start_alloy","alertname":"InfraOps Alloy stopped"},"before":{"id":"container-1","running":False,"status":"exited"}}
         self.f.rpc.side_effect=lambda q:{"running":True,"id":"container-1"} if q["_ui"]=="runbook_check" else [audit]
         self.f.sample.return_value=(1,time.time()+1)
         self.advance("verification_review")
@@ -72,12 +72,14 @@ class CoreEndToEndFlows(unittest.TestCase):
 
     def test_approval_rejected_never_replayed(self):
         self.start()
+        dispatch={"id":None}
         def rpc(q):
             if q["_ui"]=="runbook_check":
                 return {"running":False,"status":"exited","id":"container-1"}
             if q["_ui"]=="incident_runbook":
-                return {"id":"op-1","status":"pending"}
-            return [{"id":"op-1","status":"rejected"}]
+                dispatch["id"]=q["incident"]
+                return {"id":q["incident"],"status":"pending"}
+            return [{"id":dispatch["id"],"status":"rejected"}]
         self.f.rpc.side_effect=rpc
         self.advance("awaiting_approval")
         self.advance("escalated")

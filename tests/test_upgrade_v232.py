@@ -13,9 +13,21 @@ from unittest import mock
 import test_upgrade_v226 as v226
 import test_upgrade_v230 as v230
 import test_upgrade_v231 as v231
+from resolver.recovery_orchestration import (
+	reserve_recovery_target, recovery_target, settle_recovery_reservation,
+	mark_recovery_dispatch, acknowledge_recovery_reservation,
+	release_undispatched_reservations, quarantine_orphaned_reservations,
+	recovery_reservation_schema,
+)
 
 UPGRADE = v226.load_upgrade('232')
 ROOT = Path(__file__).resolve().parents[1]
+_RESERVATION_GLOBALS = (
+	reserve_recovery_target, recovery_target, settle_recovery_reservation,
+	mark_recovery_dispatch, acknowledge_recovery_reservation,
+	release_undispatched_reservations, quarantine_orphaned_reservations,
+	recovery_reservation_schema,
+)
 
 
 class TestConnection(sqlite3.Connection):
@@ -65,14 +77,10 @@ class ResolverTests(unittest.TestCase):
 					'device_rpc': self.rpc, 'chat': self.ai, 'alloy_prom_sample': self.sample,
 					'incidents_list': lambda: []}
 		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), str(ROOT / 'resolver' / 'runtime.py'), 'exec'), self.env)
-		# Exercise real reservation and settlement boundaries in isolated runtime.
-		from resolver.recovery_orchestration import (reserve_recovery_target, recovery_target,
-			mark_recovery_dispatch, settle_recovery_reservation, release_undispatched_reservations,
-			quarantine_orphaned_reservations)
-		self.env.update(reserve_recovery_target=reserve_recovery_target,recovery_target=recovery_target,
-			mark_recovery_dispatch=mark_recovery_dispatch,settle_recovery_reservation=settle_recovery_reservation,
-			release_undispatched_reservations=release_undispatched_reservations,
-			quarantine_orphaned_reservations=quarantine_orphaned_reservations)
+		# Fail-closed reservation requires orchestration doubles in fixtures that
+		# exec runtime.py without the flattened agent module bundle.
+		for fn in _RESERVATION_GLOBALS:
+			self.env[fn.__name__] = fn
 		self.count = 0
 		# Stub the model routing boundary, not the obsolete legacy chat transport.
 		self.env['resolver_ai'] = mock.Mock(side_effect=lambda case,stage,prompt,session,**kwargs: self.ai(prompt,session,incident=True,resolver_stage=stage))
@@ -183,12 +191,14 @@ class ResolverTests(unittest.TestCase):
 	def test_approval_is_pending_and_rejection_never_replayed(self):
 		self.event()
 		self.phase('resolving')
+		dispatch={'id':None}
 		def rpc(q):
 			if q['_ui'] == 'runbook_check':
 				return {'running': False, 'status': 'exited'}
 			if q['_ui'] == 'incident_runbook':
-				return {'id': 'op-1', 'status': 'pending'}
-			return [{'id': 'op-1', 'status': 'rejected'}]
+				dispatch['id']=q['incident']
+				return {'id': q['incident'], 'status': 'pending'}
+			return [{'id': dispatch['id'], 'status': 'rejected'}]
 		self.rpc.side_effect = rpc
 		self.tick()
 		self.assertEqual(self.case()['phase'], 'awaiting_approval')
@@ -385,12 +395,12 @@ class ResolverTests(unittest.TestCase):
 	def test_auto_execution_still_requires_independent_verification(self):
 		self.event()
 		self.phase('resolving')
-		self.rpc.side_effect = lambda q: {'running': False, 'status': 'exited'} if q['_ui'] == 'runbook_check' else {'id': 'op-auto', 'status': 'executed'}
+		self.rpc.side_effect = lambda q: {'running': False, 'status': 'exited'} if q['_ui'] == 'runbook_check' else {'id': q['incident'], 'status': 'executed'}
 		self.tick()
 		self.assertEqual(self.case()['phase'], 'verifying')
 		self.assertEqual(self.case()['attempts'], 1)
 		self.assertEqual(self.rows('resolver_memory'), [])
-		self.assertEqual(self.case()['operation'], 'op-auto')
+		self.assertEqual(self.case()['operation'], self.rpc.call_args_list[-1].args[0]['incident'])
 
 	def test_safe_mode_blocks_legacy_auto_without_rollback(self):
 		self.event()

@@ -8,6 +8,22 @@ def once(source, old, new):
     if source.count(old)!=1:
         raise ValueError("Missing or ambiguous upgrade anchor: "+old[:80])
     return source.replace(old,new,1)
+def flatten_module(block):
+    """Drop package-relative imports for flattened agent/executor globals.
+
+    Indented ``from .`` lines are replaced with ``pass`` so ``else:`` / ``try:``
+    bodies that only contained a relative import stay syntactically valid.
+    Top-level relative imports are removed entirely.
+    """
+    out=[]
+    for line in block.splitlines():
+        if line.lstrip().startswith('from .'):
+            indent=line[:len(line)-len(line.lstrip())]
+            if indent:
+                out.append(indent+'pass  # flattened package import')
+            continue
+        out.append(line)
+    return '\n'.join(out)
 def patch_agent(source):
     source=once(source,'"version":"2.34"','"version":"2.35"')
     begin='# BEGIN RESOLVER V232\\n'.replace('\\n','\n')
@@ -18,9 +34,8 @@ def patch_agent(source):
     source=once(source,"'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()","'bytes':p.stat().st_size,'modified':p.stat().st_mtime,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()")
     modules=[]
     for name in ["credential_store","integration_profiles","integration_service","integration_checks","integration_http_adapters","integration_ssh_adapter","integration_registry","jira_sync","topology_memory","topology_inventory","local_ai_probe","ai_power","worker_supervisor","root_cause","incident_correlation","topology_graph","topology_changes","config_drift","infrastructure_knowledge","knowledge_bridge","runbook_learning","adaptive_routing","autonomous_registry","change_impact","incident_retrieval","digital_twin","capacity_prediction","desired_state","recovery_readiness","recovery_scenarios","ai_quality","service_recovery","network_recovery","wan_health","nas_health","fibaro_health","monitoring_evidence","monitoring_direct_health","application_health","synthetic_journeys","docker_recovery","executor_guard","recovery_orchestration","recovery_strategy","forward_recovery","troubleshooting","repair_planner","network_auto","wan_recovery","wan_route_recovery","wan_controller_recovery","nas_recovery","fibaro_recovery","cloudflare_recovery","certificate_health","preventive_maintenance","problem_management","rca_engine","log_correlation","rca_review","cloudflare_auto","maintenance_recovery","learning_quality","metric_correlation","predictive_prevention","preventive_remediation","problem_lifecycle","local_ai_benchmark","continuous_learning","model_registry","training_privacy","cloud_prompt_privacy","auto_policy","repair_transaction","rollback_snapshot_store","rollback_engine","transaction_recovery","agent_orchestrator","decision_supervisor","reliability_engineering","autonomy_control","decision_audit","event_timeline"]:
-        block=(ROOT/'resolver'/ (name+'.py')).read_text()
-        # Strip package-relative imports in any indentation so flattened agent globals stay valid.
-        modules.append('\n'.join((line[:len(line)-len(line.lstrip())]+'pass' if line!=line.lstrip() else '') if line.lstrip().startswith('from .') else line for line in block.splitlines()))
+        block=(ROOT/'resolver'/ (name+'.py')).read_text(encoding='utf-8')
+        modules.append(flatten_module(block))
     probe_source='\n'.join((ROOT/'resolver'/name).read_text(encoding='utf-8') for name in ('integration_http_adapters.py','integration_ssh_adapter.py','jira_sync.py'))
     modules.append('INTEGRATION_PROBE_SOURCE = '+repr(probe_source))
     globals_block="INTEGRATION_CHECKS = None\nINTEGRATION_CHECKS_LOCK = threading.Lock()\ndef integration_context():\n    global INTEGRATION_CHECKS\n    key = os.environ.get('INFRAOPS_CREDENTIAL_KEY')\n    if not key:\n        raise RuntimeError('Credential encryption key not configured')\n    with INTEGRATION_CHECKS_LOCK:\n        if INTEGRATION_CHECKS is None:\n            service = IntegrationService(DB, key.encode('ascii'))\n            enrollment = json.loads(os.environ.get('INFRAOPS_INTEGRATION_ENROLLMENT', '[]'))\n            INTEGRATION_CHECKS = build_connection_checks(service, enrollment)\n        return INTEGRATION_CHECKS.service, INTEGRATION_CHECKS\n\ndef integration_worker():\n    while True:\n        try:\n            if os.environ.get('INFRAOPS_INTEGRATION_PERIODIC') == '1':\n                _, checks = integration_context()\n                checks.check_all()\n        except Exception:\n            pass\n        time.sleep(300)\n\n"
@@ -56,8 +71,8 @@ def patch_executor(source):
     source=once(source,anchor,link_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_link_read':\n        return routeros_link_dispatch(q)\n    if op == 'ssh_read':")
     for name in ('auto_policy','production_device_adapters','repair_transaction','rollback_engine','rollback_snapshot_store','multi_step_repair','transaction_recovery','full_auto_service','bound_service_approval','full_auto_docker','routeros_access_repair','enrolled_maintenance','forward_dispatch'):
-        block=(ROOT/'resolver'/(name+'.py')).read_text()
-        source=once(source,anchor,'\n'.join(line for line in block.splitlines() if not line.lstrip().startswith('from .'))+'\n'+anchor)
+        block=(ROOT/'resolver'/(name+'.py')).read_text(encoding='utf-8')
+        source=once(source,anchor,flatten_module(block)+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_service_start':\n        return full_auto_service_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'propose_bound_ssh_service_restart':\n        return bound_service_propose(q)\n    if op == 'ssh_read':")
     source=once(source,"        if e.get('kind') == 'enrolled_device_change':","        if e.get('kind') == 'bound_service_restart':\n            return bound_service_decide(e, action, source)\n        if e.get('kind') == 'enrolled_device_change':")

@@ -10,7 +10,10 @@ from pathlib import Path
 from unittest.mock import Mock
 from resolver.forward_recovery import forward_recovery_tick,forward_finalize,sequence_schema
 from resolver.recovery_scenarios import recovery_scenario,recovery_scenario_assess
-from resolver.recovery_orchestration import recovery_reservation_schema
+from resolver.recovery_orchestration import (
+    recovery_reservation_schema,reserve_recovery_target,recovery_target,
+    settle_recovery_reservation,mark_recovery_dispatch,acknowledge_recovery_reservation,
+)
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -46,6 +49,8 @@ class ForwardTerminalLifecycleTests(unittest.TestCase):
                   "forward_reconcile_abandoned":Mock(return_value=[]),"service_recovery_enrollment":Mock(return_value={}),
                   "application_health_enrollment":Mock(return_value={}),"incidents_list":lambda:[],"chat":Mock(),"alloy_prom_sample":Mock(return_value=(0,time.time()))}
         exec(compile((ROOT/"resolver/runtime.py").read_text(encoding="utf-8"),str(ROOT/"resolver/runtime.py"),"exec"),self.env)
+        for fn in (reserve_recovery_target,recovery_target,settle_recovery_reservation,mark_recovery_dispatch,acknowledge_recovery_reservation):
+            self.env[fn.__name__]=fn
         with sqlite3.connect(self.db) as db:
             recovery_reservation_schema(db)
             sequence_schema(db)

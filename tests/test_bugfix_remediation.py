@@ -8,8 +8,20 @@ from resolver.reliability_engineering import evaluate_error_budget,service_slo_e
 from resolver.repair_transaction import record_blocked_without_write
 from resolver.rollback_engine import production_rollback_status
 import sqlite3
+import importlib.util
 
 class BugHuntRemediationTests(unittest.TestCase):
+    def test_upgrade_flatten_keeps_empty_else_valid(self):
+        path=Path(__file__).resolve().parents[1]/"upgrades"/"upgrade-infraops-v235.py"
+        spec=importlib.util.spec_from_file_location("upgrade_infraops_v235",path)
+        mod=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sample="def f(probe=None):\n    if probe is None:\n        if 'local_ai_probe' in globals():\n            probe=local_ai_probe\n        else:\n            from .local_ai_probe import local_ai_probe as probe\n    return probe\n"
+        flattened=mod.flatten_module(sample)
+        compile(flattened,"flatten","exec")
+        self.assertIn("pass  # flattened package import",flattened)
+        self.assertNotIn("from .",flattened)
+
     def test_management_verification_defaults_fail_closed(self):
         target={"instance":"sw:1","device":"sw","interface":"ether5","probe":"endpoint","topology_target":"port5"}
         graph={"port5":["sw"],"endpoint":["port5"]}

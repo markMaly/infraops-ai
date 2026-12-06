@@ -36,8 +36,8 @@ class SyntheticIncidentReplay(unittest.TestCase):
                     raise TimeoutError("synthetic transport loss")
                 if mode=="none":
                     self.fail("Unexpected write for unsupported incident")
-                audit={"id":"op-1","status":"executed" if mode=="executed" else "rejected","kind":"incident_runbook","request":{"incident":q["incident"],"action":"start_alloy","alertname":"InfraOps Alloy stopped"},"before":{"id":"container-1","running":False,"status":"exited"}}
-                return {"id":"op-1","status":"executed" if mode=="executed" else "pending"}
+                audit={"id":q["incident"],"status":"executed" if mode=="executed" else "rejected","kind":"incident_runbook","request":{"incident":q["incident"],"action":"start_alloy","alertname":"InfraOps Alloy stopped"},"before":{"id":"container-1","running":False,"status":"exited"}}
+                return {"id":q["incident"],"status":"executed" if mode=="executed" else "pending"}
             if op=="list":
                 return [audit] if audit else []
             self.fail("Unexpected RPC: "+op)
