@@ -224,3 +224,48 @@ def forward_terminal_evidence(database,sequence,incident,generation,contract,phy
             sequence_id TEXT PRIMARY KEY,contract TEXT NOT NULL,observed REAL NOT NULL,targets TEXT NOT NULL)""")
         db.execute("INSERT INTO forward_terminal_proofs VALUES (?,?,?,?) ON CONFLICT(sequence_id) DO UPDATE SET observed=excluded.observed",(sequence,contract,stamp,binding[2]))
     return [(s[1],s[4]) for s in steps if s[2]=="verified"]
+
+
+def forward_finalize(database,sequence,incident,generation,contract,physical,observe,admission,ack,clock=time.time):
+    """Finalize only after exact executor ACKs and a second fresh health check.
+
+    ACK is a ledger-only operation, safe to query again after a lost response.
+    Physical starts are never replayed. Keep the sequence gate on any failure.
+    """
+    operations=forward_terminal_evidence(database,sequence,incident,generation,contract,physical,observe,admission,clock)
+    if operations is None:
+        return "waiting_health"
+    for dispatch,target in operations:
+        if admission() is not True:
+            return "waiting_ack"
+        if ack(target,dispatch)!={"status":"application_verified","target":target,"dispatch_id":dispatch}:
+            return "waiting_ack"
+    confirmed=forward_terminal_evidence(database,sequence,incident,generation,contract,physical,observe,admission,clock)
+    if confirmed is None or confirmed!=operations:
+        return "waiting_health"
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if not forward_case_current(db,incident,generation):
+            return "case_changed"
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+        if row!=(contract,"terminal_review",len(physical)):
+            return "case_changed"
+        proof=db.execute("SELECT observed,targets FROM forward_terminal_proofs WHERE sequence_id=? AND contract=?",(sequence,contract)).fetchone()
+        if not proof or proof[1]!=json.dumps(physical,sort_keys=True,separators=(",",":")) or not 0<=clock()-proof[0]<=120:
+            return "waiting_health"
+        current=db.execute("""SELECT s.dispatch,f.target FROM recovery_sequence_steps s
+            JOIN forward_step_tokens f ON f.dispatch=s.dispatch AND f.sequence_id=s.sequence_id AND f.step=s.step
+            WHERE s.sequence_id=? AND s.state='verified' ORDER BY s.step""",(sequence,)).fetchall()
+        if current!=operations:
+            return "case_changed"
+        db.execute("""CREATE TABLE IF NOT EXISTS forward_finalizations (
+            sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
+            contract TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)""")
+        evidence={"sequence":sequence,"contract_sha256":contract,"independent_health":True,
+                  "observed":proof[0],"operations":[{"dispatch_id":d,"target":t,"status":"application_verified"} for d,t in operations],
+                  "causal_attribution":False}
+        db.execute("INSERT INTO forward_finalizations VALUES (?,?,?,?,?,?)",(sequence,incident,generation,contract,json.dumps(evidence,sort_keys=True),clock()))
+        if db.execute("UPDATE recovery_sequences SET state='completed',updated=? WHERE id=? AND state='terminal_review'",(clock(),sequence)).rowcount!=1:
+            db.rollback()
+            return "case_changed"
+    return "completed"
