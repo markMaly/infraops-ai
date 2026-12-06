@@ -5,4 +5,7 @@
 /.github/copilot-instructions.md
 /.vs
 /.vs/CopilotSnapshots/1EA19C3E4586624D8B3B3422715613A6/046B8F11F372374995830F9DBA5BA2A7/092A8CD623168A861A97E8431D5D660C
-/resolver/__pycache__
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
