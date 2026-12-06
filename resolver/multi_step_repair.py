@@ -188,6 +188,36 @@ def multi_repair_inventory(database):
 PRODUCTION_MULTI_STEP_PLANS = {}
 
 
+def production_multi_dispatch_bound(name,dispatch,contract):
+    """Require the exact trusted agent incident binding, not merely an RPC ID."""
+    import os
+    from pathlib import Path
+    try:
+        if not isinstance(contract,str) or not re.fullmatch(r"[a-f0-9]{64}",contract):
+            return False
+        path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return False
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            if not row:
+                return False
+            settings=json.loads(row[0])
+            if settings.get("emergency_stop") is not False or settings.get("auto_mode") not in ("safe","full"):
+                return False
+            rows=db.execute("""SELECT c.phase,c.grafana,c.operation,c.attempts
+                FROM resolver_journal j JOIN resolver_cases c ON c.id=j.incident
+                AND c.generation=json_extract(j.data,'$.generation')
+                WHERE j.phase='multi_repair_dispatch'
+                AND json_extract(j.data,'$.plan_id')=?
+                AND json_extract(j.data,'$.plan')=?
+                AND json_extract(j.data,'$.contract_sha256')=? LIMIT 2""",(dispatch,name,contract)).fetchall()
+            return rows==[("dispatching","firing",None,1)]
+    except Exception:
+        return False
+
+
 def production_multi_repair_dispatch(q):
     """Fixed-plan executor boundary; disabled until concrete adapters are accepted."""
     import os
@@ -205,6 +235,9 @@ def production_multi_repair_dispatch(q):
         plan=PRODUCTION_MULTI_STEP_PLANS.get(name)
         if plan is None:
             return {"status":"not_enrolled","automatic_replay":False}
+        contract=plan.get("contract_sha256")
+        if not production_multi_dispatch_bound(name,dispatch,contract):
+            return {"status":"blocked","automatic_replay":False}
         # A reviewed compiled plan must supply a cross-writer exclusion contract.
         # The local multi-plan reservation alone does not cover legacy writes.
         if not callable(plan.get("exclusive")) or plan["exclusive"]() is not True:
@@ -219,7 +252,7 @@ def production_multi_repair_dispatch(q):
             return {"status":"blocked","automatic_replay":False}
         def stop():
             try:
-                return executor_stop_active() is not False or plan["exclusive"]() is not True or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps)
+                return executor_stop_active() is not False or not production_multi_dispatch_bound(name,dispatch,contract) or plan["exclusive"]() is not True or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps)
             except Exception:
                 return True
         database=Path(BASE)/"automatic-multi-repair.sqlite"
