@@ -158,25 +158,27 @@ class JiraHistory:
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(message)})
 
     def find_multi_audit(self,key,plan_id,digest):
-        """Read-only positive reconciliation; absence never authorizes replay."""
+        """Read-only positive reconciliation; require original integration author."""
         key=self._validate_key(key)
         if not all(isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v) for v in (plan_id,digest)):
             raise ValueError("Invalid audit identity")
         prefix="InfraOps multi-step "+plan_id+" audit "+digest+": "
+        identity=self._read("/rest/api/3/myself").get("accountId")
+        if not isinstance(identity,str) or not identity:
+            return False
         found=set()
+        total_seen=None
         for start in range(0,500,50):
             page=self._read("/rest/api/3/issue/"+key+"/comment?startAt="+str(start)+"&maxResults=50&orderBy=-created")
-            comments=page.get("comments")
-            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start:
+            comments,total=page.get("comments"),page.get("total")
+            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start or type(total) is not int or total<start+len(comments) or (total_seen is not None and total!=total_seen):
                 return False
+            total_seen=total
             for comment in comments:
-                if isinstance(comment,dict) and isinstance(comment.get("id"),str):
+                if isinstance(comment,dict) and isinstance(comment.get("id"),str) and (comment.get("author") or {}).get("accountId")==identity and (comment.get("updateAuthor") or {}).get("accountId")==identity:
                     body=self.text_from_document(comment.get("body"),8192)
                     if body.startswith(prefix) and body.endswith("Observational evidence only; no automatic replay."):
                         found.add(comment["id"])
-            total=page.get("total")
-            if type(total) is not int or total<start+len(comments):
-                return False
             if start+len(comments)>=total:
                 return len(found)==1
             if len(comments)!=50:

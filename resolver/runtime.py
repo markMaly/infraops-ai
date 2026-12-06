@@ -1213,6 +1213,86 @@ def resolver_training_rows_internal():
 	for observed in resolver_multi_training_rows():
 		yield json.dumps(observed,ensure_ascii=True)
 
+	for observed in resolver_forward_training_rows():
+		yield json.dumps(observed,ensure_ascii=True)
+
+
+def resolver_forward_training_rows():
+	"""Observational forward recovery export for future curated fine-tuning.
+
+	Never marks eligible_for_positive_review. Failed and ambiguous sequences
+	are included. Multi-target evidence must not contaminate single-target
+	verified_repair learning.
+	"""
+	with resolver_database.connect(DB) as db:
+		tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+		if not {'resolver_forward_memory','resolver_episodes','recovery_sequences'}<=tables:
+			return
+		rows=db.execute("""SELECT m.fingerprint,m.sequence_id,m.evidence,e.outcome,e.started,e.ended,s.state
+			FROM resolver_forward_memory m
+			JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation
+			JOIN recovery_sequences s ON s.id=m.sequence_id
+			WHERE e.ended IS NOT NULL AND e.outcome IN ('resolved','escalated','superseded')
+			ORDER BY e.ended,m.created LIMIT 10001""").fetchall()
+		recon=[]
+		if 'forward_reconciliation' in tables:
+			recon=db.execute("""SELECT r.sequence_id,r.disposition,r.previous_state FROM forward_reconciliation r
+				ORDER BY r.observed DESC LIMIT 10001""").fetchall()
+	if len(rows)>10000:
+		raise ValueError('Forward training export exceeds review bound')
+	dispositions={sequence:disposition for sequence,disposition,_ in recon}
+	for fingerprint,sequence,raw,outcome,started,ended,state in rows:
+		try:
+			proof=json.loads(raw)
+		except (ValueError,TypeError):
+			continue
+		if proof.get('sequence')!=sequence or proof.get('causal_attribution') is not False:
+			continue
+		if proof.get('write_authorization') is True or proof.get('authority') not in (None,'none'):
+			continue
+		label='forward_resolved_observed' if outcome=='resolved' and state=='completed' and proof.get('independent_health') is True else 'forward_escalated' if outcome=='escalated' else 'forward_ambiguous'
+		if dispositions.get(sequence)=='operator_review':
+			label='forward_operator_review'
+		elif dispositions.get(sequence)=='operator_released':
+			label='forward_operator_released'
+		yield {'schema_version':7,'record_type':'forward_recovery_observation',
+			'fingerprint_hash':hashlib.sha256(fingerprint.encode()).hexdigest(),
+			'sequence_hash':hashlib.sha256(sequence.encode()).hexdigest(),
+			'scenario':proof.get('scenario'),'label':label,
+			'acknowledged_starts':min(len(proof.get('operations') or []),4),
+			'recovery_seconds':round(ended-started,3) if started is not None and ended is not None and ended>=started else None,
+			'causal_attribution':False,'eligible_for_positive_review':False,
+			'requires_human_curation':True,'write_authorization':False}
+
+
+def forward_recovery_snapshot(database=None):
+	"""Read-only operational visibility; never write authority."""
+	path=database if database is not None else DB
+	result={'sequences':[],'quarantine':False,'reconciliation':[],'jira_delivery':[],'authority':'none','automatic_replay':False}
+	try:
+		with resolver_database.connect(path) as db:
+			tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+			if 'recovery_sequences' in tables:
+				result['quarantine']=bool(db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+				for sequence,contract,state,next_step,updated in db.execute("SELECT id,contract,state,next_step,updated FROM recovery_sequences ORDER BY updated DESC LIMIT 50"):
+					binding=db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence,)).fetchone() if 'forward_sequence_bindings' in tables else None
+					steps=db.execute("SELECT step,dispatch,state,updated FROM recovery_sequence_steps WHERE sequence_id=? ORDER BY step",(sequence,)).fetchall() if 'recovery_sequence_steps' in tables else []
+					acks=db.execute("SELECT dispatch,target FROM forward_step_tokens WHERE sequence_id=? ORDER BY step",(sequence,)).fetchall() if 'forward_step_tokens' in tables else []
+					result['sequences'].append({'sequence_id':sequence,'contract_sha256':contract,'state':state,'next_step':next_step,'updated':updated,
+						'incident':binding[0] if binding else None,'generation':binding[1] if binding else None,
+						'targets':json.loads(binding[2]) if binding else None,
+						'steps':[{'step':s,'dispatch':d,'state':st,'updated':u} for s,d,st,u in steps],
+						'physical_claims':[{'dispatch_id':d,'target':t} for d,t in acks],'authority':'none'})
+			if 'forward_reconciliation' in tables:
+				result['reconciliation']=[{'sequence_id':s,'incident':i,'generation':g,'previous_state':p,'disposition':d,'observed':o}
+					for s,i,g,p,d,o in db.execute("SELECT sequence_id,incident,generation,previous_state,disposition,observed FROM forward_reconciliation ORDER BY observed DESC LIMIT 50")]
+			if 'resolver_forward_jira_delivery' in tables:
+				result['jira_delivery']=[{'sequence_id':s,'state':st,'issue_key':k,'updated':u}
+					for s,st,k,u in db.execute("SELECT sequence_id,state,issue_key,updated FROM resolver_forward_jira_delivery ORDER BY updated DESC LIMIT 50")]
+	except (ValueError,TypeError,sqlite3.Error):
+		return {'sequences':[],'quarantine':True,'reconciliation':[],'jira_delivery':[],'authority':'none','status':'unavailable','automatic_replay':False}
+	return result
+
 
 def resolver_training_export():
 	"""One key epoch per export; manifest footer binds the exact JSONL bytes."""
@@ -2137,10 +2217,16 @@ def resolver_forward_tick(case,binding):
 
 
 def resolver_forward_terminal_tick(case,binding):
-	"""Dedicated terminal route; never invoke legacy single-target verification."""
+	"""Dedicated terminal route; never invoke legacy single-target verification.
+
+	Forward episodes resolve without AI review_running content generation, but
+	still traverse verification_review → review_running → resolved so the
+	shared state machine and episode outbox remain consistent. Observational
+	forward proof never inserts verified_repair into resolver_outcomes.
+	"""
 	ident,generation=case['id'],case['generation']
 	try:
-		if not binding or case['phase'] not in ('verifying','verification_review') or case['attempts']!=1:
+		if not binding or case['phase'] not in ('verifying','verification_review','review_running') or case['attempts']!=1:
 			raise ValueError('Invalid terminal case')
 		sequence=hashlib.sha256(json.dumps([ident,generation,binding],sort_keys=True,separators=(',',':')).encode()).hexdigest()
 		if case['operation']!=sequence:
@@ -2162,12 +2248,25 @@ def resolver_forward_terminal_tick(case,binding):
 				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'verifying',sequence):
 					return
 				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False})
-				# Separate observational memory from verified single-target repairs.
+				# Enrich observational memory without contaminating single-target learning.
+				memory={**proof,'fingerprint':case['fingerprint'],'scenario':binding['scenario'],
+					'targets':{name:({'kind':'docker','service':t['service'],'id':t['id']} if t['kind']=='docker' else {'kind':'technitium','device':t['device'],'dns_server':t.get('dns_server',name)}) for name,t in binding['targets'].items()},
+					'authority':'none','automatic_replay':False,'write_authorization':False}
 				db.execute("CREATE TABLE IF NOT EXISTS resolver_forward_memory (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)")
-				db.execute("INSERT OR IGNORE INTO resolver_forward_memory VALUES (?,?,?,?,?,?)",(sequence,ident,generation,case['fingerprint'],json.dumps(proof,sort_keys=True),time.time()))
+				db.execute("INSERT OR IGNORE INTO resolver_forward_memory VALUES (?,?,?,?,?,?)",(sequence,ident,generation,case['fingerprint'],json.dumps(memory,sort_keys=True),time.time()))
 			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and applications independently healthy.',expected_phase='verifying',next_at=time.time())
+		elif case['phase']=='verification_review':
+			resolver_move(ident,generation,'review_running','Forward terminal review; observational multi-target evidence only.',expected_phase='verification_review',next_at=time.time())
 		else:
-			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='verification_review')
+			# review_running: final CAS to resolved. Never classify as verified_repair.
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'review_running',sequence):
+					return
+				if db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(ident,generation)).fetchone():
+					raise ValueError('Forward episode contaminated by verified_repair')
+				resolver_log(db,ident,'forward_terminal_resolved',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'authority':'none'})
+			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='review_running')
 	except Exception:
 		resolver_move(ident,generation,'escalated','Forward terminal verification unavailable; no replay.')
 
