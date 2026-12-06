@@ -793,6 +793,7 @@ class AudE2EScenarios(unittest.TestCase):
             self.assertEqual(db.execute("SELECT claimed FROM mikrotik_poe_group_claims").fetchone()[0], 100.0)
         snap = mikrotik_poe_snapshot(db_path, now=130.0)
         ports = {p["key"]: p for p in snap["ports"]}
+        self.assertFalse(ports["crs1:ether4"].get("recovery_candidate"))
         self.assertFalse(ports["crs1:ether4"]["automatic_recover"])
         # After cooldown the stale claim is released and may be re-acquired.
         mikrotik_poe_collect(db_path, enr, obs, now=200.0)

@@ -72,13 +72,16 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
     elif detections and not actionable:
         blocked_reason = "historical_counters_only"
 
+    candidate = auto and role not in PROTECTED_ROLES and blocked_reason is None
     return {
         "device": target["device"],
         "interface": target["interface"],
         "role": role,
         "detections": detections,
         "diagnosed": diagnosed,
-        "automatic_recover": auto and role not in PROTECTED_ROLES and blocked_reason is None,
+        # Advisory-only: candidate ≠ armed automatic write (no accepted port adapter).
+        "recovery_candidate": candidate,
+        "automatic_recover": False,
         "blocked_reason": blocked_reason,
         "bounce_core_uplink": False,
         "bounce_management": False,

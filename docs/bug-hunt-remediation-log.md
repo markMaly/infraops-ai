@@ -151,9 +151,19 @@ Prior audits inspected selected modules only; green CI is not production readine
 
 ### New / residual risks
 
-- BUG-235 (new): PoE/port recovery remain advisory (`automatic_write=False`); no accepted physical adapter.
+- BUG-235: PoE/port remain advisory; `recovery_candidate` replaces misleading `automatic_recover=True` (always False until accepted adapter).
 - Remote-site transport (BUG-220) and nested finalize (BUG-224) remain release blockers for those features.
+- BUG-227/234/253 still open (runtime smoke / browser / Jira early-open reconcile).
+- DNS peer independence: software fixed on `dns-redundancy-v2` — **bindings must rotate off v1**.
+- Forward “completed” ≠ Jira `verified_repair` / causal success — intentional observational close.
 - Deployment: **NO-GO** for production physical writes until fencing enrollment + lab acceptance.
+
+### 2026-12-06 — Business-logic audit follow-up
+
+| ID | Pri | Fix | Status |
+|----|-----|-----|--------|
+| BL-001 | P1 | PoE/port: `automatic_recover` always False; eligibility is `recovery_candidate` | Fixed |
+| BL-NOGO | — | BUG-220/227/234/253 + empty rollback adapters + lab acceptance | Open (known) |
 
 ### CI
 

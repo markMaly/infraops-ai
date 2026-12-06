@@ -85,7 +85,9 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
         "attempts": attempts,
         "cooldown_ok": cooldown_ok,
         "redundant_group_protected": not group_conflict,
-        "automatic_recover": allowed,
+        # Advisory-only: candidate ≠ armed automatic write (no accepted PoE adapter).
+        "recovery_candidate": allowed,
+        "automatic_recover": False,
         "power_cycle_unknown": False,
         "authority": "none",
         "automatic_write": False,
@@ -158,13 +160,13 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
             result = evaluate_poe_recovery(spec, obs, durable_history, list(active_groups))
             # Advisory-only until accepted adapter exists — claim reservation only.
             # Do not burn attempt budget for advisory claims without a physical write.
-            if result["automatic_recover"] is True and spec["redundant_group"]:
+            if result.get("recovery_candidate") is True and spec["redundant_group"]:
                 claimed = db.execute(
                     "INSERT OR IGNORE INTO mikrotik_poe_group_claims VALUES (?,?,?,?)",
                     (spec["redundant_group"], spec["switch"], spec["port"], now),
                 ).rowcount
                 if claimed != 1:
-                    result = {**result, "automatic_recover": False, "reason": "redundant_group_claimed"}
+                    result = {**result, "recovery_candidate": False, "automatic_recover": False, "reason": "redundant_group_claimed"}
                 else:
                     active_groups.add(spec["redundant_group"])
                     result = {**result, "reason": "advisory_group_claim_reserved"}
