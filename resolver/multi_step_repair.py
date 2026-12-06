@@ -253,15 +253,19 @@ def production_multi_repair_dispatch(q):
         try:
             if not callable(plan.get("exclusive")) or plan["exclusive"]() is not True:
                 return {"status":"blocked","automatic_replay":False}
-            registry=plan["build"](dispatch)
             steps=list(plan["steps"])
-            if not 1<=len(steps)<=4 or len(set(steps))!=len(steps) or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps):
+            manifest=plan["acceptance_manifest"]
+            if not 1<=len(steps)<=4 or len(set(steps))!=len(steps) or set(manifest)!=set(steps) or not all(production_rollback_ready(*manifest[k]) for k in steps):
+                return {"status":"blocked","automatic_replay":False}
+            accepted={k:tuple(manifest[k]) for k in steps}
+            registry=plan["build"](dispatch)
+            if set(registry)!=set(steps) or any((registry[k]["target"],registry[k]["version"])!=accepted[k] for k in steps):
                 return {"status":"blocked","automatic_replay":False}
         except Exception:
             return {"status":"blocked","automatic_replay":False}
         def stop():
             try:
-                return os.environ.get("INFRAOPS_EXECUTOR_MULTI_REPAIR")!="1" or executor_stop_active() is not False or not production_multi_dispatch_bound(name,dispatch,contract) or plan["exclusive"]() is not True or not all(production_rollback_ready(registry[k]["target"],registry[k]["version"]) for k in steps)
+                return os.environ.get("INFRAOPS_EXECUTOR_MULTI_REPAIR")!="1" or executor_stop_active() is not False or not production_multi_dispatch_bound(name,dispatch,contract) or plan["exclusive"]() is not True or any(tuple(plan["acceptance_manifest"][k])!=accepted[k] or (registry[k]["target"],registry[k]["version"])!=accepted[k] or not production_rollback_ready(*accepted[k]) for k in steps)
             except Exception:
                 return True
         database=Path(BASE)/"automatic-multi-repair.sqlite"
