@@ -1,0 +1,78 @@
+"""Reference device-local transactional resource adapter.
+
+The protected resource and high-water fencing token share one SQLite commit.
+This is a real atomic contract for SQLite-owned state, not for systemctl,
+RouterOS, Docker or other external writers. No network or command interface.
+A trusted provisioner owns the database and issues tokens; never expose this
+class directly to model output or unauthenticated RPC.
+"""
+import json
+import re
+import sqlite3
+from contextlib import closing
+from .rollback_engine import canonical_state
+
+MAX_TOKEN = 2**63-1
+
+class DeviceFence:
+    def __init__(self,database):
+        self.database=database
+        with self.connect() as db,db:
+            db.execute("CREATE TABLE IF NOT EXISTS device_resources (target TEXT PRIMARY KEY, token INTEGER NOT NULL, state TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS device_fence_receipts (target TEXT NOT NULL, token INTEGER NOT NULL, dispatch TEXT NOT NULL UNIQUE, expected TEXT NOT NULL, desired TEXT NOT NULL, PRIMARY KEY(target,token))")
+
+    def connect(self):
+        return closing(sqlite3.connect(self.database,timeout=5))
+
+    @staticmethod
+    def validate_target(target):
+        if not isinstance(target,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",target):
+            raise ValueError("Invalid resource identity")
+
+    def provision(self,target,state):
+        self.validate_target(target)
+        with self.connect() as db,db:
+            db.execute("INSERT INTO device_resources VALUES (?,0,?)",(target,canonical_state(state)))
+
+    def read(self,target):
+        self.validate_target(target)
+        with self.connect() as db:
+            row=db.execute("SELECT token,state FROM device_resources WHERE target=?",(target,)).fetchone()
+        if row is None:
+            raise KeyError(target)
+        return row[0],json.loads(row[1])
+
+    def compare_and_write(self,target,token,dispatch,expected,desired):
+        self.validate_target(target)
+        if type(token) is not int or not 1<=token<=MAX_TOKEN:
+            raise ValueError("Invalid fencing token")
+        if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+            raise ValueError("Invalid dispatch")
+        before,after=canonical_state(expected),canonical_state(desired)
+        if before==after or set(expected)!=set(desired):
+            raise ValueError("Invalid state transition")
+        with self.connect() as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT token,state FROM device_resources WHERE target=?",(target,)).fetchone()
+            if row is None:
+                return "not_enrolled"
+            receipt=db.execute("SELECT target,token,expected,desired FROM device_fence_receipts WHERE dispatch=?",(dispatch,)).fetchone()
+            if receipt is not None:
+                return "duplicate" if receipt==(target,token,before,after) else "identity_conflict"
+            if token<=row[0]:
+                return "stale"
+            if row[1]!=before:
+                return "state_conflict"
+            changed=db.execute("UPDATE device_resources SET token=?,state=? WHERE target=? AND token=? AND state=?",(token,after,target,row[0],before)).rowcount
+            if changed!=1:
+                raise RuntimeError("Resource changed inside transaction")
+            db.execute("INSERT INTO device_fence_receipts VALUES (?,?,?,?,?)",(target,token,dispatch,before,after))
+            return "applied"
+
+    def receipt(self,dispatch):
+        """Read-only reconciliation; a receipt never authorizes replay."""
+        if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+            raise ValueError("Invalid dispatch")
+        with self.connect() as db:
+            row=db.execute("SELECT target,token FROM device_fence_receipts WHERE dispatch=?",(dispatch,)).fetchone()
+        return None if row is None else {"target":row[0],"token":row[1],"automatic_replay":False}
