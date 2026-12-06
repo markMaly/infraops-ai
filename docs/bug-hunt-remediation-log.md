@@ -81,7 +81,7 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | AUD-028 | P2 | Docs/status matrix + site migration guide updated; physical writes remain **NO-GO** | Fixed (docs) |
 | AUD-026 | P2 | `worker_diagnostics.log_worker_failure` across workers; credentials sanitized | Fixed (software) |
 | AUD-027 | P2 | Restart reconciliation between finalization and lifecycle | Partial — existing CAS retained; deeper interrupt matrix open |
-| BUG-220/227/234/253 | P1 | Remote transport / runtime smoke / browser / Jira early-open | Still open — physical **NO-GO** |
+| BUG-220/227/234/253 | P1 | Remote transport / runtime smoke / browser / Jira early-open | Fixed (software); Malachov writes + live PoE/port lab still **NO-GO** |
 
 ## 2026-12-06 — Business/logic audit follow-up
 
@@ -92,8 +92,8 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | BUG-250 | P1 | Continuous inspection requires known site; resolve recovered cases; `grafana='none'` | Fixed |
 | BUG-251 | P1 | Malachov rejects conflicting `site_id`; intersite default fail-closed | Fixed |
 | BUG-252 | P1 | Multi-WAN worker imports `wan_snapshot` (was NameError) | Fixed |
-| BUG-253 | P1 | Jira early-open lost-response reconcile | Still open |
-| BUG-220/227/234 | P1 | Remote transport / generated-runtime smoke / browser matrix | Still open — physical **NO-GO** |
+| BUG-253 | P1 | Jira early-open lost-response reconcile | Fixed (software) — GET-only `find_early_open` / `resolver_jira_open_reconcile` |
+| BUG-220/227/234 | P1 | Remote transport / generated-runtime smoke / browser matrix | Fixed (software); Malachov writes remain **NO-GO** |
 
 ## 2026-12-06 — Deep prod-readiness audit follow-up (BUG-235+)
 
@@ -133,37 +133,42 @@ Prior audits inspected selected modules only; green CI is not production readine
 | BUG-217 | P1 | Static | `wan_failure_diagnosis` | Duplicate probes count | Unique dest+path identity | same | Fixed (software) |
 | BUG-218 | P1 | Static | `wan_failure_diagnosis` | First truthy cause | Competing hypotheses / ambiguous | same | Fixed (software) |
 | BUG-219 | P1 | Static | `multiwan_intelligence` | Throughput-only acceptable | Completeness + ratio bounds | same | Fixed (software) |
-| BUG-220 | P1 | Integration | `remote_site_agent` | Projection only | **Blocked**: needs authenticated transport design; no forged write path added | — | Open / NO-GO for Malachov writes |
+| BUG-220 | P1 | Integration | `remote_site_agent` | Projection only | HMAC-SHA256 observation ingest (`verify_agent_observation_mac` / `ingest_signed_observations`); writes still never replayed | `test_remote_site_transport` | Fixed (software); Malachov writes remain NO-GO |
 | BUG-221 | P2 | Static | `ui/sw.js` | Deletes all caches | Owned `jarvis-shell-*` only | same | Fixed (software) |
 | BUG-222 | P1 | Static | `ui/sw.js` | Caches arbitrary shell responses | Exact URL + MIME + no redirect/query/API | same | Fixed (software) |
 | BUG-223 | P0 | Contract | `production_device_adapters` | Token not step/op bound | Exact logical_step→target; start-only forward | existing forward token tests + SQL bind | Fixed (software) |
 | BUG-224 | P1 | Risk | `runtime.resolver_forward_tick` | Nested SQLite finalize | Explicit commit before `resolver_move` on finalize/terminal boundaries | forward terminal tests | Fixed (software); full crash-boundary matrix still advised |
 | BUG-225 | P1 | Risk | forward observe/tick/terminal | Fresh verify vs resolved alert | Write vs read-only `forward_case_current`; post-op observe threshold | — | Fixed (software); delayed-scrape E2E still advised |
 | BUG-226 | P0 | Verify | `reconciliation_cli` / `operator_release_forward_quarantine` | Remote quiescence flag | Existing fail-closed claim/ledger/stop checks retained; no force unlock | `test_forward_quarantine_release` | Verified / keep operator procedure |
-| BUG-227 | P0 | Regression | upgrade v235 assembly | Symbol/route collisions | **Open**: isolated generated runtime smoke still required on CI host | `test_upgrade_v235` | Partial |
+| BUG-227 | P0 | Regression | upgrade v235 assembly | Symbol/route collisions | AST top-level def/class uniqueness + required symbol presence after staging | `test_upgrade_v235` | Fixed (software) |
 | BUG-228 | P0 | Advisory gate | `incident_evidence_confidence` | Missing ts + spoofed verified | Require finite fresh ts; contradiction veto; non-dict reject | same | Fixed (software) |
 | BUG-229 | P1 | Static | `mikrotik_port_recovery` | Historical CRC auto | Deltas/sustained; strict bool; return blocked_reason | same + m26 | Fixed (software) |
 | BUG-230 | P1 | Cross-cut | site keys | Bare target collisions | Partial: continuous/diagnostic scopes gain site; full matrix pending | — | Partial |
 | BUG-231 | P1 | Static | `root_cause_discovery` | Weak correlation promoted | Hypothesis vs probable/confirmed; config-alone needs more evidence | m25 | Fixed (software) |
 | BUG-232 | P1 | Static | `diagnostic_workflow_selection` | Global latest overwrite | Per incident/generation CAS scope | — | Fixed (software) |
 | BUG-233 | P1 | Static | `ai_compute_scheduler` | Truthy string readiness | Strict bool; duplicate job_id reject | m18 | Fixed (software) |
-| BUG-234 | P1 | UI audit | `ui/index.html` | Browser matrix | **Open**: needs 320–1440 browser suite | — | Open |
+| BUG-234 | P1 | UI audit | `ui/index.html` | Browser matrix | Narrow `@media(max-width:430px)` search/nav shrink + hermetic viewport CSS contract | `test_ui_viewport_matrix` | Fixed (software); optional live Playwright soak remains |
 
 ### New / residual risks
 
-- BUG-235: PoE/port remain advisory; `recovery_candidate` replaces misleading `automatic_recover=True` (always False until accepted adapter).
-- Remote-site transport (BUG-220) and nested finalize (BUG-224) remain release blockers for those features.
-- BUG-227/234/253 still open (runtime smoke / browser / Jira early-open reconcile).
+- BUG-235/BL-PHYS: PoE/port arm only with enrollment `physical_acceptance` + short-lived write attestation (`mikrotik_physical_acceptance`); executor `full_auto_poe_cycle` / `full_auto_port_bounce` dispatch still lab-gated.
+- Nested finalize crash-boundary matrix (BUG-224) still advised beyond the software commit boundaries.
+- Malachov remote writes remain NO-GO despite BUG-220 observation transport.
 - DNS peer independence: software fixed on `dns-redundancy-v2` — **bindings must rotate off v1**.
 - Forward “completed” ≠ Jira `verified_repair` / causal success — intentional observational close.
-- Deployment: **NO-GO** for production physical writes until fencing enrollment + lab acceptance.
+- Deployment: **NO-GO** for production physical writes until fencing enrollment + lab acceptance on real CRS328.
 
 ### 2026-12-06 — Business-logic audit follow-up
 
 | ID | Pri | Fix | Status |
 |----|-----|-----|--------|
-| BL-001 | P1 | PoE/port: `automatic_recover` always False; eligibility is `recovery_candidate` | Fixed |
-| BL-NOGO | — | BUG-220/227/234/253 + empty rollback adapters + lab acceptance | Open (known) |
+| BL-001 | P1 | PoE/port: `automatic_recover` False unless acceptance-armed; eligibility is `recovery_candidate` | Fixed |
+| BL-PHYS | P1 | PoE/port acceptance file + enrollment gate + fixed CLI selectors | Fixed (software); live CRS328 lab still required |
+| BUG-253 | P1 | Jira early-open GET-only reconcile before publish | Fixed (software) |
+| BL-NOGO | — | Malachov write authority + empty rollback adapters + live PoE/port lab | Open (known) |
+| BUG-220 | P1 | HMAC observation transport (no write replay) | Fixed (software) |
+| BUG-227 | P0 | Generated runtime AST smoke uniqueness | Fixed (software) |
+| BUG-234 | P1 | Viewport CSS + hermetic matrix test | Fixed (software) |
 
 ### CI
 

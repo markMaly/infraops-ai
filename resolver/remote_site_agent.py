@@ -1,6 +1,8 @@
 """F89: lightweight remote-site agent contract — buffer observations, never auto-replay writes."""
 from .worker_diagnostics import log_worker_failure
-from .worker_inputs import live_payload_or_skip, env_json
+from .worker_inputs import live_payload_or_skip, env_json, test_inject_enabled
+import hashlib
+import hmac
 import json
 import re
 import sqlite3
@@ -8,6 +10,55 @@ import time
 from contextlib import closing
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def _canonical_observation_body(events, connectivity_up):
+    return json.dumps(
+        {"connectivity_up": connectivity_up, "events": events},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def verify_agent_observation_mac(secret, agent_id, body_bytes, provided_mac):
+    """HMAC-SHA256 hex digest over agent_id + canonical body; constant-time compare."""
+    if not isinstance(secret, (str, bytes)) or secret == "" or secret == b"":
+        return False
+    if not isinstance(agent_id, str) or not isinstance(provided_mac, str):
+        return False
+    if not isinstance(body_bytes, (bytes, bytearray)):
+        return False
+    key = secret.encode("utf-8") if isinstance(secret, str) else secret
+    material = agent_id.encode("utf-8") + b"\n" + bytes(body_bytes)
+    expected = hmac.new(key, material, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, provided_mac)
+
+
+def ingest_signed_observations(database, enrollment, agent_id, events, connectivity_up, *, secret, mac, now=None):
+    """Verify a signed observation batch and collect for that agent only.
+
+    Never processes infrastructure_write kinds (rejected by buffer_observations).
+    """
+    if not isinstance(secret, (str, bytes)) or secret == "" or secret == b"":
+        raise ValueError("Missing transport secret")
+    if not isinstance(agent_id, str) or not _ID.fullmatch(agent_id):
+        raise ValueError("Invalid agent_id")
+    specs = remote_site_agent_enrollment(enrollment)
+    entry = next((spec for spec in specs if spec["agent_id"] == agent_id), None)
+    if entry is None:
+        raise ValueError("Unknown agent_id")
+    body = _canonical_observation_body(events, connectivity_up)
+    if not verify_agent_observation_mac(secret, agent_id, body, mac):
+        raise ValueError("Invalid observation MAC")
+    buffered = buffer_observations(entry, events, connectivity_up)
+    remote_site_agent_collect(
+        database,
+        [entry],
+        {agent_id: events},
+        {agent_id: connectivity_up},
+        now=now,
+    )
+    return buffered
 
 
 def remote_site_agent_enrollment(entries):
@@ -159,6 +210,23 @@ def remote_site_agent_worker():
                         events,
                         connectivity,
                     )
+                # BUG-220: signed observation transport under TEST_INJECT only.
+                # Without TRANSPORT_SECRET, do not fabricate observations from env.
+                secret = os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET") or ""
+                if secret and test_inject_enabled("INFRAOPS_REMOTE_SITE_AGENT_TEST_INJECT"):
+                    signed_body = os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_SIGNED_BODY")
+                    signed_mac = os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_SIGNED_MAC")
+                    if signed_body and signed_mac:
+                        payload = json.loads(signed_body)
+                        ingest_signed_observations(
+                            DB,
+                            env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT", "[]"),
+                            payload["agent_id"],
+                            payload["events"],
+                            payload["connectivity_up"],
+                            secret=secret,
+                            mac=signed_mac,
+                        )
         except Exception as exc:
             log_worker_failure('remote_site_agent', exc)
         time.sleep(120)

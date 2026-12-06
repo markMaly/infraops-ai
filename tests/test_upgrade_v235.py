@@ -17,15 +17,15 @@ class V235StagingTests(unittest.TestCase):
         agent=v226.load_upgrade('233').patch_agent(agent)
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
-            (base/'app.py').write_text(agent)
-            (base/'executor.py').write_text(executor)
+            (base/'app.py').write_text(agent,encoding='utf-8')
+            (base/'executor.py').write_text(executor,encoding='utf-8')
             with mock.patch.object(sys,'argv',['upgrade',str(base/'app.py'),str(base/'executor.py'),str(base/'v234')]):
                 v226.load_upgrade('234').main()
             upgrade=v226.load_upgrade('235')
             with mock.patch.object(sys,'argv',['upgrade',str(base/'v234/app.py'),str(base/'v234/executor.py'),str(base/'v235')]):
                 upgrade.main()
-            staged=(base/'v235/app.py').read_text()
-            guard=(base/'v235/executor.py').read_text()
+            staged=(base/'v235/app.py').read_text(encoding='utf-8')
+            guard=(base/'v235/executor.py').read_text(encoding='utf-8')
             compile(staged,'app.py','exec')
             compile(guard,'executor.py','exec')
             self.assertIn('"version":"2.35"',staged)
@@ -104,6 +104,24 @@ class V235StagingTests(unittest.TestCase):
             exec(compile(ast.fix_missing_locations(wrapper),"manual_gate","exec"),ns)
             self.assertEqual(ns["check_manual"]("approve")["status"],"blocked")
             self.assertEqual(ns["check_manual"]("reject"),"continue")
-            self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
+            # BUG-227: staged app must keep unique top-level defs (legacy
+            # allowlisted overlaps only) and retain critical symbols (prefer AST).
+            staged_tree=ast.parse(staged)
+            top_names=[]
+            for node in staged_tree.body:
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                    top_names.append(node.name)
+            allowlist={
+                "_ingest","alert_evidence","device_rpc","healing_worker",
+                "incident_worker","incidents_list","km_context","locate_host",
+            }
+            duplicates=sorted({name for name in top_names if top_names.count(name)>1 and name not in allowlist})
+            self.assertEqual(duplicates,[],f"duplicate top-level names: {duplicates}")
+            symbol_names=set(top_names)
+            for required in ("remote_site_agent_snapshot","mikrotik_poe_snapshot","resolver_jira_worker"):
+                self.assertGreaterEqual(staged.count(required),1,required)
+                self.assertIn(required,symbol_names,required)
+            if sys.platform != "win32":
+                self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
                 upgrade.patch_agent(staged)

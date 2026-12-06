@@ -30,7 +30,7 @@ def patch_agent(source):
     end='# END RESOLVER V232\\n'.replace('\\n','\n')
     a=source.index(begin)+len(begin)
     b=source.index(end,a)
-    source=source[:a]+(ROOT/'resolver/runtime.py').read_text().expandtabs(4)+'\n'+source[b:]
+    source=source[:a]+(ROOT/'resolver/runtime.py').read_text(encoding='utf-8').expandtabs(4)+'\n'+source[b:]
     source=once(source,"'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()","'bytes':p.stat().st_size,'modified':p.stat().st_mtime,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()")
     modules=[]
     for name in ["credential_store","integration_profiles","integration_service","integration_checks","integration_http_adapters","integration_ssh_adapter","integration_registry","jira_sync","topology_memory","topology_inventory","local_ai_probe","ai_power","worker_supervisor","root_cause","incident_correlation","topology_graph","topology_changes","config_drift","infrastructure_knowledge","knowledge_bridge","runbook_learning","adaptive_routing","autonomous_registry","change_impact","incident_retrieval","digital_twin","capacity_prediction","desired_state","recovery_readiness","recovery_scenarios","ai_quality","service_recovery","network_recovery","wan_health","nas_health","fibaro_health","monitoring_evidence","monitoring_direct_health","application_health","synthetic_journeys","docker_recovery","executor_guard","recovery_orchestration","recovery_strategy","forward_recovery","troubleshooting","repair_planner","network_auto","wan_recovery","wan_route_recovery","wan_controller_recovery","nas_recovery","fibaro_recovery","cloudflare_recovery","certificate_health","preventive_maintenance","problem_management","rca_engine","log_correlation","rca_review","cloudflare_auto","maintenance_recovery","learning_quality","metric_correlation","predictive_prevention","preventive_remediation","problem_lifecycle","local_ai_benchmark","continuous_learning","model_registry","training_privacy","cloud_prompt_privacy","auto_policy","repair_transaction","rollback_snapshot_store","rollback_engine","transaction_recovery","agent_orchestrator","decision_supervisor","reliability_engineering","autonomy_control","decision_audit","event_timeline","device_classification","zyxel_wifi","wifi_rf_optimizer","port_intelligence","multiwan_intelligence","connectivity_investigation","fibaro_twin","smarthome_integration_health","netatmo_heating","smarthome_dependency_recovery","smarthome_battery","smarthome_dashboard","raspberry_pi_fleet","technitium_fleet","nuc_control_plane","qnap_storage","plex_media","hdhomerun_tv","site_architecture","malachov_integration","remote_site_agent","cross_site_connectivity","distributed_incidents","cross_site_dr","personalized_awareness","nl_investigation","personal_dashboard","infrastructure_briefing","voice_interface","maintenance_calendar","local_ai_hardware","ai_compute_scheduler","infra_model_evaluation","local_model_finetune","engineering_backlog","infrastructure_evolution","continuous_inspection","hidden_problem_detection","root_cause_discovery","diagnostic_workflow_selection","incident_evidence_confidence","recovery_eligibility","mikrotik_router_health","mikrotik_port_recovery","mikrotik_poe_recovery","mikrotik_config_drift_recovery","mikrotik_script_recovery","mikrotik_management_path","wan_autonomous_healing","offline_independence","platform_reliability","advanced_diagnostics","operational_memory_advanced","infrastructure_simulation","personal_automation"]:
@@ -128,19 +128,19 @@ def patch_agent(source):
     compile(result,'app.py','exec')
     return result
 def patch_executor(source):
-    guard=(ROOT/'resolver/executor_guard.py').read_text()
+    guard=(ROOT/'resolver/executor_guard.py').read_text(encoding='utf-8')
     # Keep the original local guard available, but make all executor callers use both gates.
     guard=guard.replace('def executor_stop_active():','def executor_local_stop_active():').replace('return executor_stop_active() or unified_agent_stop_active()','return executor_local_stop_active() or unified_agent_stop_active()')
     guard+='\nexecutor_stop_active=unified_executor_stop_active\n'
     anchor="def decide(ident,action,source='manual'):"
     source=once(source,anchor,guard+"\n"+anchor+"\n    if executor_stop_active():\n        return {'status':'blocked','error':'Executor emergency stop active'}")
-    projection=(ROOT/'resolver/routeros_topology_read.py').read_text()
+    projection=(ROOT/'resolver/routeros_topology_read.py').read_text(encoding='utf-8')
     source=once(source,anchor,projection+"\n"+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_topology_read':\n        return routeros_topology_dispatch(q)\n    if op == 'ssh_read':")
-    compliance=(ROOT/'resolver/routeros_compliance_read.py').read_text()
+    compliance=(ROOT/'resolver/routeros_compliance_read.py').read_text(encoding='utf-8')
     source=once(source,anchor,compliance+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_compliance_read':\n        return routeros_compliance_dispatch(q)\n    if op == 'ssh_read':")
-    link_read=(ROOT/'resolver/routeros_link_read.py').read_text()
+    link_read=(ROOT/'resolver/routeros_link_read.py').read_text(encoding='utf-8')
     source=once(source,anchor,link_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_link_read':\n        return routeros_link_dispatch(q)\n    if op == 'ssh_read':")
     for name in ('auto_policy','production_device_adapters','repair_transaction','rollback_engine','rollback_snapshot_store','multi_step_repair','transaction_recovery','full_auto_service','bound_service_approval','full_auto_docker','routeros_access_repair','enrolled_maintenance','forward_dispatch'):
@@ -155,7 +155,7 @@ def patch_executor(source):
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_inventory':\n        return production_multi_repair_inventory(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'repair_reconciliation_inventory':\n        return production_reconciliation_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'repair_application_ack':\n        return production_application_ack(q)\n    if op == 'ssh_read':")
-    route_read=(ROOT/'resolver/routeros_wan_route_read.py').read_text()
+    route_read=(ROOT/'resolver/routeros_wan_route_read.py').read_text(encoding='utf-8')
     source=once(source,anchor,route_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_wan_route_read':\n        return routeros_wan_route_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"            result['service'] = enrolled_service_state(config)","            result['unit'] = enrolled_unit(config)\n            result['service'] = enrolled_service_state(config)")
@@ -185,9 +185,9 @@ def patch_executor(source):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('agent',type=Path);p.add_argument('executor',type=Path);p.add_argument('output',type=Path);a=p.parse_args()
-    outputs={'app.py':patch_agent(a.agent.read_text()),'executor.py':patch_executor(a.executor.read_text())}
+    outputs={'app.py':patch_agent(a.agent.read_text(encoding='utf-8')),'executor.py':patch_executor(a.executor.read_text(encoding='utf-8'))}
     compile(outputs['executor.py'],'executor.py','exec')
     a.output.mkdir(mode=0o700)
     for name,content in outputs.items():
-        path=a.output/name;path.touch(mode=0o600,exist_ok=False);path.write_text(content)
+        path=a.output/name;path.touch(mode=0o600,exist_ok=False);path.write_text(content,encoding='utf-8')
 if __name__=='__main__': main()

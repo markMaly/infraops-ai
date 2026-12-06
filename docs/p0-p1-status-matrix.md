@@ -11,13 +11,13 @@ Software completeness is tracked separately from physical lab acceptance. Column
 | Worker live feeds | Done | Partial | Inject gated | Done | Live adapters pending | `None` without TEST_INJECT; production forbids inject |
 | PWA authenticated HTML | Done | Done | Deploy ui/ | Browser pending | — | Public offline.html shell only; `/` never cached |
 | Evidence / eligibility gates | Done | Done | Done | Done | N/A | Stop unknown fail-closed; enrollment physical_acceptance |
-| MikroTik mgmt/port/PoE | Done advisory | Advisory | Off | Done | Adapter acceptance | No automatic_write |
+| MikroTik mgmt/port/PoE | Acceptance-gated | Advisory until attestation | Off | Done | Enrollment + write-acceptance file | `automatic_write` only when accepted; executor RPC lab still pending |
 | Zyxel / WAN / Multi-WAN | Done advisory | Advisory | Off | Done | Nebula + V10 preserve | Unknown≠outage; independent probes |
 | Monitoring forward (Prom/Loki/Grafana/Alloy) | Done | Done | Done | Done | Enrollment + fencing | Bootstrap readiness separate from terminal verify |
 | Device fencing token isolation | Done | Done | Done | Done | Host helper installed | Forward token exact step/op/start-only |
 | Operator quarantine release | Done | Done | CLI docs | Done | Operator procedure | No force-unlock; `release-forward` CLI |
 | Abandoned sequence reconciliation | Done | Done | Done | Done | N/A | Exclude-before-LIMIT; blocked-with-token |
-| Remote site agent | Projection only | **NO-GO** | — | Partial | Transport missing | BUG-220 open |
+| Remote site agent | Observation HMAC transport | Writes **NO-GO** | — | Done (obs) | Secret + enrollment | Writes never auto-replayed |
 | Production rollback adapters | Explicitly empty | Status API | `/rollback-status` | Done | **Blocker for all platforms** | `PRODUCTION_ROLLBACK_ADAPTERS={}` |
 | Forward incident memory | Done | Done | Done | Done | N/A | Observational only; not `verified_repair` |
 | Forward training export | Done | Done | Via training export | Done | Human curation | `eligible_for_positive_review=false` |
@@ -25,7 +25,7 @@ Software completeness is tracked separately from physical lab acceptance. Column
 | Multi-audit author validation | Done | Done | Done | Existing | N/A | Matches forward evidence author checks |
 | Ops visibility | Done | Done | `/forward-recovery` | Done | Admin token | Sequences, quarantine, reconciliation, Jira delivery |
 | PWA shell | Done | Done | Done | Static | — | Owned jarvis-shell caches only |
-| UI contract / mobile | Open | Open | — | Pending browser | — | BUG-234 |
+| UI contract / mobile | Narrow CSS done | Done (hermetic) | — | Viewport matrix | Optional device soak | BUG-234 software fixed |
 | Maintenance helpers (QNAP/Plex/Fibaro/WAN/Cert) | Candidates only | Gated off | Docs | Helper tests | **Required before enable** | See `docs/p0-maintenance-acceptance.md` |
 | Bytecode hygiene | Done | N/A | N/A | `git ls-files` | N/A | BUG-207 |
 
@@ -60,9 +60,8 @@ Software completeness is tracked separately from physical lab acceptance. Column
 
 **Production physical writes: NO-GO** until:
 - Lab enrollment + fencing acceptance on real Bernolákovo/Malachov devices
-- BUG-220 authenticated remote-site transport
-- BUG-227 generated agent/executor smoke on CI host for this HEAD
-- BUG-234 browser/PWA matrix
+- Malachov remote write authority (BUG-220 observations only; writes stay NO-GO)
+- Live CRS328 PoE/port executor dispatch + attestation drill (software gate ready)
 - Operator quarantine release drill with real stop/quiescence
 
 Green unit coverage is necessary but not sufficient for production.
