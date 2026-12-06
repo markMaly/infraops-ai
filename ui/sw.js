@@ -97,7 +97,8 @@ self.addEventListener('fetch', (event) => {
       const fresh = await fetch(req, { cache: 'no-store', redirect: 'manual', credentials: 'same-origin' });
       if (isPublicShellResponse(url, fresh)) {
         const cache = await caches.open(SHELL);
-        cache.put(req, fresh.clone());
+        // RES-009: await put so activate rotation cannot drop a just-fetched shell asset.
+        await cache.put(req, fresh.clone());
       }
       return fresh;
     } catch (err) {

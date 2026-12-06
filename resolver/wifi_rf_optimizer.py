@@ -172,15 +172,24 @@ def wifi_rf_recommendations(site_snapshot, enrollment_entry):
 def wifi_rf_collect(database, enrollment, zyxel_snapshot, now=None):
     now = time.time() if now is None else now
     specs = wifi_rf_enrollment(enrollment)
-    sites = {s.get("device"): s for s in (zyxel_snapshot or {}).get("sites", []) if isinstance(s, dict)}
+    sites_list = [s for s in (zyxel_snapshot or {}).get("sites", []) if isinstance(s, dict)]
+    # RES-006: enrollment site may match Zyxel device id or site_id.
+    by_device = {s.get("device"): s for s in sites_list}
+    by_site = {s.get("site_id"): s for s in sites_list}
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS wifi_rf_latest (site TEXT PRIMARY KEY, observed REAL, result TEXT)")
     active = set()
     for spec in specs:
         active.add(spec["site"])
-        snap = sites.get(spec["site"])
+        snap = by_device.get(spec["site"]) or by_site.get(spec["site"])
         # REM-005: never invent RF advice from non-actionable / stale Zyxel snapshots.
+        # RES-007: invalidate prior advice when live evidence is no longer actionable.
         if not isinstance(snap, dict) or snap.get("actionable") is not True or snap.get("historical_only") is True:
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute(
+                    "UPDATE wifi_rf_latest SET observed=? WHERE site=?",
+                    (now - 1801, spec["site"]),
+                )
             continue
         result = wifi_rf_recommendations(snap, spec)
         with closing(sqlite3.connect(database)) as db, db:

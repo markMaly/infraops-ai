@@ -99,6 +99,23 @@ def _resume_completed_forward_dispatch(db,ident,generation,operation):
 		).fetchone()
 		if row:
 			sequence=row[0]
+	# RES-001: terminal_review crash window — physical done, finalize not committed.
+	# Hold dispatching so the next tick can finalize; never escalate.
+	if sequence is None and 'forward_sequence_bindings' in tables:
+		row=db.execute(
+			"""SELECT s.id FROM recovery_sequences s
+			   JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+			   WHERE b.incident=? AND b.generation=? AND s.state='terminal_review'
+			     AND (? IS NULL OR s.id=?) LIMIT 1""",
+			(ident,generation,operation,operation),
+		).fetchone()
+		if row:
+			# Keep operation NULL so resolver_forward_tick remains eligible to finalize.
+			return db.execute(
+				"""UPDATE resolver_cases SET next_at=?,detail=?
+				   WHERE id=? AND generation=? AND phase='dispatching'""",
+				(time.time(),'Resume forward finalize after terminal_review interrupt.',ident,generation),
+			).rowcount==1
 	if not sequence:
 		return False
 	return db.execute(
@@ -119,7 +136,13 @@ def resolver_worker_restarted(worker):
 					resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
 					continue
 				detail='Worker terminated during active stage; inspect audit before retrying.'
-				db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=?",(detail,ident,generation))
+				# RES-003: phase CAS so a concurrent resume/move is not overwritten.
+				escalated=db.execute(
+					"UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",
+					(detail,ident,generation),
+				).rowcount==1
+				if not escalated:
+					continue
 				db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE id=?",(time.time(),ident))
 				db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(time.time(),ident,generation))
 				db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
@@ -1353,7 +1376,11 @@ def forward_recovery_snapshot(database=None):
 		with resolver_database.connect(path) as db:
 			tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 			if 'recovery_sequences' in tables:
-				result['quarantine']=bool(db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+				# RES-008: use AUD-005 quarantine semantics (degraded may release).
+				if 'forward_recovery_quarantine' in globals():
+					result['quarantine']=bool(forward_recovery_quarantine(db))
+				else:
+					result['quarantine']=bool(db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
 				for sequence,contract,state,next_step,updated in db.execute("SELECT id,contract,state,next_step,updated FROM recovery_sequences ORDER BY updated DESC LIMIT 50"):
 					binding=db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence,)).fetchone() if 'forward_sequence_bindings' in tables else None
 					steps=db.execute("SELECT step,dispatch,state,updated FROM recovery_sequence_steps WHERE sequence_id=? ORDER BY step",(sequence,)).fetchall() if 'recovery_sequence_steps' in tables else []
@@ -2349,10 +2376,13 @@ def resolver_forward_tick(case,binding):
 				resolver_log(db,ident,'forward_recovery_degraded',{'generation':generation,'sequence':sequence,'redundancy_complete':False})
 				db.commit()
 			resolver_move(ident,generation,'verifying','Forward recovery degraded redundancy; surviving peers protected; independent verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
-		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack','busy'):
-			# busy = temporary write-domain contention; never escalate a healthy wait.
+		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack','busy','claimed'):
+			# busy/claimed = temporary write-domain contention; never escalate a healthy wait.
 			with resolver_database.connect(DB) as db:
-				db.execute("UPDATE resolver_cases SET next_at=? WHERE id=? AND generation=? AND phase='dispatching'",(time.time()+15,ident,generation))
+				db.execute(
+					"UPDATE resolver_cases SET next_at=?,detail=? WHERE id=? AND generation=? AND phase='dispatching'",
+					(time.time()+15,'Forward recovery '+status+'; wait for settle/reconcile.',ident,generation),
+				)
 		elif status in ('uncertain','blocked'):
 			# Physical ambiguity stays quarantined; hold the case for operator review.
 			with resolver_database.connect(DB) as db:
@@ -2413,7 +2443,13 @@ def resolver_forward_terminal_tick(case,binding):
 						(time.time()+30,'Degraded terminal waiting for verified physical claims.',ident,generation),
 					)
 				return
-			observed_at=time.time()
+			# RES-010: observe after the last durable step stamp, not wall clock.
+			with resolver_database.connect(DB) as db:
+				floor=db.execute(
+					"SELECT MAX(updated) FROM recovery_sequence_steps WHERE sequence_id=?",
+					(sequence,),
+				).fetchone()
+			observed_at=floor[0] if floor and type(floor[0]) in (int,float) else case['started']
 			healthy_any=False
 			for name,target in binding['targets'].items():
 				obs=resolver_forward_observe(target,observed_at)
@@ -2711,9 +2747,21 @@ def resolver_tick():
 	with resolver_database.connect(DB) as db:
 		forward_claim=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_sequence_bindings'").fetchone() and db.execute("SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=?",(ident,generation)).fetchone())
 	if forward_claim or forward_binding is not None:
+		# RES-005: do not orphan terminal_review/degraded/completed behind a deadline escalate.
 		if time.time()-c['started']>settings['deadline_seconds']:
-			resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
-			return
+			seq_state=None
+			with resolver_database.connect(DB) as db:
+				if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone():
+					row=db.execute(
+						"""SELECT s.state FROM recovery_sequences s
+						   JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+						   WHERE b.incident=? AND b.generation=? LIMIT 1""",
+						(ident,generation),
+					).fetchone()
+					seq_state=row[0] if row else None
+			if seq_state not in ('terminal_review','degraded','completed'):
+				resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
+				return
 		if forward_claim and phase in ('verifying','verification_review','review_running'):
 			resolver_forward_terminal_tick(c,forward_binding)
 			return

@@ -15,6 +15,16 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | AUD-040 | P1 | Management-path worker CHANGE/STATUS only via TEST_INJECT (`live_payload_or_skip`) | Fixed |
 | AUD-041 | P2 | Wi-Fi RF client density ≠ congestion; channel advice needs util+retries | Fixed |
 | AUD-042 | P2 | Peer observed-healthy ledger never observes under write lock | Fixed |
+| RES-001 | P0 | Resume holds `terminal_review` crash window (no escalate) so finalize can finish | Fixed |
+| RES-002 | P1 | Forward `claimed` status holds dispatching like busy | Fixed |
+| RES-003 | P1 | Watchdog escalate uses phase CAS | Fixed |
+| RES-004 | P1 | Healthy peers count without write-acceptance flicker → no false degrade | Fixed |
+| RES-005 | P1 | Forward deadline skips escalate for terminal_review/degraded/completed | Fixed |
+| RES-006 | P1 | Wi-Fi RF enrollment matches Zyxel device or site_id | Fixed |
+| RES-007 | P1 | Non-actionable Zyxel invalidates prior RF advice | Fixed |
+| RES-008 | P1 | Snapshot quarantine uses AUD-005 `forward_recovery_quarantine` | Fixed |
+| RES-009 | P2 | SW `cache.put` awaited | Fixed |
+| RES-010 | P2 | Degraded terminal observe floor uses last step stamp | Fixed |
 
 ## 2026-12-06 — Follow-up defect sweep
 

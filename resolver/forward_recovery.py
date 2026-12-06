@@ -369,11 +369,12 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                     if obs is None:
                         unreachable_remain=True
                         continue
+                    # RES-004: healthy peers count regardless of write-acceptance flicker.
+                    if obs=="healthy":
+                        continue
                     if obs=="stopped" and acc:
                         remaining_recoverable=True
                         remaining_indexes.append(j)
-                    elif obs=="healthy" and acc:
-                        continue
                     else:
                         unreachable_remain=True
                 if remaining_recoverable:

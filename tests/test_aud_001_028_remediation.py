@@ -634,14 +634,18 @@ class AudE2EScenarios(unittest.TestCase):
         self.assertEqual(second["paths"]["starlink"]["wan_status"], "healthy")
         self.assertEqual(snap["paths"]["starlink"]["wan_status"], "healthy")
 
-    def test_resume_forward_with_null_operation(self):
-        """REM-002 crash window: finalization committed, operation still NULL."""
+    def _resume_helper(self):
         import time as time_mod
         source = Path("resolver/runtime.py").read_text(encoding="utf-8")
         start = source.index("def _resume_completed_forward_dispatch")
         end = source.index("\ndef resolver_worker_restarted")
         ns = {"sqlite3": sqlite3, "time": time_mod}
         exec(compile(source[start:end], "runtime.py", "exec"), ns)
+        return ns["_resume_completed_forward_dispatch"]
+
+    def test_resume_forward_with_null_operation(self):
+        """REM-002 crash window: finalization committed, operation still NULL."""
+        resume = self._resume_helper()
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         db_path = str(Path(tmp.name) / "agent.sqlite")
@@ -667,11 +671,40 @@ class AudE2EScenarios(unittest.TestCase):
             db.execute("INSERT INTO recovery_sequences VALUES (?,?,?,?,?)", (seq, contract, "completed", 2, 1.0))
             db.execute("INSERT INTO forward_finalizations VALUES (?,?,?,?,?,?)", (seq, "case-1", 1, contract, "{}", 1.0))
             db.execute("INSERT INTO forward_sequence_bindings VALUES (?,?,?,?)", (seq, "case-1", 1, "{}"))
-            self.assertTrue(ns["_resume_completed_forward_dispatch"](db, "case-1", 1, None))
+            self.assertTrue(resume(db, "case-1", 1, None))
             row = db.execute("SELECT phase,operation,detail FROM resolver_cases WHERE id='case-1'").fetchone()
             self.assertEqual(row[0], "verifying")
             self.assertEqual(row[1], seq)
             self.assertIn("terminal", row[2])
+
+    def test_resume_terminal_review_holds_dispatching(self):
+        """RES-001: terminal_review interrupt must not escalate."""
+        resume = self._resume_helper()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        seq = "b" * 64
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,fingerprint TEXT,phase TEXT,generation INTEGER,attempts INTEGER,operation TEXT,next_at REAL,started REAL,attempt_at REAL,grafana TEXT,last_received REAL,detail TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE recovery_sequences (id TEXT PRIMARY KEY,contract TEXT,state TEXT,next_step INTEGER,updated REAL)"
+            )
+            db.execute(
+                "CREATE TABLE forward_sequence_bindings (sequence_id TEXT PRIMARY KEY,incident TEXT,generation INTEGER,targets TEXT)"
+            )
+            db.execute(
+                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("case-2", "fp", "dispatching", 1, 1, None, 0, 0, 0, "firing", 0, "fwd"),
+            )
+            db.execute("INSERT INTO recovery_sequences VALUES (?,?,?,?,?)", (seq, "c" * 64, "terminal_review", 2, 1.0))
+            db.execute("INSERT INTO forward_sequence_bindings VALUES (?,?,?,?)", (seq, "case-2", 1, "{}"))
+            self.assertTrue(resume(db, "case-2", 1, None))
+            row = db.execute("SELECT phase,operation,detail FROM resolver_cases WHERE id='case-2'").fetchone()
+            self.assertEqual(row[0], "dispatching")
+            self.assertIsNone(row[1])
+            self.assertIn("terminal_review", row[2])
 
     def test_poe_group_claim_releases_after_cooldown(self):
         from resolver.mikrotik_poe_recovery import mikrotik_poe_collect, mikrotik_poe_snapshot
