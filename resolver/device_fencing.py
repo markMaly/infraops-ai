@@ -91,6 +91,8 @@ def atomic_resource_adapter(fence,target,dispatch,desired,checks,verify,verify_r
     if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid dispatch")
     generation,baseline=fence.read(target)
+    # Freeze caller-owned state before returning callbacks.
+    desired=json.loads(canonical_state(desired))
     if generation>=MAX_TOKEN-1 or set(baseline)!=set(desired):
         raise ValueError("Invalid resource transition")
     def apply(before,after):
@@ -101,9 +103,15 @@ def atomic_resource_adapter(fence,target,dispatch,desired,checks,verify,verify_r
         if canonical_state(before)!=canonical_state(desired) or canonical_state(after)!=canonical_state(baseline):
             return False
         return fence.compare_and_write(target,generation+2,hashlib.sha256((dispatch+":restore").encode()).hexdigest(),before,after,expected_token=generation+1)=="applied"
+    def verify_generation(expected,expected_state,health):
+        if fence.read(target)!=(expected,expected_state):
+            return None
+        result=health()
+        return result if fence.read(target)==(expected,expected_state) else None
     return {"target":target,"version":"sqlite-cas-v1","rollback_tested":True,
             "read":lambda:fence.read(target)[1],"desired":json.loads(canonical_state(desired)),
-            "checks":checks,"verify":verify,"verify_restore":verify_restore,
+            "checks":checks,"verify":lambda:verify_generation(generation+1,desired,verify),
+            "verify_restore":lambda:verify_generation(generation+2,baseline,verify_restore),
             "compare_apply":apply,"compare_restore":restore}
 
 
