@@ -11,7 +11,7 @@ from .repair_transaction import execute_repair_transaction,reconcile_application
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
-def full_auto_docker_dispatch(q):
+def full_auto_docker_dispatch(q,*,forward=False):
     if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id","expected_id"} or q["_ui"]!="full_auto_docker_start":
         raise ValueError("Invalid Docker recovery request")
     service,dispatch=q["service"],q["dispatch_id"]
@@ -20,12 +20,17 @@ def full_auto_docker_dispatch(q):
     expected=q["expected_id"]
     if not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected):
         raise ValueError("Invalid expected container identity")
+    def admitted():
+        if forward:
+            from_forward=globals().get("forward_step_authorized")
+            return callable(from_forward) and from_forward('docker:'+service,dispatch) is True
+        return executor_dispatch_fence('docker:'+service,dispatch)
     def stop():
         return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",") or (service=="cloudflared" and os.environ.get("INFRAOPS_EXECUTOR_CLOUDFLARED_START")!="1")
     if stop():
         return {"status":"blocked"}
     with LOCK:
-        if not executor_dispatch_fence('docker:'+service,dispatch):
+        if not admitted():
             return {"status":"blocked"}
         before=monitoring_container(service)
         ident=before.get("id")
@@ -70,16 +75,16 @@ def full_auto_docker_dispatch(q):
             current=monitoring_container(service)
             if current.get("id")!=ident or current.get("service")!=service or current.get("running") is not False or current.get("status")!="exited" or stop():
                 return False
-            if not executor_dispatch_fence('docker:'+service,dispatch):
+            if not admitted():
                 return False
-            if production_fence_required():
+            if forward or production_fence_required():
                 return production_docker_write(service,ident,dispatch)
             docker_alloy("start",ident)
             return True
         def verify():
             current=monitoring_container(service)
             return current.get("id")==ident and current.get("running") is True
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and executor_dispatch_fence('docker:'+service,dispatch),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and admitted(),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)
