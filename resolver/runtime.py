@@ -35,10 +35,33 @@ def resolver_init():
 		# including startup recovery, supersession and watchdog transitions.
 		resolver_jira_outbox_schema(db)
 		# A process may have died after dispatch. Never infer that a retry is safe.
+		# AUD-027 / REM-002: if forward finalization already committed, resume verifying
+		# instead of escalating and orphaning a completed physical sequence.
 		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
-		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
+		tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 		for ident,generation,fingerprint,attempts,operation in interrupted:
-			detail='Process interrupted during active stage; inspect audit before retrying.'
+			resumed=False
+			if (
+				operation
+				and 'forward_finalizations' in tables
+				and 'recovery_sequences' in tables
+				and db.execute(
+					"""SELECT 1 FROM forward_finalizations f
+					   JOIN recovery_sequences s ON s.id=f.sequence_id AND s.contract=f.contract
+					   WHERE f.sequence_id=? AND f.incident=? AND f.generation=? AND s.state='completed' LIMIT 1""",
+					(operation,ident,generation),
+				).fetchone()
+			):
+				if db.execute(
+					"UPDATE resolver_cases SET phase='verifying',detail=?,next_at=? WHERE id=? AND generation=? AND phase='dispatching'",
+					('Interrupted after forward finalization; resume terminal verification.',time.time(),ident,generation),
+				).rowcount==1:
+					resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
+					resumed=True
+			if resumed:
+				continue
+			detail='Interrupted stage; inspect journal and executor audit before retrying.'
+			db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",(detail,ident,generation))
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
 			resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':detail})
 		db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE EXISTS (SELECT 1 FROM resolver_cases c WHERE c.id=resolver_episodes.incident AND c.generation=resolver_episodes.generation AND c.phase='escalated')",(time.time(),))
@@ -2282,11 +2305,11 @@ def resolver_forward_tick(case,binding):
 				db.commit()
 			resolver_move(ident,generation,'verifying','Forward recovery acknowledged; final incident verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
 		elif status=='degraded':
-			# Intentional partial redundancy restoration — observational terminal, not escalate.
+			# REM-001: intentional partial redundancy — observational terminal without
+			# requiring forward_finalizations (those exist only for completed sequences).
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				resolver_log(db,ident,'forward_recovery_degraded',{'generation':generation,'sequence':sequence,'redundancy_complete':False})
-				db.execute("UPDATE resolver_cases SET next_at=? WHERE id=? AND generation=? AND phase='dispatching'",(time.time()+30,ident,generation))
 				db.commit()
 			resolver_move(ident,generation,'verifying','Forward recovery degraded redundancy; surviving peers protected; independent verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
 		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack'):
@@ -2317,13 +2340,32 @@ def resolver_forward_terminal_tick(case,binding):
 			raise ValueError('Terminal identity mismatch')
 		with resolver_database.connect(DB) as db:
 			row=db.execute("SELECT f.evidence FROM forward_finalizations f JOIN recovery_sequences s ON s.id=f.sequence_id AND s.contract=f.contract WHERE f.sequence_id=? AND f.incident=? AND f.generation=? AND f.contract=? AND s.state='completed'",(sequence,ident,generation,binding['contract_sha256'])).fetchone()
-		if not row:
+			seq_state=db.execute("SELECT state FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+		degraded=bool(seq_state and seq_state[0]=='degraded')
+		if not row and not degraded:
 			raise ValueError('Missing durable finalization')
-		proof=json.loads(row[0])
-		if proof.get('sequence')!=sequence or proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
-			raise ValueError('Invalid finalization')
-		if any(resolver_forward_observe(t,proof['observed'])!='healthy' for t in binding['targets'].values()):
-			raise ValueError('Terminal health lost')
+		if row:
+			proof=json.loads(row[0])
+			if proof.get('sequence')!=sequence or proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
+				raise ValueError('Invalid finalization')
+			if any(resolver_forward_observe(t,proof['observed'])!='healthy' for t in binding['targets'].values()):
+				raise ValueError('Terminal health lost')
+			observed_at=proof.get('observed')
+			redundancy_complete=True
+		else:
+			# REM-001: degraded observational close — verify surviving enrolled peers only.
+			observed_at=time.time()
+			healthy_any=False
+			for name,target in binding['targets'].items():
+				obs=resolver_forward_observe(target,observed_at)
+				if obs=='healthy':
+					healthy_any=True
+				elif obs not in ('unknown','stopped',None) and obs!='unhealthy':
+					raise ValueError('Terminal health lost')
+			if not healthy_any:
+				raise ValueError('Degraded terminal requires at least one healthy peer')
+			proof={'sequence':sequence,'independent_health':True,'causal_attribution':False,'observed':observed_at,'redundancy_complete':False,'degraded':True}
+			redundancy_complete=False
 		if resolver_forward_enrollment(case)!=binding:
 			raise ValueError('Enrollment changed')
 		if case['phase']=='verifying':
@@ -2331,15 +2373,16 @@ def resolver_forward_terminal_tick(case,binding):
 				db.execute('BEGIN IMMEDIATE')
 				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'verifying',sequence):
 					return
-				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False})
+				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'redundancy_complete':redundancy_complete,'degraded':degraded})
 				# Enrich observational memory without contaminating single-target learning.
 				memory={**proof,'fingerprint':case['fingerprint'],'scenario':binding['scenario'],
 					'targets':{name:({'kind':'docker','service':t['service'],'id':t['id']} if t['kind']=='docker' else {'kind':'technitium','device':t['device'],'dns_server':t.get('dns_server',name)}) for name,t in binding['targets'].items()},
-					'authority':'none','automatic_replay':False,'write_authorization':False}
+					'authority':'none','automatic_replay':False,'write_authorization':False,'redundancy_complete':redundancy_complete}
 				db.execute("CREATE TABLE IF NOT EXISTS resolver_forward_memory (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)")
 				db.execute("INSERT OR IGNORE INTO resolver_forward_memory VALUES (?,?,?,?,?,?)",(sequence,ident,generation,case['fingerprint'],json.dumps(memory,sort_keys=True),time.time()))
 				db.commit()
-			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and applications independently healthy.',expected_phase='verifying',next_at=time.time())
+			detail=('Forward recovery degraded; surviving peers independently healthy.' if degraded else 'All forward recovery operations acknowledged and applications independently healthy.')
+			resolver_move(ident,generation,'verification_review',detail,expected_phase='verifying',next_at=time.time())
 		elif case['phase']=='verification_review':
 			resolver_move(ident,generation,'review_running','Forward terminal review; observational multi-target evidence only.',expected_phase='verification_review',next_at=time.time())
 		else:
@@ -2350,9 +2393,10 @@ def resolver_forward_terminal_tick(case,binding):
 					return
 				if db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(ident,generation)).fetchone():
 					raise ValueError('Forward episode contaminated by verified_repair')
-				resolver_log(db,ident,'forward_terminal_resolved',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'authority':'none'})
+				resolver_log(db,ident,'forward_terminal_resolved',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'authority':'none','redundancy_complete':redundancy_complete,'degraded':degraded})
 				db.commit()
-			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='review_running')
+			detail=('Forward recovery closed degraded; redundancy incomplete.' if degraded else 'Forward recovery completed; independent application health confirmed.')
+			resolver_move(ident,generation,'resolved',detail,expected_phase='review_running')
 	except Exception:
 		resolver_move(ident,generation,'escalated','Forward terminal verification unavailable; no replay.')
 

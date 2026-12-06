@@ -425,6 +425,95 @@ class AudFollowupBugs(unittest.TestCase):
         self.assertEqual(snap["targets"][0]["findings"][0]["status"], "healthy")
 
 
+class Rem001008Followups(unittest.TestCase):
+    def test_dns_accept_defaults_fail_closed(self):
+        from resolver.recovery_scenarios import select_recoverable_dns_peers
+        out = select_recoverable_dns_peers({"dns1": "stopped", "dns2": "stopped"}, {})
+        self.assertEqual(out["selected_order"], [])
+        self.assertEqual(out["unreachable"], ["dns1", "dns2"])
+
+    def test_hollow_check_dict_does_not_wipe_latest(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        enrollment = [{
+            "target": "ap1", "site": "bernolakovo", "checks": ["wireless_availability"],
+            "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60,
+        }]
+        continuous_inspection_collect(
+            db_path, enrollment,
+            {"ap1": {"wireless_availability": {"status": "down", "evidence": True, "observed": 1000.0}}},
+            now=1000.0,
+        )
+        skipped = continuous_inspection_collect(
+            db_path, enrollment,
+            {"ap1": {"wireless_availability": {}}},
+            now=1100.0,
+        )
+        self.assertEqual(skipped[0]["reason"], "observation_unavailable")
+        snap = continuous_inspection_snapshot(db_path, now=1100.0)
+        self.assertEqual(snap["targets"][0]["findings"][0]["status"], "down")
+
+    def test_legacy_rename_collision_is_idempotent(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute("CREATE TABLE continuous_inspection_latest (target TEXT PRIMARY KEY, observed REAL, result TEXT)")
+            db.execute("INSERT INTO continuous_inspection_latest VALUES ('ap1',900,?)", (json.dumps({"target": "ap1"}),))
+            db.execute("CREATE TABLE continuous_inspection_latest_legacy (target TEXT PRIMARY KEY, observed REAL, result TEXT)")
+            db.execute(
+                "CREATE TABLE continuous_inspection_schedule (target TEXT PRIMARY KEY, next_due REAL, last_attempt REAL, last_success REAL, attempts_hour INTEGER, window_start REAL)"
+            )
+            db.execute("CREATE TABLE continuous_inspection_schedule_legacy (target TEXT PRIMARY KEY, next_due REAL NOT NULL, last_attempt REAL, last_success REAL, attempts_hour INTEGER, window_start REAL)")
+        continuous_inspection_collect(
+            db_path,
+            [{"target": "ap1", "site": "bernolakovo", "checks": ["wireless_availability"], "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60}],
+            {"bernolakovo:ap1": {"wireless_availability": {"status": "healthy", "evidence": True, "observed": 1000.0}}},
+            now=1000.0,
+        )
+        snap = continuous_inspection_snapshot(db_path, now=1000.0)
+        self.assertTrue(any(t["site"] == "bernolakovo" for t in snap["targets"]))
+
+    def test_wifi_rf_unknown_is_not_outage(self):
+        from resolver.wifi_rf_optimizer import wifi_rf_recommendations, wifi_rf_enrollment
+        enrollment = wifi_rf_enrollment([{"site": "nebula", "protect_iot": False, "iot_macs": []}])[0]
+        out = wifi_rf_recommendations(
+            {"clients": [], "access_points": [{"dev_id": "ap1", "status": "unknown"}]},
+            enrollment,
+        )
+        kinds = {r["reason"] for r in out["recommendations"]}
+        self.assertIn("access_point_status_unknown", kinds)
+        self.assertNotIn("access_point_outage", kinds)
+
+    def test_wan_same_second_returns_durable_snapshot(self):
+        from resolver.wan_autonomous_healing import wan_autonomous_collect
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "wan.sqlite")
+        first = wan_autonomous_collect(db_path, {"diagnosis": {"origin": "old"}}, now=100.0)
+        second = wan_autonomous_collect(db_path, {"diagnosis": {"origin": "new"}}, now=100.0)
+        self.assertEqual(first["diagnosis"]["origin"], "old")
+        self.assertEqual(second["diagnosis"]["origin"], "old")
+
+    def test_technitium_collect_returns_result(self):
+        from resolver.technitium_fleet import technitium_fleet_collect
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "dns.sqlite")
+        enrollment = [
+            {"device": "dns1.local", "role": "dns1", "endpoint": "https://dns1.example"},
+            {"device": "dns2.local", "role": "dns2", "endpoint": "https://dns2.example"},
+        ]
+        obs = {"dns1": {"available": True, "zones": ["a"]}, "dns2": {"available": True, "zones": ["a"]}}
+        out = technitium_fleet_collect(db_path, enrollment, obs, now=10.0)
+        self.assertIsNotNone(out)
+        self.assertIn("drift", out)
+        again = technitium_fleet_collect(db_path, enrollment, obs, now=10.0)
+        self.assertIsNotNone(again)
+        self.assertEqual(again.get("drift"), out.get("drift"))
+
+
 class AudE2EScenarios(unittest.TestCase):
     """Mandatory end-to-end regression slices from the deep audit."""
 

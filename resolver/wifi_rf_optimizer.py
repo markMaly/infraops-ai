@@ -111,12 +111,31 @@ def wifi_rf_recommendations(site_snapshot, enrollment_entry):
         if iot_on_5:
             affected.extend({"mac": c.get("mac"), "impact": "band_steering_may_break_iot"} for c in iot_on_5[:20])
 
-    offline = [ap for ap in access_points if (ap.get("status") or "").upper() not in ("ONLINE", "")]
+    # REM-005: align with Zyxel — unknown status is not an outage.
+    _online = frozenset(("ONLINE", "online", "Online"))
+    _offline = frozenset(("OFFLINE", "offline", "Offline", "DOWN", "down"))
+    offline, unknown = [], []
+    for ap in access_points:
+        status = ap.get("status")
+        if not isinstance(status, str) or not status.strip():
+            unknown.append(ap)
+            continue
+        if status in _offline or status.upper() == "OFFLINE":
+            offline.append(ap)
+        elif status not in _online and status.upper() != "ONLINE":
+            unknown.append(ap)
     if offline:
         recommendations.append({
             "action": "verify_ap_power_and_uplink",
             "reason": "access_point_outage",
             "evidence": {"offline": offline[:8]},
+            "automatic": False,
+        })
+    if unknown:
+        recommendations.append({
+            "action": "recollect_ap_status",
+            "reason": "access_point_status_unknown",
+            "evidence": {"unknown": unknown[:8]},
             "automatic": False,
         })
 
@@ -140,7 +159,10 @@ def wifi_rf_collect(database, enrollment, zyxel_snapshot, now=None):
     active = set()
     for spec in specs:
         active.add(spec["site"])
-        snap = sites.get(spec["site"]) or {"clients": [], "access_points": []}
+        snap = sites.get(spec["site"])
+        # REM-005: never invent RF advice from non-actionable / stale Zyxel snapshots.
+        if not isinstance(snap, dict) or snap.get("actionable") is not True or snap.get("historical_only") is True:
+            continue
         result = wifi_rf_recommendations(snap, spec)
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("BEGIN IMMEDIATE")

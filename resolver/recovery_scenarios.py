@@ -55,7 +55,8 @@ def select_recoverable_dns_peers(observations, adapters_accepted=None):
     healthy = []
     for name in ("dns1", "dns2"):
         obs = observations.get(name)
-        accepted = adapters_accepted.get(name, True) is True
+        # REM-006: missing acceptance fails closed — never default to recoverable.
+        accepted = adapters_accepted.get(name) is True
         if obs == "healthy":
             healthy.append(name)
             continue

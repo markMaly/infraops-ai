@@ -169,6 +169,8 @@ def _inspection_schema(db):
     latest_cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_latest)")}
     if latest_cols and "site" not in latest_cols:
         rows = db.execute("SELECT target,observed,result FROM continuous_inspection_latest").fetchall()
+        # REM-003: idempotent upgrade — leftover legacy tables must not block rename.
+        db.execute("DROP TABLE IF EXISTS continuous_inspection_latest_legacy")
         db.execute("ALTER TABLE continuous_inspection_latest RENAME TO continuous_inspection_latest_legacy")
         db.execute(
             """CREATE TABLE continuous_inspection_latest (
@@ -183,6 +185,7 @@ def _inspection_schema(db):
             )
     sched_cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_schedule)")}
     if sched_cols and "site" not in sched_cols:
+        db.execute("DROP TABLE IF EXISTS continuous_inspection_schedule_legacy")
         db.execute("ALTER TABLE continuous_inspection_schedule RENAME TO continuous_inspection_schedule_legacy")
         db.execute(
             """CREATE TABLE continuous_inspection_schedule (
@@ -474,9 +477,22 @@ def continuous_inspection_collect(
     return results
 
 
-def _usable_observation(obs):
-    """Require at least one check sample dict; empty/missing must not wipe history."""
-    return isinstance(obs, dict) and any(isinstance(value, dict) for value in obs.values())
+def _usable_observation(obs, checks=None):
+    """REM-004: each enrolled check needs status + finite observed before write."""
+    if not isinstance(obs, dict):
+        return False
+    required = list(checks) if checks else [k for k, v in obs.items() if isinstance(v, dict)]
+    if not required:
+        return False
+    for check in required:
+        sample = obs.get(check)
+        if not isinstance(sample, dict):
+            return False
+        if not isinstance(sample.get("status"), str) or not sample["status"]:
+            return False
+        if not _finite_stamp(sample.get("observed")):
+            return False
+    return True
 
 
 def _resolve_observation(spec, observations, observation_reader, target_counts):
@@ -506,7 +522,7 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
         # Resolve observation before claiming budget so missing feeds cannot burn slots
         # or overwrite the last valid snapshot with fabricated unknowns.
         obs = _resolve_observation(spec, observations, observation_reader, target_counts)
-        if not _usable_observation(obs):
+        if not _usable_observation(obs, spec["checks"]):
             results.append({
                 "target": spec["target"],
                 "site": spec["site"],

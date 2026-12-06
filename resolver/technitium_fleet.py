@@ -115,10 +115,15 @@ def technitium_fleet_collect(database, enrollment, observations, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS technitium_fleet_latest (id INTEGER PRIMARY KEY CHECK(id=1), observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM technitium_fleet_latest WHERE id=1").fetchone()
+        prior = db.execute("SELECT observed,result FROM technitium_fleet_latest WHERE id=1").fetchone()
+        # REM-008: always return an explicit result (never None).
         if prior and prior[0] >= now:
-            return
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return result
         db.execute("INSERT OR REPLACE INTO technitium_fleet_latest VALUES (1,?,?)", (now, json.dumps(result)))
+    return result
 
 
 def technitium_fleet_snapshot(database, now=None):

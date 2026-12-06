@@ -312,9 +312,18 @@ def wan_autonomous_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS wan_autonomous_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM wan_autonomous_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM wan_autonomous_latest WHERE scope=?", ("global",)).fetchone()
+        # REM-007: monotonic skip must return durable snapshot, not the discarded payload.
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {
+                    "authority": "none",
+                    "competing_controller": False,
+                    "replay_queued_physical_writes": False,
+                    "status": "unavailable",
+                }
         db.execute("INSERT OR REPLACE INTO wan_autonomous_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 

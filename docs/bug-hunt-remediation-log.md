@@ -12,6 +12,14 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | AUD-031 | P0 | CI incident commit blocked unless `emergency_stop is False` | Fixed |
 | AUD-032 | P1 | Diagnostic/eligibility workers require substantive incident+evidence payloads | Fixed |
 | AUD-033 | P1 | Upgrade embeds/serves `/offline.html` for SW public shell | Fixed |
+| REM-001 | P0 | Degraded DNS terminal closes observationally without requiring finalization | Fixed |
+| REM-002 | P0 | Startup resumes verifying when forward finalization already completed | Fixed |
+| REM-003 | P1 | CI site migration drops leftover `*_legacy` before rename | Fixed |
+| REM-004 | P1 | Hollow check samples (`{}`) cannot wipe durable CI evidence | Fixed |
+| REM-005 | P1 | Wi-Fi RF unknown≠outage; collect requires Zyxel `actionable` | Fixed |
+| REM-006 | P1 | DNS peer `accepted` missing defaults fail-closed | Fixed |
+| REM-007 | P1 | WAN same-second collect returns durable snapshot | Fixed |
+| REM-008 | P2 | Technitium collect always returns explicit result | Fixed |
 
 ## 2026-12-06 — AUD-001–028 deep audit remediation
 

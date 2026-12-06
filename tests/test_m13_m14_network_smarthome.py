@@ -116,7 +116,12 @@ class WifiRfTests(unittest.TestCase):
         self.assertTrue(any(r["action"] == "protect_2_4ghz_iot" for r in result["recommendations"]))
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "db"
-            wifi_rf_collect(db, [{"site": "nebula", "protect_iot": True, "iot_macs": []}], {"sites": [{"device": "nebula", **snap}]}, 50)
+            wifi_rf_collect(
+                db,
+                [{"site": "nebula", "protect_iot": True, "iot_macs": []}],
+                {"sites": [{"device": "nebula", "actionable": True, "historical_only": False, **snap}]},
+                50,
+            )
             self.assertFalse(wifi_rf_snapshot(db, 50)["automatic_apply"])
 
 
