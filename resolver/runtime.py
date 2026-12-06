@@ -1950,6 +1950,66 @@ def resolver_multi_enrollment(case):
 		return None
 
 
+def resolver_multi_health_probes(case,binding):
+	"""Exact operator-enrolled independent service probes, bound to the plan version."""
+	import os
+	import re
+	try:
+		config=json.loads(os.environ.get('INFRAOPS_MULTI_HEALTH_BINDINGS','{}'))
+		entry=config.get(case['fingerprint']) if isinstance(config,dict) and len(config)<=128 else None
+		if not isinstance(entry,dict) or set(entry)!={'plan','contract_sha256','probes'} or any(entry[k]!=binding[k] for k in ('plan','contract_sha256')):
+			return None
+		probes=entry['probes']
+		if not isinstance(probes,list) or not 1<=len(probes)<=8 or not all(isinstance(p,str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,128}',p) for p in probes) or len(set(probes))!=len(probes):
+			return None
+		return probes
+	except (ValueError,TypeError,KeyError):
+		return None
+
+
+def resolver_multi_verification_tick(case,settings):
+	"""Verify every enrolled independent probe after the durable executor terminal."""
+	ident,generation=case['id'],case['generation']
+	try:
+		with resolver_database.connect(DB) as db:
+			rows=db.execute("""SELECT j.data,a.audit FROM resolver_journal j
+				JOIN resolver_multi_audit a ON a.plan_id=json_extract(j.data,'$.plan_id')
+				AND a.incident=j.incident AND a.generation=json_extract(j.data,'$.generation')
+				WHERE j.incident=? AND j.phase='multi_repair_dispatch'
+				AND a.generation=? AND a.fingerprint=? LIMIT 2""",(ident,generation,case['fingerprint'])).fetchall()
+		if len(rows)!=1 or case['attempts']!=1:
+			raise ValueError('Missing unique dispatch')
+		bound,audit=map(json.loads,rows[0])
+		plan_id=bound['plan_id']
+		binding={k:bound[k] for k in ('plan','contract_sha256')}
+		probes=resolver_multi_health_probes(case,binding)
+		if case['operation']!=plan_id or audit['plan_id']!=plan_id or audit['state']!='verified' or audit['authority']!='none' or audit['automatic_replay'] is not False or not probes or not resolver_multi_event_sequence(audit['events']):
+			raise ValueError('Missing verification contract')
+		after=audit['updated']
+		observations=[application_health(p,after) for p in probes]
+		if all(o.get('status')=='healthy' for o in observations) and resolver_multi_health_probes(case,binding)==probes:
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				current=db.execute('SELECT generation,phase,operation,attempts FROM resolver_cases WHERE id=?',(ident,)).fetchone()
+				if current!=(generation,'verifying',plan_id,1):
+					return
+				stored=db.execute('SELECT audit FROM resolver_multi_audit WHERE plan_id=? AND incident=? AND generation=?',(plan_id,ident,generation)).fetchone()
+				if not stored or stored[0]!=rows[0][1]:
+					return
+				proof={'generation':generation,'plan_id':plan_id,'contract_sha256':binding['contract_sha256'],'audit_updated':after,'sample_times':[o['sample_time'] for o in observations],'independent_health':True}
+				resolver_log(db,ident,'multi_independent_health_verified',proof)
+				db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,case['fingerprint'],'verified_repair',1,plan_id,'Independent multi-step application probes verified',time.time()))
+			resolver_move(ident,generation,'verification_review','All enrolled independent multi-step application probes verified.',expected_phase='verifying',next_at=time.time())
+			return
+	except Exception:
+		resolver_move(ident,generation,'escalated','Multi-step verification contract unavailable; no replay.',expected_phase='verifying')
+		return
+	if time.time()-(case['attempt_at'] or case['started'])>=settings['verify_seconds']:
+		resolver_move(ident,generation,'escalated','Multi-step independent health verification timed out; no replay.',expected_phase='verifying')
+	else:
+		resolver_move(ident,generation,'verifying','Waiting for fresh independent multi-step application probes.',expected_phase='verifying',next_at=time.time()+15)
+
+
 def resolver_multi_dispatch_tick(case,binding):
 	"""Persist one dispatch before RPC. Interrupted cases never replay."""
 	ident,generation=case['id'],case['generation']
@@ -1958,6 +2018,9 @@ def resolver_multi_dispatch_tick(case,binding):
 		return
 	policy=resolver_settings()
 	if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full'):
+		return
+	if not resolver_multi_health_probes(case,binding):
+		resolver_move(ident,generation,'escalated','Independent multi-step health enrollment missing; no write.')
 		return
 	plan,contract=binding['plan'],binding['contract_sha256']
 	dispatch=hashlib.sha256(json.dumps([ident,generation,plan,contract],separators=(',',':')).encode()).hexdigest()
@@ -1984,9 +2047,7 @@ def resolver_multi_dispatch_tick(case,binding):
 		with resolver_database.connect(DB) as db:
 			row=db.execute("SELECT audit FROM resolver_multi_audit WHERE plan_id=? AND incident=? AND generation=?",(dispatch,ident,generation)).fetchone()
 		if reply=={'status':'verified','automatic_replay':False} and row and json.loads(row[0]).get('state')=='verified':
-			# Executor verification is not independent incident health evidence.
-			# Keep this path observational until a service-level verifier is enrolled.
-			resolver_move(ident,generation,'escalated','Multi-step executor verified; independent incident health review required.',operation=dispatch)
+			resolver_move(ident,generation,'verifying','Executor verified; independent application probes required.',operation=dispatch,attempt_at=time.time(),next_at=time.time()+15)
 		else:
 			resolver_move(ident,generation,'escalated','Multi-step blocked, compensated or ambiguous; inspect audit, no replay.')
 	except Exception:
@@ -2258,6 +2319,13 @@ def resolver_tick():
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__,expected_phase=active)
 		return
+	# Route already-bound operations by durable identity even if enrollment was revoked.
+	if phase=='verifying' and c['operation']:
+		with resolver_database.connect(DB) as db:
+			multi_existing=db.execute("SELECT 1 FROM resolver_journal WHERE incident=? AND phase='multi_repair_dispatch' AND json_extract(data,'$.generation')=? AND json_extract(data,'$.plan_id')=?",(ident,generation,c['operation'])).fetchone()
+		if multi_existing:
+			resolver_multi_verification_tick(c,settings)
+			return
 	if multi_binding is not None:
 		resolver_multi_dispatch_tick(c,multi_binding)
 		return
