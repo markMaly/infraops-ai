@@ -191,3 +191,32 @@ def executor_multi_quarantine_active():
             return db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() is not None
     except Exception:
         return True
+
+
+# Only typed observations and explicitly fenced writes can cross the restricted
+# RPC boundary. Generic enrolled shell commands are not provably read-only.
+EXECUTOR_RESTRICTED_READ_RPC = frozenset((
+    "list","policy","registered_devices","ssh_host_status","docker_service_status",
+    "runbook_check","routeros_topology_read","routeros_compliance_read",
+    "routeros_link_read","routeros_wan_route_read","multi_repair_inventory",
+    "multi_repair_audit","multi_repair_readiness","multi_repair_reconcile",
+    "repair_reconciliation_inventory","repair_application_ack",
+))
+EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
+    "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair",
+))
+
+def executor_rpc_admitted(op):
+    if not isinstance(op,str):
+        return False
+    if op in EXECUTOR_RESTRICTED_READ_RPC:
+        return True
+    # Global quarantine applies even if legacy compatibility mode is enabled.
+    # The multi-repair executor itself checks the exact incident/plan binding.
+    if executor_multi_quarantine_active():
+        return op=="multi_repair"
+    import os
+    if os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1":
+        return op in EXECUTOR_RESTRICTED_WRITE_RPC
+    return True
