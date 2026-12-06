@@ -136,6 +136,22 @@ def reconcile_application_verification(db,dispatch,target,agent_database=None,no
                   AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
                     AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
                 LIMIT 2""",(dispatch,target)).fetchall()
+            if not proofs and agent.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_terminal_proofs'").fetchone():
+                forward=agent.execute("""SELECT p.observed,s.updated,b.incident,b.generation
+                    FROM forward_terminal_proofs p JOIN recovery_sequences q ON q.id=p.sequence_id AND q.contract=p.contract
+                    JOIN forward_sequence_bindings b ON b.sequence_id=q.id AND b.targets=p.targets
+                    JOIN recovery_sequence_steps s ON s.sequence_id=q.id
+                    JOIN forward_step_tokens f ON f.sequence_id=q.id AND f.step=s.step AND f.dispatch=s.dispatch
+                    JOIN resolver_cases c ON c.id=b.incident AND c.generation=b.generation
+                    WHERE f.target=? AND f.dispatch=? AND s.state='verified'
+                    AND q.state='terminal_review' AND c.phase='dispatching' AND c.attempts=1
+                    AND EXISTS (SELECT 1 FROM json_each(b.targets) WHERE value=f.target)
+                    LIMIT 2""",(target,dispatch)).fetchall()
+                if len(forward)==1:
+                    observed,step_updated,incident,generation=forward[0]
+                    if not all(type(v) in (int,float) and math.isfinite(v) for v in (observed,step_updated,row[1],now)) or not row[1]<=step_updated<=observed<=now or now-observed>120:
+                        return False
+                    proofs=[(json.dumps({"operation":dispatch,"independent_health":True,"device":target.split(":",1)[1],"kind":"technitium"}),observed,observed,observed)] if target.startswith("service:") else []
         if len(proofs)!=1:
             return False
         raw,created,ended,outcome_created=proofs[0]
