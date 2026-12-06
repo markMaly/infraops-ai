@@ -50,8 +50,24 @@ def patch_agent(source):
     nodes=[n for n in ast.parse(source).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='HTML' for t in n.targets)]
     if len(nodes)!=1: raise ValueError('HTML assignment missing')
     n=nodes[0]; lines=source.splitlines(keepends=True)
-    lines[n.lineno-1:n.end_lineno]=['HTML = '+repr((ROOT/'ui/index.html').read_text())+'\n']
-    result=''.join(lines)
+    # JARVIS shell + PWA assets are embedded so the agent stays self-contained.
+    pwa=(
+        'HTML = '+repr((ROOT/'ui/index.html').read_text(encoding='utf-8'))+'\n'
+        'JARVIS_MANIFEST = '+repr((ROOT/'ui/manifest.webmanifest').read_text(encoding='utf-8'))+'\n'
+        'JARVIS_SW = '+repr((ROOT/'ui/sw.js').read_text(encoding='utf-8'))+'\n'
+        'JARVIS_ICON = '+repr((ROOT/'ui/icon.svg').read_text(encoding='utf-8'))+'\n'
+    )
+    lines[n.lineno-1:n.end_lineno]=[pwa]
+    source=''.join(lines)
+    source=once(
+        source,
+        "if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')",
+        "if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')\n"
+        "        if self.path=='/manifest.webmanifest': return self.respond(200,JARVIS_MANIFEST,'application/manifest+json; charset=utf-8')\n"
+        "        if self.path=='/sw.js': return self.respond(200,JARVIS_SW,'application/javascript; charset=utf-8')\n"
+        "        if self.path=='/ui-icon.svg': return self.respond(200,JARVIS_ICON,'image/svg+xml; charset=utf-8')"
+    )
+    result=source
     compile(result,'app.py','exec')
     return result
 def patch_executor(source):
