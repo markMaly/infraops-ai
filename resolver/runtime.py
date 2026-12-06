@@ -721,6 +721,7 @@ def resolver_multi_audit_schema(db):
 	# Separate observational memory: uncertain repairs must never become
 	# successful runbook examples in resolver_memory.
 	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_audit (plan_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,audit TEXT NOT NULL,updated REAL NOT NULL)")
+	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_audit_poll (plan_id TEXT PRIMARY KEY, last_attempt REAL NOT NULL)")
 	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_jira_delivery (plan_id TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,issue_key TEXT NOT NULL,updated REAL NOT NULL,PRIMARY KEY(plan_id,digest))")
 
 
@@ -815,7 +816,10 @@ def resolver_multi_audit_tick():
 		return
 	with resolver_database.connect(DB) as db:
 		resolver_multi_audit_schema(db)
-		rows=db.execute("SELECT j.incident,json_extract(j.data,'$.generation'),json_extract(j.data,'$.plan_id') FROM resolver_journal j LEFT JOIN resolver_multi_audit a ON a.plan_id=json_extract(j.data,'$.plan_id') WHERE j.phase='multi_repair_dispatch' AND (a.plan_id IS NULL OR json_extract(a.audit,'$.state') NOT IN ('verified','rolled_back','blocked')) ORDER BY COALESCE(a.updated,0),j.seq LIMIT 5").fetchall()
+		rows=db.execute("SELECT j.incident,json_extract(j.data,'$.generation'),json_extract(j.data,'$.plan_id') FROM resolver_journal j LEFT JOIN resolver_multi_audit a ON a.plan_id=json_extract(j.data,'$.plan_id') LEFT JOIN resolver_multi_audit_poll p ON p.plan_id=json_extract(j.data,'$.plan_id') WHERE j.phase='multi_repair_dispatch' AND (a.plan_id IS NULL OR json_extract(a.audit,'$.state') NOT IN ('verified','rolled_back','blocked')) ORDER BY COALESCE(p.last_attempt,0),j.seq LIMIT 5").fetchall()
+		# Advance the polling position even if RPC fails or the audit is unchanged.
+		for _,_,plan_id in rows:
+			db.execute("INSERT INTO resolver_multi_audit_poll VALUES (?,?) ON CONFLICT(plan_id) DO UPDATE SET last_attempt=excluded.last_attempt",(plan_id,time.time()))
 	for ident,generation,plan_id in rows:
 		try:
 			resolver_record_multi_audit(ident,generation,plan_id)
@@ -831,13 +835,9 @@ def resolver_jira_multi_publish():
 		db.execute('BEGIN IMMEDIATE')
 		resolver_multi_audit_schema(db)
 		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
-		rows=db.execute("SELECT a.plan_id,a.audit,d.issue_key FROM resolver_multi_audit a JOIN jira_delivery d ON d.incident=a.incident AND d.generation=a.generation WHERE d.state='sent' AND d.issue_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM resolver_multi_jira_delivery x WHERE x.plan_id=a.plan_id AND x.state IN ('claimed','uncertain')) ORDER BY a.updated LIMIT 100").fetchall()
-		selected=None
-		for plan_id,raw,key in rows:
-			digest=hashlib.sha256(raw.encode()).hexdigest()
-			if not db.execute("SELECT 1 FROM resolver_multi_jira_delivery WHERE plan_id=? AND digest=?",(plan_id,digest)).fetchone():
-				selected=(plan_id,raw,key,digest)
-				break
+		# Filter delivered digests before LIMIT, not after fetching the oldest page.
+		db.create_function('infraops_audit_sha256',1,lambda raw:hashlib.sha256(raw.encode()).hexdigest(),deterministic=True)
+		selected=db.execute("SELECT a.plan_id,a.audit,d.issue_key,infraops_audit_sha256(a.audit) FROM resolver_multi_audit a JOIN jira_delivery d ON d.incident=a.incident AND d.generation=a.generation WHERE d.state='sent' AND d.issue_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM resolver_multi_jira_delivery x WHERE x.plan_id=a.plan_id AND (x.state IN ('claimed','uncertain') OR x.digest=infraops_audit_sha256(a.audit))) ORDER BY a.updated,a.plan_id LIMIT 1").fetchone()
 		if not selected:
 			return
 		plan_id,raw,key,digest=selected
