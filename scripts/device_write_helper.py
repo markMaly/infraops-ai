@@ -95,6 +95,14 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
             output=run(command)
             if kind in MAINTENANCE_HELPERS and output!="applied":
                 return "uncertain"
+            # A successful CLI exit is not proof of the requested process state.
+            # Leave the durable claim applying (quarantined) on ambiguous readback.
+            if kind=="systemd":
+                observed=read()
+                if not re.fullmatch(r"active:[a-f0-9]{32}",observed) or observed.split(":")[1]==expected.split(":")[1]:
+                    return "uncertain"
+            elif kind=="docker" and read()!=target+":running":
+                return "uncertain"
             with db:
                 db.execute("UPDATE host_writes SET status='completed' WHERE dispatch=? AND status='applying'",(dispatch,))
             return "applied"
