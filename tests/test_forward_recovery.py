@@ -1,0 +1,62 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+from resolver.forward_recovery import forward_recovery_tick
+
+class ForwardRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=Path(tmp.name)/"sequence.sqlite"
+        self.id="a"*64
+        self.state={"dns1":"stopped","dns2":"stopped"}
+        self.adapters={}
+        for name in self.state:
+            def start(dispatch,n=name):
+                self.state[n]="healthy"
+                return True
+            self.adapters[name]={"observe":Mock(side_effect=lambda n=name:self.state[n]),"start":Mock(side_effect=start),"verify":Mock(return_value=True),"accepted":Mock(return_value=True)}
+        self.admission=Mock(return_value=True)
+    def tick(self):
+        return forward_recovery_tick(self.db,self.id,"dns-redundancy-v1",self.adapters,self.admission)
+    def test_order_and_no_replay_after_completion(self):
+        self.assertEqual(self.tick(),"pending")
+        self.adapters["dns2"]["start"].assert_not_called()
+        self.assertEqual(self.tick(),"completed")
+        self.assertEqual(self.tick(),"completed")
+        for a in self.adapters.values():
+            a["start"].assert_called_once()
+            a["verify"].assert_called_once()
+    def test_dependency_loss_blocks_second_write(self):
+        self.assertEqual(self.tick(),"pending")
+        self.state["dns1"]="stopped"
+        self.assertEqual(self.tick(),"waiting_dependency")
+        self.adapters["dns2"]["start"].assert_not_called()
+    def test_failed_second_step_preserves_first_service(self):
+        self.assertEqual(self.tick(),"pending")
+        self.adapters["dns2"]["verify"].return_value=False
+        self.assertEqual(self.tick(),"uncertain")
+        self.assertEqual(self.tick(),"uncertain")
+        self.assertEqual(self.state["dns1"],"healthy")
+        self.adapters["dns1"]["start"].assert_called_once()
+        self.adapters["dns2"]["start"].assert_called_once()
+    def test_lost_response_never_replayed(self):
+        self.adapters["dns1"]["start"].side_effect=TimeoutError
+        self.assertEqual(self.tick(),"uncertain")
+        self.assertEqual(self.tick(),"uncertain")
+        self.adapters["dns1"]["start"].assert_called_once()
+        self.adapters["dns2"]["start"].assert_not_called()
+    def test_already_healthy_service_not_started(self):
+        self.state["dns1"]="healthy"
+        self.assertEqual(self.tick(),"pending")
+        self.adapters["dns1"]["start"].assert_not_called()
+        self.assertEqual(self.tick(),"completed")
+    def test_unaccepted_adapter_blocks_entire_sequence(self):
+        self.adapters["dns2"]["accepted"].return_value=False
+        self.assertEqual(self.tick(),"blocked")
+        self.adapters["dns1"]["start"].assert_not_called()
+    def test_stop_after_claim_prevents_write(self):
+        self.admission.side_effect=[True,True,False]
+        self.assertEqual(self.tick(),"blocked")
+        self.adapters["dns1"]["start"].assert_not_called()
