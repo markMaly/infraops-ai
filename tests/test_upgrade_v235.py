@@ -38,6 +38,14 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn("if self.path=='/maintenance':",staged)
             self.assertIn("if self.path=='/certificate-health':",staged)
             self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
+            # The full V2.34 -> V2.35 staging path must register each worker
+            # and each endpoint once, not apply overlapping incremental hooks.
+            import re
+            workers=re.findall(r"threading\.Thread\(target=([a-z_]+_worker),daemon=True\)\.start\(\)",staged)
+            for name in ("netatmo_heating_worker","smarthome_dependency_worker","hdhomerun_tv_worker","cross_site_dr_worker","maintenance_calendar_worker","infrastructure_evolution_worker"):
+                self.assertEqual(workers.count(name),1,name)
+            for route in ("netatmo-heating","smarthome-dependency","hdhomerun-tv","cross-site-dr","maintenance-calendar","infrastructure-evolution"):
+                self.assertEqual(staged.count("if self.path=='/"+route+"':"),1,route)
             self.assertEqual(guard.count('def cloudflare_diagnostics(q):'),1)
             self.assertIn('if executor_stop_active():',guard)
             self.assertIn('class RollbackSnapshotStore:',guard)
