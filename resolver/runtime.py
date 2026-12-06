@@ -1932,6 +1932,77 @@ def resolver_executor_ack_tick():
 			continue
 
 
+def resolver_forward_enrollment(case):
+	"""Explicit fingerprint binding; DNS only until monitoring is accepted."""
+	import os
+	try:
+		if os.environ.get('INFRAOPS_FORWARD_RECOVERY_ENABLED')!='1':
+			return None
+		entries=json.loads(os.environ.get('INFRAOPS_FORWARD_RECOVERY_BINDINGS','{}'))
+		entry=entries.get(case['fingerprint'])
+		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario']!='dns-redundancy-v1':
+			return None
+		contract=recovery_scenario(entry['scenario'])
+		if entry['contract_sha256']!=contract['contract_sha256'] or set(entry['targets'])!={'dns1','dns2'}:
+			return None
+		services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+		targets={name:services[alias] for name,alias in entry['targets'].items()}
+		if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:
+			return None
+		return {'scenario':entry['scenario'],'contract_sha256':entry['contract_sha256'],'targets':targets}
+	except Exception:
+		return None
+
+
+def resolver_forward_tick(case,binding):
+	"""One step per worker tick; never fall back to another write path."""
+	ident,generation=case['id'],case['generation']
+	try:
+		if not binding or resolver_multi_enrollment(case) is not None:
+			raise ValueError('Missing or conflicting enrollment')
+		if case['phase'] not in ('resolving','dispatching') or case['operation'] is not None or case['grafana']!='firing':
+			raise ValueError('Ineligible phase')
+		if resolver_settings().get('auto_mode')!='full' or resolver_settings().get('emergency_stop') is not False:
+			raise ValueError('Policy revoked')
+		sequence=hashlib.sha256(json.dumps([ident,generation,binding],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+		targets=binding['targets']
+		physical={name:'service:'+t['device'] for name,t in targets.items()}
+		def admitted():
+			return resolver_forward_enrollment(case)==binding and resolver_multi_enrollment(case) is None
+		def adapter(target):
+			def observe():
+				result=service_recovery_observe(target,device_rpc,dns_probe)
+				return result['status'] if result['status'] in ('healthy','stopped') else 'unknown'
+			def start(dispatch):
+				reply=device_rpc({'_ui':'forward_recovery_step','target':'service:'+target['device'],'dispatch_id':dispatch,'expected_unit':target['unit']})
+				return reply=={'id':dispatch,'status':'executed'}
+			return {'observe':observe,'start':start,'verify':lambda after: time.time()>=after and observe()=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':'service:'+target['device'],'expected_unit':target['unit']})=={'status':'ready','authority':'none'}}
+		adapters={name:adapter(target) for name,target in targets.items()}
+		if case['phase']=='resolving':
+			if case['attempts']!=0 or not all(a['accepted']() for a in adapters.values()):
+				raise ValueError('Executor not ready')
+			if not resolver_move(ident,generation,'dispatching','Forward recovery started; no replay of claimed steps.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
+				return
+		elif case['attempts']!=1:
+			raise ValueError('Invalid attempt')
+		status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'forward_recovery_progress',{'generation':generation,'sequence':sequence,'status':status})
+		if status=='completed':
+			# Do not credit causal success until executor application ACK and
+			# all-target terminal verification have been integrated.
+			resolver_move(ident,generation,'escalated','Forward steps completed; operator terminal review required; no replay.',expected_phase='dispatching')
+		elif status in ('pending','waiting_dependency','waiting_evidence'):
+			# A same-phase transition may be forbidden by the generic state
+			# machine; update scheduling only with the exact generation CAS.
+			with resolver_database.connect(DB) as db:
+				db.execute("UPDATE resolver_cases SET next_at=? WHERE id=? AND generation=? AND phase='dispatching'",(time.time()+15,ident,generation))
+		else:
+			raise ValueError('Forward recovery blocked or ambiguous')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Forward recovery unavailable or ambiguous; inspect journal; no replay.')
+
+
 def resolver_recovery_scenario_context(case):
 	"""Operator-bound scenario diagnostics; no proposals or write authority."""
 	import os
@@ -2158,7 +2229,18 @@ def resolver_tick():
 	cloudflare_target=resolver_cloudflare_auto_target(labels)
 	maintenance_target=resolver_maintenance_target(labels)
 	multi_binding=resolver_multi_enrollment(c) if event.get('origin')!='preventive_maintenance' else None
-	supported = multi_binding is not None or runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None or maintenance_target is not None
+	forward_binding=resolver_forward_enrollment(c) if event.get('origin')!='preventive_maintenance' else None
+	with resolver_database.connect(DB) as db:
+		forward_claim=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_sequence_bindings'").fetchone() and db.execute("SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=?",(ident,generation)).fetchone())
+	if forward_claim or forward_binding is not None:
+		if time.time()-c['started']>settings['deadline_seconds']:
+			resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
+			return
+		if phase in ('resolving','dispatching') or forward_claim:
+			resolver_forward_tick(c,forward_binding)
+			return
+
+	supported = forward_binding is not None or multi_binding is not None or runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None or maintenance_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
@@ -2174,7 +2256,7 @@ def resolver_tick():
 			resolver_multi_verification_tick(c,settings)
 			return
 		supported=True
-	if supported and multi_binding is None and not multi_claims and 'ensure_repair_plan' in globals():
+	if supported and forward_binding is None and multi_binding is None and not multi_claims and 'ensure_repair_plan' in globals():
 		try:
 			kind,target=('maintenance',maintenance_target_key(maintenance_target)) if maintenance_target else ('network',network_target_key(network_target)) if network_target else ('docker','cloudflared') if cloudflare_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
 			with resolver_database.connect(DB) as db:
@@ -2203,7 +2285,7 @@ def resolver_tick():
 				resolver_log(db,ident,'learning_quality',{'generation':generation,**quality})
 		except (ValueError,TypeError,sqlite3.Error,KeyError):
 			quality={'allow_fast_path':False}
-	if phase=='diagnosing' and (service_target is not None or docker_target is not None) and 'recovery_strategy' in globals():
+	if phase=='diagnosing' and forward_binding is None and multi_binding is None and (service_target is not None or docker_target is not None) and 'recovery_strategy' in globals():
 		target=service_target if service_target is not None else {'kind':'docker','device':docker_target['service']}
 		try:
 			strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
@@ -2215,7 +2297,7 @@ def resolver_tick():
 		except (ValueError,TypeError,sqlite3.Error,KeyError):
 			strategy=None
 	# Learn only from independently verified evidence for the exact fingerprint.
-	if runbook=='alloy_start' and phase == 'diagnosing' and c['grafana'] == 'firing':
+	if forward_binding is None and multi_binding is None and runbook=='alloy_start' and phase == 'diagnosing' and c['grafana'] == 'firing':
 		try:
 			performance=runbook_performance(DB,c['fingerprint'])
 		except (NameError,sqlite3.Error,ValueError,TypeError):
