@@ -70,9 +70,11 @@ class TelemetryReplay(unittest.TestCase):
     def test_monitoring_probes_stale_then_fresh(self):
         for service in ("grafana","prometheus","plex","fibaro","cloudflared"):
             with self.subTest(service=service):
+                self.stamp=1000
                 self.samples[service]=(0,1000)
                 self.assertEqual(application_health(service,990,1000)["status"],"unhealthy")
                 self.assertEqual(application_health(service,1000,1001)["status"],"unknown")
+                self.stamp=1005
                 self.samples[service]=(1,1005)
                 self.assertEqual(application_health(service,1000,1005)["status"],"healthy")
                 self.assertEqual(application_health(service,1000,1200)["status"],"unknown")
