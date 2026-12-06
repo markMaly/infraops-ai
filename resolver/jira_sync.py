@@ -85,6 +85,29 @@ class JiraHistory:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
 
+    def append_multi_audit(self,key,audit,digest):
+        key=self._validate_key(key)
+        if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+            raise ValueError("Invalid audit digest")
+        raw=json.dumps(audit,sort_keys=True,separators=(",",":"),allow_nan=False)
+        if hashlib.sha256(raw.encode()).hexdigest()!=digest or len(raw)>32768:
+            raise ValueError("Audit identity mismatch")
+        if not re.fullmatch(r"[a-f0-9]{64}",audit["plan_id"]) or audit.get("authority")!="none" or audit.get("automatic_replay") is not False:
+            raise ValueError("Invalid audit")
+        events=audit["events"]
+        if not isinstance(events,list) or not 1<=len(events)<=128:
+            raise ValueError("Invalid events")
+        states={"claimed","applying","verifying","rolling_back","rollback_blocked","rollback_uncertain","rollback_unverified","step_restored","rolled_back","blocked","stopped","precondition_changed","write_uncertain","verification_unknown","step_verified","verified"}
+        if audit["state"] not in states:
+            raise ValueError("Invalid state")
+        lines=[]
+        for event in events:
+            if type(event["step"]) is not int or not -1<=event["step"]<=4 or event["state"] not in states:
+                raise ValueError("Invalid event")
+            lines.append(str(event["step"])+":"+event["state"])
+        message="InfraOps multi-step "+audit["plan_id"]+" audit "+digest+": "+audit["state"]+"; "+", ".join(lines)+". Observational evidence only; no automatic replay."
+        self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(message)})
+
     def _read(self, path):
         request=urllib.request.Request(self.origin+path,headers={"Authorization":self.authorization,"Accept":"application/json"},method="GET")
         with self.opener.open(request,timeout=10) as response:
