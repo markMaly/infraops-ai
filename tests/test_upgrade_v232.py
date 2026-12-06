@@ -65,6 +65,14 @@ class ResolverTests(unittest.TestCase):
 					'device_rpc': self.rpc, 'chat': self.ai, 'alloy_prom_sample': self.sample,
 					'incidents_list': lambda: []}
 		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), str(ROOT / 'resolver' / 'runtime.py'), 'exec'), self.env)
+		# Exercise real reservation and settlement boundaries in isolated runtime.
+		from resolver.recovery_orchestration import (reserve_recovery_target, recovery_target,
+			mark_recovery_dispatch, settle_recovery_reservation, release_undispatched_reservations,
+			quarantine_orphaned_reservations)
+		self.env.update(reserve_recovery_target=reserve_recovery_target,recovery_target=recovery_target,
+			mark_recovery_dispatch=mark_recovery_dispatch,settle_recovery_reservation=settle_recovery_reservation,
+			release_undispatched_reservations=release_undispatched_reservations,
+			quarantine_orphaned_reservations=quarantine_orphaned_reservations)
 		self.count = 0
 		# Stub the model routing boundary, not the obsolete legacy chat transport.
 		self.env['resolver_ai'] = mock.Mock(side_effect=lambda case,stage,prompt,session,**kwargs: self.ai(prompt,session,incident=True,resolver_stage=stage))
