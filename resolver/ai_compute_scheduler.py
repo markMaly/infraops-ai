@@ -115,6 +115,13 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
 
 
 def ai_compute_scheduler_collect(database, enrollment, jobs, readiness=None, now=None):
+    if readiness is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     readiness = readiness if isinstance(readiness, dict) else {}
     # BUG-233: string "false" must not coerce to True.

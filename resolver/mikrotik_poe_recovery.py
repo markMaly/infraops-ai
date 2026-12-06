@@ -93,6 +93,13 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
 
 def mikrotik_poe_collect(database, enrollment, observations, attempt_history=None, active_group_recoveries=None, now=None):
     """BUG-213: durable attempt/cooldown ledger and atomic redundancy-group claim."""
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = mikrotik_poe_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 64:

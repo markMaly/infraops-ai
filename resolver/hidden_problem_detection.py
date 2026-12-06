@@ -110,6 +110,13 @@ def detect_hidden_problems(enrollment, observations, existing_alert_rules=None):
 
 
 def hidden_problem_collect(database, enrollment, observations, existing_alert_rules=None, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = detect_hidden_problems(enrollment, observations, existing_alert_rules)
     with closing(sqlite3.connect(database)) as db, db:

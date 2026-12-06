@@ -19,33 +19,82 @@ def wan_failure_diagnosis(binding, probes, components):
 
     BUG-217/218: require unique independent probe identities; return competing
     hypotheses instead of first-truthy cause selection.
+    AUD-007/010: enforce observation age, clock skew, monotonic stream order,
+    and path/source binding — same destination over different paths is not
+    multiple independent destinations for one WAN outage proof.
     """
     if not isinstance(probes, list) or len(probes) < 2 or len(probes) > 16:
         raise ValueError("At least two independent destinations required")
     if not isinstance(components, dict):
         raise ValueError("Invalid components")
     import math
+    import os
+    try:
+        max_age = float(os.environ.get("INFRAOPS_WAN_PROBE_MAX_AGE_S", "120"))
+    except (TypeError, ValueError):
+        max_age = 120.0
+    if not math.isfinite(max_age) or max_age <= 0:
+        max_age = 120.0
+    try:
+        max_future = float(os.environ.get("INFRAOPS_WAN_PROBE_MAX_FUTURE_SKEW_S", "5"))
+    except (TypeError, ValueError):
+        max_future = 5.0
+    if not math.isfinite(max_future) or max_future < 0:
+        max_future = 5.0
+    # Prefer explicit evaluation time; else snapshot-relative newest probe stamp.
+    now = components.get("now")
+    if type(now) not in (int, float) or not math.isfinite(now):
+        stamps = [
+            p.get("observed")
+            for p in probes
+            if isinstance(p, dict) and type(p.get("observed")) in (int, float) and math.isfinite(p.get("observed"))
+        ]
+        now = max(stamps) if stamps else time.time()
     valid = []
     seen = set()
+    last_stamp_by_stream = {}
     for p in probes:
         if not isinstance(p, dict) or p.get("ok") not in (True, False):
             continue
         dest = p.get("destination")
+        # AUD-010: normalize destination; path/source/routing are binding, not dest identity.
         path = p.get("path_id") or p.get("source_interface") or p.get("routing_table")
+        expected_wan = p.get("expected_wan") or p.get("wan_id")
         if not isinstance(dest, str) or not _ID.fullmatch(dest):
             continue
         if path is not None and (not isinstance(path, str) or not _ID.fullmatch(path)):
             continue
-        key = (dest, path)
+        if expected_wan is not None and (not isinstance(expected_wan, str) or not _ID.fullmatch(expected_wan)):
+            continue
+        key = (dest, path, expected_wan)
         if key in seen:
             continue
-        # BUG-236: missing/non-finite timestamps cannot establish independent probes.
+        # BUG-236 / AUD-007: missing/non-finite/stale/future timestamps fail closed.
         stamp = p.get("observed")
         if type(stamp) not in (int, float) or not math.isfinite(stamp):
             continue
+        age = now - stamp
+        if age > max_age or stamp > now + max_future:
+            continue
+        stream = (path, expected_wan)
+        prior = last_stamp_by_stream.get(stream)
+        if prior is not None and stamp < prior:
+            continue  # reject replay / out-of-order within a probe stream
+        last_stamp_by_stream[stream] = stamp
         seen.add(key)
-        valid.append(p)
-    if len(valid) < 2:
+        enriched = dict(p)
+        enriched["_observed_source"] = stamp
+        valid.append(enriched)
+    # AUD-010: cross-WAN comparison requires distinct destinations on the same WAN binding,
+    # not the same destination counted once per path.
+    dest_by_wan = {}
+    for p in valid:
+        wan_key = p.get("expected_wan") or p.get("path_id") or p.get("source_interface") or "_unbound"
+        dest_by_wan.setdefault(wan_key, set()).add(p.get("destination"))
+    independent_enough = any(len(dests) >= 2 for dests in dest_by_wan.values()) or (
+        len({p.get("destination") for p in valid}) >= 2 and len(dest_by_wan) == 1
+    )
+    if len(valid) < 2 or not independent_enough:
         return {
             "origin": "insufficient_evidence",
             "reason": "independent_probes_required",
@@ -238,6 +287,13 @@ def complete_internet_outage(local_state, queued_writes=None):
 
 
 def wan_autonomous_collect(database, payload, now=None):
+    if payload is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     if not isinstance(payload, dict):
         raise ValueError("Invalid WAN payload")

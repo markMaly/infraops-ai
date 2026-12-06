@@ -1,5 +1,5 @@
 """F141: continuous proactive inspection of enrolled infrastructure — not alert-driven only."""
-from .worker_inputs import live_payload_or_skip, env_json
+from .worker_inputs import live_payload_or_skip
 import hashlib
 import json
 import math
@@ -52,10 +52,12 @@ def continuous_inspection_enrollment(entries):
             raise ValueError("Invalid criticality")
         if type(interval) is not int or not 30 <= interval <= 86400:
             raise ValueError("Invalid interval_seconds")
-        max_poll = entry.get("max_poll_per_hour", max(1, 3600 // interval))
+        # AUD-013: use ceiling so non-divisor intervals cannot exceed the hourly budget.
+        default_poll = max(1, math.ceil(3600 / interval))
+        max_poll = entry.get("max_poll_per_hour", default_poll)
         if type(max_poll) is not int or not 1 <= max_poll <= 120:
             raise ValueError("Invalid max_poll_per_hour")
-        if 3600 // interval > max_poll:
+        if math.ceil(3600 / interval) > max_poll:
             raise ValueError("Interval would exceed max_poll_per_hour")
         seen.add(key)
         result.append({
@@ -137,26 +139,66 @@ def evaluate_inspection(spec, observation, now=None, last_polled=None):
     }
 
 
+def _device_key(site, target):
+    return f"{site}\x1f{target}"
+
+
 def _inspection_schema(db):
+    """AUD-002: site-scoped schedule/latest identity. Legacy target-only rows are quarantined."""
     db.execute(
         """CREATE TABLE IF NOT EXISTS continuous_inspection_latest (
-            target TEXT PRIMARY KEY, observed REAL, result TEXT)"""
+            site TEXT NOT NULL, target TEXT NOT NULL, observed REAL, result TEXT,
+            PRIMARY KEY(site, target))"""
     )
     db.execute(
         """CREATE TABLE IF NOT EXISTS continuous_inspection_schedule (
-            target TEXT PRIMARY KEY,
+            site TEXT NOT NULL, target TEXT NOT NULL,
             next_due REAL NOT NULL,
             last_attempt REAL,
             last_success REAL,
             attempts_hour INTEGER NOT NULL,
-            window_start REAL NOT NULL)"""
+            window_start REAL NOT NULL,
+            PRIMARY KEY(site, target))"""
     )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS continuous_inspection_ambiguous (
+            legacy_target TEXT PRIMARY KEY, observed REAL, result TEXT, reason TEXT NOT NULL)"""
+    )
+    # Migrate pre-site schemas once: target-only rows cannot be attributed safely.
+    latest_cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_latest)")}
+    if latest_cols and "site" not in latest_cols:
+        rows = db.execute("SELECT target,observed,result FROM continuous_inspection_latest").fetchall()
+        db.execute("ALTER TABLE continuous_inspection_latest RENAME TO continuous_inspection_latest_legacy")
+        db.execute(
+            """CREATE TABLE continuous_inspection_latest (
+                site TEXT NOT NULL, target TEXT NOT NULL, observed REAL, result TEXT,
+                PRIMARY KEY(site, target))"""
+        )
+        for target, observed, result in rows:
+            db.execute(
+                """INSERT OR REPLACE INTO continuous_inspection_ambiguous(legacy_target,observed,result,reason)
+                   VALUES (?,?,?,?)""",
+                (target, observed, result, "missing_site_on_upgrade"),
+            )
+    sched_cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_schedule)")}
+    if sched_cols and "site" not in sched_cols:
+        db.execute("ALTER TABLE continuous_inspection_schedule RENAME TO continuous_inspection_schedule_legacy")
+        db.execute(
+            """CREATE TABLE continuous_inspection_schedule (
+                site TEXT NOT NULL, target TEXT NOT NULL,
+                next_due REAL NOT NULL,
+                last_attempt REAL,
+                last_success REAL,
+                attempts_hour INTEGER NOT NULL,
+                window_start REAL NOT NULL,
+                PRIMARY KEY(site, target))"""
+        )
 
 
 def _schedule_allows(db, spec, now):
     row = db.execute(
-        "SELECT next_due,last_attempt,last_success,attempts_hour,window_start FROM continuous_inspection_schedule WHERE target=?",
-        (spec["target"],),
+        "SELECT next_due,last_attempt,last_success,attempts_hour,window_start FROM continuous_inspection_schedule WHERE site=? AND target=?",
+        (spec["site"], spec["target"]),
     ).fetchone()
     if row is None:
         return True, None
@@ -166,8 +208,8 @@ def _schedule_allows(db, spec, now):
     if now - window_start >= 3600:
         attempts_hour, window_start = 0, now
         db.execute(
-            "UPDATE continuous_inspection_schedule SET attempts_hour=?,window_start=? WHERE target=?",
-            (0, now, spec["target"]),
+            "UPDATE continuous_inspection_schedule SET attempts_hour=?,window_start=? WHERE site=? AND target=?",
+            (0, now, spec["site"], spec["target"]),
         )
     if attempts_hour >= spec["max_poll_per_hour"]:
         return False, last_success if last_success is not None else last_attempt
@@ -176,8 +218,8 @@ def _schedule_allows(db, spec, now):
 
 def _schedule_record(db, spec, now, success):
     row = db.execute(
-        "SELECT attempts_hour,window_start FROM continuous_inspection_schedule WHERE target=?",
-        (spec["target"],),
+        "SELECT attempts_hour,window_start FROM continuous_inspection_schedule WHERE site=? AND target=?",
+        (spec["site"], spec["target"]),
     ).fetchone()
     if row is None:
         attempts_hour, window_start = 0, now
@@ -189,26 +231,26 @@ def _schedule_record(db, spec, now, success):
     next_due = now + spec["interval_seconds"]
     if success:
         db.execute(
-            """INSERT INTO continuous_inspection_schedule(target,next_due,last_attempt,last_success,attempts_hour,window_start)
-               VALUES (?,?,?,?,?,?)
-               ON CONFLICT(target) DO UPDATE SET
+            """INSERT INTO continuous_inspection_schedule(site,target,next_due,last_attempt,last_success,attempts_hour,window_start)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(site,target) DO UPDATE SET
                  next_due=excluded.next_due,
                  last_attempt=excluded.last_attempt,
                  last_success=excluded.last_success,
                  attempts_hour=excluded.attempts_hour,
                  window_start=excluded.window_start""",
-            (spec["target"], next_due, now, now, attempts_hour, window_start),
+            (spec["site"], spec["target"], next_due, now, now, attempts_hour, window_start),
         )
     else:
         db.execute(
-            """INSERT INTO continuous_inspection_schedule(target,next_due,last_attempt,last_success,attempts_hour,window_start)
-               VALUES (?,?,?,?,?,?)
-               ON CONFLICT(target) DO UPDATE SET
+            """INSERT INTO continuous_inspection_schedule(site,target,next_due,last_attempt,last_success,attempts_hour,window_start)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(site,target) DO UPDATE SET
                  next_due=excluded.next_due,
                  last_attempt=excluded.last_attempt,
                  attempts_hour=excluded.attempts_hour,
                  window_start=excluded.window_start""",
-            (spec["target"], next_due, now, None, attempts_hour, window_start),
+            (spec["site"], spec["target"], next_due, now, None, attempts_hour, window_start),
         )
 
 
@@ -216,8 +258,79 @@ def _ci_fingerprint(site, target, check):
     return hashlib.sha256(f"continuous:{site}:{target}:{check}".encode()).hexdigest()
 
 
+_CI_RESOLVABLE_PHASES = frozenset(("diagnosing", "analysis_running", "planning", "planning_running", "resolving"))
+_CI_WRITE_PHASES = frozenset(("dispatching", "awaiting_approval", "verifying", "verification_review", "review_running"))
+
+
+def _ci_has_active_physical_work(db, tables, incident, generation):
+    """AUD-004: never close a case that still owns physical write authority."""
+    if "resolver_cases" in tables:
+        row = db.execute(
+            "SELECT phase,operation FROM resolver_cases WHERE id=? AND generation=?",
+            (incident, generation),
+        ).fetchone()
+        if not row:
+            return True
+        phase, operation = row
+        if phase in _CI_WRITE_PHASES:
+            return True
+        if operation is not None:
+            return True
+    if "recovery_reservations" in tables:
+        if db.execute(
+            "SELECT 1 FROM recovery_reservations WHERE incident=? AND generation=? LIMIT 1",
+            (incident, generation),
+        ).fetchone():
+            return True
+    if "forward_sequence_bindings" in tables and "forward_step_tokens" in tables:
+        if db.execute(
+            """SELECT 1 FROM forward_sequence_bindings b
+               JOIN forward_step_tokens f ON f.sequence_id=b.sequence_id
+               WHERE b.incident=? AND b.generation=? LIMIT 1""",
+            (incident, generation),
+        ).fetchone():
+            return True
+    return False
+
+
+def _ci_lifecycle_resolve(db, tables, incident, generation, phase, detail, now):
+    """Canonical CI close: generation/phase CAS, episode + incident sync, audit log."""
+    if phase not in _CI_RESOLVABLE_PHASES:
+        return False
+    if _ci_has_active_physical_work(db, tables, incident, generation):
+        return False
+    if db.execute(
+        "UPDATE resolver_cases SET phase='resolved',detail=?,last_received=? WHERE id=? AND generation=? AND phase=?",
+        (detail, now, incident, generation, phase),
+    ).rowcount != 1:
+        return False
+    if "resolver_episodes" in tables:
+        cols = {r[1] for r in db.execute("PRAGMA table_info(resolver_episodes)")}
+        if {"ended", "outcome", "incident", "generation"} <= cols:
+            db.execute(
+                "UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'resolved') WHERE incident=? AND generation=?",
+                (now, incident, generation),
+            )
+    if "incidents" in tables:
+        db.execute("UPDATE incidents SET state=?,updated=? WHERE id=?", ("resolved", now, incident))
+    if "resolver_log" in tables:
+        try:
+            db.execute(
+                "INSERT INTO resolver_log(incident,phase,detail,observed) VALUES (?,?,?,?)",
+                (incident, "resolved", detail[:1000], now),
+            )
+        except sqlite3.Error:
+            pass
+    return True
+
+
 def continuous_inspection_resolve_recovered(database, results, now=None):
-    """Resolve open CI cases when fresh healthy evidence replaces the candidate."""
+    """Resolve open CI cases when verified healthy evidence replaces the candidate.
+
+    AUD-003: require evidence=True (not merely healthy+fresh).
+    AUD-004: refuse close while physical write ownership is active; use lifecycle CAS.
+    AUD-017: resolve each check fingerprint independently.
+    """
     now = time.time() if now is None else now
     resolved = []
     with closing(sqlite3.connect(database)) as db, db:
@@ -226,40 +339,44 @@ def continuous_inspection_resolve_recovered(database, results, now=None):
             return resolved
         db.execute("BEGIN IMMEDIATE")
         for result in results:
-            if result.get("skipped") or result.get("incident_candidate"):
+            if result.get("skipped"):
                 continue
             site = result.get("site")
             target = result.get("target")
             if site not in KNOWN_SITES or not isinstance(target, str):
                 continue
+            # AUD-017: aggregate incident_candidate must not block per-check recovery.
             for finding in result.get("findings") or []:
                 if finding.get("fresh") is not True:
+                    continue
+                if finding.get("evidence") is not True:
                     continue
                 if finding.get("status") not in ("healthy", "ok", "up"):
                     continue
                 check = finding.get("check")
                 if not isinstance(check, str):
                     continue
+                obs_time = finding.get("observation_time")
+                if not _finite_stamp(obs_time):
+                    continue
+                if obs_time > now + 5 or now - obs_time > _OBSERVATION_TTL:
+                    continue
                 fingerprint = _ci_fingerprint(site, target, check)
                 rows = db.execute(
-                    """SELECT id,generation,phase FROM resolver_cases
+                    """SELECT id,generation,phase,started,attempt_at FROM resolver_cases
                        WHERE fingerprint=? AND phase NOT IN ('resolved','escalated','observing')""",
                     (fingerprint,),
                 ).fetchall()
-                for incident, generation, phase in rows:
-                    if db.execute(
-                        "UPDATE resolver_cases SET phase='resolved',detail=?,last_received=? WHERE id=? AND generation=? AND phase=?",
-                        ("Continuous inspection recovered; evidence-backed close", now, incident, generation, phase),
-                    ).rowcount != 1:
+                for incident, generation, phase, started, attempt_at in rows:
+                    # Observation must be newer than case start and any repair attempt.
+                    floor = started if _finite_stamp(started) else 0
+                    if _finite_stamp(attempt_at) and attempt_at > floor:
+                        floor = attempt_at
+                    if obs_time <= floor:
                         continue
-                    if "resolver_episodes" in tables:
-                        cols = {r[1] for r in db.execute("PRAGMA table_info(resolver_episodes)")}
-                        if {"ended", "outcome", "incident", "generation"} <= cols:
-                            db.execute(
-                                "UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'resolved') WHERE incident=? AND generation=?",
-                                (now, incident, generation),
-                            )
-                    resolved.append(incident)
+                    detail = "Continuous inspection recovered; verified evidence-backed close"
+                    if _ci_lifecycle_resolve(db, tables, incident, generation, phase, detail, now):
+                        resolved.append(incident)
         return resolved
 
 
@@ -345,61 +462,92 @@ def continuous_inspection_collect(
         raise ValueError("Invalid observations")
     last_polled = last_polled if isinstance(last_polled, dict) else {}
     results = []
-    with closing(sqlite3.connect(database)) as db, db:
+    with closing(sqlite3.connect(database)) as db:
         _inspection_schema(db)
+        db.commit()
         db.execute("BEGIN IMMEDIATE")
-        active = set()
-        for spec in specs:
-            active.add(spec["target"])
-            allowed, schedule_last = _schedule_allows(db, spec, now)
-            if not allowed:
-                results.append({
-                    "target": spec["target"],
-                    "site": spec.get("site", "default"),
-                    "skipped": True,
-                    "reason": "schedule_or_rate_budget",
-                    "incident_created": False,
-                    "incident_candidate": False,
-                    "incident_committed": False,
-                    "authority": "none",
-                    "processed_at": now,
-                })
-                # BUG-215: retain last valid evidence on skip — do not overwrite latest.
-                continue
-            if observation_reader is not None:
-                try:
-                    obs = observation_reader(spec)
-                except Exception:
-                    obs = {}
-            else:
-                obs = (observations or {}).get(spec["target"])
-            polled = last_polled.get(spec["target"], schedule_last)
-            result = evaluate_inspection(spec, obs, now, polled)
-            results.append(result)
-            if result.get("skipped"):
-                continue
-            prior = db.execute(
-                "SELECT observed FROM continuous_inspection_latest WHERE target=?",
-                (spec["target"],),
-            ).fetchone()
-            # Preserve monotonic sample ordering: never restamp older observation as newer.
-            obs_time = result.get("observation_time")
-            store_stamp = obs_time if _finite_stamp(obs_time) else now
-            if prior and prior[0] > store_stamp:
-                _schedule_record(db, spec, now, success=False)
-                continue
-            db.execute(
-                "INSERT OR REPLACE INTO continuous_inspection_latest VALUES (?,?,?)",
-                (spec["target"], store_stamp, json.dumps(result)),
+        try:
+            results = _continuous_inspection_collect_locked(
+                db, specs, observations, last_polled, now, observation_reader
             )
-            _schedule_record(db, spec, now, success=True)
-        for (target,) in db.execute("SELECT target FROM continuous_inspection_latest").fetchall():
-            if target not in active:
-                db.execute("DELETE FROM continuous_inspection_latest WHERE target=? AND observed<=?", (target, now))
-                db.execute("DELETE FROM continuous_inspection_schedule WHERE target=?", (target,))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
     if commit_incidents:
         continuous_inspection_resolve_recovered(database, results, now)
         continuous_inspection_commit_incidents(database, results, now)
+    return results
+
+
+def _continuous_inspection_collect_locked(db, specs, observations, last_polled, now, observation_reader):
+    results = []
+    active = set()
+    target_counts = {}
+    for spec in specs:
+        target_counts[spec["target"]] = target_counts.get(spec["target"], 0) + 1
+    for spec in specs:
+        active.add((spec["site"], spec["target"]))
+        allowed, schedule_last = _schedule_allows(db, spec, now)
+        if not allowed:
+            results.append({
+                "target": spec["target"],
+                "site": spec["site"],
+                "skipped": True,
+                "reason": "schedule_or_rate_budget",
+                "incident_created": False,
+                "incident_candidate": False,
+                "incident_committed": False,
+                "authority": "none",
+                "processed_at": now,
+            })
+            # BUG-215: retain last valid evidence on skip — do not overwrite latest.
+            continue
+        if observation_reader is not None:
+            try:
+                obs = observation_reader(spec)
+            except Exception:
+                obs = {}
+        else:
+            obs_map = observations or {}
+            # Canonical site-scoped keys first; legacy target-only only if unique in enrollment.
+            canonical = f"{spec['site']}:{spec['target']}"
+            obs = obs_map.get(canonical)
+            if obs is None and isinstance(obs_map.get(spec["site"]), dict):
+                obs = obs_map[spec["site"]].get(spec["target"])
+            if obs is None and target_counts.get(spec["target"], 0) == 1:
+                obs = obs_map.get(spec["target"])
+        polled_key = _device_key(spec["site"], spec["target"])
+        polled = last_polled.get(polled_key, last_polled.get(spec["target"], schedule_last))
+        result = evaluate_inspection(spec, obs, now, polled)
+        results.append(result)
+        if result.get("skipped"):
+            continue
+        prior = db.execute(
+            "SELECT observed FROM continuous_inspection_latest WHERE site=? AND target=?",
+            (spec["site"], spec["target"]),
+        ).fetchone()
+        # Preserve monotonic sample ordering: never restamp older observation as newer.
+        obs_time = result.get("observation_time")
+        store_stamp = obs_time if _finite_stamp(obs_time) else now
+        if prior and prior[0] > store_stamp:
+            _schedule_record(db, spec, now, success=False)
+            continue
+        db.execute(
+            "INSERT OR REPLACE INTO continuous_inspection_latest(site,target,observed,result) VALUES (?,?,?,?)",
+            (spec["site"], spec["target"], store_stamp, json.dumps(result)),
+        )
+        _schedule_record(db, spec, now, success=True)
+    for site, target in db.execute("SELECT site,target FROM continuous_inspection_latest").fetchall():
+        if (site, target) not in active:
+            db.execute(
+                "DELETE FROM continuous_inspection_latest WHERE site=? AND target=? AND observed<=?",
+                (site, target, now),
+            )
+            db.execute(
+                "DELETE FROM continuous_inspection_schedule WHERE site=? AND target=?",
+                (site, target),
+            )
     return results
 
 
@@ -408,9 +556,25 @@ def continuous_inspection_snapshot(database, now=None):
     with closing(sqlite3.connect(database)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='continuous_inspection_latest'").fetchone():
             return {"targets": [], "authority": "none", "fabricated": False, "grafana_required": False}
-        rows = db.execute("SELECT target,observed,result FROM continuous_inspection_latest ORDER BY target LIMIT 128").fetchall()
+        cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_latest)")}
+        if "site" not in cols:
+            return {
+                "targets": [],
+                "authority": "none",
+                "fabricated": False,
+                "grafana_required": False,
+                "status": "ambiguous_legacy_schema",
+            }
+        rows = db.execute(
+            "SELECT site,target,observed,result FROM continuous_inspection_latest ORDER BY site,target LIMIT 128"
+        ).fetchall()
+        ambiguous = []
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='continuous_inspection_ambiguous'").fetchone():
+            ambiguous = db.execute(
+                "SELECT legacy_target,observed,reason FROM continuous_inspection_ambiguous LIMIT 128"
+            ).fetchall()
     targets = []
-    for target, stamp, raw in rows:
+    for site, target, stamp, raw in rows:
         value = json.loads(raw)
         if not -5 <= now - stamp <= _OBSERVATION_TTL:
             value["status"] = "stale"
@@ -418,8 +582,16 @@ def continuous_inspection_snapshot(database, now=None):
             value["actionable"] = False
         value["authority"] = "none"
         value["fabricated"] = False
-        targets.append({"target": target, "observed": stamp, **value})
-    return {"targets": targets, "authority": "none", "fabricated": False, "grafana_required": False}
+        targets.append({"site": site, "target": target, "observed": stamp, **value})
+    return {
+        "targets": targets,
+        "ambiguous_legacy": [
+            {"target": t, "observed": o, "reason": r, "authority": "none"} for t, o, r in ambiguous
+        ],
+        "authority": "none",
+        "fabricated": False,
+        "grafana_required": False,
+    }
 
 
 def continuous_inspection_worker(observation_reader=None):

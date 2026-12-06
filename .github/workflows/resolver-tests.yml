@@ -15,6 +15,16 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - run: pip install coverage
+      # AUD-023: fail if generated Python bytecode is tracked.
+      - name: Reject tracked bytecode
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files '**/__pycache__/**' '*.pyc' '*.pyo' || true)"
+          if [ -n "$tracked" ]; then
+            echo "Tracked bytecode artifacts are forbidden:"
+            echo "$tracked"
+            exit 1
+          fi
       - run: coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
         run: coverage report -m --fail-under=70

@@ -99,6 +99,13 @@ def coordinate_incidents(enrollment, evidence):
 
 
 def distributed_incidents_collect(database, enrollment, evidence, now=None):
+    if evidence is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = coordinate_incidents(enrollment, evidence)
     with closing(sqlite3.connect(database)) as db, db:

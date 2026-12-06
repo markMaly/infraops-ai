@@ -207,9 +207,24 @@ def forward_recovery_quarantine(db,exclude_sequence=None):
     for sequence_id,state in rows:
         if exclude_sequence is not None and sequence_id==exclude_sequence:
             continue
-        # completed and intentional degraded redundancy are terminal observational outcomes.
-        # Physical claims remain in the ledger for audit; they must not lock the write domain forever.
-        if state in ("completed", "degraded"):
+        if state=="completed":
+            continue
+        if state=="degraded":
+            # AUD-005: degraded releases the domain only when every physical claim maps to a
+            # verified/observed_healthy step. Uncertain/blocked claims keep quarantine.
+            if not forward_sequence_has_unresolved_claims(db,sequence_id):
+                continue
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "recovery_sequence_steps" not in tables:
+                return True
+            unsafe=db.execute("""SELECT 1 FROM forward_step_tokens f
+                LEFT JOIN recovery_sequence_steps s
+                  ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
+                WHERE f.sequence_id=?
+                  AND (s.state IS NULL OR s.state NOT IN ('verified','observed_healthy'))
+                LIMIT 1""",(sequence_id,)).fetchone()
+            if unsafe:
+                return True
             continue
         if state=="blocked":
             if forward_sequence_has_unresolved_claims(db,sequence_id):

@@ -1,0 +1,290 @@
+"""AUD-001–028 regression coverage for deep audit remediation."""
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from resolver.forward_recovery import sequence_schema
+from resolver.executor_guard import forward_recovery_quarantine, forward_sequence_has_unresolved_claims
+from resolver.continuous_inspection import (
+    continuous_inspection_collect,
+    continuous_inspection_enrollment,
+    continuous_inspection_resolve_recovered,
+    continuous_inspection_commit_incidents,
+    continuous_inspection_snapshot,
+)
+from resolver.wan_autonomous_healing import wan_failure_diagnosis
+from resolver.wan_recovery import wan_recovery_enrollment
+from resolver.worker_inputs import live_payload_or_skip
+from resolver.recovery_orchestration import recovery_reservation_schema
+
+
+class Aud001TokenSchemaMigration(unittest.TestCase):
+    def test_upgrade_from_five_column_schema_preserves_history(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                """CREATE TABLE forward_step_tokens (
+                    dispatch TEXT PRIMARY KEY, target TEXT NOT NULL, token INTEGER NOT NULL UNIQUE,
+                    sequence_id TEXT NOT NULL, step INTEGER NOT NULL)"""
+            )
+            db.execute(
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step) VALUES (?,?,?,?,0)",
+                ("a" * 64, "service:dns1", 1, "s" * 64),
+            )
+            sequence_schema(db)
+            cols = {r[1] for r in db.execute("PRAGMA table_info(forward_step_tokens)")}
+            self.assertIn("logical_step", cols)
+            self.assertIn("operation", cols)
+            row = db.execute(
+                "SELECT dispatch,target,token,sequence_id,step,logical_step,operation FROM forward_step_tokens"
+            ).fetchone()
+            self.assertEqual(row[0], "a" * 64)
+            self.assertIsNone(row[5])
+            self.assertIsNone(row[6])
+            # Idempotent second migration
+            sequence_schema(db)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM forward_step_tokens").fetchone()[0], 1)
+            # Named insert for new claims
+            db.execute(
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,1,'dns2','start')",
+                ("b" * 64, "service:dns2", 2, "s" * 64),
+            )
+            ambiguous = db.execute(
+                "SELECT COUNT(*) FROM forward_step_tokens WHERE logical_step IS NULL OR operation IS NULL"
+            ).fetchone()[0]
+            self.assertEqual(ambiguous, 1)
+
+    def test_concurrent_schema_initialization(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        errors = []
+
+        def worker():
+            try:
+                with sqlite3.connect(db_path, timeout=10) as db:
+                    sequence_schema(db)
+                    db.commit()
+            except Exception as exc:  # noqa: BLE001 — collect for assertion
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        with sqlite3.connect(db_path) as db:
+            cols = {r[1] for r in db.execute("PRAGMA table_info(forward_step_tokens)")}
+        self.assertTrue({"logical_step", "operation"} <= cols)
+
+
+class Aud005DegradedQuarantine(unittest.TestCase):
+    def test_degraded_with_unverified_claim_stays_quarantined(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        sequence = "c" * 64
+        with sqlite3.connect(db_path) as db:
+            recovery_reservation_schema(db)
+            sequence_schema(db)
+            db.execute("INSERT INTO recovery_sequences VALUES (?,'contract','degraded',1,10)", (sequence,))
+            token = db.execute(
+                "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES ('service:dns1','case',1,?,?,10)",
+                ("d" * 64, "forward_claimed"),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
+                ("d" * 64, "service:dns1", token, sequence),
+            )
+            # Claimed step never verified
+            db.execute(
+                "INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",
+                (sequence, 0, "d" * 64, "claimed", 10),
+            )
+            self.assertTrue(forward_sequence_has_unresolved_claims(db, sequence))
+            self.assertTrue(forward_recovery_quarantine(db))
+
+    def test_degraded_with_verified_claims_releases_domain(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        sequence = "e" * 64
+        with sqlite3.connect(db_path) as db:
+            recovery_reservation_schema(db)
+            sequence_schema(db)
+            db.execute("INSERT INTO recovery_sequences VALUES (?,'contract','degraded',1,10)", (sequence,))
+            token = db.execute(
+                "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES ('service:dns1','case',1,?,?,10)",
+                ("f" * 64, "forward_claimed"),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
+                ("f" * 64, "service:dns1", token, sequence),
+            )
+            db.execute(
+                "INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",
+                (sequence, 0, "f" * 64, "verified", 10),
+            )
+            self.assertFalse(forward_recovery_quarantine(db))
+
+
+class Aud002SiteScopedInspection(unittest.TestCase):
+    def test_same_hostname_two_sites_isolated(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        enrollment = [
+            {"target": "ap1", "site": "bernolakovo", "checks": ["wireless_availability"], "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60},
+            {"target": "ap1", "site": "malachov", "checks": ["wireless_availability"], "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60},
+        ]
+        obs = {
+            "bernolakovo:ap1": {"wireless_availability": {"status": "healthy", "evidence": True, "observed": 1000.0}},
+            "malachov:ap1": {"wireless_availability": {"status": "down", "evidence": True, "observed": 1000.0}},
+        }
+        results = continuous_inspection_collect(db_path, enrollment, obs, now=1000.0)
+        by_site = {(r["site"], r["target"]): r for r in results}
+        self.assertFalse(by_site[("bernolakovo", "ap1")]["incident_candidate"])
+        self.assertTrue(by_site[("malachov", "ap1")]["incident_candidate"])
+        snap = continuous_inspection_snapshot(db_path, now=1000.0)
+        sites = {(t["site"], t["target"]) for t in snap["targets"]}
+        self.assertEqual(sites, {("bernolakovo", "ap1"), ("malachov", "ap1")})
+
+    def test_legacy_target_only_rows_quarantined(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE continuous_inspection_latest (target TEXT PRIMARY KEY, observed REAL, result TEXT)"
+            )
+            db.execute(
+                "INSERT INTO continuous_inspection_latest VALUES (?,?,?)",
+                ("ap1", 900.0, json.dumps({"target": "ap1", "status": "unknown"})),
+            )
+            db.execute(
+                "CREATE TABLE continuous_inspection_schedule (target TEXT PRIMARY KEY, next_due REAL, last_attempt REAL, last_success REAL, attempts_hour INTEGER, window_start REAL)"
+            )
+        continuous_inspection_collect(
+            db_path,
+            [{"target": "ap1", "site": "bernolakovo", "checks": ["wireless_availability"], "criticality": "high", "interval_seconds": 60, "max_poll_per_hour": 60}],
+            {"bernolakovo:ap1": {"wireless_availability": {"status": "healthy", "evidence": True, "observed": 1000.0}}},
+            now=1000.0,
+        )
+        snap = continuous_inspection_snapshot(db_path, now=1000.0)
+        self.assertTrue(any(a["target"] == "ap1" for a in snap["ambiguous_legacy"]))
+        self.assertTrue(any(t["site"] == "bernolakovo" for t in snap["targets"]))
+
+
+class Aud003004ResolveLifecycle(unittest.TestCase):
+    def _case_db(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,fingerprint TEXT,phase TEXT,generation INTEGER,attempts INTEGER,operation TEXT,next_at REAL,started REAL,attempt_at REAL,grafana TEXT,last_received REAL,detail TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE incidents (id TEXT PRIMARY KEY,event TEXT,state TEXT,created REAL,updated REAL,delivery TEXT,a TEXT,b TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE resolver_episodes (incident TEXT,generation INTEGER,fingerprint TEXT,started REAL,ended REAL,outcome TEXT)"
+            )
+        return db_path
+
+    def test_blocks_close_during_active_dispatch(self):
+        db_path = self._case_db()
+        result = {
+            "incident_candidate": True,
+            "incidents": [{
+                "target": "dns1", "site": "bernolakovo", "check": "dns_resolution",
+                "status": "down", "observation_time": 1000.0,
+            }],
+        }
+        created = continuous_inspection_commit_incidents(db_path, [result], now=1000.0)
+        self.assertEqual(len(created), 1)
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "UPDATE resolver_cases SET phase='dispatching',operation=? WHERE id=?",
+                ("op1", created[0]),
+            )
+        closed = continuous_inspection_resolve_recovered(
+            db_path,
+            [{
+                "site": "bernolakovo", "target": "dns1", "skipped": False,
+                "findings": [{"check": "dns_resolution", "status": "healthy", "fresh": True, "evidence": True, "observation_time": 1100.0}],
+            }],
+            now=1100.0,
+        )
+        self.assertEqual(closed, [])
+
+
+class Aud007WanFreshness(unittest.TestCase):
+    def test_stale_probes_rejected(self):
+        binding = wan_recovery_enrollment([{
+            "instance": "home", "primary": "starlink", "backup": "teltonika", "lan_probe": "lan",
+        }])["home"]
+        stale = wan_failure_diagnosis(
+            binding,
+            [
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "observed": 100.0},
+                {"ok": False, "destination": "8.8.8.8", "path_id": "starlink", "observed": 100.0},
+            ],
+            {"now": 1000.0, "dns": True},
+        )
+        self.assertEqual(stale["reason"], "independent_probes_required")
+        fresh = wan_failure_diagnosis(
+            binding,
+            [
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "expected_wan": "starlink", "observed": 950.0},
+                {"ok": False, "destination": "8.8.8.8", "path_id": "starlink", "expected_wan": "starlink", "observed": 951.0},
+            ],
+            {"now": 1000.0, "dns": True},
+        )
+        self.assertEqual(fresh["origin"], "dns")
+
+    def test_same_destination_different_paths_not_independent(self):
+        binding = wan_recovery_enrollment([{
+            "instance": "home", "primary": "starlink", "backup": "teltonika", "lan_probe": "lan",
+        }])["home"]
+        result = wan_failure_diagnosis(
+            binding,
+            [
+                {"ok": False, "destination": "1.1.1.1", "path_id": "starlink", "expected_wan": "starlink", "observed": 1000.0},
+                {"ok": False, "destination": "1.1.1.1", "path_id": "teltonika", "expected_wan": "teltonika", "observed": 1000.0},
+            ],
+            {"now": 1000.0, "dns": True},
+        )
+        self.assertEqual(result["reason"], "independent_probes_required")
+
+
+class Aud008WorkerUnavailable(unittest.TestCase):
+    def test_no_silent_empty_payload(self):
+        os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
+        self.assertIsNone(
+            live_payload_or_skip("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS", "{}")
+        )
+
+
+class Aud013PollingBudget(unittest.TestCase):
+    def test_non_divisor_interval_uses_ceil(self):
+        with self.assertRaises(ValueError):
+            continuous_inspection_enrollment([{
+                "target": "dns1",
+                "site": "bernolakovo",
+                "checks": ["dns_resolution"],
+                "criticality": "high",
+                "interval_seconds": 2500,
+                "max_poll_per_hour": 1,
+            }])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,28 @@
 Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
 HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 
+## 2026-12-06 — AUD-001–028 deep audit remediation
+
+| ID | Pri | Fix | Status |
+|----|-----|-----|--------|
+| AUD-001 | P0 | Named `forward_step_tokens` INSERTs; 5→7 column migration + concurrent init tests | Fixed (software) |
+| AUD-002 | P0 | Continuous inspection schedule/latest composite `(site,target)`; legacy rows quarantined | Fixed (software) |
+| AUD-003 | P0 | Resolve requires `evidence is True` + fresh observation newer than case/repair | Fixed (software) |
+| AUD-004 | P0 | CI close refuses active write phases/reservations/tokens; CAS lifecycle helper | Fixed (software) |
+| AUD-005 | P0 | Degraded quarantine only releases when every claim maps to verified/observed_healthy | Fixed (software) |
+| AUD-006 | P0 | `dns-redundancy-v2` resolving admits when any peer adapter is accepted | Fixed (software) |
+| AUD-007 | P0 | WAN probe max age / future skew / monotonic stream; stale snapshots fail closed | Fixed (software) |
+| AUD-008 | P0 | `live_payload_or_skip` returns `None` without inject; collects report unavailable | Fixed (software) |
+| AUD-009/019/020 | P0/P1 | Public `offline.html` shell; no authenticated `/` cache; owned-cache fallback | Fixed (software) |
+| AUD-010 | P1 | Same destination across WANs ≠ independent per-WAN outage proof | Fixed (software) |
+| AUD-013 | P1 | Polling budget uses `ceil(3600/interval)` | Fixed (software) |
+| AUD-017 | P1 | Per-check resolve ignores aggregate `incident_candidate` | Fixed (software) |
+| AUD-021 | P1 | TEST_INJECT forbidden when `INFRAOPS_DEPLOYMENT/ENV=production` | Fixed (software) |
+| AUD-022 | P1 | Legacy NULL logical_step/operation preserved; never inferred for auth | Fixed (software) |
+| AUD-023 | P2 | Bytecode gitignore retained; CI check in workflow | Partial — see workflow |
+| AUD-028 | P2 | Docs/status matrix updated; physical writes remain **NO-GO** | In progress |
+| BUG-220/227/234/253 | P1 | Remote transport / runtime smoke / browser / Jira early-open | Still open — physical **NO-GO** |
+
 ## 2026-12-06 — Business/logic audit follow-up
 
 | ID | Pri | Fix | Status |

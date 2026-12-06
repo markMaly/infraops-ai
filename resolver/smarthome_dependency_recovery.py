@@ -79,6 +79,13 @@ def correlate_dependencies(enrollment, observations):
 
 
 def smarthome_dependency_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = correlate_dependencies(enrollment, observations)
     with closing(sqlite3.connect(database)) as db, db:

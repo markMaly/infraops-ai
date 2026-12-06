@@ -127,6 +127,13 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
 
 
 def recovery_eligibility_collect(database, enrollment, incident, policy, autonomy_levels=None, now=None):
+    if incident is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels)
     with closing(sqlite3.connect(database)) as db, db:

@@ -118,6 +118,8 @@ def discover_root_causes(enrollment, cases, dependencies, evidence_packs, now=No
 
 
 def root_cause_discovery_collect(database, enrollment, cases, dependencies, evidence_packs, now=None):
+    if evidence_packs is None:
+        return {"status": "unavailable", "reason": "live_collector_not_configured", "authority": "none", "fabricated": False}
     now = time.time() if now is None else now
     result = discover_root_causes(enrollment, cases, dependencies, evidence_packs, now)
     with closing(sqlite3.connect(database)) as db, db:

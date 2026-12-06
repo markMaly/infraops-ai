@@ -97,6 +97,13 @@ def classify_integration_health(observation):
 
 
 def smarthome_health_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = smarthome_health_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 64:

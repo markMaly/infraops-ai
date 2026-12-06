@@ -70,6 +70,13 @@ def project_battery(observation, history_points):
 
 
 def smarthome_battery_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = smarthome_battery_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 512:

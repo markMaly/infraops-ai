@@ -89,6 +89,13 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
 
 
 def mikrotik_port_recovery_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = mikrotik_port_recovery_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 128:

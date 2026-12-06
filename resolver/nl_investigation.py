@@ -105,6 +105,8 @@ def translate_question(question, enrollment, evidence_packs):
 
 
 def nl_investigation_collect(database, enrollment, question, evidence_packs, now=None):
+    if evidence_packs is None:
+        return {"status": "unavailable", "reason": "live_collector_not_configured", "authority": "none", "fabricated": False}
     now = time.time() if now is None else now
     result = translate_question(question, enrollment, evidence_packs)
     with closing(sqlite3.connect(database)) as db, db:

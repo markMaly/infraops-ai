@@ -73,6 +73,13 @@ def project_plex(spec, observation):
 
 
 def plex_media_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = plex_media_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 8:

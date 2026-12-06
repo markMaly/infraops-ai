@@ -1,23 +1,70 @@
 /* JARVIS offline application shell only. Never cache credentials or API data. */
 const SHELL_PREFIX = 'jarvis-shell-';
-const SHELL = 'jarvis-shell-v2';
-const ALLOW = new Set(['/', '/manifest.webmanifest', '/ui-icon.svg']);
-const ALLOW_EXACT = new Set(['/', '/manifest.webmanifest', '/ui-icon.svg', '/sw.js']);
+const SHELL = 'jarvis-shell-v3';
+const PUBLIC_SHELL = [
+  '/offline.html',
+  '/manifest.webmanifest',
+  '/ui-icon.svg',
+];
+const ALLOW_EXACT = new Set(['/offline.html', '/manifest.webmanifest', '/ui-icon.svg']);
 
 function isOwnedShellCache(name) {
   return typeof name === 'string' && name.startsWith(SHELL_PREFIX);
 }
 
+function cacheControlForbidsStore(response) {
+  const cc = (response.headers.get('cache-control') || '').toLowerCase();
+  return cc.includes('no-store') || cc.includes('private');
+}
+
+function isPublicShellResponse(url, response) {
+  if (!response || !response.ok || response.type !== 'basic' || response.status !== 200 || response.redirected) {
+    return false;
+  }
+  if (cacheControlForbidsStore(response)) return false;
+  // Cloudflare Access / login interstitial markers
+  const server = (response.headers.get('server') || '').toLowerCase();
+  if (server.includes('cloudflare') && response.headers.get('cf-access-authenticated-user-email')) {
+    return false;
+  }
+  const type = (response.headers.get('content-type') || '').toLowerCase();
+  if (url.pathname === '/offline.html') {
+    return type.includes('text/html');
+  }
+  if (url.pathname === '/manifest.webmanifest') {
+    return type.includes('manifest') || type.includes('json');
+  }
+  if (url.pathname === '/ui-icon.svg') {
+    return type.includes('svg');
+  }
+  return false;
+}
+
+async function precachePublicShell(cache) {
+  for (const path of PUBLIC_SHELL) {
+    try {
+      const req = new Request(path, { cache: 'no-store', redirect: 'manual', credentials: 'same-origin' });
+      const fresh = await fetch(req);
+      const url = new URL(req.url, self.location.origin);
+      if (isPublicShellResponse(url, fresh)) {
+        await cache.put(req, fresh.clone());
+      }
+    } catch (err) {
+      // Fail closed: missing shell asset simply stays uncached.
+    }
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(SHELL)
-      .then((cache) => cache.addAll(['/', '/manifest.webmanifest', '/ui-icon.svg']))
+      .then((cache) => precachePublicShell(cache))
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
-  // BUG-221: only delete owned jarvis-shell-* caches, never unrelated same-origin caches.
+  // AUD-009/019: only delete owned jarvis-shell-* caches, never unrelated same-origin caches.
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => isOwnedShellCache(k) && k !== SHELL).map((k) => caches.delete(k))))
@@ -25,42 +72,42 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  // Clear owned shell caches on logout / account change.
+  if (event && event.data && event.data.type === 'JARVIS_CLEAR_SHELL_CACHE') {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.filter(isOwnedShellCache).map((k) => caches.delete(k))))
+    );
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Never cache API, authenticated, or query-sensitive responses.
+  // Never cache API, authenticated dashboard HTML, or query-sensitive responses.
   if (url.search || url.hash) return;
   if (url.pathname.startsWith('/api') || url.pathname.includes('/.')) return;
+  // Root HTML is authenticated dashboard — never cache.
+  if (url.pathname === '/' || url.pathname === '/index.html') return;
   if (!ALLOW_EXACT.has(url.pathname)) return;
   event.respondWith((async () => {
     try {
-      const fresh = await fetch(req, { cache: 'no-store', redirect: 'manual' });
-      // BUG-222: cache only exact static shell URLs with validated opaque-safe responses.
-      const type = (fresh.headers.get('content-type') || '').toLowerCase();
-      const cacheable =
-        fresh.ok &&
-        fresh.type === 'basic' &&
-        fresh.status === 200 &&
-        !fresh.redirected &&
-        ALLOW.has(url.pathname) &&
-        (
-          (url.pathname === '/' && type.includes('text/html')) ||
-          (url.pathname === '/manifest.webmanifest' && (type.includes('manifest') || type.includes('json'))) ||
-          (url.pathname === '/ui-icon.svg' && type.includes('svg'))
-        );
-      if (cacheable) {
+      const fresh = await fetch(req, { cache: 'no-store', redirect: 'manual', credentials: 'same-origin' });
+      if (isPublicShellResponse(url, fresh)) {
         const cache = await caches.open(SHELL);
         cache.put(req, fresh.clone());
       }
       return fresh;
     } catch (err) {
-      const cached = await caches.match(req);
+      // AUD-019: only look up the currently owned application shell cache.
+      const cache = await caches.open(SHELL);
+      const cached = await cache.match(req, { ignoreSearch: true });
       if (cached) return cached;
       return new Response('JARVIS is offline. Live infrastructure status is unavailable.', {
         status: 503,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
       });
     }
   })());

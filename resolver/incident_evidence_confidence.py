@@ -146,6 +146,13 @@ def evaluate_evidence_gate(enrollment, action, observations, now=None, *, requir
 
 
 def incident_evidence_collect(database, enrollment, action, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = evaluate_evidence_gate(enrollment, action, observations, now)
     with closing(sqlite3.connect(database)) as db, db:

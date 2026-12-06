@@ -2241,7 +2241,14 @@ def resolver_forward_tick(case,binding):
 		if terminal_only:
 			status='terminal_review'
 		elif case['phase']=='resolving':
-			if case['attempts']!=0 or not all(a['accepted']() for a in adapters.values()):
+			# AUD-006: dns-redundancy-v2 admits when at least one peer adapter is ready.
+			if case['attempts']!=0:
+				raise ValueError('Executor not ready')
+			peer=binding.get('scenario')=='dns-redundancy-v2'
+			if peer:
+				if not any(a['accepted']() is True for a in adapters.values()):
+					raise ValueError('No recoverable DNS peer ready')
+			elif not all(a['accepted']() is True for a in adapters.values()):
 				raise ValueError('Executor not ready')
 			if not resolver_move(ident,generation,'dispatching','Forward recovery started; no replay of claimed steps.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 				return

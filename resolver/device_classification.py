@@ -167,6 +167,13 @@ def classify_evidence(row, enrolled=None):
 
 
 def device_classification_collect(database, observations, enrollment=None, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     enrolled = device_classification_enrollment(enrollment or [])
     if not isinstance(observations, list) or len(observations) > 5000:

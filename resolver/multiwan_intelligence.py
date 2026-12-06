@@ -123,6 +123,9 @@ def multiwan_recommend(paths, preferred_id):
 
 
 def multiwan_collect(database, enrollment, wan_snapshot_rows, path_metrics=None, now=None):
+    # AUD-008: skip only when neither live WAN snapshot nor metrics are available.
+    if path_metrics is None and not wan_snapshot_rows:
+        return {"status": "unavailable", "reason": "live_collector_not_configured", "authority": "none", "fabricated": False}
     now = time.time() if now is None else now
     specs = multiwan_enrollment(enrollment)
     path_metrics = path_metrics if isinstance(path_metrics, dict) else {}
@@ -190,12 +193,13 @@ def multiwan_intelligence_worker():
                     "INFRAOPS_MULTIWAN_PATH_METRICS",
                     "{}",
                 )
-                multiwan_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_MULTIWAN_ENROLLMENT", "[]")),
-                    wan_rows,
-                    metrics,
-                )
+                if wan_rows or metrics is not None:
+                    multiwan_collect(
+                        DB,
+                        json.loads(os.environ.get("INFRAOPS_MULTIWAN_ENROLLMENT", "[]")),
+                        wan_rows,
+                        metrics,
+                    )
         except Exception as exc:
             print("Multi-WAN intelligence:", type(exc).__name__, flush=True)
         time.sleep(60)

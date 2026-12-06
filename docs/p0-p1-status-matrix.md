@@ -6,7 +6,10 @@ Software completeness is tracked separately from physical lab acceptance. Column
 |------|----------|---------|--------|-------|---------------------|-------|
 | Forward recovery lifecycle | Done | Done | Done | Done | Lab enrollment required | Terminal path + quarantine until operator_released |
 | DNS peer independence | Done | Partial | Pending bind rotate | Done | Rotate to `dns-redundancy-v2` | v1 hash preserved; v2 peer selection + degraded |
-| Continuous inspection | Done | Partial | Flag gated | Done | Enrolled transport | Live reader; candidate≠committed incident |
+| Continuous inspection | Done | Partial | Flag gated | Done | Enrolled transport + site keys | Site-scoped schedule/latest; evidence-backed resolve; legacy target-only quarantined |
+| WAN probe freshness | Done | Advisory | Flag gated | Done | Live probes | Max age + skew; same dest≠multi-dest |
+| Worker live feeds | Done | Partial | Inject gated | Done | Live adapters pending | `None` without TEST_INJECT; production forbids inject |
+| PWA authenticated HTML | Done | Done | Deploy ui/ | Browser pending | — | Public offline.html shell only; `/` never cached |
 | Evidence / eligibility gates | Done | Done | Done | Done | N/A | Stop unknown fail-closed; enrollment physical_acceptance |
 | MikroTik mgmt/port/PoE | Done advisory | Advisory | Off | Done | Adapter acceptance | No automatic_write |
 | Zyxel / WAN / Multi-WAN | Done advisory | Advisory | Off | Done | Nebula + V10 preserve | Unknown≠outage; independent probes |

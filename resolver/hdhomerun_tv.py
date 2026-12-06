@@ -105,6 +105,13 @@ def project_hdhomerun(spec, observation):
 
 
 def hdhomerun_collect(database, enrollment, observations=None, reader=None, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = hdhomerun_enrollment(enrollment)
     index = {}

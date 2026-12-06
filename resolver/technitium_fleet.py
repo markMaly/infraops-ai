@@ -101,6 +101,13 @@ def compare_fleet(observations):
 
 
 def technitium_fleet_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     technitium_fleet_enrollment(enrollment)
     result = compare_fleet(observations)

@@ -124,6 +124,13 @@ def select_diagnostic_workflow(enrollment, incident, evidence, previous_incident
 
 def diagnostic_workflow_collect(database, enrollment, incident, evidence, previous_incidents=None, now=None):
     """BUG-232: persist per incident/generation; refuse out-of-order overwrite."""
+    if evidence is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = select_diagnostic_workflow(enrollment, incident, evidence, previous_incidents)
     incident_id = incident.get("incident_id") or incident.get("id")

@@ -171,7 +171,7 @@ class Bug202StarvationSlots(unittest.TestCase):
                 (dispatch,),
             ).lastrowid
             db.execute(
-                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step) VALUES (?,?,?,?,0)",
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
                 (dispatch, "service:dns1", token, new_sid),
             )
         result = forward_reconcile_abandoned(db_path, clock=lambda: 1000)
@@ -248,7 +248,10 @@ class Bug208215ContinuousInspection(unittest.TestCase):
         self.assertTrue(skipped[0]["skipped"])
         self.assertEqual(skipped[0]["reason"], "schedule_or_rate_budget")
         with sqlite3.connect(db_path) as db:
-            stamp, raw = db.execute("SELECT observed,result FROM continuous_inspection_latest").fetchone()
+            stamp, raw = db.execute(
+                "SELECT observed,result FROM continuous_inspection_latest WHERE site=? AND target=?",
+                ("bernolakovo", "dns1"),
+            ).fetchone()
         self.assertLessEqual(stamp, 2801.0)
         self.assertIn("down", raw)
 
@@ -284,6 +287,19 @@ class Bug209IncidentCommit(unittest.TestCase):
         self.assertEqual(again, [])
         self.assertTrue(result["incident_committed"])
         from resolver.continuous_inspection import continuous_inspection_resolve_recovered
+        # AUD-003: healthy+fresh without evidence=True must not close.
+        unverified = continuous_inspection_resolve_recovered(
+            db_path,
+            [{
+                "site": "bernolakovo",
+                "target": "dns1",
+                "skipped": False,
+                "incident_candidate": False,
+                "findings": [{"check": "dns_resolution", "status": "healthy", "fresh": True, "evidence": False, "observation_time": 1002.0}],
+            }],
+            now=1002.0,
+        )
+        self.assertEqual(unverified, [])
         recovered = continuous_inspection_resolve_recovered(
             db_path,
             [{
@@ -291,7 +307,7 @@ class Bug209IncidentCommit(unittest.TestCase):
                 "target": "dns1",
                 "skipped": False,
                 "incident_candidate": False,
-                "findings": [{"check": "dns_resolution", "status": "healthy", "fresh": True}],
+                "findings": [{"check": "dns_resolution", "status": "healthy", "fresh": True, "evidence": True, "observation_time": 1002.0}],
             }],
             now=1002.0,
         )
@@ -512,13 +528,12 @@ class Bug235WorkerInject(unittest.TestCase):
         from resolver.worker_inputs import live_payload_or_skip
         os.environ["INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS"] = '{"d1":{"evidence":true}}'
         os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
-        self.assertEqual(
+        self.assertIsNone(
             live_payload_or_skip(
                 "INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT",
                 "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS",
                 "{}",
-            ),
-            {},
+            )
         )
         os.environ["INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT"] = "1"
         self.assertEqual(
@@ -531,6 +546,16 @@ class Bug235WorkerInject(unittest.TestCase):
         )
         os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
         os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS", None)
+        os.environ["INFRAOPS_DEPLOYMENT"] = "production"
+        os.environ["INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT"] = "1"
+        with self.assertRaises(RuntimeError):
+            live_payload_or_skip(
+                "INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT",
+                "INFRAOPS_HIDDEN_PROBLEM_OBSERVATIONS",
+                "{}",
+            )
+        os.environ.pop("INFRAOPS_DEPLOYMENT", None)
+        os.environ.pop("INFRAOPS_HIDDEN_PROBLEM_TEST_INJECT", None)
 
 
 if __name__ == "__main__":
