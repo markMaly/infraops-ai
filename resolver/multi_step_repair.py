@@ -433,3 +433,41 @@ def production_multi_reconcile_dispatch(q):
             return reply(result["status"],[{"step":s["step"],"observation":s["observation"]} for s in result["steps"]])
         except Exception:
             return reply("evidence_unavailable")
+
+
+def production_multi_readiness(q):
+    """Report compiled enrollment and live acceptance without dispatch authority."""
+    import os
+    if not isinstance(q,dict) or set(q)!={"_ui","plan","contract_sha256"} or q["_ui"]!="multi_repair_readiness":
+        raise ValueError("Invalid readiness request")
+    name,contract=q["plan"],q["contract_sha256"]
+    if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",name) or not isinstance(contract,str) or not re.fullmatch(r"[a-f0-9]{64}",contract):
+        raise ValueError("Invalid contract identity")
+    def reply(status):
+        return {"status":status,"plan":name,"contract_sha256":contract,"authority":"none"}
+    if os.environ.get("INFRAOPS_EXECUTOR_MULTI_REPAIR")!="1":
+        return reply("disabled")
+    with LOCK:
+        try:
+            if executor_stop_active() is not False:
+                return reply("blocked")
+            plan=PRODUCTION_MULTI_STEP_PLANS.get(name)
+            if not isinstance(plan,dict) or plan.get("contract_sha256")!=contract:
+                return reply("not_enrolled")
+            # Readiness is distinct from build(), which may capture a baseline.
+            # A compiled manifest must enumerate every target and adapter version.
+            manifest=plan.get("acceptance_manifest")
+            steps=plan.get("steps")
+            if not isinstance(steps,(tuple,list)) or not 1<=len(steps)<=4 or len(set(steps))!=len(steps) or not isinstance(manifest,dict) or set(manifest)!=set(steps):
+                return reply("blocked")
+            if not all(isinstance(manifest[k],(tuple,list)) and len(manifest[k])==2 and all(isinstance(x,str) and 0<len(x)<=128 for x in manifest[k]) for k in steps):
+                return reply("blocked")
+            if len({manifest[k][0] for k in steps})!=len(steps):
+                return reply("blocked")
+            if not all(callable(plan.get(k)) for k in ("exclusive","build","store","reconcile_readers")):
+                return reply("blocked")
+            if plan["exclusive"]() is not True or not all(production_rollback_ready(*manifest[k]) for k in steps):
+                return reply("blocked")
+            return reply("ready") if executor_stop_active() is False else reply("blocked")
+        except Exception:
+            return reply("blocked")
