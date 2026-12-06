@@ -26,11 +26,21 @@ Inventory is architectural context, not enrollment authorization.
 | F151 | MikroTik Script and Scheduler Recovery | partial | `mikrotik_script_recovery` reviewed scripts only |
 | F152 | MikroTik Management Path Protection | partial | `mikrotik_management_path` pre-change gate |
 
-## M27–M31 (planned batches)
+## M27 – Starlink and Teltonika WAN Self-Healing
+
+| ID | Feature | Status | Extend |
+|----|---------|--------|--------|
+| F153 | Autonomous WAN Failure Diagnosis | partial | `wan_autonomous_healing.wan_failure_diagnosis` |
+| F154 | Starlink Degradation Intelligence | partial | `starlink_degradation` no continuous reboot |
+| F155 | Teltonika 5G Recovery | partial | `teltonika_recovery` reconnect before restart |
+| F156 | Multi-WAN Failover Verification | partial | `multiwan_failover_verify` no competing controller |
+| F157 | WAN Performance Recovery | partial | `wan_performance_recovery` no AI-only queue writes |
+| F158 | Complete Internet Outage Recovery | partial | `complete_internet_outage` no queued write replay |
+
+## M28–M31 (planned batches)
 
 | ID range | Theme | Status |
 |----------|-------|--------|
-| F153–F158 | Starlink / Teltonika WAN self-healing | planned |
 | F159–F164 | Zyxel Wi-Fi self-healing | planned |
 | F165–F170 | Technitium DNS self-healing | planned |
 | F171–F176 | Monitoring / Linux self-healing | planned |
