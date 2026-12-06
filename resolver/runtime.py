@@ -1930,6 +1930,69 @@ def resolver_executor_ack_tick():
 			continue
 
 
+def resolver_multi_enrollment(case):
+	"""Explicit operator enrollment, never an alert-selected or AI-selected plan."""
+	import os
+	import re
+	if os.environ.get('INFRAOPS_MULTI_DISPATCH_ENABLED')!='1' or os.environ.get('INFRAOPS_MULTI_AUDIT_ENABLED')!='1':
+		return None
+	try:
+		bindings=json.loads(os.environ.get('INFRAOPS_MULTI_DISPATCH_BINDINGS','{}'))
+		if not isinstance(bindings,dict) or len(bindings)>128:
+			return None
+		binding=bindings.get(case['fingerprint'])
+		if not isinstance(binding,dict) or set(binding)!={'plan','contract_sha256'}:
+			return None
+		if not isinstance(binding['plan'],str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}',binding['plan']) or not isinstance(binding['contract_sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',binding['contract_sha256']):
+			return None
+		return binding
+	except (ValueError,TypeError,KeyError):
+		return None
+
+
+def resolver_multi_dispatch_tick(case,binding):
+	"""Persist one dispatch before RPC. Interrupted cases never replay."""
+	ident,generation=case['id'],case['generation']
+	if case['phase']!='resolving' or case['attempts']!=0 or case['operation'] is not None or case['grafana']!='firing':
+		resolver_move(ident,generation,'escalated','Multi-step dispatch interrupted or no longer eligible; inspect audit.')
+		return
+	policy=resolver_settings()
+	if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full'):
+		return
+	plan,contract=binding['plan'],binding['contract_sha256']
+	dispatch=hashlib.sha256(json.dumps([ident,generation,plan,contract],separators=(',',':')).encode()).hexdigest()
+	try:
+		# Executor advertises compiled readiness; a configuration string alone
+		# must never consume a dispatch or reserve the global write gate.
+		ready=device_rpc({'_ui':'multi_repair_readiness','plan':plan,'contract_sha256':contract})
+		if ready!={'status':'ready','plan':plan,'contract_sha256':contract,'authority':'none'}:
+			resolver_move(ident,generation,'escalated','Compiled multi-step plan unavailable; no write.')
+			return
+		if resolver_multi_enrollment(case)!=binding:
+			return
+		if not resolver_move(ident,generation,'dispatching','Persisted before multi-step RPC; no replay.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
+			return
+		if not resolver_bind_multi_dispatch(ident,generation,dispatch,plan,contract):
+			resolver_move(ident,generation,'escalated','Multi-step reservation denied; no write.')
+			return
+		if resolver_multi_enrollment(case)!=binding:
+			resolver_move(ident,generation,'escalated','Multi-step enrollment revoked; inspect reservation.')
+			return
+		reply=device_rpc({'_ui':'multi_repair','plan':plan,'dispatch':dispatch})
+		# Only the independently fetched, validated executor journal settles the gate.
+		resolver_record_multi_audit(ident,generation,dispatch)
+		with resolver_database.connect(DB) as db:
+			row=db.execute("SELECT audit FROM resolver_multi_audit WHERE plan_id=? AND incident=? AND generation=?",(dispatch,ident,generation)).fetchone()
+		if reply=={'status':'verified','automatic_replay':False} and row and json.loads(row[0]).get('state')=='verified':
+			# Executor verification is not independent incident health evidence.
+			# Keep this path observational until a service-level verifier is enrolled.
+			resolver_move(ident,generation,'escalated','Multi-step executor verified; independent incident health review required.',operation=dispatch)
+		else:
+			resolver_move(ident,generation,'escalated','Multi-step blocked, compensated or ambiguous; inspect audit, no replay.')
+	except Exception:
+		resolver_move(ident,generation,'escalated','Multi-step dispatch unconfirmed; inspect audit, no replay.')
+
+
 def resolver_tick():
 	resolver_executor_ack_tick()
 	resolver_multi_audit_tick()
@@ -1981,11 +2044,12 @@ def resolver_tick():
 	network_target=resolver_network_auto_target(labels)
 	cloudflare_target=resolver_cloudflare_auto_target(labels)
 	maintenance_target=resolver_maintenance_target(labels)
-	supported = runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None or maintenance_target is not None
+	multi_binding=resolver_multi_enrollment(c) if event.get('origin')!='preventive_maintenance' else None
+	supported = multi_binding is not None or runbook=='alloy_start' or service_target is not None or docker_target is not None or network_target is not None or cloudflare_target is not None or maintenance_target is not None
 	if time.time() - c['started'] > settings['deadline_seconds']:
 		resolver_move(ident, generation, 'escalated', 'Runbook time limit reached; operator intervention required.')
 		return
-	if supported and 'ensure_repair_plan' in globals():
+	if supported and multi_binding is None and 'ensure_repair_plan' in globals():
 		try:
 			kind,target=('maintenance',maintenance_target_key(maintenance_target)) if maintenance_target else ('network',network_target_key(network_target)) if network_target else ('docker','cloudflared') if cloudflare_target else ('docker',docker_target['service']) if docker_target else (service_target['kind'],service_target['device']) if service_target else ('alloy','alloy')
 			with resolver_database.connect(DB) as db:
@@ -2193,6 +2257,9 @@ def resolver_tick():
 				resolver_move(ident, generation, 'resolving', 'AI unavailable; deterministic runbook checks only.', expected_phase=active,next_at=time.time())
 			else:
 				resolver_move(ident, generation, 'escalated', 'AI stage unavailable: ' + type(exc).__name__,expected_phase=active)
+		return
+	if multi_binding is not None:
+		resolver_multi_dispatch_tick(c,multi_binding)
 		return
 	if (docker_target is not None or service_target is not None or network_target is not None or runbook=='alloy_start') and 'dependency_hold' in globals():
 		try:
