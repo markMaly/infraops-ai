@@ -49,3 +49,11 @@ class DirectMonitoringHealthTests(unittest.TestCase):
         opener=Mock()
         opener.open.side_effect=TimeoutError
         self.assertEqual(monitoring_direct_health("prometheus",opener),{"status":"unknown","authority":"none"})
+
+    def test_definite_tcp_refusal_is_unhealthy_for_all_monitoring(self):
+        for service in MONITORING_DIRECT_ENDPOINTS:
+            opener=Mock()
+            opener.open.side_effect=urllib.error.URLError(ConnectionRefusedError())
+            with self.subTest(service=service):
+                result=monitoring_direct_health(service,opener,clock=lambda:50)
+                self.assertEqual(result,{"status":"unhealthy","sample_time":50,"source":"direct_readiness","authority":"none"})

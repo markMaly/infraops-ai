@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .auto_policy import authorize_auto_write
-from .production_device_adapters import production_fence_required,production_service_write
+from .production_device_adapters import production_fence_required,production_service_write,forward_step_token_authorized
 from .executor_guard import executor_dispatch_fence
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
@@ -25,8 +25,7 @@ def full_auto_service_dispatch(q,*,forward=False):
         raise ValueError("Invalid automatic service identity")
     def admitted():
         if forward:
-            from_forward=globals().get("forward_step_authorized")
-            return callable(from_forward) and from_forward('service:'+device,dispatch) is True
+            return forward_step_token_authorized('service:'+device,dispatch) is True
         return executor_dispatch_fence('service:'+device,dispatch)
     if os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1" or executor_stop_active():
         return {"status":"blocked"}
@@ -88,7 +87,7 @@ def full_auto_service_dispatch(q,*,forward=False):
             if not admitted():
                 return False
             if forward or production_fence_required() or config.get("device_fencing") is not None:
-                return production_service_write(config,device,unit,"start",dispatch,before,enrolled_ssh)
+                return production_service_write(config,device,unit,"start",dispatch,before,enrolled_ssh,forward=forward)
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
         def verify():

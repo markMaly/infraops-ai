@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .executor_guard import executor_dispatch_fence
-from .production_device_adapters import production_fence_required,production_docker_write
+from .production_device_adapters import production_fence_required,production_docker_write,forward_step_token_authorized
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -22,8 +22,7 @@ def full_auto_docker_dispatch(q,*,forward=False):
         raise ValueError("Invalid expected container identity")
     def admitted():
         if forward:
-            from_forward=globals().get("forward_step_authorized")
-            return callable(from_forward) and from_forward('docker:'+service,dispatch) is True
+            return forward_step_token_authorized('docker:'+service,dispatch) is True
         return executor_dispatch_fence('docker:'+service,dispatch)
     def stop():
         return executor_stop_active() or (forward and (os.environ.get("INFRAOPS_EXECUTOR_FORWARD_RECOVERY")!="1" or os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")!="1" or service not in os.environ.get("INFRAOPS_FORWARD_ACCEPTED_DOCKER","").split(","))) or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",") or (service=="cloudflared" and os.environ.get("INFRAOPS_EXECUTOR_CLOUDFLARED_START")!="1")
@@ -78,7 +77,7 @@ def full_auto_docker_dispatch(q,*,forward=False):
             if not admitted():
                 return False
             if forward or production_fence_required():
-                return production_docker_write(service,ident,dispatch)
+                return production_docker_write(service,ident,dispatch,forward=forward)
             docker_alloy("start",ident)
             return True
         def verify():

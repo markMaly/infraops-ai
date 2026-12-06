@@ -47,7 +47,7 @@ def monitoring_direct_health(service,opener=None,clock=time.time):
         # Only a definite TCP refusal is negative availability evidence.
         # DNS failure, TLS errors and timeouts remain unknown.
         reason=error.reason if isinstance(error,urllib.error.URLError) else error
-        if service=="prometheus" and isinstance(reason,ConnectionRefusedError):
+        if isinstance(reason,ConnectionRefusedError):
             return {"status":"unhealthy","sample_time":clock(),"source":"direct_readiness","authority":"none"}
         return {"status":"unknown","authority":"none"}
     except Exception:

@@ -3,12 +3,13 @@ from unittest.mock import Mock
 from resolver.recovery_scenarios import recovery_scenario,recovery_scenario_assess,recovery_scenario_observe
 
 class RecoveryScenarioTests(unittest.TestCase):
-    def test_dns_primary_failure_blocks_secondary_recommendation(self):
+    def test_dns_peers_are_independent_recovery_candidates(self):
         observations={k:{"process":"stopped","application":"unhealthy"} for k in ("dns1","dns2")}
         result=recovery_scenario_assess("dns-redundancy-v1",observations)
-        self.assertEqual([x["status"] for x in result["findings"]],["recovery_candidate_operator_review","dependency_blocked"])
+        self.assertEqual([x["status"] for x in result["findings"]],["recovery_candidate_operator_review","recovery_candidate_operator_review"])
         self.assertEqual(result["authority"],"none")
         self.assertFalse(result["automatic_replay"])
+        self.assertEqual([s["depends_on"] for s in recovery_scenario("dns-redundancy-v1")["steps"]],[[],[]])
 
     def test_monitoring_unknown_upstream_blocks_downstream(self):
         observations={k:{"process":"stopped","application":"unhealthy"} for k in ("prometheus","loki","alloy","grafana")}

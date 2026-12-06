@@ -28,11 +28,11 @@ class ForwardRecoveryTests(unittest.TestCase):
         for a in self.adapters.values():
             a["start"].assert_called_once()
             a["verify"].assert_called_once()
-    def test_dependency_loss_blocks_second_write(self):
+    def test_dns_peer_loss_does_not_block_secondary_start(self):
         self.assertEqual(self.tick(),"pending")
         self.state["dns1"]="stopped"
-        self.assertEqual(self.tick(),"waiting_dependency")
-        self.adapters["dns2"]["start"].assert_not_called()
+        self.assertEqual(self.tick(),"completed")
+        self.adapters["dns2"]["start"].assert_called_once()
     def test_failed_second_step_preserves_first_service(self):
         self.assertEqual(self.tick(),"pending")
         self.adapters["dns2"]["verify"].return_value=False

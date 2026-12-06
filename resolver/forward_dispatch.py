@@ -5,19 +5,14 @@ command, restart or direct legacy write path is exposed.
 """
 import os
 import re
-from .production_device_adapters import production_dispatch_token
+from .production_device_adapters import forward_step_token_authorized
 from .full_auto_service import full_auto_service_dispatch
 from .full_auto_docker import full_auto_docker_dispatch
 
 def forward_step_authorized(target,dispatch):
-    if os.environ.get("INFRAOPS_EXECUTOR_FORWARD_RECOVERY")!="1" or os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")!="1":
-        return False
-    try:
-        # The token reader additionally enforces current case, policy, step
-        # identity and exclusive ownership in the shared agent database.
-        return production_dispatch_token(target,dispatch,forward_only=True)>0
-    except Exception:
-        return False
+    # The token reader additionally enforces current case, policy, step
+    # identity and exclusive ownership in the shared agent database.
+    return forward_step_token_authorized(target,dispatch)
 
 def production_forward_step_dispatch(q):
     if not isinstance(q,dict) or q.get("_ui")!="forward_recovery_step":

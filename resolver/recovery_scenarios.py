@@ -8,9 +8,11 @@ import hashlib
 import json
 
 RECOVERY_SCENARIOS = {
+    # DNS1 and DNS2 are redundant peers, not strict dependencies of each other.
+    # Sequence order remains dns1 then dns2, but neither blocks the other on health.
     "dns-redundancy-v1": (
         ("dns1", "technitium", (), "dns1"),
-        ("dns2", "technitium", ("dns1",), "dns2"),
+        ("dns2", "technitium", (), "dns2"),
     ),
     "monitoring-recovery-v1": (
         ("prometheus", "docker", (), "prometheus"),
