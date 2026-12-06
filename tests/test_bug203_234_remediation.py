@@ -186,6 +186,7 @@ class Bug208215ContinuousInspection(unittest.TestCase):
         db_path = str(Path(tmp.name) / "agent.sqlite")
         enrollment = [{
             "target": "dns1",
+            "site": "bernolakovo",
             "checks": ["dns_resolution"],
             "criticality": "high",
             "interval_seconds": 60,
@@ -223,6 +224,7 @@ class Bug208215ContinuousInspection(unittest.TestCase):
         db_path = str(Path(tmp.name) / "agent.sqlite")
         enrollment = [{
             "target": "dns1",
+            "site": "bernolakovo",
             "checks": ["dns_resolution"],
             "criticality": "high",
             "interval_seconds": 1800,
@@ -281,6 +283,22 @@ class Bug209IncidentCommit(unittest.TestCase):
         again = continuous_inspection_commit_incidents(db_path, [result], now=1001.0)
         self.assertEqual(again, [])
         self.assertTrue(result["incident_committed"])
+        from resolver.continuous_inspection import continuous_inspection_resolve_recovered
+        recovered = continuous_inspection_resolve_recovered(
+            db_path,
+            [{
+                "site": "bernolakovo",
+                "target": "dns1",
+                "skipped": False,
+                "incident_candidate": False,
+                "findings": [{"check": "dns_resolution", "status": "healthy", "fresh": True}],
+            }],
+            now=1002.0,
+        )
+        self.assertEqual(len(recovered), 1)
+        with sqlite3.connect(db_path) as db:
+            self.assertEqual(db.execute("SELECT phase FROM resolver_cases").fetchone()[0], "resolved")
+            self.assertEqual(db.execute("SELECT grafana FROM resolver_cases").fetchone()[0], "none")
 
 
 class Bug210211Eligibility(unittest.TestCase):
@@ -425,6 +443,67 @@ class Bug221222ServiceWorker(unittest.TestCase):
         self.assertIn("isOwnedShellCache", text)
         self.assertIn("redirect: 'manual'", text)
         self.assertIn("Live infrastructure status is unavailable", text)
+
+
+class BugDnsDegradedQuarantine(unittest.TestCase):
+    def test_degraded_does_not_quarantine_write_domain(self):
+        from resolver.executor_guard import forward_recovery_quarantine
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        sequence = "a" * 64
+        with sqlite3.connect(db_path) as db:
+            sequence_schema(db)
+            db.execute("INSERT INTO recovery_sequences VALUES (?,'contract','degraded',2,10)", (sequence,))
+            self.assertFalse(forward_recovery_quarantine(db))
+
+    def test_later_peer_restore_can_still_pick_earlier_peer(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "agent.sqlite")
+        sequence = "b" * 64
+        physical = {"dns1": "service:dns1", "dns2": "service:dns2"}
+        state = {"dns1": "unknown", "dns2": "stopped"}
+        accepted = {"dns1": False, "dns2": True}
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT PRIMARY KEY,generation INTEGER,phase TEXT,grafana TEXT,attempts INTEGER,operation TEXT)"
+            )
+            db.execute("INSERT INTO resolver_cases VALUES ('case',1,'dispatching','firing',1,NULL)")
+            db.execute("CREATE TABLE resolver_settings (id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute(
+                "INSERT INTO resolver_settings VALUES (1,?)",
+                (json.dumps({"auto_mode": "full", "emergency_stop": False}),),
+            )
+        adapters = {}
+        for name in physical:
+            def start(dispatch, n=name):
+                state[n] = "healthy"
+                return True
+
+            adapters[name] = {
+                "observe": Mock(side_effect=lambda n=name: state[n]),
+                "start": Mock(side_effect=start),
+                "verify": Mock(return_value=True),
+                "accepted": Mock(side_effect=lambda n=name: accepted[n]),
+            }
+        first = forward_recovery_tick(
+            db_path, sequence, "dns-redundancy-v2", adapters, Mock(return_value=True),
+            physical_targets=physical, incident="case", generation=1,
+        )
+        self.assertEqual(first, "degraded")
+        # DNS1 becomes recoverable later — must not be skipped forever by cursor.
+        state["dns1"] = "stopped"
+        accepted["dns1"] = True
+        # Re-open pending by resetting degraded→pending for the regression scenario.
+        with sqlite3.connect(db_path) as db:
+            db.execute("UPDATE recovery_sequences SET state='pending',next_step=0 WHERE id=?", (sequence,))
+        second = forward_recovery_tick(
+            db_path, sequence, "dns-redundancy-v2", adapters, Mock(return_value=True),
+            physical_targets=physical, incident="case", generation=1,
+        )
+        self.assertEqual(second, "terminal_review")
+        adapters["dns1"]["start"].assert_called()
 
 
 class Bug235WorkerInject(unittest.TestCase):

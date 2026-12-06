@@ -2274,6 +2274,14 @@ def resolver_forward_tick(case,binding):
 				# single-target repair learning or authorize a future fast path.
 				db.commit()
 			resolver_move(ident,generation,'verifying','Forward recovery acknowledged; final incident verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
+		elif status=='degraded':
+			# Intentional partial redundancy restoration — observational terminal, not escalate.
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				resolver_log(db,ident,'forward_recovery_degraded',{'generation':generation,'sequence':sequence,'redundancy_complete':False})
+				db.execute("UPDATE resolver_cases SET next_at=? WHERE id=? AND generation=? AND phase='dispatching'",(time.time()+30,ident,generation))
+				db.commit()
+			resolver_move(ident,generation,'verifying','Forward recovery degraded redundancy; surviving peers protected; independent verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
 		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack'):
 			# A same-phase transition may be forbidden by the generic state
 			# machine; update scheduling only with the exact generation CAS.

@@ -179,11 +179,17 @@ def multiwan_snapshot(database, now=None):
 
 def multiwan_intelligence_worker():
     import os
+    from .wan_health import wan_snapshot
+    from .worker_inputs import live_payload_or_skip
     while True:
         try:
             if os.environ.get("INFRAOPS_MULTIWAN_INTEL_ENABLED") == "1":
                 wan_rows = wan_snapshot(DB) if os.environ.get("INFRAOPS_WAN_HEALTH_ENABLED") == "1" else []
-                metrics = json.loads(os.environ.get("INFRAOPS_MULTIWAN_PATH_METRICS", "{}"))
+                metrics = live_payload_or_skip(
+                    "INFRAOPS_MULTIWAN_TEST_INJECT",
+                    "INFRAOPS_MULTIWAN_PATH_METRICS",
+                    "{}",
+                )
                 multiwan_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_MULTIWAN_ENROLLMENT", "[]")),

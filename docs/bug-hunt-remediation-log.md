@@ -3,6 +3,18 @@
 Branch: `fix/bug-201-202-forward-quarantine` (continues PR work from `fix/f4-coverage-completion` / e7f7767).
 HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 
+## 2026-12-06 — Business/logic audit follow-up
+
+| ID | Pri | Fix | Status |
+|----|-----|-----|--------|
+| BUG-248 | P0 | Intentional `degraded` no longer quarantines write domain forever | Fixed |
+| BUG-249 | P0 | Peer-selection can reclaim earlier unfinished peers; runtime treats degraded as verifying path | Fixed |
+| BUG-250 | P1 | Continuous inspection requires known site; resolve recovered cases; `grafana='none'` | Fixed |
+| BUG-251 | P1 | Malachov rejects conflicting `site_id`; intersite default fail-closed | Fixed |
+| BUG-252 | P1 | Multi-WAN worker imports `wan_snapshot` (was NameError) | Fixed |
+| BUG-253 | P1 | Jira early-open lost-response reconcile | Still open |
+| BUG-220/227/234 | P1 | Remote transport / generated-runtime smoke / browser matrix | Still open — physical **NO-GO** |
+
 ## 2026-12-06 — Deep prod-readiness audit follow-up (BUG-235+)
 
 | ID | Pri | Fix | Status |
@@ -15,7 +27,6 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | BUG-239 | P1 | Hidden-problem detectors require finite `observed` | Fixed |
 | BUG-243 | P1 | Remote-site connectivity missing/invalid ⇒ disconnected | Fixed |
 | BUG-244 | P1 | Management path requires explicit `graph_complete`/`graph_fresh` | Fixed |
-| BUG-220/227/234 | P1 | Remote transport / generated-runtime smoke / browser matrix | Still open — **prod NO-GO** for those surfaces |
 
 ## 2026-12-06 — BUG-201–234 software remediation batch
 

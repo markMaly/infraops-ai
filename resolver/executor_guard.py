@@ -207,7 +207,9 @@ def forward_recovery_quarantine(db,exclude_sequence=None):
     for sequence_id,state in rows:
         if exclude_sequence is not None and sequence_id==exclude_sequence:
             continue
-        if state=="completed":
+        # completed and intentional degraded redundancy are terminal observational outcomes.
+        # Physical claims remain in the ledger for audit; they must not lock the write domain forever.
+        if state in ("completed", "degraded"):
             continue
         if state=="blocked":
             if forward_sequence_has_unresolved_claims(db,sequence_id):

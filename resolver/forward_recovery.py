@@ -205,13 +205,19 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                     db.execute("UPDATE recovery_sequences SET state='degraded',next_step=?,updated=? WHERE id=? AND state='pending'",(len(steps),clock(),sequence_id))
                     return "degraded"
                 return "waiting_evidence"
-        # Persist exact selected order; choose first recoverable peer still pending.
-        done={s["target"] for s in steps[:index]} if index < len(steps) else set()
-        # Prefer remaining selected peers not yet processed.
+        # Choose any enrolled recoverable peer not already verified/observed_healthy.
+        finished=set()
+        with closing(sqlite3.connect(database,timeout=5)) as db:
+            for step_i, step_state in db.execute(
+                "SELECT step,state FROM recovery_sequence_steps WHERE sequence_id=?",
+                (sequence_id,),
+            ).fetchall():
+                if step_state in ("verified", "observed_healthy"):
+                    finished.add(step_i)
         pick=None
         for name in selection["selected_order"]:
             for i,candidate in enumerate(steps):
-                if candidate["target"]==name and i>=index:
+                if candidate["target"]==name and i not in finished:
                     pick=i
                     break
             if pick is not None:
@@ -252,9 +258,9 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         from .executor_guard import forward_recovery_quarantine
         if forward_recovery_quarantine(db,exclude_sequence=sequence_id):
             return "busy"
-        # Allow peer-selection to claim a later step than the stored cursor.
+        # Peer-selection may claim any unfinished peer index while pending.
         if peer_selection:
-            if row is None or row[0]!=digest or row[1]!="pending" or row[2]>index:
+            if row is None or row[0]!=digest or row[1]!="pending":
                 return "busy"
             if db.execute("SELECT 1 FROM recovery_sequence_steps WHERE sequence_id=? AND step=?",(sequence_id,index)).fetchone():
                 return "busy"
@@ -306,6 +312,7 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                 # Separate peer availability from full redundancy restoration.
                 remaining_recoverable=False
                 unreachable_remain=False
+                remaining_indexes=[]
                 for j,candidate in enumerate(steps):
                     if j==index:
                         continue  # just recovered / observed healthy
@@ -317,20 +324,22 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                         continue
                     if obs=="stopped" and acc:
                         remaining_recoverable=True
+                        remaining_indexes.append(j)
                     elif obs=="healthy" and acc:
                         continue
                     else:
                         unreachable_remain=True
                 if remaining_recoverable:
                     state="pending"
-                    next_step=min((j for j,c in enumerate(steps) if j>index), default=len(steps))
+                    # Earliest unfinished recoverable peer (may be before current index).
+                    next_step=min(remaining_indexes) if remaining_indexes else 0
                 elif unreachable_remain:
                     state="degraded"
                     next_step=len(steps)
                 else:
                     if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock):
                         state="pending"
-                        next_step=index+1
+                        next_step=0
                     else:
                         state=("terminal_review" if physical_targets is not None else "completed")
                         next_step=len(steps)

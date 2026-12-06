@@ -16,10 +16,16 @@ class ContinuousInspectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             continuous_inspection_enrollment([{
                 "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical",
-                "interval_seconds": 30, "max_poll_per_hour": 1,
+                "interval_seconds": 30, "max_poll_per_hour": 1, "site": "bernolakovo",
+            }])
+        with self.assertRaises(ValueError):
+            continuous_inspection_enrollment([{
+                "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical",
+                "interval_seconds": 120,
             }])
         spec = continuous_inspection_enrollment([{
-            "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical", "interval_seconds": 120,
+            "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical",
+            "interval_seconds": 120, "site": "bernolakovo",
         }])[0]
         no_inc = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": False}})
         self.assertFalse(no_inc["incident_candidate"])

@@ -26,6 +26,7 @@ CHECK_KINDS = frozenset((
 ))
 CRITICALITY = frozenset(("critical", "high", "normal", "low"))
 _OBSERVATION_TTL = 900
+KNOWN_SITES = frozenset(("bernolakovo", "malachov", "shared"))
 
 
 def continuous_inspection_enrollment(entries):
@@ -33,12 +34,18 @@ def continuous_inspection_enrollment(entries):
         raise ValueError("Invalid continuous inspection enrollment")
     result, seen = [], set()
     for entry in entries:
-        required = {"target", "checks", "criticality", "interval_seconds"}
-        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"max_poll_per_hour", "site"}:
+        required = {"target", "checks", "criticality", "interval_seconds", "site"}
+        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"max_poll_per_hour"}:
             raise ValueError("Invalid inspection target")
         target, checks, crit, interval = entry["target"], entry["checks"], entry["criticality"], entry["interval_seconds"]
-        if not isinstance(target, str) or not _ID.fullmatch(target) or target in seen:
+        site = entry["site"]
+        if site not in KNOWN_SITES:
+            raise ValueError("Invalid site")
+        if not isinstance(target, str) or not _ID.fullmatch(target):
             raise ValueError("Invalid target")
+        key = (site, target)
+        if key in seen:
+            raise ValueError("Duplicate site/target")
         if not isinstance(checks, list) or not checks or len(checks) > 16 or any(c not in CHECK_KINDS for c in checks) or len(set(checks)) != len(checks):
             raise ValueError("Invalid checks")
         if crit not in CRITICALITY:
@@ -50,10 +57,7 @@ def continuous_inspection_enrollment(entries):
             raise ValueError("Invalid max_poll_per_hour")
         if 3600 // interval > max_poll:
             raise ValueError("Interval would exceed max_poll_per_hour")
-        site = entry.get("site", "default")
-        if not isinstance(site, str) or not _ID.fullmatch(site):
-            raise ValueError("Invalid site")
-        seen.add(target)
+        seen.add(key)
         result.append({
             "target": target,
             "site": site,
@@ -208,6 +212,57 @@ def _schedule_record(db, spec, now, success):
         )
 
 
+def _ci_fingerprint(site, target, check):
+    return hashlib.sha256(f"continuous:{site}:{target}:{check}".encode()).hexdigest()
+
+
+def continuous_inspection_resolve_recovered(database, results, now=None):
+    """Resolve open CI cases when fresh healthy evidence replaces the candidate."""
+    now = time.time() if now is None else now
+    resolved = []
+    with closing(sqlite3.connect(database)) as db, db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "resolver_cases" not in tables:
+            return resolved
+        db.execute("BEGIN IMMEDIATE")
+        for result in results:
+            if result.get("skipped") or result.get("incident_candidate"):
+                continue
+            site = result.get("site")
+            target = result.get("target")
+            if site not in KNOWN_SITES or not isinstance(target, str):
+                continue
+            for finding in result.get("findings") or []:
+                if finding.get("fresh") is not True:
+                    continue
+                if finding.get("status") not in ("healthy", "ok", "up"):
+                    continue
+                check = finding.get("check")
+                if not isinstance(check, str):
+                    continue
+                fingerprint = _ci_fingerprint(site, target, check)
+                rows = db.execute(
+                    """SELECT id,generation,phase FROM resolver_cases
+                       WHERE fingerprint=? AND phase NOT IN ('resolved','escalated','observing')""",
+                    (fingerprint,),
+                ).fetchall()
+                for incident, generation, phase in rows:
+                    if db.execute(
+                        "UPDATE resolver_cases SET phase='resolved',detail=?,last_received=? WHERE id=? AND generation=? AND phase=?",
+                        ("Continuous inspection recovered; evidence-backed close", now, incident, generation, phase),
+                    ).rowcount != 1:
+                        continue
+                    if "resolver_episodes" in tables:
+                        cols = {r[1] for r in db.execute("PRAGMA table_info(resolver_episodes)")}
+                        if {"ended", "outcome", "incident", "generation"} <= cols:
+                            db.execute(
+                                "UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'resolved') WHERE incident=? AND generation=?",
+                                (now, incident, generation),
+                            )
+                    resolved.append(incident)
+        return resolved
+
+
 def continuous_inspection_commit_incidents(database, results, now=None):
     """Commit candidate incidents into durable resolver tables with fingerprint dedup (BUG-209)."""
     now = time.time() if now is None else now
@@ -221,10 +276,10 @@ def continuous_inspection_commit_incidents(database, results, now=None):
             if not result.get("incident_candidate"):
                 continue
             for item in result.get("incidents") or []:
-                site = item.get("site") or "default"
-                fingerprint = hashlib.sha256(
-                    f"continuous:{site}:{item['target']}:{item['check']}".encode()
-                ).hexdigest()
+                site = item.get("site")
+                if site not in KNOWN_SITES:
+                    continue
+                fingerprint = _ci_fingerprint(site, item["target"], item["check"])
                 active = db.execute(
                     """SELECT id FROM resolver_cases WHERE fingerprint=? AND phase NOT IN ('resolved','escalated','observing') LIMIT 1""",
                     (fingerprint,),
@@ -250,9 +305,10 @@ def continuous_inspection_commit_incidents(database, results, now=None):
                 }
                 if db.execute("SELECT 1 FROM resolver_cases WHERE id=?", (incident,)).fetchone():
                     continue
+                # grafana='none': CI is not Grafana-owned; avoid firing-gated Jira reopen semantics.
                 db.execute(
                     """INSERT INTO resolver_cases(id,fingerprint,phase,generation,attempts,operation,next_at,started,attempt_at,grafana,last_received,detail)
-                       VALUES (?,?,'diagnosing',1,0,NULL,?,?,NULL,'firing',?,?)""",
+                       VALUES (?,?,'diagnosing',1,0,NULL,?,?,NULL,'none',?,?)""",
                     (incident, fingerprint, now, now, now, "Continuous inspection candidate; evidence-backed"),
                 )
                 db.execute(
@@ -342,6 +398,7 @@ def continuous_inspection_collect(
                 db.execute("DELETE FROM continuous_inspection_latest WHERE target=? AND observed<=?", (target, now))
                 db.execute("DELETE FROM continuous_inspection_schedule WHERE target=?", (target,))
     if commit_incidents:
+        continuous_inspection_resolve_recovered(database, results, now)
         continuous_inspection_commit_incidents(database, results, now)
     return results
 

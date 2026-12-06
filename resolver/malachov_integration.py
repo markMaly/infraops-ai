@@ -1,10 +1,11 @@
 """F88: Malachov secondary-site discovery with local vs management reachability split."""
-from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
 import time
 from contextlib import closing
+
+from .worker_inputs import live_payload_or_skip, env_json
 
 ALLOWED_KINDS = frozenset(("asus_router", "asus_ap", "mikrotik_switch", "wan_telekom", "smarthome", "other"))
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
@@ -25,6 +26,9 @@ def malachov_enrollment(entries):
             raise ValueError("Unsupported Malachov device kind")
         if path not in ("local", "remote_tunnel", "vpn", "unknown"):
             raise ValueError("Invalid management_path")
+        site_id = entry.get("site_id")
+        if site_id is not None and site_id != "malachov":
+            raise ValueError("Malachov enrollment site_id conflict")
         services = entry.get("local_services") or []
         if not isinstance(services, list) or len(services) > 32 or any(
             not isinstance(s, str) or not _ID.fullmatch(s) for s in services
@@ -137,7 +141,8 @@ def malachov_integration_worker():
                     DB,
                     json.loads(os.environ.get("INFRAOPS_MALACHOV_ENROLLMENT", "[]")),
                     live_payload_or_skip("INFRAOPS_MALACHOV_TEST_INJECT", "INFRAOPS_MALACHOV_OBSERVATIONS", "[]"),
-                    intersite_up=os.environ.get("INFRAOPS_INTERSITE_UP", "1") == "1",
+                    # Missing intersite evidence fails closed (assume down).
+                    intersite_up=os.environ.get("INFRAOPS_INTERSITE_UP") == "1",
                 )
         except Exception as exc:
             print("Malachov:", type(exc).__name__, flush=True)
