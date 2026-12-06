@@ -688,10 +688,13 @@ def healing_tick():
             if attempts or not alloy_recovery_begin(ident):
                 heal_record(ident,'repair_limit','Jeden automatický pokus na incident.',attempts,delay)
                 return
+        # Legacy healing_tick must not authorize unbound Alloy writes. Prefer the
+        # resolver full_auto_docker_start path; refuse success without exact id bind.
         aid=hashlib.sha256((ident+':retry:'+str(attempts+1)).encode()).hexdigest()
-        res=device_rpc({'_ui':'incident_runbook','incident':aid,'alertname':'InfraOps Alloy stopped','action':'start_alloy'})
         if auto:
-            alloy_recovery_operation(ident, res.get('id'))
+            heal_record(ident,'resolver_required','Legacy auto Alloy writes are disabled; use resolver fencing.',attempts,delay)
+            return
+        res=device_rpc({'_ui':'incident_runbook','incident':aid,'alertname':'InfraOps Alloy stopped','action':'start_alloy'})
         st=res.get('status','unknown'); attempts+=int(st not in ('cooldown','not_applicable'))
         now=time.time(); detail='Operácia: '+str(res.get('id','—'))+' · '+st; next_check=now+delay
         # Commit new attempt and proposal together; after a crash the deterministic attempt ID is reused.
@@ -700,7 +703,7 @@ def healing_tick():
             else: db.execute('delete from healing_retry where id=?',(ident,))
             db.execute('insert or replace into healing values (?,?,?,?,?,?)',(ident,next_check,attempts,st,detail,now))
             db.execute('insert into healing_log values (?,?,?,?)',(ident,now,st,detail))
-            if st not in ('cooldown','not_applicable'):
+            if st not in ('cooldown','not_applicable') and res.get('id')==aid:
                 db.execute("update incidents set proposal=? where id=? and state!='resolved'",(json.dumps(res),ident))
     except Exception as exc: heal_record(ident,'check_failed',type(exc).__name__+' – kontrola neúspešná',attempts,delay)
 

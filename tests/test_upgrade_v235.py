@@ -83,8 +83,12 @@ class V235StagingTests(unittest.TestCase):
                         self.assertEqual(ns["check_rpc"]({"_ui":op})["status"],"blocked")
                     for op in ("full_auto_docker_start","full_auto_service_start","multi_repair_readiness"):
                         self.assertEqual(ns["check_rpc"]({"_ui":op}),"continue")
-                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0"}):
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0"},clear=False):
                     self.assertEqual(ns["check_rpc"]({"_ui":"ssh_read"}),"continue")
+                    self.assertEqual(ns["check_rpc"]({"_ui":"incident_runbook"})["status"],"blocked")
+                    self.assertEqual(ns["check_rpc"]({"_ui":"propose_routeros_command"})["status"],"blocked")
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0","INFRAOPS_ALLOW_UNFENCED_WRITES":"1"},clear=False):
+                    self.assertEqual(ns["check_rpc"]({"_ui":"incident_runbook"}),"continue")
             manual=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Multi-step write quarantine active" in ast.unparse(n))
             wrapper=ast.parse("def check_manual(action):\n    pass")
             wrapper.body[0].body=[manual,ast.Return(value=ast.Constant("continue"))]

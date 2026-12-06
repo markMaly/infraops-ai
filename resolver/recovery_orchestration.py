@@ -93,7 +93,17 @@ def mark_recovery_dispatch(db,incident,generation,now):
     recovery_reservation_schema(db)
     rows=db.execute("SELECT target,dispatch,state FROM recovery_reservations WHERE incident=? AND generation=?",(incident,generation)).fetchall()
     if not rows:
-        return True
+        # Fail closed for ordinary recovery. Multi/forward may enter dispatching only
+        # when their dedicated gate already owns this episode.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone() and db.execute(
+            "SELECT 1 FROM recovery_multi_gate WHERE incident=? AND generation=? LIMIT 1",(incident,generation)
+        ).fetchone():
+            return True
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_sequence_bindings'").fetchone() and db.execute(
+            "SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=? LIMIT 1",(incident,generation)
+        ).fetchone():
+            return True
+        return False
     if len(rows)!=1 or rows[0][2]!="pre_dispatch":
         return False
     target,dispatch,_=rows[0]

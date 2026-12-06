@@ -28,7 +28,9 @@ python -m resolver.reconciliation_cli inventory
 
 The inventory lists unfinished executor ledgers and forward sequences that still
 hold the global write quarantine. Forward rows include sequence ID and every
-physical `dispatch_id`/`target` claim that must be named on release.
+physical claim that must be named on release. Inventory now emits
+release-ready objects (`dispatch`, `target`, `kind`) and still includes
+`dispatch_id` as a compatibility alias.
 
 ## Single-target release
 

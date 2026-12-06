@@ -4,11 +4,11 @@ from copy import deepcopy
 
 _AUTONOMOUS_CATALOG={
     "alloy_start":{"kind":"write","alertname":"InfraOps Alloy stopped","action":"start_alloy",
-        "target":"executor_enrolled_alloy","adapter":"legacy_incident_runbook",
+        "target":"executor_enrolled_alloy","adapter":"full_auto_docker_start",
         "preconditions":["container_exited","fresh_prometheus_down"],
         "verification":["container_running","fresh_prometheus_up","executor_execution_confirmed"],
         "risk":"service_recovery","rollback_tested":False,"rollback":None,
-        "execution_status":"legacy_approval","automatic_executor_verified":False},
+        "execution_status":"enrolled_manual_proposal","automatic_executor_verified":False},
     "technitium_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},
     "mikrotik_link_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
     "ubuntu_service_recovery":{"kind":"write","execution_status":"enrolled_manual_proposal","rollback_tested":False},

@@ -319,8 +319,13 @@ def resolver_ingest():
 						resolver_log(db, ident, 'previous_episode', {'generation': row[2], 'phase': row[1]})
 					db.execute('INSERT OR REPLACE INTO resolver_cases (id,fingerprint,phase,generation,attempts,operation,next_at,started,attempt_at,grafana,last_received,detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
 							   (ident, fingerprint, phase, generation, 0, None, now, now, None, event['status'], received, 'Webhook received'))
-					db.execute('INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?)',
-							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, str(uuid.uuid4()), '', ''))
+					# Preserve conversation session and prior report/proposal across supersession.
+					existing=db.execute('SELECT session,report,proposal FROM incidents WHERE id=?',(ident,)).fetchone()
+					session=existing[0] if existing and isinstance(existing[0],str) and existing[0] else str(uuid.uuid4())
+					report=existing[1] if existing and isinstance(existing[1],str) else ''
+					proposal=existing[2] if existing and isinstance(existing[2],str) else ''
+					db.execute('INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET event=excluded.event,state=excluded.state,created=excluded.created,updated=excluded.updated',
+							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, session, report, proposal))
 					if event['status'] == 'firing':
 						db.execute('INSERT OR IGNORE INTO resolver_episodes VALUES (?,?,?,?,NULL,NULL)', (ident,generation,fingerprint,now))
 					index_concepts=globals().get('record_incident_concepts')
@@ -396,7 +401,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			raise ValueError('Local model response too large')
 		data=json.loads(raw)
 		choice=data['choices'][0]
-		if choice.get('finish_reason','stop')!='stop' or choice['message'].get('refusal') or choice['message'].get('tool_calls') or choice['message'].get('function_call'):
+		if choice.get('finish_reason')!='stop' or choice['message'].get('refusal') or choice['message'].get('tool_calls') or choice['message'].get('function_call'):
 			raise ValueError('Local inference incomplete or refused')
 		report = choice['message']['content']
 		if not isinstance(report, str) or not report.strip():
@@ -748,7 +753,8 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=N
 		db.execute('BEGIN IMMEDIATE')
 		resolver_multi_audit_schema(db)
 		row=db.execute("SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
-		if row!=(generation,'dispatching','firing'):
+		# Bind before phase advances to dispatching so mark_recovery_dispatch can see the gate.
+		if not row or row[0]!=generation or row[2]!='firing' or row[1] not in ('resolving','dispatching'):
 			return False
 		settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
 		if not settings:
@@ -1438,15 +1444,23 @@ def resolver_alloy_operation_matches(c,state,operation):
 	try:
 		if not isinstance(operation,dict) or operation.get('id')!=c['operation'] or c['attempts']!=1:
 			return False
-		dispatch=hashlib.sha256((c['id']+':v232:'+str(c['generation'])+':'+str(c['attempts'])).encode()).hexdigest()
+		dispatch=hashlib.sha256((c['id']+':v232:'+str(c['generation'])+':1').encode()).hexdigest()
 		request=operation.get('request')
 		before=operation.get('before')
-		if not isinstance(request,dict) or not isinstance(before,dict) or operation.get('kind')!='incident_runbook':
-			return False
-		if request.get('incident')!=dispatch or request.get('action')!='start_alloy' or request.get('alertname')!='InfraOps Alloy stopped':
+		if not isinstance(request,dict) or not isinstance(before,dict):
 			return False
 		target=state.get('id')
 		if not isinstance(target,str) or not target or before.get('id')!=target or before.get('running') is not False or before.get('status')!='exited':
+			return False
+		kind=operation.get('kind')
+		if kind=='automatic_docker_start':
+			# Fenced Alloy recovery uses the same Docker start path as other containers.
+			if request.get('selector')!='alloy' or operation.get('id')!=dispatch:
+				return False
+		elif kind=='incident_runbook':
+			if request.get('incident')!=dispatch or request.get('action')!='start_alloy' or request.get('alertname')!='InfraOps Alloy stopped':
+				return False
+		else:
 			return False
 		with resolver_database.connect(DB) as db:
 			rows=db.execute("SELECT data FROM resolver_journal WHERE incident=? AND phase='operation_audit' AND json_extract(data,'$.generation')=? AND json_extract(data,'$.dispatch_id')=? LIMIT 2",(c['id'],c['generation'],dispatch)).fetchall()
@@ -1460,10 +1474,13 @@ def resolver_alloy_operation_matches(c,state,operation):
 
 def resolver_service_verified(c,target,observation,*,service_action=None):
 	ident,generation=c['id'],c['generation']
+	# Advance phase first; only then commit durable verified_repair proof.
+	if not resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],next_at=time.time()):
+		return False
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
 		current=db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
-		if not current or current!=(generation,c['operation'],c['phase']) or current[2] in ('resolved','escalated','observing'):
+		if not current or current[0]!=generation or current[1]!=c['operation'] or current[2]!='verification_review':
 			return False
 		classifier=globals().get('repair_runbook_classification')
 		runbook=classifier(target['kind'],service_action) if classifier else 'unclassified'
@@ -1480,7 +1497,7 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 		resolver_log(db,ident,'independent_service_health_verified',proof)
 		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
-	return resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],next_at=time.time())
+	return True
 
 
 def resolver_has_bound_repair_plan(ident,generation):
@@ -2456,10 +2473,11 @@ def resolver_multi_dispatch_tick(case,binding):
 			return
 		if resolver_multi_enrollment(case)!=binding or resolver_multi_health_probes(case,binding)!=probes:
 			return
-		if not resolver_move(ident,generation,'dispatching','Persisted before multi-step RPC; no replay.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
-			return
+		# Acquire the exclusive multi gate before entering dispatching.
 		if not resolver_bind_multi_dispatch(ident,generation,dispatch,plan,contract,probes):
 			resolver_move(ident,generation,'escalated','Multi-step reservation denied; no write.')
+			return
+		if not resolver_move(ident,generation,'dispatching','Persisted before multi-step RPC; no replay.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 			return
 		if resolver_multi_enrollment(case)!=binding or resolver_multi_health_probes(case,binding)!=probes:
 			resolver_move(ident,generation,'escalated','Multi-step enrollment revoked; inspect reservation.')
@@ -2847,10 +2865,12 @@ def resolver_tick():
 			if not resolver_alloy_operation_matches(c,state,operation) or operation.get('status') != 'executed':
 				resolver_move(ident, generation, 'escalated', 'Health recovered but operation execution is unverified; inspect audit.')
 				return
+		if not resolver_move(ident, generation, 'verification_review', 'Independent container and fresh Prometheus checks passed; awaiting Grafana separately.', expected_phase=phase,next_at=time.time()):
+			return
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
 			current = db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?', (ident,)).fetchone()
-			if not current or current!=(generation,c['operation'],phase) or current[2] in ('resolved','escalated','observing'):
+			if not current or current[0]!=generation or current[1]!=c['operation'] or current[2]!='verification_review':
 				return
 			key = ident + ':' + str(generation)
 			if operation:
@@ -2858,7 +2878,6 @@ def resolver_tick():
 			resolver_log(db, ident, 'independent_health_verified', proof)
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 				(ident, generation, c['fingerprint'], 'verified_repair' if operation else 'observed_recovery', c['attempts'], c['operation'], 'Independent health checks passed', time.time()))
-		resolver_move(ident, generation, 'verification_review', 'Independent container and fresh Prometheus checks passed; awaiting Grafana separately.', expected_phase=phase,next_at=time.time())
 		return
 	# A recovered Grafana alert is not permission to repair a possibly unrelated target.
 	current = resolver_case(ident)
@@ -2919,28 +2938,31 @@ def resolver_tick():
 	if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe', 'full'):
 		resolver_move(ident, generation, 'resolving', 'Automatic dispatch blocked by emergency stop or invalid policy.', next_at=time.time() + 30)
 		return
-	attempt = c['attempts'] + 1
-	aid = hashlib.sha256((ident + ':v232:' + str(generation) + ':' + str(attempt)).encode()).hexdigest()
+	# Alloy retries break fencing identity (attempts must stay 1). One attempt only.
+	import re
+	if c['attempts'] >= 1:
+		resolver_move(ident, generation, 'escalated', 'Alloy already attempted; no automatic retry under fencing identity.')
+		return
+	attempt = 1
+	aid = hashlib.sha256((ident + ':v232:' + str(generation) + ':1').encode()).hexdigest()
+	if not isinstance(state.get('id'), str) or not re.fullmatch(r'[a-f0-9]{64}', state['id']):
+		resolver_move(ident, generation, 'resolving', 'Alloy container identity not independently confirmed.', next_at=time.time() + 30)
+		return
 	if not resolver_reserve_target(c,'docker','alloy',aid):
 		return
-	if not resolver_move(ident, generation, 'dispatching', 'Persisted before executor call; never blindly replay after a crash.', attempts=attempt, attempt_at=time.time()):
+	if not resolver_move(ident, generation, 'dispatching', 'Persisted before fenced Alloy Docker start; never blindly replay after a crash.', attempts=attempt, attempt_at=time.time()):
 		return
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
 		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full'):
-			resolver_move(ident,generation,'escalated','Policy changed before legacy dispatch.')
+			resolver_move(ident,generation,'escalated','Policy changed before Alloy dispatch.')
 			return
-		# Preserve legacy executor authority. Do not silently enable a legacy automatic policy
-		# in Safe mode when this runbook has no enrolled/tested rollback.
+		# Safe mode still requires full-auto Docker enrollment; never fall back to unfenced incident_runbook.
 		if policy['auto_mode']=='safe':
-			legacy_policy=device_rpc({'_ui':'policy'})
-			if not isinstance(legacy_policy,dict) or legacy_policy.get('incident_auto') is not False:
-				resolver_move(ident,generation,'escalated','Safe mode requires legacy automatic writes disabled until rollback is validated.')
-				return
-		builder=globals().get('registered_legacy_request')
-		request=builder(runbook,aid) if builder else {'_ui':'incident_runbook','incident':aid,'alertname':'InfraOps Alloy stopped','action':'start_alloy'}
-		result=device_rpc(request)
+			resolver_move(ident,generation,'escalated','Safe mode does not authorize automatic Alloy container start.')
+			return
+		result=device_rpc({'_ui':'full_auto_docker_start','service':'alloy','dispatch_id':aid,'expected_id':state['id']})
 	except Exception:
 		resolver_move(ident, generation, 'escalated', 'Executor response unknown; inspect executor audit, no automatic replay.')
 		return
@@ -2956,14 +2978,13 @@ def resolver_tick():
 		})
 	status = result.get('status')
 	# Require the executor to echo the exact dispatch identity; never treat unbound status as success.
-	if result.get('id')!=aid or status not in ('pending','executed'):
+	if result.get('id')!=aid or status != 'executed':
 		resolver_move(ident, generation, 'escalated', 'Executor response identity mismatch or ambiguous; no automatic replay.')
 		return
-	next_phase = 'awaiting_approval' if status == 'pending' else 'verifying'
 	with resolver_database.connect(DB) as db:
 		resolver_log(db, ident, 'executor_result', {'id': result.get('id'), 'status': status})
 		db.execute('UPDATE incidents SET proposal=? WHERE id=?', (json.dumps({'id':result.get('id'),'status':status}), ident))
-	resolver_move(ident, generation, next_phase, 'Executor result: ' + str(status), operation=result.get('id'), next_at=time.time() + 15)
+	resolver_move(ident, generation, 'verifying', 'Executor result: ' + str(status), operation=result.get('id'), next_at=time.time() + 15)
 
 
 def incident_worker():

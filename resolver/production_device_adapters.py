@@ -43,16 +43,21 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
                 LIMIT 2""",(target,dispatch)).fetchall()
         else:
             # Ordinary tokens must re-validate live case/stop/auto_mode like forward tokens.
+            # Manual bound-service approvals mint while awaiting_approval with operation set.
             rows=db.execute("""SELECT h.seq FROM recovery_reservation_history h
                 JOIN recovery_reservations r ON h.target=r.target AND h.dispatch=r.dispatch
                 AND h.incident=r.incident AND h.generation=r.generation
                 JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation
                 JOIN resolver_settings settings ON settings.id=1
                 WHERE h.target=? AND h.dispatch=? AND h.state='claimed' AND r.state='claimed'
-                AND c.phase='dispatching' AND c.grafana='firing' AND c.operation IS NULL
+                AND c.grafana='firing' AND c.attempts=1
+                AND (
+                    (c.phase='dispatching' AND c.operation IS NULL AND json_extract(settings.data,'$.auto_mode')='full')
+                    OR (c.phase='awaiting_approval' AND c.operation=h.dispatch AND json_extract(settings.data,'$.auto_mode') IN ('safe','full'))
+                )
                 AND json_type(settings.data,'$.emergency_stop')='false'
-                AND json_extract(settings.data,'$.auto_mode')='full'
                 AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
+                AND NOT EXISTS (SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked'))
                 LIMIT 2""",(target,dispatch)).fetchall()
     if len(rows)!=1 or type(rows[0][0]) is not int or not 1<=rows[0][0]<2**63:
         raise ValueError("Missing or ambiguous token")

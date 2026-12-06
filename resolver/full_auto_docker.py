@@ -78,8 +78,11 @@ def full_auto_docker_dispatch(q,*,forward=False):
                 return False
             if forward or production_fence_required():
                 return production_docker_write(service,ident,dispatch,forward=forward)
+            # Unfenced apply must not report success unless this start actually left the
+            # enrolled container running. A later unrelated start must not attribute here.
             docker_alloy("start",ident)
-            return True
+            after=monitoring_container(service)
+            return after.get("id")==ident and after.get("running") is True and after.get("service")==service
         def verify():
             current=monitoring_container(service)
             return current.get("id")==ident and current.get("running") is True

@@ -131,9 +131,14 @@ def production_forward_reconciliation_inventory(agent_database):
                     continue
                 tokens=db.execute("""SELECT f.dispatch,f.target FROM forward_step_tokens f
                     WHERE f.sequence_id=? ORDER BY f.step""",(sequence,)).fetchall()
+                claims=[]
+                for d,t in tokens:
+                    kind=t.split(":",1)[0] if isinstance(t,str) and ":" in t else None
+                    if kind in ("service","docker") and isinstance(d,str):
+                        claims.append({"dispatch":d,"target":t,"kind":kind,"dispatch_id":d})
                 result.append({"ledger":"forward","sequence_id":sequence,"state":state,"updated":updated,
                     "incident":incident,"generation":generation,"disposition":disposition,
-                    "claims":[{"dispatch_id":d,"target":t} for d,t in tokens],
+                    "claims":claims,
                     "requires_operator_review":True,"automatic_replay":False,"physical_claims":bool(tokens)})
             if len(rows)>100:
                 result.append({"ledger":"forward","status":"truncated","automatic_replay":False})
@@ -289,7 +294,12 @@ def operator_release_forward_quarantine(base,agent_database,sequence_id,expected
     normalized=[]
     seen=set()
     for claim in expected_claims:
-        if not isinstance(claim,dict) or set(claim)!={"dispatch","target","kind"}:
+        if not isinstance(claim,dict):
+            raise ValueError("Invalid forward claim identity")
+        # Inventory historically emitted dispatch_id; accept it as an alias for dispatch.
+        if "dispatch" not in claim and isinstance(claim.get("dispatch_id"),str):
+            claim={**claim,"dispatch":claim["dispatch_id"]}
+        if set(claim) - {"dispatch_id"} != {"dispatch","target","kind"} and set(claim) != {"dispatch","target","kind"}:
             raise ValueError("Invalid forward claim identity")
         kind,dispatch,target=claim["kind"],claim["dispatch"],claim["target"]
         mapping={"service":"service","docker":"docker"}

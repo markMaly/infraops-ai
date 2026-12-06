@@ -215,6 +215,12 @@ EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
     "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair","forward_recovery_step",
 ))
+# Legacy or untyped write RPCs are never fail-open when fencing is off.
+EXECUTOR_LEGACY_WRITE_RPC = frozenset((
+    "incident_runbook","propose_routeros_command","propose_bound_ssh_service_restart",
+    "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_enrolled_maintenance","multi_repair","forward_recovery_step",
+))
 
 def executor_rpc_admitted(op):
     if not isinstance(op,str):
@@ -228,4 +234,7 @@ def executor_rpc_admitted(op):
     import os
     if os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1":
         return op in EXECUTOR_RESTRICTED_WRITE_RPC
+    # Unfenced lab/compat mode must explicitly allow physical writes.
+    if op in EXECUTOR_LEGACY_WRITE_RPC or op.startswith("propose_") or op.startswith("full_auto_"):
+        return os.environ.get("INFRAOPS_ALLOW_UNFENCED_WRITES")=="1"
     return True

@@ -1,30 +1,25 @@
-# Bug hunt remediation log (fix/f4-coverage-completion)
+# Bug-hunt remediation log (continuation)
 
-## Baseline
-- Branch: `fix/f4-coverage-completion` (PR #2 open)
-- Head before remediation: `31896ec` (CI green)
-- Unrelated local changes preserved: `__pycache__` only
+Branch: `fix/f4-coverage-completion`.
 
-## Fixed defects
+## 2026-12-06 — P0/P1 fencing and lifecycle
 
-| Pri | Defect | Fix |
-|-----|--------|-----|
-| P0 | `resolver_reserve_target` fail-open when orchestration missing | Fail closed + escalate |
-| P1 | Network auto hard-coded `management_verified=True` | Default false; require `INFRAOPS_MANAGEMENT_PATH_VERIFIED=1` |
-| P1 | Ordinary fencing token weaker than forward | Re-check case phase/stop/auto_mode |
-| P1 | Claim without repair_transaction on early `blocked` | `record_blocked_without_write` on service/docker/access/maintenance |
-| P1 | Forward service `stop()` missing forward acceptance gates | Mirror docker forward checks |
-| P1 | Legacy Alloy unbound `status=executed` success | Require `result.id == dispatch` |
-| P1 | Jira multi-match reuse | Fail closed when `len(matches)>1` |
-| P1 | Agent flatten missing `auto_policy`/`repair_transaction` + indented `from .` | Register deps; strip with `lstrip` |
-| P2 | Cloud response missing status treated completed | Require explicit `completed` |
-| P2 | Verify re-plan gated on `ensure_repair_plan in globals()` | Gate on bound `repair_plans` row |
-| P2 | Duplicate recovery still selected | Block selection on `duplicate_recovery_requests` |
-| P2 | Error-budget remaining semantics | Budget/consumed model |
-| P2 | Empty InvocationID allowed | Require non-empty bounded identity |
-| P2 | `production_execution_enabled` true when only compiled | Require any adapter `ready` |
+Audits: [Audit P0 safety paths](f09c5dbf-3df4-48e2-85cf-dc2ecc6cf34c), [Audit lifecycle and persistence](a6b58e6e-b4db-44c0-aa28-669daf6983d2).
 
-## Remaining follow-ups
-- Broader concurrency barrier tests for ordinary fencing CAS
-- Live independent management-path probe beyond env gate
-- F40/F43/F45–F50 depth (roadmap), not blocking this remediation batch
+| ID | Fix |
+|----|-----|
+| BUG-ALLOY-FENCE-RPC | Alloy dispatch uses `full_auto_docker_start`; one attempt only |
+| BUG-ALLOY-ATTEMPTS-IDENTITY | Attempts locked to 1; verification hashes `:1` |
+| BUG-DOCKER-APPLY-TRUE | Unfenced Docker apply re-reads running state before success |
+| BUG-TOKEN-ORDINARY-WEAK | Ordinary tokens require `attempts=1`, block active forward sequences; allow awaiting_approval mint |
+| BUG-RPC-FENCE-FAILOPEN | Unfenced writes require `INFRAOPS_ALLOW_UNFENCED_WRITES=1` |
+| BUG-FWD-CLAIM-SCHEMA | Inventory emits `{dispatch,target,kind}`; release accepts `dispatch_id` alias |
+| BUG-SOURCE-HEALING-DRIFT | Legacy auto Alloy writes disabled; proposals require `id==aid` |
+| Fenced manual approval token | Ordinary token SQL includes awaiting_approval + operation bind |
+| Incident supersession wipe | Preserve session/report/proposal on incident upsert |
+| verified_repair before CAS | Phase move first; outcomes only after verification_review |
+| mark_recovery empty fail-open | Empty reservations fail closed unless multi/forward gate owns episode |
+| Multi bind after dispatching | Bind multi gate while resolving, then advance phase |
+| Local finish_reason fail-open | Require explicit `finish_reason==stop` |
+
+Local full `unittest discover` on Windows previously reported many chmod/environment errors; GitHub Actions remains the acceptance suite.
