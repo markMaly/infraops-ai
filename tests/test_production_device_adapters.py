@@ -93,3 +93,44 @@ class ProductionHostFlows(unittest.TestCase):
         self.assertEqual(helper.execute(self.db,policy,"docker",ident,"start",1,"a"*64,ident+":exited",run=run),"applied")
         self.assertEqual(helper.execute(self.db,policy,"docker",ident,"start",1,"a"*64,ident+":exited",run=run),"duplicate")
         self.assertEqual(calls,[["/usr/bin/docker","start","--",ident]])
+
+
+    def test_all_maintenance_transports_and_duplicate_protection(self):
+        for i,kind in enumerate(("plex","fibaro","wan","certificate"),1):
+            with self.subTest(kind=kind):
+                resource="test-resource"
+                executable=helper.MAINTENANCE_HELPERS[kind]
+                policy={kind:{resource:["apply"]}}
+                calls=[]
+                def run(argv):
+                    self.assertEqual(argv[0],executable)
+                    self.assertEqual(argv[2],resource)
+                    if argv[1]=="status":
+                        return "ready"
+                    calls.append(argv)
+                    return "applied"
+                def ssh(config,command):
+                    prefix,k,t,a,token,d,e=command.split()[2:]
+                    self.assertEqual(prefix,"/usr/local/sbin/infraops-device-write")
+                    result=helper.execute(self.db,policy,k,t,a,int(token),d,e,run=run)
+                    return (0 if result=="applied" else 1,result)
+                config={"device_fencing":"host-helper-v1"}
+                dispatch=format(i,"064x")
+                with patch.object(adapter,"production_dispatch_token",return_value=i):
+                    self.assertTrue(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
+                    self.assertFalse(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
+                self.assertEqual(calls,[[executable,"apply",resource]])
+
+    def test_maintenance_unconfirmed_result_quarantines(self):
+        resource="test"
+        policy={"plex":{resource:["apply"]}}
+        run=Mock(side_effect=["ready","ready","unknown"])
+        self.assertEqual(helper.execute(self.db,policy,"plex",resource,"apply",1,"a"*64,"ready",run=run),"uncertain")
+        self.assertEqual(helper.execute(self.db,policy,"plex",resource,"apply",2,"b"*64,"ready",run=run),"blocked")
+        self.assertEqual(run.call_count,3)
+
+    def test_maintenance_unenrolled_or_invalid_never_executes(self):
+        ssh=Mock()
+        self.assertFalse(adapter.production_maintenance_write({},"host","plex","test","a"*64,ssh))
+        self.assertFalse(adapter.production_maintenance_write({"device_fencing":"host-helper-v1"},"host","wan","-option","a"*64,ssh))
+        ssh.assert_not_called()
