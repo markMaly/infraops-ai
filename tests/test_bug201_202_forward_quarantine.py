@@ -209,7 +209,7 @@ class Bug201PrematureQuarantineRelease(unittest.TestCase):
                 ("b" * 64, "forward_claimed"),
             ).lastrowid
             db.execute(
-                "INSERT INTO forward_step_tokens VALUES (?,?,?,?,0)",
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
                 ("b" * 64, "service:dns1", token, self.sequence),
             )
         self.assertTrue(self.gate())
@@ -262,7 +262,7 @@ class Bug202ForwardReconciliationStarvation(unittest.TestCase):
                 (self.dispatch,),
             ).lastrowid
             db.execute(
-                "INSERT INTO forward_step_tokens VALUES (?,?,?,?,0)",
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
                 (self.dispatch, "service:dns1", token, self.sequence),
             )
 

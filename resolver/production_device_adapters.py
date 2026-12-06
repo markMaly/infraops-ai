@@ -30,6 +30,7 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
             # Shared quarantine predicate across ordinary/forward/manual/multi-step.
             if forward_recovery_quarantine(db,exclude_sequence=owner[0][0]):
                 raise ValueError("Missing or ambiguous token")
+            # BUG-223: bind exact logical step → physical target mapping and start-only operation.
             rows=db.execute("""SELECT h.seq FROM forward_step_tokens f
                 JOIN recovery_sequence_steps s ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
                 JOIN recovery_sequences p ON p.id=f.sequence_id AND p.next_step=f.step
@@ -42,7 +43,9 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
                 AND c.phase='dispatching' AND c.grafana='firing' AND c.attempts=1 AND c.operation IS NULL
                 AND json_type(settings.data,'$.emergency_stop')='false'
                 AND json_extract(settings.data,'$.auto_mode')='full'
-                AND EXISTS (SELECT 1 FROM json_each(b.targets) WHERE value=f.target)
+                AND typeof(f.logical_step)='text' AND length(f.logical_step)>0
+                AND json_extract(b.targets,'$.'||f.logical_step)=f.target
+                AND COALESCE(f.operation,'')='start'
                 AND NOT EXISTS (SELECT 1 FROM recovery_reservations)
                 AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
                 LIMIT 2""",(target,dispatch)).fetchall()
@@ -81,7 +84,9 @@ def forward_step_token_authorized(target,dispatch):
 def production_service_write(config,device,unit,action,dispatch,before,ssh,*,forward=False):
     if config.get("device_fencing")!="host-helper-v1":
         return False
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service",unit) or action not in ("start","restart") or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+    # BUG-223: forward recovery tokens authorize start only — never restart.
+    allowed_actions=("start",) if forward else ("start","restart")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service",unit) or action not in allowed_actions or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
     state=before.get("ActiveState")
     invocation=before.get("InvocationID")

@@ -2157,12 +2157,12 @@ def resolver_forward_enrollment(case):
 		if not isinstance(entries,dict) or len(entries)>128:
 			return None
 		entry=entries.get(case['fingerprint'])
-		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario'] not in ('dns-redundancy-v1','monitoring-recovery-v1'):
+		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario'] not in ('dns-redundancy-v1','dns-redundancy-v2','monitoring-recovery-v1'):
 			return None
 		contract=recovery_scenario(entry['scenario'])
 		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict) or set(entry['targets'])!={s['target'] for s in contract['steps']}:
 			return None
-		if entry['scenario']=='dns-redundancy-v1':
+		if entry['scenario'] in ('dns-redundancy-v1','dns-redundancy-v2'):
 			services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
 			targets={name:services[alias] for name,alias in entry['targets'].items()}
 			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:

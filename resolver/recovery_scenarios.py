@@ -14,6 +14,11 @@ RECOVERY_SCENARIOS = {
         ("dns1", "technitium", (), "dns1"),
         ("dns2", "technitium", (), "dns2"),
     ),
+    # BUG-203: versioned peer-selectable contract — do not reinterpret v1 hashes.
+    "dns-redundancy-v2": (
+        ("dns1", "technitium", (), "dns1"),
+        ("dns2", "technitium", (), "dns2"),
+    ),
     "monitoring-recovery-v1": (
         ("prometheus", "docker", (), "prometheus"),
         ("loki", "docker", (), "loki"),
@@ -29,8 +34,43 @@ def recovery_scenario(name):
            for target,kind,dependencies,probe in RECOVERY_SCENARIOS[name]]
     payload={"name":name,"steps":steps,"mode":"observe_and_escalate",
              "automatic_replay":False,"rollback_authorized":False,"authority":"none"}
+    if name == "dns-redundancy-v2":
+        payload["peer_selection"] = True
+        payload["protect_surviving_dns"] = True
+        payload["redundancy_complete_requires_all"] = True
     payload["contract_sha256"]=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     return payload
+
+
+def select_recoverable_dns_peers(observations, adapters_accepted=None):
+    """Select recoverable DNS peers independently of fixed dns1→dns2 cursor (BUG-203).
+
+    Returns ordered recoverable targets and whether redundancy is complete vs degraded.
+    """
+    if not isinstance(observations, dict):
+        raise ValueError("Invalid observations")
+    adapters_accepted = adapters_accepted if isinstance(adapters_accepted, dict) else {}
+    order = []
+    unreachable = []
+    healthy = []
+    for name in ("dns1", "dns2"):
+        obs = observations.get(name)
+        accepted = adapters_accepted.get(name, True) is True
+        if obs == "healthy":
+            healthy.append(name)
+            continue
+        if obs == "stopped" and accepted:
+            order.append(name)
+            continue
+        unreachable.append(name)
+    return {
+        "selected_order": order,
+        "healthy": healthy,
+        "unreachable": unreachable,
+        "redundancy_complete": len(healthy) == 2 and not order and not unreachable,
+        "degraded_redundancy": (bool(healthy) or bool(order)) and (len(healthy) < 2 or bool(unreachable) or bool(order)),
+        "authority": "none",
+    }
 
 def recovery_scenario_assess(name,observations):
     """Dependency-aware diagnosis from exact independently enrolled observations.
