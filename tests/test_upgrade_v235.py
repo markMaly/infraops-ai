@@ -60,6 +60,38 @@ class V235StagingTests(unittest.TestCase):
             self.assertEqual(ns["check"]({"kind":"bound_service_restart"},"approve"),"continue")
             ns["production_fence_required"]=lambda:False
             self.assertEqual(ns["check"]({"kind":"enrolled_device_change"},"approve"),"continue")
+            # Execute the actual first statement of the generated RPC dispatcher.
+            dispatch=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="dispatch")
+            first=next(n for n in dispatch.body if not (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str)))
+            self.assertIsInstance(first,ast.If)
+            self.assertIn("executor_rpc_admitted",ast.unparse(first))
+            wrapper=ast.parse("def check_rpc(q):\n    pass")
+            wrapper.body[0].body=[first,ast.Return(value=ast.Constant("continue"))]
+            from resolver import executor_guard
+            ns={"executor_rpc_admitted":executor_guard.executor_rpc_admitted}
+            exec(compile(ast.fix_missing_locations(wrapper),"rpc_guard","exec"),ns)
+            with mock.patch.object(executor_guard,"executor_multi_quarantine_active",return_value=True):
+                for op in ("ssh_read","ubuntu_read","incident_runbook","full_auto_service_start","propose_bound_ssh_service_restart","unknown"):
+                    self.assertEqual(ns["check_rpc"]({"_ui":op})["status"],"blocked")
+                for op in ("multi_repair_audit","multi_repair_reconcile","multi_repair","routeros_topology_read","list"):
+                    self.assertEqual(ns["check_rpc"]({"_ui":op}),"continue")
+                for bad in (None,[],{},{"_ui":[]},{"_ui":42}):
+                    self.assertEqual(ns["check_rpc"](bad)["status"],"blocked")
+            with mock.patch.object(executor_guard,"executor_multi_quarantine_active",return_value=False):
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"1"}):
+                    for op in ("incident_runbook","ssh_read","propose_routeros_command","unknown"):
+                        self.assertEqual(ns["check_rpc"]({"_ui":op})["status"],"blocked")
+                    for op in ("full_auto_docker_start","full_auto_service_start","multi_repair_readiness"):
+                        self.assertEqual(ns["check_rpc"]({"_ui":op}),"continue")
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0"}):
+                    self.assertEqual(ns["check_rpc"]({"_ui":"ssh_read"}),"continue")
+            manual=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Multi-step write quarantine active" in ast.unparse(n))
+            wrapper=ast.parse("def check_manual(action):\n    pass")
+            wrapper.body[0].body=[manual,ast.Return(value=ast.Constant("continue"))]
+            ns={"executor_multi_quarantine_active":lambda:True}
+            exec(compile(ast.fix_missing_locations(wrapper),"manual_gate","exec"),ns)
+            self.assertEqual(ns["check_manual"]("approve")["status"],"blocked")
+            self.assertEqual(ns["check_manual"]("reject"),"continue")
             self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
                 upgrade.patch_agent(staged)
