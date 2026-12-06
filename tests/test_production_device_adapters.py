@@ -1,0 +1,95 @@
+import importlib.util
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock,patch
+from resolver import production_device_adapters as adapter
+
+spec=importlib.util.spec_from_file_location("device_write_helper",Path(__file__).resolve().parents[1]/"scripts/device_write_helper.py")
+helper=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+
+class ProductionHostFlows(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=Path(tmp.name)/"writes.sqlite"
+        self.unit="dns.service"
+        self.old="a"*32
+        self.new="b"*32
+        self.state="failed:"+self.old
+        self.policy={"systemd":{self.unit:["start","restart"]}}
+        self.calls=[]
+    def run_command(self,argv):
+        if argv[1]=="show":
+            state,invocation=self.state.split(":")
+            return "ActiveState="+state+"\nInvocationID="+invocation
+        self.calls.append(argv)
+        self.state="active:"+self.new
+        return ""
+    def execute(self,token=1,dispatch="a"*64,expected=None,run=None,stop=lambda:False):
+        return helper.execute(self.db,self.policy,"systemd",self.unit,"start",token,dispatch,expected or "failed:"+self.old,run=run or self.run_command,stop=stop)
+    def test_completed_and_duplicate_after_restart(self):
+        self.assertEqual(self.execute(),"applied")
+        self.assertEqual(self.execute(),"duplicate")
+        self.assertEqual(self.execute(2),"identity_conflict")
+        self.state="failed:"+self.old
+        self.assertEqual(self.execute(1,"b"*64),"blocked")
+        self.assertEqual(len(self.calls),1)
+    def test_lost_response_quarantines_even_new_token(self):
+        def lost(argv):
+            result=self.run_command(argv)
+            if argv[1]!="show":
+                raise TimeoutError("lost response")
+            return result
+        with self.assertRaises(TimeoutError):
+            self.execute(run=lost)
+        self.state="failed:"+self.old
+        self.assertEqual(self.execute(2,"b"*64),"blocked")
+        self.assertEqual(self.execute(),"duplicate")
+        self.assertEqual(len(self.calls),1)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT status FROM host_writes").fetchone(),("applying",))
+    def test_state_conflict_and_stop_never_write(self):
+        self.state="active:"+self.new
+        self.assertEqual(self.execute(),"blocked")
+        self.state="failed:"+self.old
+        self.assertEqual(self.execute(stop=lambda:True),"blocked")
+        self.assertEqual(self.calls,[])
+    def test_stop_after_durable_claim(self):
+        def stop():
+            if not self.db.exists():
+                return False
+            with sqlite3.connect(self.db) as db:
+                return bool(db.execute("SELECT 1 FROM host_writes").fetchone())
+        self.assertEqual(self.execute(stop=stop),"blocked")
+        self.assertEqual(self.calls,[])
+    def test_service_transport_to_real_helper_logic(self):
+        config={"device_fencing":"host-helper-v1"}
+        def ssh(cfg,command):
+            self.assertEqual(cfg,config)
+            prefix,kind,target,action,token,dispatch,expected=command.split()[2:]
+            self.assertEqual(prefix,"/usr/local/sbin/infraops-device-write")
+            result=helper.execute(self.db,self.policy,kind,target,action,int(token),dispatch,expected,run=self.run_command)
+            return (0 if result=="applied" else 1,result)
+        with patch.object(adapter,"production_dispatch_token",return_value=9):
+            self.assertTrue(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
+            self.assertFalse(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
+        self.assertEqual(len(self.calls),1)
+    def test_unenrolled_service_never_calls_ssh(self):
+        ssh=Mock()
+        self.assertFalse(adapter.production_service_write({},"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
+        ssh.assert_not_called()
+    def test_docker_fixed_identity_and_no_replay(self):
+        ident="c"*64
+        policy={"docker":{ident:["start"]}}
+        calls=[]
+        def run(argv):
+            if argv[1]=="inspect":
+                return ident+":exited"
+            calls.append(argv)
+            return ""
+        self.assertEqual(helper.execute(self.db,policy,"docker",ident,"start",1,"a"*64,ident+":exited",run=run),"applied")
+        self.assertEqual(helper.execute(self.db,policy,"docker",ident,"start",1,"a"*64,ident+":exited",run=run),"duplicate")
+        self.assertEqual(calls,[["/usr/bin/docker","start","--",ident]])
