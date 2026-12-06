@@ -209,7 +209,7 @@ EXECUTOR_RESTRICTED_READ_RPC = frozenset((
     "runbook_check","routeros_topology_read","routeros_compliance_read",
     "routeros_link_read","routeros_wan_route_read","multi_repair_inventory",
     "multi_repair_audit","multi_repair_readiness","multi_repair_reconcile",
-    "repair_reconciliation_inventory","repair_application_ack",
+    "repair_reconciliation_inventory","repair_application_ack","forward_recovery_readiness",
 ))
 EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
