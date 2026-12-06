@@ -1969,21 +1969,23 @@ def resolver_forward_enrollment(case):
 		return None
 
 
-def resolver_forward_observe(target,after):
+def resolver_forward_observe(target,after,*,bootstrap=False):
 	if target['kind']=='technitium':
 		result=service_recovery_observe(target,device_rpc,dns_probe)
 		return result['status'] if result['status'] in ('healthy','stopped') else 'unknown'
 	state=device_rpc({'_ui':'docker_service_status','service':target['service']})
 	if not isinstance(state,dict) or state.get('service')!=target['service'] or state.get('id')!=target['id']:
 		return 'unknown'
-	# A fixed direct application request is independent of the Docker state.
-	# Require a fresh enrolled blackbox probe as well for positive health.
 	direct=monitoring_direct_health(target['service'])
 	app=application_health(target['probe'],after)
-	if state.get('running') is True and state.get('status')=='running' and direct.get('status')=='healthy' and app.get('status')=='healthy':
-		return 'healthy'
-	if state.get('running') is False and state.get('status')=='exited' and app.get('status')=='unhealthy' and direct.get('status')!='healthy':
-		return 'stopped'
+	# Bootstrap is limited to the exact enrolled Prometheus identity. A
+	# missing or contradictory direct observation cannot authorize a start.
+	if state.get('running') is True and state.get('status')=='running' and direct.get('status')=='healthy':
+		if app.get('status')=='healthy' or (bootstrap and target['service']=='prometheus' and app.get('status')=='unknown'):
+			return 'healthy'
+	if state.get('running') is False and state.get('status')=='exited' and direct.get('status')!='healthy':
+		if app.get('status')=='unhealthy' or (bootstrap and target['service']=='prometheus' and app.get('status')=='unknown' and direct.get('status')=='unhealthy'):
+			return 'stopped'
 	return 'unknown'
 
 
@@ -2007,11 +2009,11 @@ def resolver_forward_tick(case,binding):
 			key='docker:'+target['service'] if is_docker else 'service:'+target['device']
 			identity={'expected_id':target['id']} if is_docker else {'expected_unit':target['unit']}
 			def observe():
-				return resolver_forward_observe(target,case['started'])
+				return resolver_forward_observe(target,case['started'],bootstrap=True)
 			def start(dispatch):
 				reply=device_rpc({'_ui':'forward_recovery_step','target':key,'dispatch_id':dispatch,**identity})
 				return reply=={'id':dispatch,'status':'executed'}
-			return {'observe':observe,'start':start,'verify':lambda after: resolver_forward_observe(target,after)=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':key,**identity})=={'status':'ready','authority':'none'}}
+			return {'observe':observe,'start':start,'verify':lambda after: resolver_forward_observe(target,after,bootstrap=True)=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':key,**identity})=={'status':'ready','authority':'none'}}
 		adapters={name:adapter(target) for name,target in targets.items()}
 		if case['phase']=='resolving':
 			if case['attempts']!=0 or not all(a['accepted']() for a in adapters.values()):
@@ -2024,7 +2026,7 @@ def resolver_forward_tick(case,binding):
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'forward_recovery_progress',{'generation':generation,'sequence':sequence,'status':status})
 		if status=='terminal_review':
-			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:adapters[name]['observe'](),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
+			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:resolver_forward_observe(targets[name],case['started']),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
 		if status=='completed':
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
