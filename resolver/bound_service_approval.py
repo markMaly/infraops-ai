@@ -11,6 +11,7 @@ from pathlib import Path
 from contextlib import closing
 from .executor_guard import trusted_agent_database,recovery_domain_conflict
 from .repair_transaction import execute_repair_transaction
+from .production_device_adapters import production_fence_required,production_service_write
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
@@ -96,6 +97,8 @@ def bound_service_decide(entry,action,source):
                     record(dict(entry))
                     if stop() or enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
                         return False
+                    if production_fence_required() or config.get("device_fencing") is not None:
+                        return production_service_write(config,device,unit,"restart",dispatch,before,enrolled_ssh)
                     code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl restart "+unit)
                     return code==0
                 def verify():
