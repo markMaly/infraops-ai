@@ -43,5 +43,12 @@ def monitoring_direct_health(service,opener=None,clock=time.time):
         # establishes negative readiness; auth errors/redirects do not.
         status="unhealthy" if error.code==503 and error.geturl()==url else "unknown"
         return {"status":status,"sample_time":clock(),"source":"direct_readiness","authority":"none"}
+    except (urllib.error.URLError,ConnectionRefusedError) as error:
+        # Only a definite TCP refusal is negative availability evidence.
+        # DNS failure, TLS errors and timeouts remain unknown.
+        reason=error.reason if isinstance(error,urllib.error.URLError) else error
+        if service=="prometheus" and isinstance(reason,ConnectionRefusedError):
+            return {"status":"unhealthy","sample_time":clock(),"source":"direct_readiness","authority":"none"}
+        return {"status":"unknown","authority":"none"}
     except Exception:
         return {"status":"unknown","authority":"none"}
