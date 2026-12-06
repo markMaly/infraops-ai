@@ -23,7 +23,8 @@ class MultiAuditE2E(unittest.TestCase):
         self.addCleanup(self.fx.doCleanups)
         self.fx.setUp()
         self.plan="a"*64
-        self.assertTrue(self.env["resolver_bind_multi_dispatch"]("alert-1",1,self.plan,"test-plan"))
+        self.assertFalse(self.env["resolver_bind_multi_dispatch"]("alert-1",1,self.plan,"test-plan"))
+        self.assertTrue(self.env["resolver_bind_multi_dispatch"]("alert-1",1,self.plan,"test-plan","b"*64))
         self.fx.registry["two"]["verify"]=lambda:False
         self.assertEqual(self.fx.run_plan(),"rolled_back")
         self.agent.rpc.side_effect=lambda q:{"status":"observed","audit":multi_repair_audit(self.fx.db,q["plan_id"])}
@@ -95,3 +96,34 @@ class MultiAuditE2E(unittest.TestCase):
             self.env["resolver_jira_multi_publish"]()
         client.append_multi_audit.assert_called_once()
         self.assertEqual(client.append_multi_audit.call_args.args[0],"OPS-1")
+
+
+    def test_jira_positive_reconciliation_does_not_repeat_post(self):
+        self.assertTrue(self.env["resolver_record_multi_audit"]("alert-1",1,self.plan))
+        with legacy.connect(self.agent.db) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+            db.execute("INSERT INTO jira_delivery VALUES ('alert-1',1,'sent','OPS-1',?)",(time.time(),))
+        client=Mock()
+        client.append_multi_audit.side_effect=TimeoutError
+        client.find_multi_audit.return_value=False
+        self.env["resolver_jira_client"]=lambda:client
+        with patch.dict(os.environ,self.flags):
+            self.env["resolver_jira_multi_publish"]()
+            with legacy.connect(self.agent.db) as db:
+                db.execute("UPDATE resolver_multi_jira_delivery SET updated=0")
+            self.env["resolver_jira_multi_reconcile"]()
+            self.assertEqual(self.agent.rows("resolver_multi_jira_delivery")[0][2],"uncertain")
+            client.find_multi_audit.return_value=True
+            with legacy.connect(self.agent.db) as db:
+                db.execute("UPDATE resolver_multi_jira_delivery SET updated=0")
+            self.env["resolver_jira_multi_reconcile"]()
+            self.env["resolver_jira_multi_publish"]()
+        self.assertEqual(self.agent.rows("resolver_multi_jira_delivery")[0][2],"sent")
+        client.append_multi_audit.assert_called_once()
+
+    def test_shared_gate_blocks_other_reservations_until_terminal_audit(self):
+        from resolver.recovery_orchestration import reserve_recovery_target
+        self.assertEqual(reserve_recovery_target(self.agent.db,"docker:alloy","alert-1",1,"d"*64),"busy")
+        self.assertTrue(self.env["resolver_record_multi_audit"]("alert-1",1,self.plan))
+        with legacy.connect(self.agent.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_multi_gate").fetchone()[0],0)
