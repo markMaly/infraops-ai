@@ -93,3 +93,47 @@ def rca_history(database,incident,generation):
             return []
         rows=db.execute("SELECT observed,result FROM rca_assessments WHERE incident=? AND generation=? ORDER BY observed DESC LIMIT 10",(incident,generation)).fetchall()
     return [{"observed":t,"assessment":json.loads(raw)} for t,raw in rows]
+
+def hypothesis_competition(assessment,observations=None):
+    """Keep multiple hypotheses alive with supporting/contradictory evidence. Never authorizes recovery."""
+    if not isinstance(assessment,dict) or assessment.get("authority")!="none":
+        raise ValueError("Invalid RCA assessment")
+    observations=observations if isinstance(observations,list) else []
+    competing=[]
+    for hyp in assessment.get("hypotheses",[])[:10]:
+        if not isinstance(hyp,dict) or not isinstance(hyp.get("hypothesis"),str):
+            continue
+        support=list(hyp.get("evidence_sources",[]))[:8]
+        contradict=[]
+        needed=[]
+        expected=[]
+        name=hyp["hypothesis"]
+        for obs in observations[:30]:
+            if not isinstance(obs,dict):
+                continue
+            status=obs.get("status")
+            check=obs.get("check")
+            if name in ("physical_link_failure","administrative_link_state") and check=="network_link" and status in ("link_running","observed_normal","healthy"):
+                contradict.append({"check":check,"status":status,"relation":"contradicts"})
+            if name.endswith("_failure") or name.endswith("_pressure"):
+                expected.append({"check":check or "independent_health","expect":"unhealthy"})
+            if status=="unknown":
+                needed.append({"check":check or "application","reason":"missing_observation"})
+        competing.append({
+            "hypothesis":name,
+            "supporting_evidence":support,
+            "contradictory_evidence":contradict[:8],
+            "confidence":hyp.get("confidence","candidate"),
+            "score":hyp.get("score",0),
+            "required_observations":needed[:5],
+            "expected_symptoms":expected[:5],
+            "potential_root_cause":name,
+            "confirmed":False,
+            "authority":"none",
+        })
+    distinguishing=[]
+    open_checks=sorted({n["check"] for c in competing for n in c["required_observations"] if isinstance(n.get("check"),str)})
+    for check in open_checks[:5]:
+        covers=sum(1 for c in competing if any(n.get("check")==check for n in c["required_observations"]))
+        distinguishing.append({"check":check,"hypotheses_separated":covers,"reason":"information_gain"})
+    return {"hypotheses":competing,"distinguishing_diagnostics":distinguishing,"automatic_write":False,"authority":"none"}

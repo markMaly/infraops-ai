@@ -28,6 +28,25 @@ def config_drift_observe(database,device,metadata,now=None):
         db.execute("CREATE TABLE IF NOT EXISTS config_drift_events (device TEXT,current_file TEXT,previous_file TEXT,current_hash TEXT,previous_hash TEXT,changed INTEGER,added INTEGER,removed INTEGER,first_observed REAL,PRIMARY KEY(device,current_file,previous_file,current_hash,previous_hash))")
         db.execute("INSERT OR IGNORE INTO config_drift_events VALUES (?,?,?,?,?,?,?,?,?)",(device,*names,*hashes,int(comparison["changed"]),*counts,stamp))
 
+def config_drift_classify(added,removed,field=None):
+    """Classify backup/compliance deltas by security and operational impact. Advisory only."""
+    if type(added) is not int or type(removed) is not int or added<0 or removed<0:
+        raise ValueError("Invalid drift counts")
+    field=field if isinstance(field,str) else ""
+    security_fields=("telnet_enabled","ftp_enabled","http_enabled","api_plain_enabled","ssh_enabled","https_enabled","api_tls_enabled","firewall","acl","user","password","certificate")
+    network_fields=("vlan","bridge","route","routing","dns","neighbor","lldp","address")
+    security="elevated" if any(token in field.lower() for token in security_fields) or added+removed>=50 else "limited" if added or removed else "none"
+    operational="elevated" if any(token in field.lower() for token in network_fields) or added+removed>=20 else "limited" if added or removed else "none"
+    if security=="elevated" and operational=="elevated":
+        impact="critical"
+    elif security=="elevated" or operational=="elevated":
+        impact="elevated"
+    elif security=="limited" or operational=="limited":
+        impact="limited"
+    else:
+        impact="none"
+    return {"security_impact":security,"operational_impact":operational,"overall_impact":impact,"authority":"none"}
+
 def config_drift_history(database,device=None,since=0,until=None):
     until=time.time() if until is None else until
     with closing(sqlite3.connect(database)) as db:
@@ -39,7 +58,10 @@ def config_drift_history(database,device=None,since=0,until=None):
         if device is not None:
             sql+=" AND device=?"
             args.append(device)
-        return [dict(row) for row in db.execute(sql+" ORDER BY first_observed DESC LIMIT 100",args)]
+        rows=[dict(row) for row in db.execute(sql+" ORDER BY first_observed DESC LIMIT 100",args)]
+    for row in rows:
+        row.update(config_drift_classify(row["added"],row["removed"]))
+    return rows
 
 def config_drift_collect(database,reader,devices):
     for device in dict.fromkeys(devices):

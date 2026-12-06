@@ -50,7 +50,7 @@ def trusted_agent_database(path):
             if not suffix:
                 return False
             continue
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_mode&0o077:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_mode&0o077 or info.st_nlink!=1:
             return False
     return True
 
@@ -79,3 +79,162 @@ def unified_agent_stop_active(database=None):
 
 def unified_executor_stop_active():
     return executor_stop_active() or unified_agent_stop_active()
+
+
+def executor_dispatch_fence(target,dispatch,database=None):
+    """Fail closed unless the exact dispatch owns the current firing generation.
+
+    This is an admission fence, not a remote atomic compare-and-write. Keep
+    executor deduplication, target identity checks and reconciliation enabled.
+    """
+    import os
+    import re
+    import sqlite3
+    import json
+    from pathlib import Path
+    from contextlib import closing
+    if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target):
+        return False
+    if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return False
+    try:
+        path=Path(database if database is not None else os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return False
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            if not row:
+                return False
+            settings=json.loads(row[0])
+            if not isinstance(settings,dict) or settings.get("emergency_stop") is not False or settings.get("auto_mode")!="full":
+                return False
+            # Independently enforce the multi-step quarantine, even if a legacy
+            # agent or an inconsistent ledger supplied a single-target claim.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone() and db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
+                return False
+            if forward_recovery_quarantine(db):
+                return False
+            claims=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
+                FROM recovery_reservations r JOIN resolver_cases c
+                ON c.id=r.incident AND c.generation=r.generation
+                WHERE r.target=? AND r.dispatch=? LIMIT 2""",(target,dispatch)).fetchall()
+            if claims!=[("claimed","dispatching","firing",1,None)]:
+                return False
+            # Recheck the global network exclusion at executor admission too,
+            # including claims created by older agent versions.
+            if target.startswith("network:"):
+                conflict=db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? LIMIT 1",(dispatch,)).fetchone()
+            else:
+                conflict=db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone()
+            if conflict is not None:
+                return False
+            if target.startswith(("service:","docker:")):
+                alias=target.split(":",1)[1]
+                if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch<>? AND target IN (?,?) LIMIT 1",(dispatch,"service:"+alias,"docker:"+alias)).fetchone():
+                    return False
+            return not recovery_domain_conflict(db,target,dispatch)
+    except Exception:
+        return False
+
+
+def recovery_domain_conflict(db,target,dispatch=None):
+    """Use operator-configured failure domains from the shared agent database.
+    No discovered topology or model output grants authority. A malformed policy
+    blocks admission; overlapping groups are treated transitively.
+    """
+    import json
+    import re
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "resolver_settings" not in tables:
+        return False
+    rows=db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+    if not rows:
+        return False  # Fresh installation: no configured failure domains.
+    if len(rows)!=1:
+        return True
+    settings=json.loads(rows[0][0])
+    domains=validate_recovery_failure_domains(settings.get("recovery_failure_domains",[]))
+    related={target}
+    while True:
+        expanded=related.union(*(g for g in domains if g & related))
+        if expanded==related:
+            break
+        related=expanded
+    return any(t in related for t,d in db.execute("SELECT target,dispatch FROM recovery_reservations") if d!=dispatch)
+
+
+def validate_recovery_failure_domains(groups):
+    import re
+    if not isinstance(groups,list) or len(groups)>64:
+        raise ValueError("Invalid failure domains")
+    domains=[]
+    for group in groups:
+        if not isinstance(group,list) or not 2<=len(group)<=64 or not all(isinstance(t,str) and re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",t) for t in group) or len(set(group))!=len(group):
+            raise ValueError("Invalid failure domain group")
+        domains.append(set(group))
+    return domains
+
+
+def forward_recovery_quarantine(db):
+    """Shared database predicate; malformed ledgers fail closed at callers."""
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone() and db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+
+
+def executor_multi_quarantine_active():
+    """Global gate for legacy/manual writes, independent of automatic dispatch."""
+    import os
+    import sqlite3
+    from pathlib import Path
+    from contextlib import closing
+    try:
+        path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return True
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            if forward_recovery_quarantine(db):
+                return True
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone():
+                return False
+            return db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() is not None
+    except Exception:
+        return True
+
+
+# Only typed observations and explicitly fenced writes can cross the restricted
+# RPC boundary. Generic enrolled shell commands are not provably read-only.
+EXECUTOR_RESTRICTED_READ_RPC = frozenset((
+    "list","policy","registered_devices","ssh_host_status","docker_service_status",
+    "runbook_check","routeros_topology_read","routeros_compliance_read",
+    "routeros_link_read","routeros_wan_route_read","multi_repair_inventory",
+    "multi_repair_audit","multi_repair_readiness","multi_repair_reconcile",
+    "repair_reconciliation_inventory","repair_application_ack","forward_recovery_readiness",
+))
+EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
+    "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair","forward_recovery_step",
+))
+# Legacy or untyped write RPCs are never fail-open when fencing is off.
+EXECUTOR_LEGACY_WRITE_RPC = frozenset((
+    "incident_runbook","propose_routeros_command","propose_bound_ssh_service_restart",
+    "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_enrolled_maintenance","multi_repair","forward_recovery_step",
+))
+
+def executor_rpc_admitted(op):
+    if not isinstance(op,str):
+        return False
+    if op in EXECUTOR_RESTRICTED_READ_RPC:
+        return True
+    # Global quarantine applies even if legacy compatibility mode is enabled.
+    # The multi-repair executor itself checks the exact incident/plan binding.
+    if executor_multi_quarantine_active():
+        return op in ("multi_repair","forward_recovery_step")
+    import os
+    if os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1":
+        return op in EXECUTOR_RESTRICTED_WRITE_RPC
+    # Unfenced lab/compat mode must explicitly allow physical writes.
+    if op in EXECUTOR_LEGACY_WRITE_RPC or op.startswith("propose_") or op.startswith("full_auto_"):
+        return os.environ.get("INFRAOPS_ALLOW_UNFENCED_WRITES")=="1"
+    return True

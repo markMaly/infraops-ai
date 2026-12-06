@@ -1,0 +1,263 @@
+"""F70: Zyxel Nebula OpenAPI Wi-Fi intelligence. Official API only; capability discovery first."""
+import json
+import re
+import sqlite3
+import ssl
+import time
+import urllib.request
+from contextlib import closing
+from urllib.parse import urlsplit
+
+NEBULA_ORIGIN = "https://api.nebula.zyxel.com"
+# Documented OpenAPI paths (https://zyxelnetworks.github.io/NebulaOpenAPI/).
+SUPPORTED_READS = frozenset((
+    "online-status",
+    "ap-clients",
+    "site-clients",
+    "wlan-settings",
+))
+
+
+class ZyxelNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def zyxel_wifi_enrollment(entries, integration_enrollment):
+    if not isinstance(entries, list) or len(entries) > 8 or not isinstance(integration_enrollment, list):
+        raise ValueError("Invalid Zyxel enrollment")
+    result = []
+    seen = set()
+    for entry in entries:
+        allowed = {"device", "site_id", "reads", "switch_bindings"}
+        if not isinstance(entry, dict) or not {"device", "site_id", "reads"}.issubset(set(entry)) or set(entry) - allowed:
+            raise ValueError("Invalid Zyxel target")
+        device, site_id, reads = entry["device"], entry["site_id"], entry["reads"]
+        if not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", device) or device in seen:
+            raise ValueError("Invalid Zyxel device id")
+        if not isinstance(site_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", site_id):
+            raise ValueError("Invalid Nebula site id")
+        if not isinstance(reads, list) or not 1 <= len(reads) <= 8 or len(set(reads)) != len(reads):
+            raise ValueError("Invalid Zyxel read set")
+        if any(r not in SUPPORTED_READS for r in reads):
+            raise ValueError("Unsupported or undocumented Zyxel read")
+        bindings = entry.get("switch_bindings") or {}
+        if not isinstance(bindings, dict) or len(bindings) > 64:
+            raise ValueError("Invalid switch bindings")
+        cleaned_bindings = {}
+        for ap_id, bind in bindings.items():
+            if not isinstance(ap_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ap_id):
+                raise ValueError("Invalid AP binding id")
+            if not isinstance(bind, dict) or set(bind) != {"switch", "port"}:
+                raise ValueError("Invalid AP binding")
+            if not all(isinstance(bind[k], str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", bind[k]) for k in ("switch", "port")):
+                raise ValueError("Invalid AP binding target")
+            cleaned_bindings[ap_id] = dict(bind)
+        matches = [e for e in integration_enrollment if e.get("integration") == "zyxel_nebula" and e.get("device") == device]
+        if len(matches) != 1:
+            raise ValueError("Zyxel requires unique trusted integration enrollment")
+        origin = matches[0]["endpoint"]
+        parsed = urlsplit(origin)
+        if parsed.scheme != "https" or parsed.hostname != "api.nebula.zyxel.com" or parsed.port not in (None, 443):
+            raise ValueError("Zyxel enrollment must use official Nebula API origin")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+            raise ValueError("Invalid enrolled Nebula origin")
+        seen.add(device)
+        result.append({
+            "device": device,
+            "site_id": site_id,
+            "reads": list(reads),
+            "endpoint": origin.rstrip("/"),
+            "ca_file": matches[0].get("ca_file"),
+            "switch_bindings": cleaned_bindings,
+        })
+    return result
+
+
+def zyxel_discover_capabilities(reads):
+    """Report only enrolled documented reads; never invent private endpoints."""
+    available = [r for r in reads if r in SUPPORTED_READS]
+    return {
+        "documented_reads": sorted(SUPPORTED_READS),
+        "enrolled_reads": available,
+        "limitations": [] if available else ["No documented Nebula reads enrolled"],
+        "undocumented_endpoints": False,
+        "authority": "none",
+    }
+
+
+def zyxel_wifi_request(spec, profile, path, body=None, method="GET"):
+    if profile["endpoint"].rstrip("/") != spec["endpoint"]:
+        raise ValueError("Credential origin differs from enrollment")
+    if not path.startswith("/v1/nebula/") and not path.startswith("/v2/nebula/"):
+        raise ValueError("Path outside Nebula OpenAPI")
+    context = ssl.create_default_context(cafile=spec.get("ca_file"))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), ZyxelNoRedirect(), urllib.request.HTTPSHandler(context=context))
+    data = None if body is None else json.dumps(body).encode()
+    headers = {
+        "X-ZyxelNebula-API-Key": profile["api_key"],
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    req = urllib.request.Request(spec["endpoint"] + path, data=data, headers=headers, method=method)
+    with opener.open(req, timeout=12) as response:
+        if response.status != 200:
+            raise ValueError("Nebula response unavailable")
+        raw = response.read(2097153)
+    if len(raw) > 2097152:
+        raise ValueError("Nebula response limit")
+    return json.loads(raw)
+
+
+def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
+    caps = zyxel_discover_capabilities(spec["reads"])
+    access_points = []
+    clients = []
+    limitations = list(caps["limitations"])
+    if "online-status" in spec["reads"]:
+        try:
+            status = reader(spec, profile, f"/v1/nebula/{spec['site_id']}/online-status?type=AP")
+            if isinstance(status, list):
+                for item in status[:64]:
+                    if not isinstance(item, dict):
+                        continue
+                    access_points.append({
+                        "dev_id": item.get("devId") if isinstance(item.get("devId"), str) else None,
+                        "status": item.get("currentStatus") if isinstance(item.get("currentStatus"), str) else "unknown",
+                    })
+        except Exception:
+            limitations.append("online-status_unavailable")
+    if "ap-clients" in spec["reads"]:
+        try:
+            # Official V1 attribute list only; do not call private features.
+            payload = reader(
+                spec, profile, f"/v1/nebula/{spec['site_id']}/ap-clients",
+                body=["mac_address", "ipv4", "last_seen", "connected_device_id", "first_seen", "ssid", "wifi_sta"],
+                method="POST",
+            )
+            rows = payload if isinstance(payload, list) else []
+            for item in rows[:256]:
+                if not isinstance(item, dict):
+                    continue
+                wifi = item.get("wifiStation") if isinstance(item.get("wifiStation"), dict) else {}
+                clients.append({
+                    "mac": item.get("macAddress") if isinstance(item.get("macAddress"), str) else None,
+                    "ip": item.get("ipv4Address") if isinstance(item.get("ipv4Address"), str) else None,
+                    "ap_id": item.get("connectedTo") if isinstance(item.get("connectedTo"), str) else None,
+                    "ssid": (item.get("ssid") or {}).get("name") if isinstance(item.get("ssid"), dict) else None,
+                    "rssi": wifi.get("signal") if type(wifi.get("signal")) in (int, float) else None,
+                    "band": wifi.get("band") if isinstance(wifi.get("band"), str) else None,
+                    "channel": wifi.get("channel") if type(wifi.get("channel")) is int else None,
+                    "status": wifi.get("status") if isinstance(wifi.get("status"), str) else None,
+                    "first_seen": item.get("firstSeen") if type(item.get("firstSeen")) in (int, float) else None,
+                    "last_seen": item.get("lastSeen") if type(item.get("lastSeen")) in (int, float) else None,
+                })
+        except Exception:
+            limitations.append("ap-clients_unavailable")
+    detections = _detect_wifi_issues(access_points, clients)
+    bindings = []
+    for ap in access_points:
+        ap_id = ap.get("dev_id")
+        if ap_id and ap_id in spec.get("switch_bindings", {}):
+            bind = spec["switch_bindings"][ap_id]
+            if isinstance(bind, dict) and isinstance(bind.get("switch"), str) and isinstance(bind.get("port"), str):
+                bindings.append({"ap_id": ap_id, "switch": bind["switch"], "port": bind["port"], "basis": "administrator_enrolled"})
+    return {
+        "device": spec["device"],
+        "site_id": spec["site_id"],
+        "capabilities": caps,
+        "access_points": access_points,
+        "clients": clients,
+        "detections": detections,
+        "switch_port_bindings": bindings,
+        "limitations": limitations,
+        "authority": "none",
+        "automatic_repair": False,
+    }
+
+
+def _detect_wifi_issues(access_points, clients):
+    detections = []
+    offline = [ap for ap in access_points if (ap.get("status") or "").upper() not in ("ONLINE", "")]
+    for ap in offline:
+        detections.append({"kind": "access_point_outage", "ap_id": ap.get("dev_id"), "evidence": ap.get("status")})
+    weak = [c for c in clients if type(c.get("rssi")) in (int, float) and c["rssi"] <= -80]
+    if weak:
+        detections.append({"kind": "weak_coverage", "count": len(weak), "sample_macs": [c.get("mac") for c in weak[:5]]})
+    channels = {}
+    for c in clients:
+        if type(c.get("channel")) is int and isinstance(c.get("band"), str):
+            key = (c["band"], c["channel"])
+            channels[key] = channels.get(key, 0) + 1
+    congested = [({"band": b, "channel": ch, "clients": n}) for (b, ch), n in channels.items() if n >= 12]
+    if congested:
+        detections.append({"kind": "congested_channels", "channels": congested[:8]})
+    return detections
+
+
+def zyxel_wifi_collect(database, entries, integration_enrollment, service, reader=zyxel_wifi_request, now=None):
+    now = time.time() if now is None else now
+    specs = zyxel_wifi_enrollment(entries, integration_enrollment)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS zyxel_wifi_latest (device TEXT PRIMARY KEY, observed REAL, result TEXT)")
+    active = set()
+    for spec in specs:
+        active.add(spec["device"])
+        try:
+            profile = service.resolve_for_adapter("zyxel_nebula", spec["device"])
+            result = zyxel_wifi_collect_site(spec, profile, reader=reader)
+        except Exception:
+            result = {
+                "device": spec["device"],
+                "site_id": spec["site_id"],
+                "capabilities": zyxel_discover_capabilities(spec["reads"]),
+                "access_points": [],
+                "clients": [],
+                "detections": [],
+                "switch_port_bindings": [],
+                "limitations": ["api_unavailable"],
+                "authority": "none",
+                "automatic_repair": False,
+            }
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT observed FROM zyxel_wifi_latest WHERE device=?", (spec["device"],)).fetchone()
+            if prior and prior[0] >= now:
+                continue
+            db.execute("INSERT OR REPLACE INTO zyxel_wifi_latest VALUES (?,?,?)", (spec["device"], now, json.dumps(result)))
+    with closing(sqlite3.connect(database)) as db, db:
+        for (device,) in db.execute("SELECT device FROM zyxel_wifi_latest").fetchall():
+            if device not in active:
+                db.execute("DELETE FROM zyxel_wifi_latest WHERE device=? AND observed<=?", (device, now))
+
+
+def zyxel_wifi_snapshot(database, now=None):
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='zyxel_wifi_latest'").fetchone():
+            return {"sites": [], "authority": "none"}
+        rows = db.execute("SELECT device,observed,result FROM zyxel_wifi_latest ORDER BY device LIMIT 8").fetchall()
+    sites = []
+    for device, stamp, raw in rows:
+        value = json.loads(raw)
+        if not -5 <= now - stamp <= 900:
+            value["limitations"] = list(value.get("limitations") or []) + ["stale"]
+        sites.append({"device": device, "observed": stamp, **value})
+    return {"sites": sites, "authority": "none", "automatic_repair": False}
+
+
+def zyxel_wifi_worker():
+    import os
+    while True:
+        try:
+            if os.environ.get("INFRAOPS_ZYXEL_WIFI_ENABLED") == "1":
+                service, _ = integration_context()
+                zyxel_wifi_collect(
+                    DB,
+                    json.loads(os.environ.get("INFRAOPS_ZYXEL_WIFI_ENROLLMENT", "[]")),
+                    json.loads(os.environ.get("INFRAOPS_INTEGRATION_ENROLLMENT", "[]")),
+                    service,
+                )
+        except Exception as exc:
+            print("Zyxel Wi-Fi:", type(exc).__name__, flush=True)
+        time.sleep(180)

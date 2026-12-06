@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll signed InfraOps device helper releases
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60
+Unit=infraops-device-helpers.service
+
+[Install]
+WantedBy=timers.target

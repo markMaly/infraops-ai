@@ -38,12 +38,72 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn("if self.path=='/maintenance':",staged)
             self.assertIn("if self.path=='/certificate-health':",staged)
             self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
+            # The full V2.34 -> V2.35 staging path must register each worker
+            # and each endpoint once, not apply overlapping incremental hooks.
+            import re
+            workers=re.findall(r"threading\.Thread\(target=([a-z_]+_worker),daemon=True\)\.start\(\)",staged)
+            for name in ("netatmo_heating_worker","smarthome_dependency_worker","hdhomerun_tv_worker","cross_site_dr_worker","maintenance_calendar_worker","infrastructure_evolution_worker","continuous_inspection_worker","recovery_eligibility_worker","mikrotik_router_health_worker","mikrotik_management_path_worker","wan_autonomous_healing_worker","offline_independence_worker","platform_reliability_worker","advanced_diagnostics_worker","operational_memory_advanced_worker","infrastructure_simulation_worker","personal_automation_worker"):
+                self.assertEqual(workers.count(name),1,name)
+            for route in ("netatmo-heating","smarthome-dependency","hdhomerun-tv","cross-site-dr","maintenance-calendar","infrastructure-evolution","continuous-inspection","recovery-eligibility","mikrotik-router-health","mikrotik-management-path","wan-autonomous","offline-independence","platform-reliability","advanced-diagnostics","operational-memory","infrastructure-simulation","personal-automation"):
+                self.assertEqual(staged.count("if self.path=='/"+route+"':"),1,route)
             self.assertEqual(guard.count('def cloudflare_diagnostics(q):'),1)
             self.assertIn('if executor_stop_active():',guard)
             self.assertIn('class RollbackSnapshotStore:',guard)
             self.assertIn('def execute_state_bound_repair(',guard)
             self.assertIn('return production_reconciliation_dispatch(q)',guard)
             self.assertNotIn('from .repair_transaction import',guard)
+            # Execute only the actual staged approval guard, never the legacy
+            # executor bootstrap or a real device operation.
+            import ast
+            tree=ast.parse(guard)
+            decide=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="decide")
+            gate=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Strict fencing requires a bound device adapter" in ast.unparse(n))
+            wrapper=ast.parse("def check(e,action):\\n    pass".replace("\\n","\n"))
+            wrapper.body[0].body=[gate,ast.Return(value=ast.Constant("continue"))]
+            ns={"production_fence_required":lambda:True}
+            exec(compile(ast.fix_missing_locations(wrapper),"approval_guard","exec"),ns)
+            for kind in ("enrolled_device_change","monitoring_container_start","routeros","dns","unknown"):
+                self.assertEqual(ns["check"]({"kind":kind},"approve")["status"],"blocked")
+                self.assertEqual(ns["check"]({"kind":kind},"reject"),"continue")
+            self.assertEqual(ns["check"]({"kind":"bound_service_restart"},"approve"),"continue")
+            ns["production_fence_required"]=lambda:False
+            self.assertEqual(ns["check"]({"kind":"enrolled_device_change"},"approve"),"continue")
+            # Execute the actual first statement of the generated RPC dispatcher.
+            dispatch=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="dispatch")
+            first=next(n for n in dispatch.body if not (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str)))
+            self.assertIsInstance(first,ast.If)
+            self.assertIn("executor_rpc_admitted",ast.unparse(first))
+            wrapper=ast.parse("def check_rpc(q):\n    pass")
+            wrapper.body[0].body=[first,ast.Return(value=ast.Constant("continue"))]
+            from resolver import executor_guard
+            ns={"executor_rpc_admitted":executor_guard.executor_rpc_admitted}
+            exec(compile(ast.fix_missing_locations(wrapper),"rpc_guard","exec"),ns)
+            with mock.patch.object(executor_guard,"executor_multi_quarantine_active",return_value=True):
+                for op in ("ssh_read","ubuntu_read","incident_runbook","full_auto_service_start","propose_bound_ssh_service_restart","unknown"):
+                    self.assertEqual(ns["check_rpc"]({"_ui":op})["status"],"blocked")
+                for op in ("multi_repair_audit","multi_repair_reconcile","multi_repair","routeros_topology_read","list"):
+                    self.assertEqual(ns["check_rpc"]({"_ui":op}),"continue")
+                for bad in (None,[],{},{"_ui":[]},{"_ui":42}):
+                    self.assertEqual(ns["check_rpc"](bad)["status"],"blocked")
+            with mock.patch.object(executor_guard,"executor_multi_quarantine_active",return_value=False):
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"1"}):
+                    for op in ("incident_runbook","ssh_read","propose_routeros_command","unknown"):
+                        self.assertEqual(ns["check_rpc"]({"_ui":op})["status"],"blocked")
+                    for op in ("full_auto_docker_start","full_auto_service_start","multi_repair_readiness"):
+                        self.assertEqual(ns["check_rpc"]({"_ui":op}),"continue")
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0"},clear=False):
+                    self.assertEqual(ns["check_rpc"]({"_ui":"ssh_read"}),"continue")
+                    self.assertEqual(ns["check_rpc"]({"_ui":"incident_runbook"})["status"],"blocked")
+                    self.assertEqual(ns["check_rpc"]({"_ui":"propose_routeros_command"})["status"],"blocked")
+                with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0","INFRAOPS_ALLOW_UNFENCED_WRITES":"1"},clear=False):
+                    self.assertEqual(ns["check_rpc"]({"_ui":"incident_runbook"}),"continue")
+            manual=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Multi-step write quarantine active" in ast.unparse(n))
+            wrapper=ast.parse("def check_manual(action):\n    pass")
+            wrapper.body[0].body=[manual,ast.Return(value=ast.Constant("continue"))]
+            ns={"executor_multi_quarantine_active":lambda:True}
+            exec(compile(ast.fix_missing_locations(wrapper),"manual_gate","exec"),ns)
+            self.assertEqual(ns["check_manual"]("approve")["status"],"blocked")
+            self.assertEqual(ns["check_manual"]("reject"),"continue")
             self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
                 upgrade.patch_agent(staged)

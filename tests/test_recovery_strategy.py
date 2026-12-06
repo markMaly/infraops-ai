@@ -58,3 +58,17 @@ class StrategyTests(unittest.TestCase):
         self.assertFalse(recovery_strategy_fast_path(decision,case,dict(settings,emergency_stop=True),[]))
         self.assertFalse(recovery_strategy_fast_path(decision,case,settings,[{"incident":"upstream"}]))
         self.assertFalse(recovery_strategy_fast_path(decision,dict(case,grafana="resolved"),settings,[]))
+
+
+    def test_conflicting_recovery_outcomes_are_ambiguous(self):
+        self.add(1)
+        self.add(2)
+        self.add(2,"observed_recovery",operation=None,attempts=0)
+        self.assertFalse(self.evaluate()["eligible_fast_path"])
+        self.assertEqual(self.evaluate()["ambiguous"],1)
+
+    def test_invalid_probe_timestamps_cannot_enable_fast_path(self):
+        self.add(1,kind="docker")
+        for generation,sample in enumerate((float("nan"),float("inf"),-1,200000),2):
+            self.add(generation,kind="docker",sample=sample)
+        self.assertFalse(self.evaluate(kind="docker")["eligible_fast_path"])

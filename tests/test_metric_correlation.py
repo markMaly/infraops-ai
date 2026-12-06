@@ -49,3 +49,13 @@ class MetricCorrelationTests(unittest.TestCase):
             self.assertEqual(correlation_metric_read("dns1","cpu_pressure",200,2600),[(200,195.0,40.0)])
             rows[1]["metric"]["device"]="other"
             with self.assertRaises(ValueError):correlation_metric_read("dns1","cpu_pressure",200,2600)
+
+    def test_missing_post_samples_cannot_prove_no_anomaly(self):
+        points=[(t,t,30) for t,_,_ in self.points if t<self.onset]
+        row=metric_window_projection("cpu_pressure",points,self.onset,self.now)
+        self.assertEqual(row["status"],"insufficient_evidence")
+        self.assertFalse(row["post_window_complete"])
+        self.assertIsNone(row["post_anomaly"])
+        complete=metric_window_projection("cpu_pressure",[(t,t,30) for t,_,_ in self.points],self.onset,self.now)
+        self.assertEqual(complete["status"],"no_sustained_anomaly")
+        self.assertTrue(complete["post_window_complete"])

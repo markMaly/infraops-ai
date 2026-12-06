@@ -79,10 +79,12 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
     generic RPC accepting model-provided commands.
     """
     from .repair_transaction import execute_repair_transaction
+    from .auto_policy import authorize_auto_write
     try:
         if not isinstance(accepted_adapters,dict) or accepted_adapters.get(target)!=adapter_version:
             return "blocked"
-        if stop() is not False or store is None or checks.get("rollback_ready") is not True:
+        initial_checks=checks() if callable(checks) else checks
+        if stop() is not False or store is None or initial_checks.get("rollback_ready") is not True:
             return "blocked"
         if not all(callable(fn) for fn in (read_state,compare_and_apply,compare_and_restore,independent_health,restored_health)):
             return "blocked"
@@ -94,9 +96,13 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
         if loaded!=snapshot:
             raise ValueError("Rollback baseline changed")
         return loaded
+    def admission():
+        # Re-evaluate the trusted evidence at the last durable write boundary.
+        current=checks() if callable(checks) else checks
+        return stop() is False and authorize_auto_write(mode,{"kind":"write","rollback_tested":True},current)[0] and current.get("rollback_ready") is True
     def apply():
         baseline=authenticated()
-        if stop() is not False or canonical_state(read_state())!=baseline.before:
+        if not admission() or canonical_state(read_state())!=baseline.before:
             return False
         return compare_and_apply(json.loads(baseline.before),json.loads(baseline.expected_after)) is True
     def verify():
@@ -105,17 +111,31 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
         return independent_health()
     def rollback():
         baseline=authenticated()
-        if stop() is not False:
+        if not admission():
             return False
-        return guarded_rollback(baseline,target,adapter_version,read_state,compare_and_restore,stop) in ("rolled_back","already_restored")
+        return guarded_rollback(baseline,target,adapter_version,read_state,compare_and_restore,lambda: not admission()) in ("rolled_back","already_restored")
     def verify_rollback():
         return canonical_state(read_state())==authenticated().before and restored_health() is True
-    return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot)
+    return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},initial_checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot,admission=admission)
 
 
 # Production registration is deliberately empty until a specific adapter has
 # passed isolated device tests. An acceptance document cannot register code.
 PRODUCTION_ROLLBACK_ADAPTERS = {}
+
+# Software-complete candidates remain unregistered. Evidence-only snapshots used
+# by forward/full-auto starts are not restore contracts and must never appear
+# here. Physical lab acceptance is tracked separately.
+ROLLBACK_PHYSICAL_BLOCKERS = {
+    "mikrotik": {"contract":"routeros-exclusive-v1","rollback_supported":False,"blocker":"RouterOS access-enable is not an atomic compare-and-restore; external admin races remain","acceptance":"isolated device crash/restore tests + root acceptance file"},
+    "ubuntu_systemd": {"contract":"host-helper-v1","rollback_supported":False,"blocker":"Service start is not reversible configuration repair; stopping a recovered unit to compensate later failure is forbidden","acceptance":"N/A for start-only recovery; configuration restore needs a separate enrolled adapter"},
+    "technitium": {"contract":"host-helper-v1","rollback_supported":False,"blocker":"DNS service start uses evidence snapshots only; no safe stop-to-compensate path","acceptance":"N/A for start-only recovery"},
+    "docker_monitoring": {"contract":"host-helper-v1","rollback_supported":False,"blocker":"Container start evidence is not image/config restore; replacement/removal forbidden","acceptance":"N/A for start-only recovery"},
+    "qnap_plex": {"contract":"host-helper-v1","rollback_supported":False,"blocker":"Helper disabled pending firmware/package acceptance; no atomic restore","acceptance":"docs/p0-maintenance-acceptance.md"},
+    "cloudflare": {"contract":None,"rollback_supported":False,"blocker":"Not listed in PHYSICAL_RECOVERY_CONTRACTS; observational/cloudflared start only","acceptance":"define restore contract before registration"},
+    "fibaro": {"contract":"host-helper-v1","rollback_supported":False,"blocker":"QA restart helper disabled pending firmware acceptance","acceptance":"docs/p0-maintenance-acceptance.md"},
+    "wan": {"contract":"host-helper-v1","rollback_supported":False,"blocker":"RouterOS scheduling is not atomic CAS against external administrators; tested rollback must not be claimed","acceptance":"docs/p0-maintenance-acceptance.md WAN write acceptance gate"},
+}
 
 def production_rollback_acceptance(target,version,contract_sha256,*,path="/etc/infraops/rollback-acceptance.json",now=None):
     """Check root-owned, time-limited acceptance of a specific compiled contract."""
@@ -168,3 +188,11 @@ def production_rollback_ready(target,version):
         return isinstance(contract,str) and production_rollback_acceptance(target,version,contract)
     except Exception:
         return False
+
+def production_rollback_status():
+    """Report compiled restore readiness without enabling unregistered adapters."""
+    registered=[{"target":t,"version":v,"contract_sha256":c,"ready":production_rollback_ready(t,v)} for (t,v),c in sorted(PRODUCTION_ROLLBACK_ADAPTERS.items())]
+    return {"registered_adapters":registered,"compiled_adapters":bool(registered),
+            "production_execution_enabled":any(a["ready"] for a in registered),
+            "physical_blockers":ROLLBACK_PHYSICAL_BLOCKERS,"authority":"none",
+            "automatic_replay":False,"mock_adapters_registered":False}

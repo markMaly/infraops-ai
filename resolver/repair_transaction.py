@@ -5,10 +5,10 @@ not model-provided commands. Ambiguous writes are never automatically rolled bac
 import sqlite3
 import time
 from contextlib import closing
-from .auto_policy import authorize_auto_write
+from .auto_policy import authorize_auto_write,authorize_live_auto_write
 from .executor_guard import trusted_agent_database
 
-def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None,application_verification_required=False):
+def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,verify,rollback=None,verify_rollback=None,stop=None,*,snapshot_store=None,snapshot=None,application_verification_required=False,admission=None):
     if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
         raise ValueError("Invalid dispatch ID")
     def stopped():
@@ -19,7 +19,10 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     if stopped():
         return "blocked"
     # Caller supplies independent evidence; rollback availability is checked here too.
+    if not isinstance(checks,dict) or not isinstance(operation,dict):
+        return "blocked"
     checks=dict(checks)
+    operation=dict(operation)
     checks["rollback_ready"]=checks.get("rollback_ready") is True and callable(rollback) and callable(verify_rollback)
     if not callable(apply) or not callable(verify):
         return "blocked"
@@ -37,19 +40,31 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
         return "blocked"
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
-        claim=db.execute("INSERT OR IGNORE INTO repair_transactions VALUES (?,'claimed',?)",(dispatch_id,time.time()))
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        stamp=time.time()
+        claim=db.execute("INSERT OR IGNORE INTO repair_transactions VALUES (?,'claimed',?)",(dispatch_id,stamp))
         if claim.rowcount!=1:
             return "duplicate"
+        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'claimed',?)",(dispatch_id,stamp))
+    previous="claimed"
     def persist(state):
+        nonlocal previous
         with closing(sqlite3.connect(database)) as db,db:
             db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
             stamp=time.time()
-            db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=?",(state,stamp,dispatch_id))
+            changed=db.execute("UPDATE repair_transactions SET state=?,updated=? WHERE dispatch_id=? AND state=?",(state,stamp,dispatch_id,previous)).rowcount
+            if changed!=1:
+                raise RuntimeError("Repair transaction state changed")
             db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,?,?)",(dispatch_id,state,stamp))
+        previous=state
         return state
     if stopped():
         return persist("blocked")
     persist("applying")
+    if stopped():
+        return persist("blocked")
+    if (application_verification_required or admission is not None) and not authorize_live_auto_write(mode,operation,checks,admission)[0]:
+        return persist("blocked")
     if stopped():
         return persist("blocked")
     try:
@@ -72,6 +87,15 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     persist("rolling_back")
     if stopped():
         return persist("verification_failed")
+    # Reauthenticate the durable rollback baseline after the journal write.
+    if snapshot_store is not None:
+        try:
+            if snapshot_store.load(dispatch_id,snapshot.target,snapshot.adapter_version)!=snapshot:
+                return persist("rollback_unverified")
+        except Exception:
+            return persist("rollback_unverified")
+    if stopped():
+        return persist("verification_failed")
     try:
         if rollback() is not True:
             return persist("rollback_uncertain")
@@ -79,6 +103,20 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     except Exception:
         return persist("rollback_uncertain")
 
+
+def record_blocked_without_write(database,dispatch_id,now=None):
+    """Persist blocked when policy denied before a device write, avoiding sticky claim quarantine."""
+    if not isinstance(dispatch_id,str) or not dispatch_id or len(dispatch_id)>128:
+        raise ValueError("Invalid dispatch ID")
+    now=time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        if db.execute("SELECT 1 FROM repair_transactions WHERE dispatch_id=?",(dispatch_id,)).fetchone():
+            return False
+        db.execute("INSERT INTO repair_transactions VALUES (?,'blocked',?)",(dispatch_id,now))
+        db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'blocked',?)",(dispatch_id,now))
+    return True
 
 def reconcile_application_verification(db,dispatch,target,agent_database=None,now=None):
     """Promote only an exact agent proof from the shared live database.
@@ -112,6 +150,24 @@ def reconcile_application_verification(db,dispatch,target,agent_database=None,no
                   AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
                     AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
                 LIMIT 2""",(dispatch,target)).fetchall()
+            if not proofs and agent.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_terminal_proofs'").fetchone():
+                forward=agent.execute("""SELECT p.observed,s.updated,b.incident,b.generation
+                    FROM forward_terminal_proofs p JOIN recovery_sequences q ON q.id=p.sequence_id AND q.contract=p.contract
+                    JOIN forward_sequence_bindings b ON b.sequence_id=q.id AND b.targets=p.targets
+                    JOIN recovery_sequence_steps s ON s.sequence_id=q.id
+                    JOIN forward_step_tokens f ON f.sequence_id=q.id AND f.step=s.step AND f.dispatch=s.dispatch
+                    JOIN resolver_cases c ON c.id=b.incident AND c.generation=b.generation
+                    WHERE f.target=? AND f.dispatch=? AND s.state='verified'
+                    AND q.state='terminal_review' AND c.phase='dispatching' AND c.attempts=1
+                    AND EXISTS (SELECT 1 FROM json_each(b.targets) WHERE value=f.target)
+                    LIMIT 2""",(target,dispatch)).fetchall()
+                if len(forward)==1:
+                    observed,step_updated,incident,generation=forward[0]
+                    if not all(type(v) in (int,float) and math.isfinite(v) for v in (observed,step_updated,row[1],now)) or not row[1]<=step_updated<=observed<=now or now-observed>120:
+                        return False
+                    kind,alias=target.split(":",1)
+                    if kind=="service" or (kind=="docker" and alias in ("prometheus","loki","alloy","grafana")):
+                        proofs=[(json.dumps({"operation":dispatch,"independent_health":True,"device":alias,"kind":"technitium" if kind=="service" else "docker"}),observed,observed,observed)]
         if len(proofs)!=1:
             return False
         raw,created,ended,outcome_created=proofs[0]

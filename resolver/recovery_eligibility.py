@@ -1,0 +1,175 @@
+"""F146: classify whether an incident is autonomously recoverable — extends autonomy_control."""
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+
+from .autonomy_control import autonomy_gate, autonomy_level_enrollment
+
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+ELIGIBILITY = frozenset((
+    "automatically_recoverable",
+    "more_diagnostics_required",
+    "operator_approval_required",
+    "unsupported_recovery",
+    "physical_intervention_required",
+))
+
+
+def recovery_eligibility_enrollment(entries):
+    if not isinstance(entries, list) or len(entries) > 64:
+        raise ValueError("Invalid recovery eligibility enrollment")
+    result, seen = [], set()
+    for entry in entries:
+        required = {"resource_id", "capability", "domain"}
+        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"physical_acceptance", "redundant"}:
+            raise ValueError("Invalid eligibility target")
+        rid, cap, domain = entry["resource_id"], entry["capability"], entry["domain"]
+        if any(not isinstance(v, str) or not _ID.fullmatch(v) for v in (rid, cap, domain)):
+            raise ValueError("Invalid eligibility identity")
+        if rid in seen:
+            raise ValueError("Duplicate resource_id")
+        physical = entry.get("physical_acceptance", False)
+        redundant = entry.get("redundant", False)
+        if physical is not True and physical is not False:
+            raise ValueError("Invalid physical_acceptance")
+        if redundant is not True and redundant is not False:
+            raise ValueError("Invalid redundant")
+        seen.add(rid)
+        result.append({
+            "resource_id": rid,
+            "capability": cap,
+            "domain": domain,
+            "physical_acceptance": physical,
+            "redundant": redundant,
+        })
+    return result
+
+
+def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=None):
+    specs = {e["resource_id"]: e for e in recovery_eligibility_enrollment(enrollment)}
+    if not isinstance(incident, dict) or "resource_id" not in incident:
+        raise ValueError("Invalid incident")
+    if not isinstance(policy, dict):
+        raise ValueError("Invalid policy")
+    rid = incident["resource_id"]
+    if not isinstance(rid, str) or not _ID.fullmatch(rid):
+        raise ValueError("Invalid resource_id")
+    emergency_stop = policy.get("emergency_stop") is True
+    fencing_ok = policy.get("fencing_ok") is True
+    verification = policy.get("independent_verification") is True
+    maintenance = policy.get("maintenance_restricted") is True
+    existing_recovery = policy.get("recovery_in_progress") is True
+    levels = autonomy_level_enrollment(autonomy_levels or {})
+
+    if rid not in specs:
+        klass = "unsupported_recovery"
+        reason = "unregistered_capability"
+    else:
+        spec = specs[rid]
+        if emergency_stop:
+            klass = "operator_approval_required"
+            reason = "emergency_stop"
+        elif not fencing_ok:
+            klass = "operator_approval_required"
+            reason = "fencing_unavailable"
+        elif not verification:
+            klass = "more_diagnostics_required"
+            reason = "verification_unavailable"
+        elif existing_recovery:
+            klass = "more_diagnostics_required"
+            reason = "recovery_in_progress"
+        elif maintenance:
+            klass = "operator_approval_required"
+            reason = "maintenance_restricted"
+        elif incident.get("physical_damage") is True:
+            klass = "physical_intervention_required"
+            reason = "physical_damage"
+        elif spec["physical_acceptance"] is not True and incident.get("requires_physical_acceptance") is True:
+            klass = "operator_approval_required"
+            reason = "physical_acceptance_pending"
+        else:
+            gate = autonomy_gate(
+                spec["domain"],
+                levels,
+                "execute_low_risk",
+                emergency_stop=False,
+                fencing_ok=True,
+                verification_possible=True,
+            )
+            if gate["allowed"] and incident.get("evidence_sufficient") is True:
+                klass = "automatically_recoverable"
+                reason = None
+            elif incident.get("evidence_sufficient") is not True:
+                klass = "more_diagnostics_required"
+                reason = "insufficient_evidence"
+            else:
+                klass = "operator_approval_required"
+                reason = "autonomy_level_insufficient"
+
+    return {
+        "resource_id": rid,
+        "classification": klass,
+        "reason": reason,
+        "capability": specs[rid]["capability"] if rid in specs else None,
+        "redundant": specs[rid]["redundant"] if rid in specs else False,
+        "physical_acceptance": specs[rid]["physical_acceptance"] if rid in specs else False,
+        "emergency_stop_blocks": emergency_stop,
+        "authority": "none",
+    }
+
+
+def recovery_eligibility_collect(database, enrollment, incident, policy, autonomy_levels=None, now=None):
+    now = time.time() if now is None else now
+    result = classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS recovery_eligibility_latest (resource_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
+        db.execute("BEGIN IMMEDIATE")
+        prior = db.execute(
+            "SELECT observed FROM recovery_eligibility_latest WHERE resource_id=?", (result["resource_id"],)
+        ).fetchone()
+        if prior and prior[0] >= now:
+            return result
+        db.execute(
+            "INSERT OR REPLACE INTO recovery_eligibility_latest VALUES (?,?,?)",
+            (result["resource_id"], now, json.dumps(result)),
+        )
+    return result
+
+
+def recovery_eligibility_snapshot(database, now=None):
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_eligibility_latest'").fetchone():
+            return {"resources": [], "authority": "none"}
+        rows = db.execute(
+            "SELECT resource_id,observed,result FROM recovery_eligibility_latest ORDER BY resource_id LIMIT 64"
+        ).fetchall()
+    resources = []
+    for rid, stamp, raw in rows:
+        value = json.loads(raw)
+        if not -5 <= now - stamp <= 3600:
+            value["status"] = "stale"
+        value["authority"] = "none"
+        resources.append({"resource_id": rid, "observed": stamp, **value})
+    return {"resources": resources, "authority": "none"}
+
+
+def recovery_eligibility_worker():
+    import os
+    while True:
+        try:
+            if os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_ENABLED") == "1":
+                incident = json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_INCIDENT", "{}"))
+                if incident:
+                    recovery_eligibility_collect(
+                        DB,
+                        json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_ENROLLMENT", "[]")),
+                        incident,
+                        json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_POLICY", "{}")),
+                        json.loads(os.environ.get("INFRAOPS_RECOVERY_ELIGIBILITY_AUTONOMY", "{}")),
+                    )
+        except Exception as exc:
+            print("Recovery eligibility:", type(exc).__name__, flush=True)
+        time.sleep(60)

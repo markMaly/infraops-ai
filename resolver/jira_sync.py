@@ -36,11 +36,20 @@ class JiraHistory:
         if len(raw)>1048576:
             raise ValueError("Jira response too large")
         data=json.loads(raw)
+        if not isinstance(data,dict) or not isinstance(data.get("issues"),list) or len(data["issues"])>50:
+            raise ValueError("Invalid Jira search response")
+        # A partial or malformed search is not proof that no matching issue exists.
+        if data.get("nextPageToken") or data.get("isLast") is False:
+            raise ValueError("Incomplete Jira search; reconciliation required")
         rows=[]
-        for issue in data.get("issues",[])[:50]:
-            key=issue.get("key","")
-            if not isinstance(key,str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+",key):
-                continue
+        seen=set()
+        for issue in data["issues"]:
+            if not isinstance(issue,dict):
+                raise ValueError("Malformed Jira issue")
+            key=self._validate_key(issue.get("key"))
+            if key in seen:
+                raise ValueError("Duplicate Jira issue identity")
+            seen.add(key)
             fields=issue.get("fields") or {}
             status=(fields.get("status") or {}).get("statusCategory") or {}
             rows.append({"key":key,"done":status.get("key")=="done"})
@@ -75,6 +84,106 @@ class JiraHistory:
         if outcome not in ("resolved","escalated","superseded") or type(attempts) is not int:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
+
+    def find_forward_evidence(self,key,sequence,proof):
+        """Read-only positive reconciliation; require original integration author."""
+        key=self._validate_key(key)
+        if not isinstance(sequence,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence) or not isinstance(proof,dict) or proof.get("sequence")!=sequence or proof.get("independent_health") is not True or proof.get("causal_attribution") is not False:
+            return False
+        operations=proof.get("operations")
+        if not isinstance(operations,list) or len(operations)>4:
+            return False
+        digest=hashlib.sha256(json.dumps(proof,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        expected="InfraOps forward sequence "+sequence+" evidence "+digest+": independent application health confirmed; "+str(len(operations))+" acknowledged starts. Observational evidence only; no automatic replay."
+        identity=self._read("/rest/api/3/myself").get("accountId")
+        if not isinstance(identity,str) or not identity:
+            return False
+        found=set()
+        total_seen=None
+        for start in range(0,500,50):
+            page=self._read("/rest/api/3/issue/"+key+"/comment?startAt="+str(start)+"&maxResults=50&orderBy=-created")
+            comments,total=page.get("comments"),page.get("total")
+            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start or type(total) is not int or total<start+len(comments) or (total_seen is not None and total!=total_seen):
+                return False
+            total_seen=total
+            for comment in comments:
+                if isinstance(comment,dict) and isinstance(comment.get("id"),str) and (comment.get("author") or {}).get("accountId")==identity and (comment.get("updateAuthor") or {}).get("accountId")==identity and self.text_from_document(comment.get("body"),8192)==expected:
+                    found.add(comment["id"])
+            if start+len(comments)>=total:
+                return len(found)==1
+            if len(comments)!=50:
+                return False
+        return False
+
+    def append_forward_evidence(self,key,sequence,proof):
+        key=self._validate_key(key)
+        if not isinstance(sequence,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence):
+            raise ValueError("Invalid sequence")
+        if not isinstance(proof,dict) or proof.get("sequence")!=sequence or proof.get("independent_health") is not True or proof.get("causal_attribution") is not False:
+            raise ValueError("Invalid forward evidence")
+        contract=proof.get("contract_sha256")
+        operations=proof.get("operations")
+        if not isinstance(contract,str) or not re.fullmatch(r"[a-f0-9]{64}",contract) or not isinstance(operations,list) or len(operations)>4:
+            raise ValueError("Invalid forward contract")
+        seen=set()
+        for op in operations:
+            if not isinstance(op,dict) or set(op)!={"dispatch_id","target","status"} or op["status"]!="application_verified" or not isinstance(op["dispatch_id"],str) or not re.fullmatch(r"[a-f0-9]{64}",op["dispatch_id"]) or op["dispatch_id"] in seen or not isinstance(op["target"],str) or not re.fullmatch(r"(?:service|docker):[A-Za-z0-9_.-]{1,128}",op["target"]):
+                raise ValueError("Invalid operation")
+            seen.add(op["dispatch_id"])
+        digest=hashlib.sha256(json.dumps(proof,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        message="InfraOps forward sequence "+sequence+" evidence "+digest+": independent application health confirmed; "+str(len(operations))+" acknowledged starts. Observational evidence only; no automatic replay."
+        self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(message)})
+
+    def append_multi_audit(self,key,audit,digest):
+        key=self._validate_key(key)
+        if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+            raise ValueError("Invalid audit digest")
+        raw=json.dumps(audit,sort_keys=True,separators=(",",":"),allow_nan=False)
+        if hashlib.sha256(raw.encode()).hexdigest()!=digest or len(raw)>32768:
+            raise ValueError("Audit identity mismatch")
+        if not re.fullmatch(r"[a-f0-9]{64}",audit["plan_id"]) or audit.get("authority")!="none" or audit.get("automatic_replay") is not False:
+            raise ValueError("Invalid audit")
+        events=audit["events"]
+        if not isinstance(events,list) or not 1<=len(events)<=128:
+            raise ValueError("Invalid events")
+        states={"claimed","applying","verifying","rolling_back","rollback_blocked","rollback_uncertain","rollback_unverified","step_restored","rolled_back","blocked","stopped","precondition_changed","write_uncertain","verification_unknown","step_verified","verified"}
+        if audit["state"] not in states:
+            raise ValueError("Invalid state")
+        lines=[]
+        for event in events:
+            if type(event["step"]) is not int or not -1<=event["step"]<=4 or event["state"] not in states:
+                raise ValueError("Invalid event")
+            lines.append(str(event["step"])+":"+event["state"])
+        message="InfraOps multi-step "+audit["plan_id"]+" audit "+digest+": "+audit["state"]+"; "+", ".join(lines)+". Observational evidence only; no automatic replay."
+        self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(message)})
+
+    def find_multi_audit(self,key,plan_id,digest):
+        """Read-only positive reconciliation; require original integration author."""
+        key=self._validate_key(key)
+        if not all(isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v) for v in (plan_id,digest)):
+            raise ValueError("Invalid audit identity")
+        prefix="InfraOps multi-step "+plan_id+" audit "+digest+": "
+        identity=self._read("/rest/api/3/myself").get("accountId")
+        if not isinstance(identity,str) or not identity:
+            return False
+        found=set()
+        total_seen=None
+        for start in range(0,500,50):
+            page=self._read("/rest/api/3/issue/"+key+"/comment?startAt="+str(start)+"&maxResults=50&orderBy=-created")
+            comments,total=page.get("comments"),page.get("total")
+            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start or type(total) is not int or total<start+len(comments) or (total_seen is not None and total!=total_seen):
+                return False
+            total_seen=total
+            for comment in comments:
+                if isinstance(comment,dict) and isinstance(comment.get("id"),str) and (comment.get("author") or {}).get("accountId")==identity and (comment.get("updateAuthor") or {}).get("accountId")==identity:
+                    body=self.text_from_document(comment.get("body"),8192)
+                    if body.startswith(prefix) and body.endswith("Observational evidence only; no automatic replay."):
+                        found.add(comment["id"])
+            if start+len(comments)>=total:
+                return len(found)==1
+            if len(comments)!=50:
+                return False
+        return False
 
     def _read(self, path):
         request=urllib.request.Request(self.origin+path,headers={"Authorization":self.authorization,"Accept":"application/json"},method="GET")
@@ -132,6 +241,28 @@ class JiraHistory:
         if ((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")!="done":
             return "unverified"
         return "closed"
+
+
+    def reopen_recurring_incident(self,key,transition_id):
+        """Reopen only a closed issue through an explicitly enrolled transition."""
+        key=self._validate_key(key)
+        if not isinstance(transition_id,str) or not re.fullmatch(r"[0-9]+",transition_id):
+            raise ValueError("Invalid Jira reopen transition ID")
+        path="/rest/api/3/issue/"+key
+        def category():
+            issue=self._read(path+"?fields=status")
+            return ((issue.get("fields",{}).get("status") or {}).get("statusCategory") or {}).get("key")
+        current=category()
+        if current in ("new","indeterminate"):
+            return "already_open"
+        if current!="done":
+            return "unverified"
+        transitions=self._read(path+"/transitions").get("transitions",[])
+        allowed=[t for t in transitions if t.get("id")==transition_id and ((t.get("to") or {}).get("statusCategory") or {}).get("key") in ("new","indeterminate")]
+        if len(allowed)!=1:
+            return "transition_unavailable"
+        self._write(path+"/transitions",{"transition":{"id":transition_id}})
+        return "reopened" if category() in ("new","indeterminate") else "unverified"
 
 
 def jira_probe(enrolled_endpoint, enrolled_project):

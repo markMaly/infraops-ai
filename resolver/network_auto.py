@@ -1,7 +1,7 @@
 """Independent endpoint evidence and explicit topology enrollment for access repair."""
 import hashlib
 import re
-from .change_impact import change_impact
+from .change_impact import change_impact,impact_policy_gate
 
 def network_auto_enrollment(entries):
     if not isinstance(entries,list) or len(entries)>30:
@@ -33,9 +33,10 @@ def match_network_auto(target,enrollment):
 def network_target_key(target):
     return hashlib.sha256((target["device"]+":"+target["interface"]).encode()).hexdigest()
 
-def network_auto_impact(target,dependencies,critical,management):
-    result=change_impact(target["topology_target"],dependencies,critical,management,"connectivity")
-    return result["enrolled"] is True and result["risk"] in ("limited","elevated") and not result["critical_affected"] and not result["management_affected"] and target["device"] in dependencies.get(target["topology_target"],[])
+def network_auto_impact(target,dependencies,critical,management,management_verified=False,monitoring=None,recovery=None):
+    """Fail closed through the shared blast-radius gate before access-port writes."""
+    result=change_impact(target["topology_target"],dependencies,critical,management,"connectivity",monitoring=monitoring,recovery=recovery)
+    return impact_policy_gate(result,management_verified) and target["device"] in dependencies.get(target["topology_target"],[])
 
 def network_auto_observe(target,rpc,probe):
     try:

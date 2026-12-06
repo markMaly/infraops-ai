@@ -57,13 +57,20 @@ def advance_repair_plan(db,incident,generation,stage,now=None):
     transitions={"precheck":{"reserve","review","halted"},"reserve":{"dispatch","halted"},"dispatch":{"verify","halted"},"verify":{"review","halted"},"review":{"completed","halted"}}
     if stage not in transitions.get(current,set()):
         return False
-    if stage=="review":
+    if stage in ("review","completed"):
         # A spontaneous recovery must never masquerade as an executed repair.
-        outcome=db.execute("SELECT outcome,operation FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome IN ('verified_repair','observed_recovery')",(incident,generation)).fetchall()
-        if current=="precheck":
-            if not any(o=="observed_recovery" and op is None for o,op in outcome):
-                return False
-        elif not any(o=="verified_repair" and op for o,op in outcome):
+        outcome=db.execute("SELECT outcome,operation FROM resolver_outcomes WHERE incident=? AND generation=?",(incident,generation)).fetchall()
+        kinds={o for o,op in outcome}
+        operations={op for o,op in outcome if op is not None}
+        if 'escalated' in kinds or len(operations)>1 or {'verified_repair','observed_recovery'}<=kinds:
+            return False
+        observed=bool(outcome) and kinds=={'observed_recovery'} and not operations
+        verified=any(o=='verified_repair' and op for o,op in outcome) and 'observed_recovery' not in kinds
+        if current=='precheck' and not observed:
+            return False
+        if current=='verify' and not verified:
+            return False
+        if current=='review' and not (observed or verified):
             return False
     db.execute("UPDATE repair_plans SET stage=?,updated=? WHERE incident=? AND generation=?",(stage,now,incident,generation))
     db.execute("INSERT INTO repair_plan_events(incident,generation,stage,observed,detail) VALUES (?,?,?,?,?)",(incident,generation,stage,now,"stage_transition"))
@@ -84,7 +91,25 @@ def repair_plan_transition(db,incident,generation,phase,now=None):
             return True
         return advance_repair_plan(db,incident,generation,"verify",now)
     if phase=="verification_review":
-        return advance_repair_plan(db,incident,generation,"review",now)
+        # Spontaneous recovery still proves observed_recovery before review.
+        if current=="precheck":
+            return advance_repair_plan(db,incident,generation,"review",now)
+        if current!="verify":
+            return False
+        # Write-path: phase CAS precedes verified_repair insert. Allow empty
+        # outcomes, but reject ambiguous or conflicting proof that already exists.
+        outcome=db.execute("SELECT outcome,operation FROM resolver_outcomes WHERE incident=? AND generation=?",(incident,generation)).fetchall()
+        if outcome:
+            kinds={o for o,_ in outcome}
+            operations={op for o,op in outcome if op is not None}
+            if 'escalated' in kinds or len(operations)>1 or {'verified_repair','observed_recovery'}<=kinds:
+                return False
+            if kinds=={'observed_recovery'}:
+                return False
+        now=time.time() if now is None else now
+        db.execute("UPDATE repair_plans SET stage=?,updated=? WHERE incident=? AND generation=?",("review",now,incident,generation))
+        db.execute("INSERT INTO repair_plan_events(incident,generation,stage,observed,detail) VALUES (?,?,?,?,?)",(incident,generation,"review",now,"phase_before_verified_proof"))
+        return True
     if phase=="resolved":
         return advance_repair_plan(db,incident,generation,"completed",now)
     if phase=="escalated":

@@ -11,7 +11,9 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNone(match_registered_runbook({"alertname":"InfraOps Alloy stopped","infraops_action":"shell"}))
         with self.assertRaises(ValueError):
             registered_legacy_request("technitium_service_recovery","a"*64)
-        self.assertEqual(registered_legacy_request("alloy_start","a"*64)["action"],"start_alloy")
+        # Alloy is fenced via full_auto_docker_start; legacy incident_runbook minting is closed.
+        with self.assertRaises(ValueError):
+            registered_legacy_request("alloy_start","a"*64)
         self.assertFalse(any(x.get("automatic_executor_verified") for x in autonomous_catalog()))
     def test_transaction_safe_full_and_rollback(self):
         with tempfile.TemporaryDirectory() as d:

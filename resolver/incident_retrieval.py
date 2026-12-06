@@ -41,6 +41,10 @@ def record_incident_concepts(db,incident,generation,labels):
     db.execute("CREATE TABLE IF NOT EXISTS incident_concepts (incident TEXT,generation INTEGER,concept TEXT,PRIMARY KEY(incident,generation,concept))")
     db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_targets (incident TEXT,generation INTEGER,target_hash TEXT NOT NULL,PRIMARY KEY(incident,generation))")
     target=retrieval_target_hash(labels)
+    existing=db.execute("SELECT target_hash FROM incident_retrieval_targets WHERE incident=? AND generation=?",(incident,generation)).fetchone()
+    if existing is not None and existing[0]!=target:
+        # Do not contaminate the original resource's symptoms with another target.
+        return
     if target:
         db.execute("INSERT OR IGNORE INTO incident_retrieval_targets VALUES (?,?,?)",(incident,generation,target))
         # Never replace immutable episode identity with later mutable labels.
@@ -170,6 +174,28 @@ def retrieve_related_incidents(database,labels,fingerprint,now=None,limit=5):
         results.append({"concepts":sorted(shared),"similarity":round(score,3),"outcome":outcome,"attempts":attempts,"observed":stamp,"same_target":bool(same_target),"terminal_verified":verified,"verification_status":"acknowledged_independent_health" if verified else "unconfirmed","conflicting_outcomes":bool(conflicting),"authority":"none"})
     return sorted(results,key=lambda r:(not r["same_target"],-r["similarity"],not r["terminal_verified"],-r["observed"]))[:limit]
 
+
+def explain_retrieval_decision(selected,rejected,reason):
+    """Explain why a historical strategy was selected or rejected. Never authorizes writes."""
+    if reason not in ("selected_similar_verified","rejected_ambiguous","rejected_low_similarity","rejected_safety_gate","rejected_failed_attempt","rejected_prerequisite"):
+        raise ValueError("Invalid retrieval decision reason")
+    if selected is not None and not isinstance(selected,dict):
+        raise ValueError("Invalid selected retrieval")
+    if rejected is not None and not isinstance(rejected,list):
+        raise ValueError("Invalid rejected retrieval")
+    return {"selected":selected,"rejected":(rejected or [])[:10],"reason":reason,"authority":"none"}
+
+def record_retrieval_decision(db,incident,generation,decision,now=None):
+    now=time.time() if now is None else now
+    if not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
+        raise ValueError("Invalid retrieval decision identity")
+    if not isinstance(decision,dict) or decision.get("authority")!="none":
+        raise ValueError("Invalid retrieval decision")
+    payload=json.dumps({"reason":decision.get("reason"),"selected":decision.get("selected"),"rejected":decision.get("rejected"),"authority":"none"},sort_keys=True,separators=(",",":"))
+    db.execute("""CREATE TABLE IF NOT EXISTS incident_retrieval_decisions (
+        incident TEXT,generation INTEGER,observed REAL NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(incident,generation,observed))""")
+    db.execute("INSERT OR IGNORE INTO incident_retrieval_decisions VALUES (?,?,?,?)",(incident,generation,now,payload))
+    db.execute("DELETE FROM incident_retrieval_decisions WHERE incident=? AND generation=? AND observed <= (SELECT COALESCE(MAX(observed),0)-86400 FROM incident_retrieval_decisions WHERE incident=? AND generation=?)",(incident,generation,incident,generation))
 
 def legacy_retrieval_target_hash(labels):
     if retrieval_target_hash(labels) is None:

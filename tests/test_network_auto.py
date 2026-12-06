@@ -21,10 +21,11 @@ class NetworkAutoTests(unittest.TestCase):
             network_auto_enrollment([self.target,dict(self.target,instance="other")])
     def test_topology_requires_explicit_parent_and_no_protected_dependents(self):
         graph={"port5":["sw"],"endpoint":["port5"]}
-        self.assertTrue(network_auto_impact(self.target,graph,[],[]))
-        self.assertFalse(network_auto_impact(self.target,graph,[],["endpoint"]))
-        self.assertFalse(network_auto_impact(self.target,{},[],[]))
-        self.assertFalse(network_auto_impact(self.target,{"port5":[]},[],[]))
+        self.assertTrue(network_auto_impact(self.target,graph,[],[],management_verified=True))
+        self.assertFalse(network_auto_impact(self.target,graph,[],[],management_verified=False))
+        self.assertFalse(network_auto_impact(self.target,graph,[],["endpoint"],management_verified=True))
+        self.assertFalse(network_auto_impact(self.target,{},[],[],management_verified=True))
+        self.assertFalse(network_auto_impact(self.target,{"port5":[]},[],[],management_verified=True))
     def test_independent_failure_and_recovery(self):
         self.assertEqual(network_auto_observe(self.target,self.rpc,lambda:{"status":"unhealthy"})["status"],"repair_candidate")
         self.assertEqual(network_auto_observe(self.target,self.rpc,lambda:{"status":"unknown"})["status"],"unknown")

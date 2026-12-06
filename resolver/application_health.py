@@ -44,18 +44,38 @@ def application_probe_sample(probe):
     if len(rows)!=2:
         raise ValueError("Expected unique probe")
     values={}
+    evaluation_time=None
     for row in rows:
         metric=row["metric"]
         if metric.get("job")!="infraops-application" or metric.get("instance")!=probe:
             raise ValueError("Probe identity mismatch")
-        values[metric["infraops_sample"]]=float(row["value"][1])
+        kind=metric.get("infraops_sample")
+        if kind not in ("value","timestamp") or kind in values:
+            raise ValueError("Invalid probe evidence identity")
+        labels={k:v for k,v in metric.items() if k not in ("infraops_sample","__name__")}
+        if values and labels!=series_labels:
+            raise ValueError("Probe evidence series mismatch")
+        series_labels=labels
+        sample=row["value"]
+        if not isinstance(sample,list) or len(sample)!=2 or type(sample[0]) not in (int,float) or not math.isfinite(sample[0]):
+            raise ValueError("Invalid probe evaluation timestamp")
+        if evaluation_time is not None and sample[0]!=evaluation_time:
+            raise ValueError("Probe evidence evaluation mismatch")
+        evaluation_time=sample[0]
+        values[kind]=float(sample[1])
+        if not math.isfinite(values[kind]):
+            raise ValueError("Non-finite probe evidence")
     if set(values)!={"value","timestamp"}:
         raise ValueError("Probe evidence missing")
+    if values["timestamp"]>evaluation_time or values["timestamp"]<0:
+        raise ValueError("Probe source timestamp outside evaluation")
     return values["value"],values["timestamp"]
 
 def application_health(probe,after,now=None,reader=application_probe_sample):
     now=time.time() if now is None else now
     try:
+        if any(type(x) not in (int,float) or not math.isfinite(x) for x in (after,now)) or after>now:
+            return {"status":"unknown"}
         v,t=reader(probe)
         if type(v) not in (int,float) or v not in (0,1) or type(t) not in (int,float) or not math.isfinite(t) or not -5<=now-t<=120 or t<=after:
             return {"status":"unknown"}

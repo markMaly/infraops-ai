@@ -20,7 +20,7 @@ class FullAutoServiceTests(unittest.TestCase):
         self.ssh=Mock(return_value=(0,""))
         self.saved=Mock()
         self.stop=Mock(return_value=False)
-        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"enrolled_devices":lambda:{"dns1":self.config},"enrolled_unit":lambda c:"dns.service","enrolled_service_state":self.state,"enrolled_ssh":self.ssh,"save":self.saved,"record":Mock(),"executor_stop_active":self.stop}.items():
+        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"enrolled_devices":lambda:{"dns1":self.config},"enrolled_unit":lambda c:"dns.service","enrolled_service_state":self.state,"enrolled_ssh":self.ssh,"save":self.saved,"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":self.stop}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE":"1"});p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_service_start","device":"dns1","dispatch_id":"a"*64,"expected_unit":"dns.service"}

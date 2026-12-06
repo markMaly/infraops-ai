@@ -1,5 +1,5 @@
 import unittest
-from resolver.change_impact import change_impact,impact_policy_gate
+from resolver.change_impact import change_impact,impact_policy_gate,enrolled_write_impact_gate,dependency_edge_kinds
 
 class ImpactTests(unittest.TestCase):
     def test_transitive_blast_radius_and_protected_targets(self):
@@ -7,6 +7,8 @@ class ImpactTests(unittest.TestCase):
         result=change_impact("core",graph,["dns"],["management"],"connectivity")
         self.assertEqual(result["affected"],["core","dns","management","qnap","switch"])
         self.assertEqual(result["risk"],"critical")
+        self.assertGreaterEqual(result["cascading_depth"],1)
+        self.assertEqual(result["expected_downtime_class"],"extended")
         self.assertFalse(impact_policy_gate(result,True))
     def test_known_leaf_requires_live_management_proof(self):
         result=change_impact("dns",{"dns":["switch"]},[],[],"service")
@@ -14,6 +16,18 @@ class ImpactTests(unittest.TestCase):
         self.assertFalse(impact_policy_gate(result,False))
         self.assertTrue(impact_policy_gate(result,True))
         self.assertEqual(result["authority"],"none")
+        self.assertTrue(enrolled_write_impact_gate("dns",{"dns":["switch"]},[],[],"service",True))
+    def test_recovery_and_monitoring_inventories(self):
+        result=change_impact("core",{"leaf":["core"]},[],[],"service",monitoring=["leaf"],recovery=["leaf"])
+        self.assertEqual(result["monitoring_affected"],["leaf"])
+        self.assertEqual(result["recovery_capability_affected"],["leaf"])
+        self.assertEqual(result["risk"],"critical")
+        self.assertFalse(impact_policy_gate(result,True))
+    def test_typed_dependency_edges(self):
+        edges=dependency_edge_kinds({"dns":["switch"]},{"dns":{"switch":"network"}})
+        self.assertEqual(edges,[{"source":"switch","target":"dns","kind":"network"}])
+        with self.assertRaises(ValueError):
+            dependency_edge_kinds({"dns":["switch"]},{"dns":{"switch":"bogus"}})
     def test_missing_inventory_fails_closed(self):
         result=change_impact("unknown",{},[],[],"service")
         self.assertEqual(result["risk"],"unknown")

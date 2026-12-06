@@ -116,3 +116,33 @@ class NativeCheckerTests(unittest.TestCase):
             output.assert_called_once_with("blocked")
         with patch("os.geteuid",return_value=1000):
             self.assertEqual(main(),1)
+
+
+    def test_mixed_replica_evidence_rejected(self):
+        import io
+        from resolver.native_health_checker import read_series
+        spec=profile("fibaro",["dependency","application"])["series"][0]
+        rows=[{"metric":dict(spec["labels"],infraops_sample=tag,replica=replica),"value":[110,value]} for tag,replica,value in (("value","a","1"),("timestamp","b","100"))]
+        with patch("urllib.request.build_opener") as factory:
+            factory.return_value.open.return_value=io.BytesIO(json.dumps({"status":"success","data":{"resultType":"vector","result":rows}}).encode())
+            with self.assertRaises(ValueError):
+                read_series("https://metrics.example",spec,110)
+
+    def test_oversized_config_and_fifo_rejected(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from resolver.native_health_checker import load_config
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"config"
+            p.write_text(json.dumps(profile("fibaro",["dependency","application"]))+" "*16385)
+            p.chmod(0o600)
+            real=os.fstat
+            with patch("os.fstat",side_effect=lambda fd:SimpleNamespace(st_mode=real(fd).st_mode,st_uid=0)):
+                with self.assertRaises(ValueError):
+                    load_config(p)
+                fifo=Path(d)/"fifo"
+                os.mkfifo(fifo,0o600)
+                with self.assertRaises(ValueError):
+                    load_config(fifo)

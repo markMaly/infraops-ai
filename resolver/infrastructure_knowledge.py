@@ -28,6 +28,34 @@ def repair_runbook_classification(kind,action=None):
             return "unclassified"
     return REPAIR_RUNBOOKS.get(kind,"unclassified")
 
+def knowledge_graph_projection(fingerprint,knowledge,device=None):
+    """Bounded adjacency over an existing knowledge bag. Not an authorization graph."""
+    if not isinstance(fingerprint,str) or not fingerprint:
+        raise ValueError("Invalid knowledge fingerprint")
+    knowledge=knowledge if isinstance(knowledge,dict) else {}
+    nodes={"incident:"+fingerprint:{"kind":"incident_fingerprint","id":"incident:"+fingerprint}}
+    edges=[]
+    for item in knowledge.get("outcomes",[]):
+        node="outcome:"+item["outcome"]+":"+str(int(item["observed"]))
+        nodes[node]={"kind":"outcome","id":node,"outcome":item["outcome"]}
+        edges.append({"source":"incident:"+fingerprint,"target":node,"kind":"has_outcome","confidence":"observed"})
+    for item in knowledge.get("verified_repairs",[]):
+        node="repair:"+item.get("runbook","unknown")
+        nodes[node]={"kind":"verified_repair","id":node,"runbook":item.get("runbook")}
+        edges.append({"source":"incident:"+fingerprint,"target":node,"kind":"verified_repair","confidence":"terminal_verified" if item.get("terminal_verified") else "unconfirmed"})
+    for item in knowledge.get("topology",[]):
+        node="device:"+item["device"]
+        peer="device:"+item["peer"]
+        nodes[node]={"kind":"device","id":node}
+        nodes[peer]={"kind":"device","id":peer}
+        edges.append({"source":node,"target":peer,"kind":item.get("relation","topology"),"confidence":"observational","source_system":item.get("source"),"observed":item.get("observed")})
+    for item in knowledge.get("configuration_changes",[]):
+        node="config:"+str(int(item["first_observed"]))
+        nodes[node]={"kind":"configuration_change","id":node}
+        if isinstance(device,str):
+            edges.append({"source":"device:"+device,"target":node,"kind":"config_drift","confidence":"backup_metadata"})
+    return {"schema_version":1,"nodes":sorted(nodes.values(),key=lambda n:n["id"]),"edges":edges[:100],"authority":"none"}
+
 def infrastructure_knowledge(database,fingerprint,device=None,now=None):
     now=time.time() if now is None else now
     result={"schema_version":1,"authority":"none","outcomes":[],"verified_repairs":[],"topology":[],"configuration_changes":[]}
@@ -89,19 +117,21 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
             if "config_drift_events" in tables:
                 rows=db.execute("SELECT added,removed,first_observed FROM config_drift_events WHERE device=? AND changed=1 AND first_observed BETWEEN ? AND ? ORDER BY first_observed DESC LIMIT 10",(device,now-86400,now))
                 result["configuration_changes"]=[dict(zip(("added","removed","first_observed"),row)) for row in rows]
+    bag={k:result[k] for k in ("outcomes","verified_repairs","topology","configuration_changes")}
+    result["knowledge_graph"]=knowledge_graph_projection(fingerprint,bag,device) if any(bag.values()) else {"schema_version":1,"nodes":[],"edges":[],"authority":"none"}
     return result
 
 def knowledge_prompt_context(context,max_chars=10000):
     """Keep JSON valid while trimming lower-priority evidence."""
     data=dict(context)
-    for name in ("outcomes","verified_repairs","topology","configuration_changes","jira_references","root_cause_candidates","similar_incidents","monitoring_evidence"):
+    for name in ("outcomes","verified_repairs","topology","configuration_changes","jira_references","root_cause_candidates","similar_incidents","heuristic_correlations","knowledge_recommendations","monitoring_evidence"):
         if name in data:
             data[name]=list(data[name])
     while True:
         encoded=json.dumps(data,ensure_ascii=True,separators=(",",":"))
         if len(encoded)<=max_chars:
             return encoded
-        for key in ("topology","jira_references","configuration_changes","similar_incidents","root_cause_candidates","outcomes","verified_repairs","monitoring_evidence"):
+        for key in ("topology","jira_references","configuration_changes","similar_incidents","heuristic_correlations","knowledge_recommendations","root_cause_candidates","outcomes","verified_repairs","monitoring_evidence"):
             if data.get(key):
                 data[key].pop()
                 break

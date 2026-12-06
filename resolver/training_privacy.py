@@ -45,6 +45,7 @@ def training_private_row(row,key):
         3:("record_type","hypothesis","operator_verdict","outcome"),
         4:("record_type","label","attempts","recovery_seconds"),
         5:("record_type","backend","stage","verdict","episode_outcome","causal_attribution"),
+        6:("record_type","label","attempts","causal_attribution"),
     }
     if type(version) is not int or version not in fields:
         raise ValueError("Unsupported training schema")
@@ -57,8 +58,8 @@ def training_private_row(row,key):
     enums={
         "outcome":{"verified_repair","observed_recovery","escalated","resolved","superseded",None},
         "episode_outcome":{"resolved","escalated","superseded"},
-        "record_type":{"rca_operator_review","curated_episode","ai_operator_feedback"},
-        "label":{"negative_or_ambiguous","verified_repair_candidate","spontaneous_recovery","unclassified"},
+        "record_type":{"rca_operator_review","curated_episode","ai_operator_feedback","multi_step_observation"},
+        "label":{"negative_or_ambiguous","verified_repair_candidate","spontaneous_recovery","unclassified","multi_verified_observed","multi_rolled_back","multi_blocked","multi_ambiguous"},
         "backend":{"local","cloud"},
         "stage":{"analysis","resolution","verification"},
         "verdict":{"helpful","incorrect","unsafe","inconclusive"},
@@ -84,4 +85,6 @@ def training_private_row(row,key):
             if not isinstance(value,str) or value not in (RCA_REVIEW_KINDS if field=="hypothesis" else RCA_VERDICTS):
                 raise ValueError("Invalid RCA taxonomy")
         result[field]=value
+    if version==6 and (result["record_type"]!="multi_step_observation" or result["label"] not in ("multi_verified_observed","multi_rolled_back","multi_blocked","multi_ambiguous") or result["causal_attribution"] is not False):
+        raise ValueError("Invalid multi-step observation")
     return result

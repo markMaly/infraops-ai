@@ -66,3 +66,84 @@ class AdapterTests(unittest.TestCase):
     def test_registry_rejects_unknown_enrollment(self):
         with self.assertRaises(ValueError):
             build_connection_checks(Mock(),[{"integration":"unknown","device":"x"}])
+
+
+    def test_https_slow_body_is_rejected(self):
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory,patch("resolver.integration_http_adapters.time.monotonic",side_effect=[0,1,11]):
+            factory.return_value.open.return_value=Response(b"[]")
+            probe=basic_probe("fibaro","https://device")
+            with self.assertRaises(TimeoutError):
+                probe({"endpoint":"https://device","username":"u","password":"p"})
+
+    def test_ssh_late_authentication_is_not_healthy(self):
+        with patch("paramiko.Ed25519Key.from_private_key"),patch("paramiko.SSHClient") as factory,patch("resolver.integration_ssh_adapter.time.monotonic",side_effect=[0,16]):
+            client=factory.return_value
+            client.get_transport.return_value.is_authenticated.return_value=True
+            probe=ssh_probe("ssh://host:2222","/trusted/known_hosts")
+            self.assertFalse(probe({"endpoint":"ssh://host:2222","username":"u","private_key":"test"}))
+            client.close.assert_called_once()
+
+    def test_ssh_port_zero_is_rejected(self):
+        with self.assertRaises(ValueError):
+            ssh_probe("ssh://host:0","/trusted/known_hosts")
+
+
+    def test_isolated_probe_timeout_and_secret_transport(self):
+        import subprocess
+        from resolver.integration_registry import isolated_integration_probe
+        item={"integration":"fibaro","endpoint":"https://device"}
+        profile={"endpoint":"https://device","username":"u","password":"unique-secret"}
+        with patch("resolver.integration_registry.subprocess.run",side_effect=subprocess.TimeoutExpired("probe",18)) as run:
+            self.assertFalse(isolated_integration_probe(item,profile))
+            args=run.call_args.args[0]
+            self.assertNotIn("unique-secret"," ".join(args))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["profile"],profile)
+            self.assertEqual(run.call_args.kwargs["timeout"],18)
+
+    def test_isolated_probe_real_child_rejects_mismatched_origin(self):
+        from resolver.integration_registry import isolated_integration_probe
+        self.assertFalse(isolated_integration_probe({"integration":"fibaro","endpoint":"https://device"},{"endpoint":"https://other","username":"u","password":"p"},timeout=5))
+
+    def test_isolated_probe_kills_hanging_child(self):
+        import time
+        from resolver.integration_registry import isolated_integration_probe
+        with patch("resolver.integration_registry.integration_probe_source",return_value="import time\ntime.sleep(30)\n"):
+            start=time.monotonic()
+            self.assertFalse(isolated_integration_probe({}, {}, timeout=0.1))
+            self.assertLess(time.monotonic()-start,5)
+
+
+    def test_qnap_authentication_and_logout_flow(self):
+        from resolver.integration_http_adapters import qnap_probe
+        from urllib.parse import parse_qs
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory:
+            opener=factory.return_value
+            probe=qnap_probe("https://nas")
+            profile={"endpoint":"https://nas","username":"monitor","password":"p&+"}
+            self.assertFalse(probe(dict(profile,endpoint="https://other")))
+            opener.open.assert_not_called()
+            opener.open.side_effect=[Response(b"<QDocRoot><authPassed>1</authPassed><authSid>abc123</authSid></QDocRoot>"),Response(b"")]
+            self.assertTrue(probe(profile))
+            login,logout=[call.args[0] for call in opener.open.call_args_list]
+            self.assertEqual(login.full_url,"https://nas/cgi-bin/authLogin.cgi")
+            self.assertEqual(login.get_method(),"POST")
+            self.assertEqual(parse_qs(login.data.decode())["pwd"],["cCYr"])
+            self.assertEqual(logout.full_url,"https://nas/cgi-bin/authLogout.cgi")
+            self.assertEqual(parse_qs(logout.data.decode())["sid"],["abc123"])
+
+    def test_qnap_rejects_anonymous_failed_partial_and_malformed_authentication(self):
+        from resolver.integration_http_adapters import qnap_probe
+        bodies=[b"<QDocRoot/>",b"<QDocRoot><authPassed>0</authPassed><authSid>abc</authSid></QDocRoot>",b"<QDocRoot><authPassed>1</authPassed><authSid>abc</authSid><need_2sv>1</need_2sv></QDocRoot>",b"<QDocRoot><authPassed>1</authPassed><authPassed>0</authPassed><authSid>abc</authSid></QDocRoot>",b"<!DOCTYPE x><QDocRoot/>",b"<broken"]
+        with patch("resolver.integration_http_adapters.urllib.request.build_opener") as factory:
+            probe=qnap_probe("https://nas")
+            for body in bodies:
+                with self.subTest(body=body):
+                    opener=factory.return_value
+                    opener.reset_mock()
+                    opener.open.return_value=Response(body)
+                    self.assertFalse(probe({"endpoint":"https://nas","username":"u","password":"p"}))
+                    opener.open.assert_called_once()
+
+    def test_qnap_isolated_child_rejects_wrong_origin(self):
+        from resolver.integration_registry import isolated_integration_probe
+        self.assertFalse(isolated_integration_probe({"integration":"qnap","endpoint":"https://nas"},{"endpoint":"https://other","username":"u","password":"p"},timeout=5))

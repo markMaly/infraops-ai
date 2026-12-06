@@ -156,3 +156,38 @@ class SupervisorTests(unittest.TestCase):
             snapshot=supervisor.snapshot()
             snapshot["incident"]["status"]="tampered"
             self.assertEqual(supervisor.snapshot()["incident"]["status"],"starting")
+
+
+    def test_failed_reconciliation_does_not_starve_other_workers(self):
+        now=[0]
+        def restart(name):
+            if name=="incident":
+                raise RuntimeError("reconciliation unavailable")
+        with patch("resolver.worker_supervisor.threading.Thread") as thread:
+            first,second,third=Mock(),Mock(),Mock()
+            first.is_alive.return_value=False
+            second.is_alive.return_value=False
+            thread.side_effect=[first,second,third]
+            supervisor=WorkerSupervisor({"incident":lambda:None,"jira":lambda:None},restart,lambda:now[0])
+            supervisor.tick()
+            now[0]=61
+            with self.assertRaises(RuntimeError):
+                supervisor.tick()
+            self.assertIs(supervisor.threads["incident"],first)
+            self.assertIs(supervisor.threads["jira"],third)
+            self.assertEqual(supervisor.snapshot()["incident"]["status"],"supervisor_error")
+            third.start.assert_called_once()
+
+    def test_failed_thread_start_does_not_create_phantom_worker(self):
+        with patch("resolver.worker_supervisor.threading.Thread") as thread:
+            first,second=Mock(),Mock()
+            first.start.side_effect=RuntimeError("thread unavailable")
+            thread.side_effect=[first,second]
+            supervisor=WorkerSupervisor({"incident":lambda:None},clock=lambda:100)
+            with self.assertRaises(RuntimeError):
+                supervisor.tick()
+            self.assertNotIn("incident",supervisor.threads)
+            self.assertNotIn("incident",supervisor.last_start)
+            supervisor.tick()
+            self.assertIs(supervisor.threads["incident"],second)
+            second.start.assert_called_once()

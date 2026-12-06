@@ -11,19 +11,27 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .auto_policy import authorize_auto_write
-from .repair_transaction import execute_repair_transaction,reconcile_application_verification
+from .production_device_adapters import production_fence_required,production_service_write,forward_step_token_authorized
+from .executor_guard import executor_dispatch_fence
+from .repair_transaction import execute_repair_transaction,reconcile_application_verification,record_blocked_without_write
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
-def full_auto_service_dispatch(q):
+def full_auto_service_dispatch(q,*,forward=False):
     if not isinstance(q,dict) or set(q)!={"_ui","device","dispatch_id","expected_unit"} or q["_ui"]!="full_auto_service_start":
         raise ValueError("Invalid automatic service request")
     device,dispatch=q["device"],q["dispatch_id"]
     if not isinstance(device,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",device) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid automatic service identity")
+    def admitted():
+        if forward:
+            return forward_step_token_authorized('service:'+device,dispatch) is True
+        return executor_dispatch_fence('service:'+device,dispatch)
     if os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1" or executor_stop_active():
         return {"status":"blocked"}
     with LOCK:
+        if not admitted():
+            return {"status":"blocked"}
         config=enrolled_devices().get(device)
         if not isinstance(config,dict) or config.get("type")!="ssh" or config.get("allow_auto_start") is not True or config.get("independent_health_enrolled") is not True or config.get("management_independent") is not True:
             return {"status":"blocked"}
@@ -40,7 +48,7 @@ def full_auto_service_dispatch(q):
             return {"status":"blocked"}
         # Separate durable executor ledger; one start per target per hour.
         path=Path(BASE)/"automatic-service.sqlite"
-        if path.exists() and (path.is_symlink() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077):
+        if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o077)):
             return {"status":"blocked"}
         if not path.exists():
             fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
@@ -65,7 +73,11 @@ def full_auto_service_dispatch(q):
         checks=dict.fromkeys(("registered","parameters_valid","target_authorized","preconditions_passed","verification_available","audit_available","deduplication_acquired","management_access_preserved","attempt_budget_available"),True)
         checks["emergency_stop"]=False
         def stop():
-            return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1"
+            return (executor_stop_active()
+                    or (forward and (os.environ.get("INFRAOPS_EXECUTOR_FORWARD_RECOVERY")!="1"
+                                    or os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")!="1"
+                                    or device not in os.environ.get("INFRAOPS_FORWARD_ACCEPTED_SERVICES","").split(",")))
+                    or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1")
         def apply():
             if enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
                 return False
@@ -76,12 +88,18 @@ def full_auto_service_dispatch(q):
             # immediately before issuing the fixed write, not just before audit.
             if stop() or enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
                 return False
+            if not admitted():
+                return False
+            if forward or production_fence_required() or config.get("device_fencing") is not None:
+                return production_service_write(config,device,unit,"start",dispatch,before,enrolled_ssh,forward=forward)
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
         def verify():
             state=enrolled_service_state(config)
             return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and admitted(),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        if status=="blocked":
+            record_blocked_without_write(path,dispatch)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)

@@ -1,4 +1,8 @@
-"""Local offline reconciliation CLI. Never starts or stops services itself."""
+"""Local offline reconciliation CLI. Never starts or stops services itself.
+
+Supports single-target quarantine release and forward-sequence operator
+disposition. There is intentionally no unrestricted force-unlock action.
+"""
 import argparse
 import json
 import os
@@ -8,7 +12,12 @@ import subprocess
 import sys
 import fcntl
 from pathlib import Path
-from .transaction_recovery import production_reconciliation_inventory,operator_close_transaction,operator_release_quarantine
+from .transaction_recovery import (
+    production_reconciliation_inventory,
+    operator_close_transaction,
+    operator_release_quarantine,
+    operator_release_forward_quarantine,
+)
 
 CONFIG="/etc/infraops/reconciliation.json"
 STOP=Path("/run/infraops-executor/emergency-stop")
@@ -108,12 +117,14 @@ def units_quiescent(units,runner=subprocess.run,cgroup_check=cgroup_tree_empty):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("inventory","close","release"))
+    parser.add_argument("action",choices=("inventory","close","release","release-forward"))
     parser.add_argument("--kind",choices=("service","docker","access","maintenance"))
     parser.add_argument("--dispatch")
     parser.add_argument("--state")
     parser.add_argument("--updated",type=float)
     parser.add_argument("--target")
+    parser.add_argument("--sequence")
+    parser.add_argument("--claims",help="JSON array of {dispatch,target,kind} for release-forward")
     parser.add_argument("--evidence")
     parser.add_argument("--remote-quiescence-reviewed",action="store_true")
     args=parser.parse_args()
@@ -121,8 +132,29 @@ def main():
         raise ValueError("Root interactive terminal required")
     c=load_enrollment()
     if args.action=="inventory":
-        print(json.dumps(production_reconciliation_inventory(c["executor_base"]),indent=2))
+        print(json.dumps(production_reconciliation_inventory(c["executor_base"],c["agent_database"]),indent=2))
         return 0
+    if args.action=="release-forward":
+        if not all((args.sequence,args.claims,args.evidence,args.remote_quiescence_reviewed)):
+            parser.error("sequence, claims, evidence and remote quiescence review required")
+        try:
+            claims=json.loads(args.claims)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Invalid claims JSON") from exc
+        operator=os.getlogin()
+        if input("Type RELEASE-FORWARD "+args.sequence+": ")!="RELEASE-FORWARD "+args.sequence:
+            return 1
+        fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            st=os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
+                raise ValueError("Untrusted reconciliation lock")
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            result=operator_release_forward_quarantine(c["executor_base"],c["agent_database"],args.sequence,claims,operator,args.evidence,lambda:units_quiescent(c["units"]),local_stop_confirmed)
+            print(result)
+            return 0 if result=="operator_released" else 1
+        finally:
+            os.close(fd)
     if not all((args.kind,args.dispatch,args.evidence,args.remote_quiescence_reviewed)):
         parser.error("kind, dispatch, evidence and remote quiescence review required")
     if args.action=="close" and (args.state is None or args.updated is None):

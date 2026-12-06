@@ -87,3 +87,17 @@ class LiveStopAuthorityTests(unittest.TestCase):
             self.wait_for(lambda:self.slots_free()==2,timeout=1)
             self.assertLess(time.monotonic()-start,5)
         self.assertIs(self.request(),False)
+
+
+    def test_truncated_body_and_duplicate_authorization_denied(self):
+        self.allowed=True
+        body=json.dumps({"client":"test","scope":"plex","nonce":"b"*64}).encode()
+        auth=b"Authorization: Bearer "+b"a"*64+b"\r\n"
+        for extra,size in ((b"",len(body)+1),(auth,len(body))):
+            with socket.create_connection(("127.0.0.1",self.port),timeout=2) as sock:
+                sock.sendall(b"POST /v1/permit HTTP/1.1\r\nHost: localhost\r\n"+auth+extra+b"Content-Length: "+str(size).encode()+b"\r\n\r\n"+body)
+                sock.shutdown(socket.SHUT_WR)
+                reply=sock.recv(4096)
+                self.assertIn(b" 400 ",reply)
+            self.wait_for(lambda:self.slots_free()==2)
+        self.assertIs(self.request(),True)

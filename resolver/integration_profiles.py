@@ -8,7 +8,9 @@ PROFILES = {
     "mikrotik": {"fields": ["username", "password"], "help": "Create a dedicated RouterOS user and restricted group. Enable HTTPS REST only on the management network if using REST; do not expose it publicly."},
     "qnap": {"fields": ["username", "password"], "help": "Create a dedicated NAS account with minimum permissions. Confirm the adapter supports the selected authentication method before enabling writes."},
     "cloudflare": {"fields": ["token"], "help": "In My Profile > API Tokens, create a custom token scoped to the required zone and permissions."},
-    "ssh": {"fields": ["username", "private_key"], "help": "Generate a dedicated SSH key pair and install only the public key in the target account's authorized_keys. Verify the host key independently."}
+    "ssh": {"fields": ["username", "private_key"], "help": "Generate a dedicated SSH key pair and install only the public key in the target account's authorized_keys. Verify the host key independently."},
+    "zyxel_nebula": {"fields": ["api_key"], "help": "Create a Nebula OpenAPI key for an administrator with Professional Pack access. Enroll only https://api.nebula.zyxel.com. Undocumented endpoints are rejected."},
+    "netatmo": {"fields": ["access_token"], "help": "Use an official Netatmo Energy OAuth access token for a dedicated application. Enroll only https://api.netatmo.com. Token refresh remains operator-managed; heating writes are never enabled here."}
 }
 
 def public_profiles():
@@ -32,4 +34,10 @@ def validate_profile(integration, endpoint, credentials):
         import re
         if not url.hostname.endswith(".atlassian.net") or url.port not in (None,443) or url.path not in ("","/") or not re.fullmatch(r"[A-Z][A-Z0-9_]{1,30}",credentials["project"]):
             raise ValueError("Invalid Jira site or project")
+    if integration == "zyxel_nebula":
+        if url.hostname != "api.nebula.zyxel.com" or url.port not in (None, 443) or url.path not in ("", "/"):
+            raise ValueError("Invalid Zyxel Nebula API origin")
+    if integration == "netatmo":
+        if url.hostname != "api.netatmo.com" or url.port not in (None, 443) or url.path not in ("", "/"):
+            raise ValueError("Invalid Netatmo API origin")
     return {"endpoint": endpoint, **credentials}

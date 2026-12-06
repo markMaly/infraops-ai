@@ -60,6 +60,18 @@ def preventive_enqueue(database,bindings,maintenance_target,settings,now=None):
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         preventive_schema(db)
+        # Revalidate live stop and policy inside the same transaction as enqueue.
+        # Legacy offline fixtures may omit settings; production has a singleton.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_settings'").fetchone():
+            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            if not row:
+                return []
+            try:
+                current=json.loads(row[0])
+            except (ValueError,TypeError):
+                return []
+            if not isinstance(current,dict) or current.get("auto_mode")!="full" or current.get("emergency_stop") is not False:
+                return []
         tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"maintenance_items","certificate_health","resolver_cases","incidents","resolver_episodes"}<=tables:
             return []
@@ -199,6 +211,18 @@ def preventive_prediction_enqueue(database,entries,service_target,docker_target,
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         preventive_schema(db)
+        # Revalidate live stop and policy inside the same transaction as enqueue.
+        # Legacy offline fixtures may omit settings; production has a singleton.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_settings'").fetchone():
+            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            if not row:
+                return []
+            try:
+                current=json.loads(row[0])
+            except (ValueError,TypeError):
+                return []
+            if not isinstance(current,dict) or current.get("auto_mode")!="full" or current.get("emergency_stop") is not False:
+                return []
         tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"maintenance_items","prevention_state","resolver_cases","incidents","resolver_episodes"}<=tables:
             return []
