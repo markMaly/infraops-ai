@@ -87,7 +87,7 @@ class ProductionHostFlows(unittest.TestCase):
         calls=[]
         def run(argv):
             if argv[1]=="inspect":
-                return ident+":exited"
+                return ident+(":running" if calls else ":exited")
             calls.append(argv)
             return ""
         self.assertEqual(helper.execute(self.db,policy,"docker",ident,"start",1,"a"*64,ident+":exited",run=run),"applied")
@@ -134,3 +134,27 @@ class ProductionHostFlows(unittest.TestCase):
         self.assertFalse(adapter.production_maintenance_write({},"host","plex","test","a"*64,ssh))
         self.assertFalse(adapter.production_maintenance_write({"device_fencing":"host-helper-v1"},"host","wan","-option","a"*64,ssh))
         ssh.assert_not_called()
+
+
+    def test_docker_cli_success_without_running_state_quarantines(self):
+        ident="c"*64
+        policy={"docker":{ident:["start"]}}
+        run=Mock(side_effect=[ident+":exited",ident+":exited","",ident+":exited"])
+        args=(self.db,policy,"docker",ident,"start")
+        self.assertEqual(helper.execute(*args,1,"a"*64,ident+":exited",run=run),"uncertain")
+        self.assertEqual(helper.execute(*args,2,"b"*64,ident+":exited",run=run),"blocked")
+        self.assertEqual(run.call_count,4)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT status FROM host_writes").fetchone(),("applying",))
+
+    def test_systemd_same_invocation_after_start_quarantines(self):
+        def run(argv):
+            if argv[1]=="show":
+                state,invocation=self.state.split(":")
+                return "ActiveState="+state+"\nInvocationID="+invocation
+            self.calls.append(argv)
+            self.state="active:"+self.old
+            return ""
+        self.assertEqual(self.execute(run=run),"uncertain")
+        self.assertEqual(self.execute(2,"b"*64,run=run),"blocked")
+        self.assertEqual(len(self.calls),1)
