@@ -27,8 +27,10 @@ def private(path,directory=False):
         raise ValueError("Untrusted file")
     return p
 
+MAINTENANCE_HELPERS={"plex":"/usr/local/sbin/infraops-plex-recovery","certificate":"/usr/local/sbin/infraops-certificate-renewal","fibaro":"/usr/local/sbin/infraops-fibaro-recovery","wan":"/usr/local/sbin/infraops-wan-recovery"}
+
 def run_fixed(argv):
-    return subprocess.run(argv,capture_output=True,text=True,timeout=30,check=True).stdout.strip()
+    return subprocess.run(argv,capture_output=True,text=True,timeout=180 if argv[0]==MAINTENANCE_HELPERS["certificate"] else 30,check=True).stdout.strip()
 
 def systemd_state(unit,run):
     raw=run(["/usr/bin/systemctl","show","--property=ActiveState,InvocationID","--",unit])
@@ -53,6 +55,12 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
             raise ValueError("Invalid Docker request")
         read=lambda:docker_state(target,run)
         command=["/usr/bin/docker","start","--",target]
+    elif kind in MAINTENANCE_HELPERS:
+        if action!="apply" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}",target) or expected!="ready":
+            raise ValueError("Invalid maintenance request")
+        executable=MAINTENANCE_HELPERS[kind]
+        read=lambda:run([executable,"status",target])
+        command=[executable,"apply",target]
     else:
         return "unsupported"
     if not isinstance(policy,dict) or not isinstance(policy.get(kind),dict) or not isinstance(policy[kind].get(target),list) or action not in policy[kind][target]:
@@ -79,7 +87,9 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
                 with db:
                     db.execute("UPDATE host_writes SET status='blocked' WHERE dispatch=?",(dispatch,))
                 return "blocked"
-            run(command)
+            output=run(command)
+            if kind in MAINTENANCE_HELPERS and output!="applied":
+                return "uncertain"
             with db:
                 db.execute("UPDATE host_writes SET status='completed' WHERE dispatch=? AND status='applying'",(dispatch,))
             return "applied"
@@ -90,9 +100,9 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind",choices=("systemd","docker"))
+    parser.add_argument("kind",choices=("systemd","docker",*MAINTENANCE_HELPERS))
     parser.add_argument("target")
-    parser.add_argument("action",choices=("start","restart"))
+    parser.add_argument("action",choices=("start","restart","apply"))
     parser.add_argument("token",type=int)
     parser.add_argument("dispatch")
     parser.add_argument("expected")
