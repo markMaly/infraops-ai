@@ -121,3 +121,15 @@ class MultiStepTests(unittest.TestCase):
         self.assertEqual(self.run_plan(),"rollback_unverified")
         self.assertEqual(self.run_plan("b"*64),"target_reserved")
         self.assertTrue(multi_repair_inventory(self.db)[0]["requires_review"])
+
+
+    def test_revoked_authority_blocks_compensation(self):
+        evidence=self.registry["two"]["checks"]()
+        self.registry["two"]["checks"]=lambda:dict(evidence)
+        def revoke():
+            evidence["target_authorized"]=False
+            return False
+        self.registry["two"]["verify"]=revoke
+        self.assertEqual(self.run_plan(),"rollback_blocked")
+        self.assertEqual(self.calls,[("apply","one"),("apply","two")])
+        self.assertEqual(self.run_plan("b"*64),"target_reserved")
