@@ -852,12 +852,34 @@ def resolver_jira_multi_publish():
 		db.execute("UPDATE resolver_multi_jira_delivery SET state=?,updated=? WHERE plan_id=? AND digest=? AND state='claimed'",(state,time.time(),plan_id,digest))
 
 
+def resolver_jira_multi_reconcile():
+	"""Confirm ambiguous deliveries using positive remote evidence; never POST."""
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		resolver_multi_audit_schema(db)
+		rows=db.execute("SELECT plan_id,digest,issue_key,state FROM resolver_multi_jira_delivery WHERE state IN ('claimed','uncertain') AND updated<=? ORDER BY updated,plan_id LIMIT 3",(time.time()-60,)).fetchall()
+		for plan_id,digest,key,state in rows:
+			db.execute("UPDATE resolver_multi_jira_delivery SET updated=? WHERE plan_id=? AND digest=? AND state=?",(time.time(),plan_id,digest,state))
+	for plan_id,digest,key,state in rows:
+		try:
+			if resolver_jira_client().find_multi_audit(key,plan_id,digest) is not True:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute("UPDATE resolver_multi_jira_delivery SET state='sent',updated=? WHERE plan_id=? AND digest=? AND issue_key=? AND state IN ('claimed','uncertain')",(time.time(),plan_id,digest,key))
+		except Exception:
+			continue
+
+
 def resolver_jira_worker():
 	while True:
 		try:
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
 			resolver_jira_publish()
+			resolver_jira_multi_reconcile()
 			resolver_jira_multi_publish()
 			resolver_jira_reopen_pending()
 			resolver_jira_close_pending()
