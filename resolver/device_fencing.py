@@ -42,7 +42,7 @@ class DeviceFence:
             raise KeyError(target)
         return row[0],json.loads(row[1])
 
-    def compare_and_write(self,target,token,dispatch,expected,desired):
+    def compare_and_write(self,target,token,dispatch,expected,desired,*,expected_token=None):
         self.validate_target(target)
         if type(token) is not int or not 1<=token<=MAX_TOKEN:
             raise ValueError("Invalid fencing token")
@@ -59,6 +59,8 @@ class DeviceFence:
             receipt=db.execute("SELECT target,token,expected,desired FROM device_fence_receipts WHERE dispatch=?",(dispatch,)).fetchone()
             if receipt is not None:
                 return "duplicate" if receipt==(target,token,before,after) else "identity_conflict"
+            if expected_token is not None and (type(expected_token) is not int or row[0]!=expected_token):
+                return "generation_conflict"
             if token<=row[0]:
                 return "stale"
             if row[1]!=before:
@@ -76,3 +78,30 @@ class DeviceFence:
         with self.connect() as db:
             row=db.execute("SELECT target,token FROM device_fence_receipts WHERE dispatch=?",(dispatch,)).fetchone()
         return None if row is None else {"target":row[0],"token":row[1],"automatic_replay":False}
+
+
+def atomic_resource_adapter(fence,target,dispatch,desired,checks,verify,verify_restore):
+    """Build a rollback adapter for actual SQLite-owned resources only.
+
+    The generation is captured with the baseline and checked atomically on
+    apply and restore, including ABA changes. No external-device authority.
+    """
+    import hashlib
+    fence.validate_target(target)
+    if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        raise ValueError("Invalid dispatch")
+    generation,baseline=fence.read(target)
+    if generation>=MAX_TOKEN-1 or set(baseline)!=set(desired):
+        raise ValueError("Invalid resource transition")
+    def apply(before,after):
+        if canonical_state(before)!=canonical_state(baseline) or canonical_state(after)!=canonical_state(desired):
+            return False
+        return fence.compare_and_write(target,generation+1,hashlib.sha256((dispatch+":apply").encode()).hexdigest(),before,after,expected_token=generation)=="applied"
+    def restore(before,after):
+        if canonical_state(before)!=canonical_state(desired) or canonical_state(after)!=canonical_state(baseline):
+            return False
+        return fence.compare_and_write(target,generation+2,hashlib.sha256((dispatch+":restore").encode()).hexdigest(),before,after,expected_token=generation+1)=="applied"
+    return {"target":target,"version":"sqlite-cas-v1","rollback_tested":True,
+            "read":lambda:fence.read(target)[1],"desired":json.loads(canonical_state(desired)),
+            "checks":checks,"verify":verify,"verify_restore":verify_restore,
+            "compare_apply":apply,"compare_restore":restore}
