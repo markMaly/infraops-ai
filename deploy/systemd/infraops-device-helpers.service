@@ -1,0 +1,15 @@
+[Unit]
+Description=Install verified InfraOps device helpers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+EnvironmentFile=/etc/infraops/device-helper-deploy.env
+ExecStart=/usr/bin/python3 -I /opt/infraops-device-bootstrap/install_device_helpers.py --repo /opt/infraops-device-repo --signers /etc/infraops/allowed-signers --profile ${INFRAOPS_DEVICE_PROFILE} --follow-signed-main
+TimeoutStartSec=180
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
