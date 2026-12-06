@@ -49,6 +49,12 @@ _AUTONOMOUS_CATALOG={
     "local_model_finetune":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "engineering_backlog":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "infrastructure_evolution":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "continuous_inspection":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "hidden_problem_detection":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "root_cause_discovery":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "diagnostic_workflow_selection":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "incident_evidence_confidence":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
+    "recovery_eligibility":{"kind":"read","execution_status":"diagnostic_only","rollback_tested":False},
     "qnap_service_recovery":{"kind":"write","execution_status":"diagnostic_only","rollback_tested":False},
 }
 
@@ -63,8 +69,9 @@ _AGENT_CAPABILITIES={
     "personal":{"devices":("owner_context",),"diagnostics":("personalized_awareness","nl_investigation","personal_dashboard","infrastructure_briefing","voice_interface","maintenance_calendar"),"writes":(),"physical_acceptance":False},
     "local_ai":{"devices":("nuc","future_gpu"),"diagnostics":("local_ai_hardware","ai_compute_scheduler","infra_model_evaluation","local_model_finetune"),"writes":(),"physical_acceptance":False},
     "engineering":{"devices":("platform",),"diagnostics":("engineering_backlog","infrastructure_evolution"),"writes":(),"physical_acceptance":False},
+    "discovery":{"devices":("all",),"diagnostics":("continuous_inspection","hidden_problem_detection","root_cause_discovery","diagnostic_workflow_selection","incident_evidence_confidence","recovery_eligibility"),"writes":(),"physical_acceptance":False},
     "monitoring":{"devices":("alloy","prometheus","grafana","loki"),"diagnostics":("application","monitoring"),"writes":("alloy_start",),"physical_acceptance":False},
-    "incident":{"devices":("resolver",),"diagnostics":("rca","troubleshooting","distributed_incidents"),"writes":(),"physical_acceptance":False},
+    "incident":{"devices":("resolver",),"diagnostics":("rca","troubleshooting","distributed_incidents","root_cause_discovery","incident_evidence_confidence","recovery_eligibility"),"writes":(),"physical_acceptance":False},
     "change":{"devices":("desired_state",),"diagnostics":("change_impact",),"writes":(),"physical_acceptance":False},
     "knowledge":{"devices":("knowledge_graph",),"diagnostics":("infrastructure_knowledge",),"writes":(),"physical_acceptance":False},
     "optimization":{"devices":("capacity",),"diagnostics":("capacity","cost"),"writes":(),"physical_acceptance":False},
