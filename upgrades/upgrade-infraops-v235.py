@@ -54,7 +54,7 @@ def patch_executor(source):
     link_read=(ROOT/'resolver/routeros_link_read.py').read_text()
     source=once(source,anchor,link_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_link_read':\n        return routeros_link_dispatch(q)\n    if op == 'ssh_read':")
-    for name in ('auto_policy','production_device_adapters','repair_transaction','rollback_engine','rollback_snapshot_store','multi_step_repair','transaction_recovery','full_auto_service','bound_service_approval','full_auto_docker','routeros_access_repair','enrolled_maintenance'):
+    for name in ('auto_policy','production_device_adapters','repair_transaction','rollback_engine','rollback_snapshot_store','multi_step_repair','transaction_recovery','full_auto_service','bound_service_approval','full_auto_docker','routeros_access_repair','enrolled_maintenance','forward_dispatch'):
         block=(ROOT/'resolver'/(name+'.py')).read_text()
         source=once(source,anchor,'\n'.join(line for line in block.splitlines() if not line.lstrip().startswith('from .'))+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'full_auto_service_start':\n        return full_auto_service_dispatch(q)\n    if op == 'ssh_read':")
@@ -75,6 +75,7 @@ def patch_executor(source):
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair':\n        return production_multi_repair_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_reconcile':\n        return production_multi_reconcile_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_readiness':\n        return production_multi_readiness(q)\n    if op == 'ssh_read':")
+    source=once(source,"    if op == 'ssh_read':","    if op == 'forward_recovery_step':\n        return production_forward_step_dispatch(q)\n    if op == 'ssh_read':")
     # Wrap the entire RPC dispatcher rather than only the newer ssh_read branch.
     # This covers legacy handlers which return before the newer operation routes.
     tree=ast.parse(source)
