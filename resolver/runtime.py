@@ -993,6 +993,48 @@ def resolver_jira_history(case):
 		return []
 
 
+def resolver_multi_training_rows():
+	"""Export only closed, pseudonymizable observational metadata, never commands."""
+	with resolver_database.connect(DB) as db:
+		tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+		if not {'resolver_multi_audit','resolver_episodes','resolver_journal'}<=tables:
+			return
+		rows=db.execute("""SELECT e.fingerprint,e.outcome,j.incident,e.generation,
+			json_extract(j.data,'$.plan_id'),a.audit
+			FROM resolver_journal j JOIN resolver_episodes e
+			ON e.incident=j.incident AND e.generation=json_extract(j.data,'$.generation')
+			LEFT JOIN resolver_multi_audit a ON a.plan_id=json_extract(j.data,'$.plan_id')
+			AND a.incident=e.incident AND a.generation=e.generation AND a.fingerprint=e.fingerprint
+			WHERE j.phase='multi_repair_dispatch' AND e.ended IS NOT NULL
+			AND e.outcome IN ('resolved','escalated','superseded')
+			ORDER BY e.ended,j.seq LIMIT 10001""").fetchall()
+	if len(rows)>10000:
+		raise ValueError('Multi-step training export exceeds review bound')
+	groups={}
+	for fp,outcome,ident,generation,plan_id,raw in rows:
+		groups.setdefault((ident,generation),[]).append((fp,outcome,plan_id,raw))
+	for group in groups.values():
+		fp,outcome,plan_id,raw=group[0]
+		label='multi_ambiguous'
+		if len(group)==1 and raw:
+			try:
+				audit=json.loads(raw)
+				if audit.get('plan_id')==plan_id and audit.get('authority')=='none' and audit.get('automatic_replay') is False and resolver_multi_event_sequence(audit['events']):
+					state=audit.get('state')
+					if audit['events'][-1]['state']==state:
+						if state=='verified' and outcome=='resolved':
+							label='multi_verified_observed'
+						elif state=='rolled_back':
+							label='multi_rolled_back'
+						elif state=='blocked':
+							label='multi_blocked'
+			except (ValueError,TypeError,KeyError,AttributeError,IndexError):
+				pass
+		yield {'schema_version':6,'record_type':'multi_step_observation',
+			'fingerprint_hash':hashlib.sha256(fp.encode()).hexdigest(),'label':label,
+			'attempts':min(len(group),20),'causal_attribution':False,'requires_human_curation':True}
+
+
 def resolver_training_rows_internal():
 	"""Curated, metadata-only JSONL export; no raw alerts, reports or credentials.
 	No training or model upload is performed by this function.
@@ -1036,6 +1078,9 @@ def resolver_training_rows_internal():
 	if 'rca_training_rows' in globals():
 		for reviewed in rca_training_rows(DB):
 			yield json.dumps(reviewed,ensure_ascii=True)
+
+	for observed in resolver_multi_training_rows():
+		yield json.dumps(observed,ensure_ascii=True)
 
 
 def resolver_training_export():
