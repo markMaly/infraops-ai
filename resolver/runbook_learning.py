@@ -76,22 +76,39 @@ def multi_runbook_recommendation(database,fingerprint,plan,contract_sha256,now=N
     now=time.time() if now is None else now
     try:
         with closing(sqlite3.connect(database)) as db:
-            rows=db.execute("""SELECT a.audit,e.outcome,j.data,a.updated
-                FROM resolver_multi_audit a JOIN resolver_episodes e
-                ON e.incident=a.incident AND e.generation=a.generation AND e.fingerprint=a.fingerprint
-                JOIN resolver_journal j ON j.incident=a.incident AND j.phase='multi_repair_dispatch'
-                AND json_extract(j.data,'$.generation')=a.generation AND json_extract(j.data,'$.plan_id')=a.plan_id
-                WHERE a.fingerprint=? AND json_extract(j.data,'$.plan')=?
-                AND a.updated BETWEEN ? AND ? ORDER BY a.updated DESC LIMIT 51""",(fingerprint,plan,now-90*86400,now)).fetchall()
+            # Dispatch history is the denominator, not only successful audit
+            # collection. A missing audit, unresolved episode or duplicate
+            # binding is adverse evidence rather than an omitted attempt.
+            rows=db.execute("""SELECT a.audit,e.outcome,j.data,j.incident,e.generation,
+                EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident
+                AND o.generation=e.generation AND o.outcome IN ('escalated','observed_recovery'))
+                FROM resolver_journal j JOIN resolver_episodes e
+                ON e.incident=j.incident AND e.generation=json_extract(j.data,'$.generation')
+                LEFT JOIN resolver_multi_audit a ON a.incident=e.incident
+                AND a.generation=e.generation AND a.fingerprint=e.fingerprint
+                AND a.plan_id=json_extract(j.data,'$.plan_id')
+                WHERE j.phase='multi_repair_dispatch' AND e.fingerprint=?
+                AND json_extract(j.data,'$.plan')=?
+                AND COALESCE(e.ended,e.started) BETWEEN ? AND ?
+                ORDER BY COALESCE(e.ended,e.started) DESC,j.seq DESC LIMIT 51""",(fingerprint,plan,now-90*86400,now)).fetchall()
         if len(rows)>50:
             return result
-        for raw,outcome,binding,stamp in rows:
-            audit=json.loads(raw)
+        seen=set()
+        plans=set()
+        for raw,outcome,binding,incident,generation,adverse in rows:
             binding=json.loads(binding)
-            if binding.get("contract_sha256")!=contract_sha256:
+            identity=(incident,generation)
+            plan_id=binding.get("plan_id")
+            if identity in seen or not isinstance(plan_id,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_id) or plan_id in plans:
                 result["ambiguous"]+=1
                 continue
-            if outcome=="resolved" and audit.get("state")=="verified" and audit.get("authority")=="none" and audit.get("automatic_replay") is False:
+            seen.add(identity)
+            plans.add(plan_id)
+            if binding.get("contract_sha256")!=contract_sha256 or not raw or adverse:
+                result["ambiguous"]+=1
+                continue
+            audit=json.loads(raw)
+            if outcome=="resolved" and audit.get("plan_id")==plan_id and audit.get("state")=="verified" and audit.get("authority")=="none" and audit.get("automatic_replay") is False:
                 result["verified"]+=1
             else:
                 result["ambiguous"]+=1
