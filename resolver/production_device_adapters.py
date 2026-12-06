@@ -57,3 +57,20 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     command="sudo -n /usr/local/sbin/infraops-device-write "+kind+" "+resource+" apply "+str(token)+" "+dispatch+" ready"
     code,raw=ssh(config,command)
     return code==0 and raw=="applied"
+
+
+# Fixed capability contracts for physical recovery paths. These are not
+# rollback registrations: a fenced recovery command is not atomic restore.
+PHYSICAL_RECOVERY_CONTRACTS = {
+    "mikrotik": {"operation":"access_enable","rpc":"full_auto_access_enable","fencing":"routeros-exclusive-v1","rollback":False,"verification":"independent_link_health"},
+    "technitium": {"operation":"service_start","rpc":"full_auto_service_start","fencing":"host-helper-v1","rollback":False,"verification":"independent_dns_query"},
+    "ubuntu": {"operation":"service_start","rpc":"full_auto_service_start","fencing":"host-helper-v1","rollback":False,"verification":"independent_application_health"},
+    "docker": {"operation":"container_start","rpc":"full_auto_docker_start","fencing":"host-helper-v1","rollback":False,"verification":"independent_application_health"},
+    "qnap": {"operation":"plex_start","rpc":"full_auto_enrolled_maintenance","fencing":"host-helper-v1","rollback":False,"verification":"storage_and_independent_plex_health"},
+}
+
+def physical_recovery_capabilities():
+    """Report compiled support, not device enrollment or authorization."""
+    return {kind:{**contract,"authority":"none","automatic_replay":False,
+                  "safe_multi_step_eligible":False,"requires_live_acceptance":True}
+            for kind,contract in PHYSICAL_RECOVERY_CONTRACTS.items()}
