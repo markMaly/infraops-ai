@@ -10,6 +10,7 @@ import sqlite3
 import time
 from contextlib import closing
 from .recovery_scenarios import recovery_scenario
+from .recovery_orchestration import recovery_reservation_schema
 
 def sequence_schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS recovery_sequences (
@@ -18,8 +19,11 @@ def sequence_schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS recovery_sequence_steps (
         sequence_id TEXT NOT NULL, step INTEGER NOT NULL, dispatch TEXT NOT NULL UNIQUE,
         state TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(sequence_id,step))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS forward_step_tokens (
+        dispatch TEXT PRIMARY KEY, target TEXT NOT NULL, token INTEGER NOT NULL UNIQUE,
+        sequence_id TEXT NOT NULL, step INTEGER NOT NULL)""")
 
-def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time):
+def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time,*,physical_targets=None):
     """Advance at most one fixed step; callbacks belong to trusted executor code.
 
     This engine does not grant authorization or enroll physical devices.
@@ -37,6 +41,14 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         adapter=adapters[step["target"]]
         if not isinstance(adapter,dict) or set(adapter)!={"observe","start","verify","accepted"} or not all(callable(v) for v in adapter.values()):
             return "blocked"
+    if physical_targets is not None:
+        if not isinstance(physical_targets,dict) or set(physical_targets)!=set(adapters) or len(set(physical_targets.values()))!=len(adapters):
+            return "blocked"
+        for step in steps:
+            target=physical_targets[step["target"]]
+            prefix="service:" if step["kind"]=="technitium" else "docker:"
+            if not isinstance(target,str) or not re.fullmatch(prefix+r"[A-Za-z0-9_.-]{1,128}",target):
+                return "blocked"
     def allowed():
         try:
             return admission() is True and all(a["accepted"]() is True for a in adapters.values())
@@ -94,6 +106,14 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         if row!=(digest,"pending",index):
             return "busy"
         db.execute("INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",(sequence_id,index,dispatch,"claimed",clock()))
+        if physical_targets is not None and observation=="stopped":
+            recovery_reservation_schema(db)
+            if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
+                db.rollback()
+                return "busy"
+            target=physical_targets[step["target"]]
+            token=db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,sequence_id,1,dispatch,"forward_claimed",clock())).lastrowid
+            db.execute("INSERT INTO forward_step_tokens VALUES (?,?,?,?,?)",(dispatch,target,token,sequence_id,index))
         db.execute("UPDATE recovery_sequences SET state='claimed',updated=? WHERE id=?",(clock(),sequence_id))
     # No retry or automatic undo after this durable boundary.
     status="uncertain"
