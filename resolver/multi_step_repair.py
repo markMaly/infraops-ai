@@ -63,7 +63,15 @@ def multi_step_repair(database,plan_id,steps,registry,store,stop):
                 baseline=store.load(dispatch,snapshot.target,snapshot.adapter_version)
                 if baseline!=snapshot:
                     return persist(i,"rollback_unverified",True)
-                result=guarded_rollback(baseline,adapter["target"],adapter["version"],adapter["read"],adapter["compare_restore"],stop)
+                def rollback_stop():
+                    if stop() is not False:
+                        return True
+                    current=dict(adapter["checks"]())
+                    current["rollback_ready"]=True
+                    return not authorize_auto_write("safe",{"kind":"write","rollback_tested":True},current)[0] or stop() is not False
+                if rollback_stop():
+                    return persist(i,"rollback_blocked",True)
+                result=guarded_rollback(baseline,adapter["target"],adapter["version"],adapter["read"],adapter["compare_restore"],rollback_stop)
                 if result not in ("rolled_back","already_restored") or adapter["verify_restore"]() is not True:
                     return persist(i,"rollback_unverified",True)
                 persist(i,"step_restored")
