@@ -41,6 +41,10 @@ def record_incident_concepts(db,incident,generation,labels):
     db.execute("CREATE TABLE IF NOT EXISTS incident_concepts (incident TEXT,generation INTEGER,concept TEXT,PRIMARY KEY(incident,generation,concept))")
     db.execute("CREATE TABLE IF NOT EXISTS incident_retrieval_targets (incident TEXT,generation INTEGER,target_hash TEXT NOT NULL,PRIMARY KEY(incident,generation))")
     target=retrieval_target_hash(labels)
+    existing=db.execute("SELECT target_hash FROM incident_retrieval_targets WHERE incident=? AND generation=?",(incident,generation)).fetchone()
+    if existing is not None and existing[0]!=target:
+        # Do not contaminate the original resource's symptoms with another target.
+        return
     if target:
         db.execute("INSERT OR IGNORE INTO incident_retrieval_targets VALUES (?,?,?)",(incident,generation,target))
         # Never replace immutable episode identity with later mutable labels.

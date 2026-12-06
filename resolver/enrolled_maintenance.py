@@ -10,6 +10,8 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
+from .executor_guard import executor_dispatch_fence
+from .production_device_adapters import production_fence_required,production_maintenance_write
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 
 MAINTENANCE_COMMANDS={
@@ -25,12 +27,12 @@ def maintenance_executor_config(device,kind,resource):
         raise ValueError("Maintenance helper not accepted")
     return config
 
-def maintenance_long_ssh(config,kind,resource):
+def maintenance_long_ssh(config,kind,resource,command=None):
     import subprocess
     alias=config.get("ssh_alias")
     if kind!="certificate" or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",alias):
         raise ValueError("Invalid renewal SSH binding")
-    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes","-o","RequestTTY=no","--",alias,"sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource],capture_output=True,text=True,timeout=210)
+    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes","-o","RequestTTY=no","--",alias,command if command is not None else "sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource],capture_output=True,text=True,timeout=210)
     return result.returncode,result.stdout[:2000].strip()
 
 def maintenance_helper_state(config,kind,resource):
@@ -50,7 +52,11 @@ def enrolled_maintenance_dispatch(q):
     if stop():
         return {"status":"blocked"}
     with LOCK:
+        if not executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch):
+            return {"status":"blocked"}
         config=maintenance_executor_config(device,kind,resource)
+        if (production_fence_required() or config.get("device_fencing") is not None) and config.get("device_fencing")!="host-helper-v1":
+            return {"status":"blocked"}
         if maintenance_helper_state(config,kind,resource)!="ready":
             return {"status":"blocked"}
         path=Path(BASE)/"automatic-maintenance.sqlite"
@@ -84,11 +90,16 @@ def enrolled_maintenance_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
+            if stop() or maintenance_executor_config(device,kind,resource)!=config or maintenance_helper_state(config,kind,resource)!="ready" or stop() or not executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch):
+                return False
+            if production_fence_required() or config.get("device_fencing") is not None:
+                ssh=(lambda cfg,command:maintenance_long_ssh(cfg,kind,resource,command)) if kind=="certificate" else enrolled_ssh
+                return production_maintenance_write(config,device,kind,resource,dispatch,ssh)
             code,raw=maintenance_long_ssh(config,kind,resource) if kind=="certificate" else enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" apply "+resource)
             return code==0 and raw=="applied"
         def verify():
             return maintenance_helper_state(config,kind,resource)=="healthy"
-        state=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True)
+        state=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and executor_dispatch_fence('maintenance:'+__import__('hashlib').sha256((kind+':'+device+':'+resource).encode()).hexdigest(),dispatch),application_verification_required=True)
         entry["status"]="executed" if state=="process_verified" else "blocked" if state=="blocked" else "manual_review"
         entry["results"]={"transaction_status":state,"helper_verified":state=="process_verified","application_verified":False}
         save(entry)

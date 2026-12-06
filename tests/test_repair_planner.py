@@ -55,3 +55,23 @@ class RepairPlannerTests(unittest.TestCase):
     def test_unknown_docker_target(self):
         with self.assertRaises(ValueError):
             build_repair_plan("docker","prometheus")
+
+
+    def test_conflicting_outcomes_block_review(self):
+        self.step("reserve")
+        self.phase("dispatching")
+        self.phase("verifying")
+        self.db.execute("INSERT INTO resolver_outcomes VALUES ('inc',1,'verified_repair','op')")
+        self.db.execute("INSERT INTO resolver_outcomes VALUES ('inc',1,'observed_recovery',NULL)")
+        self.assertFalse(self.phase("verification_review"))
+        self.assertEqual(self.db.execute("SELECT stage FROM repair_plans").fetchone()[0],"verify")
+
+    def test_late_escalation_blocks_completion(self):
+        self.step("reserve")
+        self.phase("dispatching")
+        self.phase("verifying")
+        self.db.execute("INSERT INTO resolver_outcomes VALUES ('inc',1,'verified_repair','op')")
+        self.assertTrue(self.phase("verification_review"))
+        self.db.execute("INSERT INTO resolver_outcomes VALUES ('inc',1,'escalated','op')")
+        self.assertFalse(self.phase("resolved"))
+        self.assertEqual(self.db.execute("SELECT stage FROM repair_plans").fetchone()[0],"review")

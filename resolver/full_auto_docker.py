@@ -5,24 +5,33 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
+from .executor_guard import executor_dispatch_fence
+from .production_device_adapters import production_fence_required,production_docker_write
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
 
-def full_auto_docker_dispatch(q):
+def full_auto_docker_dispatch(q,*,forward=False):
     if not isinstance(q,dict) or set(q)!={"_ui","service","dispatch_id","expected_id"} or q["_ui"]!="full_auto_docker_start":
         raise ValueError("Invalid Docker recovery request")
     service,dispatch=q["service"],q["dispatch_id"]
-    if not isinstance(service,str) or service not in ("alloy","loki","cadvisor","cloudflared") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+    if not isinstance(service,str) or service not in (("prometheus","grafana","loki","alloy") if forward else ("alloy","loki","cadvisor","cloudflared")) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid container identity")
     expected=q["expected_id"]
     if not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected):
         raise ValueError("Invalid expected container identity")
+    def admitted():
+        if forward:
+            from_forward=globals().get("forward_step_authorized")
+            return callable(from_forward) and from_forward('docker:'+service,dispatch) is True
+        return executor_dispatch_fence('docker:'+service,dispatch)
     def stop():
-        return executor_stop_active() or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",") or (service=="cloudflared" and os.environ.get("INFRAOPS_EXECUTOR_CLOUDFLARED_START")!="1")
+        return executor_stop_active() or (forward and (os.environ.get("INFRAOPS_EXECUTOR_FORWARD_RECOVERY")!="1" or os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")!="1" or service not in os.environ.get("INFRAOPS_FORWARD_ACCEPTED_DOCKER","").split(","))) or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_DOCKER")!="1" or service not in os.environ.get("INFRAOPS_EXECUTOR_DOCKER_SERVICES","").split(",") or (service=="cloudflared" and os.environ.get("INFRAOPS_EXECUTOR_CLOUDFLARED_START")!="1")
     if stop():
         return {"status":"blocked"}
     with LOCK:
+        if not admitted():
+            return {"status":"blocked"}
         before=monitoring_container(service)
         ident=before.get("id")
         if ident!=expected or not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{64}",ident) or before.get("service")!=service or before.get("running") is not False or before.get("status")!="exited":
@@ -63,12 +72,19 @@ def full_auto_docker_dispatch(q):
             entry["status"]="executing"
             save(entry)
             record(dict(entry))
+            current=monitoring_container(service)
+            if current.get("id")!=ident or current.get("service")!=service or current.get("running") is not False or current.get("status")!="exited" or stop():
+                return False
+            if not admitted():
+                return False
+            if forward or production_fence_required():
+                return production_docker_write(service,ident,dispatch)
             docker_alloy("start",ident)
             return True
         def verify():
             current=monitoring_container(service)
             return current.get("id")==ident and current.get("running") is True
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and admitted(),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"process_verified":status=="process_verified","application_verified":False}
         save(entry)

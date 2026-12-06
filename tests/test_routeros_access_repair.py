@@ -22,7 +22,7 @@ class AccessRepairTests(unittest.TestCase):
         self.write=Mock(return_value={"exit_code":0,"timed_out":False})
         self.acceptance=Mock(return_value=True)
         p=patch.object(mod,"access_write_accepted",self.acceptance);p.start();self.addCleanup(p.stop)
-        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(),"executor_stop_active":lambda:False}.items():
+        for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_ACCESS_REPAIR":"1"});p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_access_enable","device":"switch","interface":"ether5","dispatch_id":"a"*64}
@@ -94,3 +94,52 @@ class AccessRepairTests(unittest.TestCase):
             self.assertFalse(original_acceptance(contract,p,200))
             p.chmod(0o644)
             self.assertFalse(original_acceptance(contract,p,200))
+
+
+    def fenced_config(self):
+        self.config["device_fencing"]="routeros-exclusive-v1"
+        p=patch.object(mod,"production_dispatch_token",return_value=42)
+        p.start()
+        self.addCleanup(p.stop)
+        receipt=mod.BASE/"receipt.txt"
+        receipt.write_text("infraops-applied:"+self.q["dispatch_id"]+"\n")
+        receipt.chmod(0o600)
+        self.write.return_value={"exit_code":0,"timed_out":False,"output":{"stdout":{"path":str(receipt)}}}
+        return receipt
+
+    def test_fenced_access_dispatch_and_durable_command_order(self):
+        self.fenced_config()
+        self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"executed")
+        command=self.write.call_args.args[1]
+        claim=command.index('comment="applying:42:')
+        write=command.index('/interface ethernet set $p disabled=no')
+        completed=command.index('comment="done:42"')
+        self.assertLess(command.index("stale fence"),claim)
+        self.assertLess(claim,write)
+        self.assertLess(write,completed)
+        self.assertIn("fence quarantined",command)
+        self.assertIn("infraops-fence-ether5",command)
+        self.assertIn("infraops-applied:"+self.q["dispatch_id"],command)
+
+    def test_fenced_wrong_receipt_quarantines(self):
+        receipt=self.fenced_config()
+        receipt.write_text("infraops-applied:"+"b"*64)
+        self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"manual_review")
+        with sqlite3.connect(mod.BASE/"automatic-access.sqlite") as db:
+            db.execute("UPDATE access_claims SET created=0")
+        self.read.side_effect=None
+        self.read.return_value=self.before
+        self.assertEqual(mod.routeros_access_repair_dispatch(dict(self.q,dispatch_id="b"*64))["status"],"blocked")
+        self.write.assert_called_once()
+
+    def test_required_fencing_has_no_legacy_fallback(self):
+        with patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"1"}):
+            self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"blocked")
+        self.write.assert_not_called()
+
+    def test_invalid_fence_tokens_rejected(self):
+        for token in (0,-1,True,2**63,"42"):
+            with self.assertRaises(ValueError):
+                mod.access_fenced_command("switch","ether5","*A",token,"a"*64)
+        with self.assertRaises(ValueError):
+            mod.access_fenced_command("switch","ether5","*A",42,"bad;command")

@@ -98,12 +98,14 @@ class MemoryEntry:
 			'incident_fingerprint': self.incident_fingerprint,
 			'runbook': self.runbook,
 			'strategy_index': self.strategy_index,
-			'resolver_confidence': round(self.resolver_confidence, 3),
+			'resolver_confidence': self.resolver_confidence,
+			'resolver_serial': self.resolver_serial,
 			'resolver_timestamp': self.resolver_timestamp,
-			'resolver_evidence': self.resolver_evidence,
+			'resolver_evidence': copy.deepcopy(self.resolver_evidence),
 			'chat_feedback': self.chat_feedback,
 			'chat_timestamp': self.chat_timestamp,
 			'chat_session': self.chat_session,
+			'chat_note': self.chat_note,
 			'created_at': self.created_at,
 			'age_seconds': time.time() - self.created_at,
 			'ttl_seconds': self.ttl_seconds,
@@ -428,20 +430,55 @@ class KnowledgeBridge:
 		}
 
 	def to_dict(self) -> Dict[str, Any]:
-		"""Export memory for persistence."""
+		"""Non-destructive versioned snapshot; derived indices are not authoritative."""
 		return {
+			'schema': 1,
 			'entries': {rid: entry.to_dict() for rid, entry in self.memory.items()},
-			'fingerprint_index': self.fingerprint_index,
+			'fingerprint_index': copy.deepcopy(self.fingerprint_index),
+			'events': copy.deepcopy(self.events),
 			'stats': self.get_memory_stats(),
-			'cleanup_expired_count': self.cleanup_expired()
+			'cleanup_expired_count': 0
 		}
 
 	@staticmethod
 	def from_dict(d: Dict[str, Any]) -> 'KnowledgeBridge':
-		"""Restore memory from persistence."""
-		bridge = KnowledgeBridge()
-		# Re-create entries from dict (in real implementation, would deserialize fully)
-		# For now, this is a skeletal implementation
+		"""Restore validated records; rebuild indices and never restore cached scores."""
+		if not isinstance(d,dict) or d.get('schema',1)!=1 or not isinstance(d.get('entries'),dict) or len(d['entries'])>10000:
+			raise ValueError('Invalid knowledge snapshot')
+		bridge=KnowledgeBridge()
+		for rid,row in d['entries'].items():
+			if not isinstance(row,dict) or row.get('repair_id')!=rid:
+				raise ValueError('Invalid knowledge entry identity')
+			entry=bridge.record_resolver_repair(rid,row['incident_fingerprint'],row['runbook'],row['strategy_index'],row['resolver_confidence'],row['resolver_evidence'],row.get('resolver_serial',0))
+			for name in ('created_at','resolver_timestamp'):
+				value=row[name]
+				if type(value) not in (int,float) or not math.isfinite(value) or value<0:
+					raise ValueError('Invalid knowledge timestamp')
+				setattr(entry,name,value)
+			ttl=row['ttl_seconds']
+			if type(ttl) is not int or not 1<=ttl<=365*86400:
+				raise ValueError('Invalid knowledge TTL')
+			entry.ttl_seconds=ttl
+			feedback=row.get('chat_feedback')
+			if feedback not in (None,'approved','rejected'):
+				raise ValueError('Invalid knowledge feedback')
+			stamp=row.get('chat_timestamp')
+			if stamp is not None and (type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp<0):
+				raise ValueError('Invalid feedback timestamp')
+			if feedback is not None and stamp is None:
+				raise ValueError('Missing feedback timestamp')
+			entry.chat_feedback=feedback
+			entry.chat_timestamp=stamp
+			for name in ('chat_session','chat_note'):
+				value=row.get(name)
+				if value is not None and (not isinstance(value,str) or len(value)>16384):
+					raise ValueError('Invalid feedback field')
+				setattr(entry,name,value)
+			entry.update_confidence_decayed()
+		events=d.get('events',[])
+		if not isinstance(events,list) or len(events)>100000 or any(not isinstance(e,dict) for e in events):
+			raise ValueError('Invalid knowledge audit history')
+		bridge.events=copy.deepcopy(events)
 		return bridge
 
 	def compress_knowledge(self, keep_ratio: float = 0.8) -> Dict[str, Any]:
@@ -509,3 +546,169 @@ def compress_and_decay():
 def get_bridge_stats():
 	"""Helper: get knowledge bridge statistics."""
 	return _bridge.get_knowledge_stats()
+
+
+class KnowledgeRevisionConflict(RuntimeError):
+    """The snapshot changed since it was read; reload before applying feedback."""
+
+
+class PersistentKnowledgeBridge:
+    """Versioned SQLite storage for advisory knowledge snapshots.
+
+    Callers explicitly load and save; never silently overwrite another writer.
+    This store cannot grant execution authority.
+    """
+    MAX_BYTES=16*1024*1024
+
+    def __init__(self,database):
+        import sqlite3
+        from contextlib import closing
+        self.database=database
+        with closing(sqlite3.connect(database,timeout=5)) as db,db:
+            db.execute("CREATE TABLE IF NOT EXISTS knowledge_bridge_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL, updated REAL NOT NULL)")
+
+    def load(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.database,timeout=5)) as db:
+            row=db.execute("SELECT revision,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END FROM knowledge_bridge_snapshot WHERE id=1",(self.MAX_BYTES,)).fetchone()
+        if row is None:
+            return 0,KnowledgeBridge()
+        revision,raw=row
+        if type(revision) is not int or revision<1 or raw is None:
+            raise ValueError("Invalid persisted knowledge snapshot")
+        return revision,KnowledgeBridge.from_dict(json.loads(raw))
+
+    def save(self,bridge,expected_revision):
+        import sqlite3
+        from contextlib import closing
+        if not isinstance(bridge,KnowledgeBridge) or type(expected_revision) is not int or not 0<=expected_revision<2**63-1:
+            raise ValueError("Invalid knowledge revision")
+        snapshot=bridge.to_dict()
+        raw=json.dumps(snapshot,ensure_ascii=True,allow_nan=False,separators=(",",":"))
+        if len(raw.encode("utf-8"))>self.MAX_BYTES:
+            raise ValueError("Knowledge snapshot exceeds storage limit")
+        KnowledgeBridge.from_dict(snapshot)
+        with closing(sqlite3.connect(self.database,timeout=5)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT revision FROM knowledge_bridge_snapshot WHERE id=1").fetchone()
+            actual=row[0] if row else 0
+            if actual!=expected_revision:
+                raise KnowledgeRevisionConflict("Knowledge revision changed; reload and retry")
+            revision=expected_revision+1
+            db.execute("INSERT INTO knowledge_bridge_snapshot VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload,updated=excluded.updated",(revision,raw,time.time()))
+        return revision
+
+    def mutate(self,callback):
+        """Apply one caller-provided mutation; retry is deliberately explicit."""
+        revision,bridge=self.load()
+        callback(bridge)
+        return self.save(bridge,revision)
+
+
+def verified_knowledge_recommendations(database,fingerprint,verified_repairs,now=None):
+    """Project current verified history into the bridge; feedback is advisory.
+
+    The caller must supply the independently validated infrastructure knowledge
+    projection. Stored bridge entries cannot manufacture additional repair proof.
+    """
+    now=time.time() if now is None else now
+    store=PersistentKnowledgeBridge(database)
+    revision,stored=store.load()
+    current=KnowledgeBridge()
+    for repair in verified_repairs[:5]:
+        if not isinstance(repair,dict) or repair.get("terminal_verified") is not True or repair.get("authority")!="none":
+            continue
+        runbook=repair.get("runbook")
+        stamp=repair.get("observed")
+        if not isinstance(runbook,str) or not runbook or runbook=="unclassified" or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<stamp<=now:
+            continue
+        identity=hashlib.sha256(json.dumps([fingerprint,runbook,stamp],separators=(",",":")).encode()).hexdigest()
+        entry=current.record_resolver_repair(identity,fingerprint,runbook,1,0.8,{"terminal_verified":True})
+        entry.created_at=stamp
+        entry.resolver_timestamp=stamp
+        prior=stored.memory.get(identity)
+        if prior and (prior.incident_fingerprint,prior.runbook)==(fingerprint,runbook):
+            entry.chat_feedback=prior.chat_feedback
+            entry.chat_timestamp=prior.chat_timestamp
+        if entry.is_expired(now):
+            continue
+    return [{"repair_id":entry.repair_id,"runbook":entry.runbook,"score":round(score,3),"authority":"none"}
+            for entry,score,_ in current.get_recommendations_for_fingerprint(fingerprint,now,max_count=3)]
+
+
+def record_verified_knowledge_feedback(database,fingerprint,repair_id,verdict,now=None):
+    """Authenticated operator feedback, never an execution approval."""
+    import re
+    if not isinstance(fingerprint,str) or not 0<len(fingerprint)<=256 or not isinstance(repair_id,str) or not re.fullmatch(r"[a-f0-9]{64}",repair_id) or verdict not in ("approved","rejected"):
+        raise ValueError("Invalid knowledge feedback")
+    now=time.time() if now is None else now
+    # Revalidate against durable repair evidence, including rejected repairs.
+    if 'infrastructure_knowledge' in globals():
+        projection=infrastructure_knowledge(database,fingerprint,now=now)
+    else:
+        from .infrastructure_knowledge import infrastructure_knowledge as read_knowledge
+        projection=read_knowledge(database,fingerprint,now=now)
+    matched=None
+    for repair in projection["verified_repairs"]:
+        runbook=repair.get("runbook")
+        stamp=repair.get("observed")
+        if repair.get("terminal_verified") is not True or repair.get("authority")!="none" or not isinstance(runbook,str) or runbook=="unclassified" or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<stamp<=now or now-stamp>=14*86400:
+            continue
+        identity=hashlib.sha256(json.dumps([fingerprint,runbook,stamp],separators=(",",":")).encode()).hexdigest()
+        if identity==repair_id:
+            matched=(runbook,stamp)
+            break
+    if matched is None:
+        raise ValueError("Repair evidence unavailable or expired")
+    store=PersistentKnowledgeBridge(database)
+    runbook,stamp=matched
+    def apply(bridge):
+        entry=bridge.record_resolver_repair(repair_id,fingerprint,runbook,1,.8,{"terminal_verified":True})
+        entry.created_at=stamp
+        entry.resolver_timestamp=stamp
+        if entry.chat_feedback==verdict:
+            return
+        if verdict=="approved":
+            bridge.observe_chat_approval(repair_id,"authenticated_operator")
+        else:
+            bridge.observe_chat_rejection(repair_id,"authenticated_operator")
+    revision=store.mutate(apply)
+    return {"status":"recorded","revision":revision,"authority":"none"}
+
+
+def knowledge_reviewable(database,now=None):
+    """Bounded operator review list, including rejected repairs."""
+    import sqlite3
+    from contextlib import closing
+    now=time.time() if now is None else now
+    if 'infrastructure_knowledge' in globals():
+        reader=infrastructure_knowledge
+    else:
+        from .infrastructure_knowledge import infrastructure_knowledge as reader
+    _,stored=PersistentKnowledgeBridge(database).load()
+    with closing(sqlite3.connect(database,timeout=5)) as db:
+        fingerprints=db.execute("""SELECT fingerprint FROM resolver_outcomes
+            WHERE outcome='verified_repair' AND created BETWEEN ? AND ?
+            GROUP BY fingerprint ORDER BY MAX(created) DESC,fingerprint LIMIT 20""",(now-14*86400,now)).fetchall()
+    result=[]
+    seen=set()
+    for (fingerprint,) in fingerprints:
+        for repair in reader(database,fingerprint,now=now)["verified_repairs"]:
+            runbook,stamp=repair.get("runbook"),repair.get("observed")
+            if repair.get("terminal_verified") is not True or repair.get("authority")!="none" or not isinstance(runbook,str) or not runbook or runbook=="unclassified" or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<stamp<=now or now-stamp>=14*86400:
+                continue
+            identity=hashlib.sha256(json.dumps([fingerprint,runbook,stamp],separators=(",",":")).encode()).hexdigest()
+            if identity in seen:
+                continue
+            seen.add(identity)
+            prior=stored.memory.get(identity)
+            verdict=prior.chat_feedback if prior and (prior.incident_fingerprint,prior.runbook)==(fingerprint,runbook) else None
+            result.append({"fingerprint":fingerprint,"repair_id":identity,"runbook":runbook,"observed":stamp,"verdict":verdict,"authority":"none"})
+    return {"rows":result[:50],"authority":"none"}
+
+
+def knowledge_feedback_request(database,body):
+    if not isinstance(body,dict) or set(body)!={"fingerprint","repair_id","verdict"}:
+        raise ValueError("Invalid knowledge feedback request")
+    return record_verified_knowledge_feedback(database,body["fingerprint"],body["repair_id"],body["verdict"])

@@ -94,8 +94,37 @@ class ResolverTests(unittest.TestCase):
 			db.execute('UPDATE resolver_cases SET next_at=0')
 
 	def phase(self, name, **values):
+		# Isolated recovery tests seed a predecessor state, then exercise the
+		# real transition so the journal, episode and outcome remain consistent.
 		c = self.case()
-		self.env['resolver_move'](c['id'], c['generation'], name, 'test', **values)
+		move = self.env['resolver_move']
+		edges = self.env['RESOLVER_PHASE_EDGES']
+		if name in edges.get(c['phase'], ()):
+			self.assertTrue(move(c['id'], c['generation'], name, 'test', **values))
+			return
+		if c['phase'] in ('resolved','escalated','observing'):
+			# Preserve the terminal-state guard, including attempted reopens.
+			self.assertFalse(move(c['id'], c['generation'], name, 'test', **values))
+			return
+		predecessors = {
+			'diagnosing': None, 'analysis_running': 'diagnosing',
+			'planning': 'analysis_running', 'planning_running': 'planning',
+			'resolving': 'planning_running', 'dispatching': 'resolving',
+			'awaiting_approval': 'dispatching', 'verifying': 'dispatching',
+			'verification_review': 'verifying', 'review_running': 'verification_review',
+			'resolved': 'review_running', 'escalated': 'resolving',
+		}
+		prior = predecessors[name]
+		if prior is None:
+			if values:
+				raise ValueError('Unexpected fixture fields for ingestion state')
+			with connect(self.db) as db:
+				db.execute('UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?',(name,c['id'],c['generation']))
+			return
+		with connect(self.db) as db:
+			db.execute('UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?',
+				(prior,c['id'],c['generation']))
+		self.assertTrue(move(c['id'], c['generation'], name, 'test', **values))
 
 	def rows(self, table):
 		with connect(self.db) as db:

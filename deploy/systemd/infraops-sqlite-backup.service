@@ -1,0 +1,16 @@
+[Unit]
+Description=InfraOps verified SQLite backup
+ConditionPathExists=/etc/infraops/sqlite-backup.env
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+EnvironmentFile=/etc/infraops/sqlite-backup.env
+StateDirectory=infraops-sqlite-backup
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /opt/infraops-auto/scripts/sqlite_backup_job.py ${DATABASE_PATH} /var/lib/infraops-sqlite-backup ${METRICS_PATH}
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

@@ -63,9 +63,11 @@ class OrchestrationTests(unittest.TestCase):
         parent={"phase":"verifying","grafana":"firing"}
         self.assertEqual(dependency_hold(case,[parent],110),30)
         self.assertEqual(dependency_hold(case,[parent],270),10)
-        self.assertEqual(dependency_hold(case,[parent],281),0)
+        self.assertEqual(dependency_hold(case,[parent],281),-1)
+        self.assertEqual(dependency_hold(case,[dict(parent,phase='escalated')],281),-1)
+        self.assertEqual(dependency_hold(case,[dict(parent,grafana='resolved')],281),0)
         self.assertEqual(dependency_hold(dict(case,attempts=1),[parent],110),0)
-        self.assertEqual(dependency_hold(case,[dict(parent,phase="escalated")],110),0)
+        self.assertEqual(dependency_hold(case,[dict(parent,phase="escalated")],110),30)
     def test_target_validation(self):
         self.assertEqual(recovery_target("docker","alloy"),"docker:alloy")
         with self.assertRaises(ValueError):
@@ -146,3 +148,82 @@ class OrchestrationTests(unittest.TestCase):
             self.assertEqual(release_undispatched_reservations(db,200),0)
             quarantine_orphaned_reservations(db,200)
         self.assertEqual(self.reserve("two","b"*64),"quarantined")
+
+
+    def test_duplicate_live_dispatch_with_missing_history_is_rejected(self):
+        self.assertEqual(self.reserve(),"claimed")
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM recovery_reservation_history")
+        self.assertEqual(reserve_recovery_target(self.db,"docker:loki","two",1,"a"*64,101),"duplicate")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],1)
+
+
+    def test_conflicting_operation_blocks_acknowledgement(self):
+        from resolver.recovery_orchestration import acknowledge_recovery_reservation
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_episodes(incident TEXT,generation INTEGER,outcome TEXT)")
+            db.execute("INSERT INTO resolver_episodes VALUES ('one',1,'resolved')")
+            db.execute("UPDATE resolver_cases SET phase='resolved' WHERE id='one'")
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",("a"*64,))
+            settle_recovery_reservation(db,"one",1,"resolved",200)
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",("b"*64,))
+            self.assertFalse(acknowledge_recovery_reservation(db,"docker:alloy","one",1,"a"*64,210))
+            self.assertEqual(db.execute("SELECT state FROM recovery_reservations").fetchone()[0],"awaiting_executor_ack")
+
+    def test_same_generation_cannot_reserve_second_target(self):
+        self.assertEqual(self.reserve(),"claimed")
+        self.assertEqual(reserve_recovery_target(self.db,"docker:loki","one",1,"b"*64,101),"busy")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],1)
+
+    def test_invalid_reservation_timestamp(self):
+        for stamp in (True,-1,float("nan"),float("inf")):
+            with self.assertRaises(ValueError):
+                reserve_recovery_target(self.db,"docker:alloy","one",1,"a"*64,stamp)
+
+
+    def test_network_and_service_reservations_are_mutually_exclusive(self):
+        for first,second in (("network:port","service:dns1"),("service:dns1","network:port")):
+            with self.subTest(first=first):
+                with sqlite3.connect(self.db) as db:
+                    db.execute("DROP TABLE IF EXISTS recovery_reservations")
+                    db.execute("DROP TABLE IF EXISTS recovery_reservation_history")
+                self.assertEqual(reserve_recovery_target(self.db,first,"one",1,"a"*64,100),"claimed")
+                self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,101),"busy")
+                with sqlite3.connect(self.db) as db:
+                    settle_recovery_reservation(db,"one",1,"escalated",102)
+                self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,103),"busy")
+
+
+    def test_same_alias_cross_adapter_quarantine_blocks_other_writer(self):
+        for first,second in (("service:dns1","docker:dns1"),("docker:dns1","service:dns1")):
+            with self.subTest(first=first):
+                with sqlite3.connect(self.db) as db:
+                    db.execute("DROP TABLE IF EXISTS recovery_reservations")
+                    db.execute("DROP TABLE IF EXISTS recovery_reservation_history")
+                self.assertEqual(reserve_recovery_target(self.db,first,"one",1,"a"*64,100),"claimed")
+                self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,101),"busy")
+                with sqlite3.connect(self.db) as db:
+                    settle_recovery_reservation(db,"one",1,"escalated",102)
+                self.assertEqual(reserve_recovery_target(self.db,second,"two",1,"b"*64,103),"busy")
+
+
+    def test_transitive_failure_domains_block_quarantined_dependency(self):
+        import json
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("INSERT INTO resolver_settings VALUES (1,?)",(json.dumps({"recovery_failure_domains":[["service:dns1","docker:alloy"],["docker:alloy","service:dns2"]]}),))
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns1","one",1,"a"*64,100),"claimed")
+        with sqlite3.connect(self.db) as db:
+            settle_recovery_reservation(db,"one",1,"escalated",101)
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns2","two",1,"b"*64,102),"busy")
+        self.assertEqual(reserve_recovery_target(self.db,"service:unrelated","two",1,"b"*64,103),"claimed")
+
+    def test_malformed_failure_domain_blocks_reservation(self):
+        import json
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("INSERT INTO resolver_settings VALUES (1,?)",(json.dumps({"recovery_failure_domains":[["invalid"]]}),))
+        self.assertEqual(reserve_recovery_target(self.db,"service:dns1","one",1,"a"*64,100),"topology_unavailable")

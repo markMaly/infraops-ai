@@ -9,6 +9,8 @@ import sqlite3
 import time
 from pathlib import Path
 from contextlib import closing
+from .executor_guard import executor_dispatch_fence
+from .production_device_adapters import production_fence_required,production_dispatch_token
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -52,6 +54,44 @@ def access_enable_command(identity,port,object_id):
             ':if ([/interface ethernet get $p disabled] != true) do={ :error "state changed" }; '
             '/interface ethernet set $p disabled=no')
 
+def access_fenced_command(identity,port,object_id,token,dispatch):
+    """Persist a high-water claim in a pre-provisioned RouterOS script comment.
+    Requires exclusive writer acceptance; RouterOS does not expose atomic CAS.
+    An interrupted claim stays applying and must be reconciled by an operator.
+    """
+    base=access_enable_command(identity,port,object_id)
+    if type(token) is not int or not 1<=token<2**63 or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        raise ValueError("Invalid fence")
+    ledger="infraops-fence-"+port
+    pre,write=base.rsplit("; ",1)
+    return (pre+'; :local f [/system script find where name="'+ledger+'"]; '
+            ':if ([:len $f] != 1) do={ :error "fence unavailable" }; '
+            ':local old [/system script get $f comment]; '
+            ':if ([:pick $old 0 5] != "done:") do={ :error "fence quarantined" }; '
+            ':local n [:tonum [:pick $old 5 [:len $old]]]; '
+            ':if ([:typeof $n] != "num") do={ :error "invalid fence" }; '
+            ':if ($n >= '+str(token)+') do={ :error "stale fence" }; '
+            '/system script set $f comment="applying:'+str(token)+':'+dispatch+'"; '
+            ':if ([/system script get $f comment] != "applying:'+str(token)+':'+dispatch+'") do={ :error "fence changed" }; '
+            ':if ([/interface ethernet get $p disabled] != true) do={ :error "state changed" }; '
+            +write+'; '
+            ':if ([/interface ethernet get $p disabled] != false) do={ :error "write unverified" }; '
+            '/system script set $f comment="done:'+str(token)+'"; :put "infraops-applied:'+dispatch+'"')
+
+def access_fenced_receipt(result,dispatch):
+    import stat
+    try:
+        if result.get("exit_code")!=0 or result.get("timed_out") is not False:
+            return False
+        fd=os.open(result["output"]["stdout"]["path"],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            info=os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+                return False
+            return stream.read(1025).strip()==("infraops-applied:"+dispatch).encode("ascii")
+    except (OSError,ValueError,TypeError,KeyError):
+        return False
+
 def routeros_access_repair_dispatch(q):
     if not isinstance(q,dict) or set(q)!={"_ui","device","interface","dispatch_id"} or q["_ui"]!="full_auto_access_enable":
         raise ValueError("Invalid access repair request")
@@ -63,7 +103,12 @@ def routeros_access_repair_dispatch(q):
     if stop():
         return {"status":"blocked"}
     with LOCK:
+        if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
+            return {"status":"blocked"}
         config=routeros_cli_config(device,write=True)
+        fenced=production_fence_required() or config.get("device_fencing") is not None
+        if fenced and config.get("device_fencing")!="routeros-exclusive-v1":
+            return {"status":"blocked"}
         allowed=config.get("automatic_access_ports",{})
         if not isinstance(allowed,dict) or allowed.get(port)!={"role":"access","expected_enabled":True,"management_independent":True,"independent_health_enrolled":True}:
             return {"status":"blocked"}
@@ -116,12 +161,18 @@ def routeros_access_repair_dispatch(q):
             record(dict(entry))
             if stop() or not access_write_accepted(contract) or routeros_cli_identity(config).get("identity")!=identity or routeros_cli_config(device,write=True)!=config or routeros_link_dispatch(query)!=before or stop() or not access_write_accepted(contract):
                 return False
+            if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
+                return False
+            if fenced:
+                token=production_dispatch_token("network:"+__import__("hashlib").sha256((device+":"+port).encode()).hexdigest(),dispatch)
+                result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
+                return access_fenced_receipt(result,dispatch)
             result=routeros_cli_run(config,command)
             return result.get("exit_code")==0 and result.get("timed_out") is False
         def verify():
             current=routeros_link_dispatch(query)
             return current.get("status")=="observed" and current.get("object_id")==before["object_id"] and current.get("disabled") is False
-        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
+        status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         entry["status"]="executed" if status=="process_verified" else "blocked" if status=="blocked" else "manual_review"
         entry["results"]={"transaction_status":status,"configuration_verified":status=="process_verified","application_verified":False}
         save(entry)

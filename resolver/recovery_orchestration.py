@@ -4,9 +4,11 @@ Reservations are intentionally not leases: an ambiguous write cannot become safe
 merely because time elapsed. Executor authorization and audit remain independent.
 """
 import sqlite3
+import math
 import time
 import re
 from contextlib import closing
+from .executor_guard import recovery_domain_conflict, forward_recovery_quarantine
 
 def recovery_target(kind,alias):
     if kind not in ("service","docker","network","maintenance") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
@@ -14,6 +16,7 @@ def recovery_target(kind,alias):
     return kind+":"+alias
 
 def recovery_reservation_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS recovery_multi_gate (slot INTEGER PRIMARY KEY CHECK(slot=1), plan_id TEXT NOT NULL UNIQUE, incident TEXT NOT NULL, generation INTEGER NOT NULL, created REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservations (target TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,dispatch TEXT UNIQUE NOT NULL,created REAL NOT NULL,state TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservation_history (seq INTEGER PRIMARY KEY,target TEXT,incident TEXT,generation INTEGER,dispatch TEXT,state TEXT,observed REAL)")
 
@@ -21,9 +24,13 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
     if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
         raise ValueError("Invalid recovery reservation")
     now=time.time() if now is None else now
+    if type(now) not in (int,float) or not math.isfinite(now) or now<0:
+        raise ValueError("Invalid reservation timestamp")
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         recovery_reservation_schema(db)
+        if forward_recovery_quarantine(db) or db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
+            return "busy"
         # Revalidate the actual case in the same transaction before reservation.
         case=db.execute("SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",(incident,)).fetchone()
         if case!=(generation,"resolving","firing"):
@@ -31,8 +38,42 @@ def reserve_recovery_target(database,target,incident,generation,dispatch,now=Non
         row=db.execute("SELECT incident,generation,dispatch,state FROM recovery_reservations WHERE target=?",(target,)).fetchone()
         if row:
             return "quarantined" if row[3]=="quarantined" else "busy"
-        if db.execute("SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,)).fetchone():
+        if db.execute("SELECT 1 FROM recovery_reservations WHERE dispatch=? UNION ALL SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",(dispatch,dispatch)).fetchone():
             return "duplicate"
+        # A generation may own at most one target reservation. Otherwise two
+        # concurrent planners could reserve different targets for one dispatch phase.
+        if db.execute("SELECT 1 FROM recovery_reservations WHERE incident=? AND generation=?",(incident,generation)).fetchone():
+            return "busy"
+        # A global write budget also protects targets that are not represented
+        # by a complete topology. Quarantine remains target-specific.
+        active=db.execute("SELECT COUNT(*) FROM recovery_reservations WHERE state IN ('pre_dispatch','claimed','awaiting_executor_ack')").fetchone()[0]
+        if active>=4:
+            return "busy"
+        # Network changes can disrupt any service management or verification path.
+        # Without a verified disjoint topology, isolate network repairs globally,
+        # including unresolved quarantines, in both acquisition directions.
+        if target.startswith("network:"):
+            if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
+                return "busy"
+        elif db.execute("SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1").fetchone():
+            return "busy"
+        # Equal service/container aliases are conservatively treated as the
+        # same failure domain, including unresolved quarantine.
+        if target.startswith(("service:","docker:")):
+            alias=target.split(":",1)[1]
+            if db.execute("SELECT 1 FROM recovery_reservations WHERE target IN (?,?)",("service:"+alias,"docker:"+alias)).fetchone():
+                return "busy"
+        try:
+            if recovery_domain_conflict(db,target):
+                return "busy"
+        except (ValueError,TypeError,AttributeError,sqlite3.Error):
+            return "topology_unavailable"
+        # Do not let a burst of distinct incidents bypass the dispatch budget.
+        # Include future timestamps after a backwards wall-clock adjustment.
+        recent=db.execute("SELECT COUNT(*) FROM recovery_reservation_history WHERE state='claimed' AND observed>=?",(now-3600,)).fetchone()[0]
+        pending=db.execute("SELECT COUNT(*) FROM recovery_reservations WHERE state='pre_dispatch'").fetchone()[0]
+        if recent+pending>=12:
+            return "busy"
         if plan_advance is not None:
             if not callable(plan_advance):
                 raise ValueError("Invalid plan transition callback")
@@ -116,9 +157,15 @@ def quarantine_orphaned_reservations(db,now):
 def dependency_hold(case,candidates,now):
     if case.get("phase")!="resolving" or case.get("operation") or case.get("attempts") or case.get("grafana")!="firing":
         return 0
-    if not any(p.get("phase") in ("dispatching","verifying","awaiting_approval","resolving") and p.get("grafana")=="firing" for p in candidates):
+    # Do not let a failed or uncertain upstream repair authorize a downstream
+    # write merely by expiring the coordination delay. Escalated firing
+    # upstreams still represent an unresolved dependency.
+    if not any(p.get("phase") in ("diagnosing","analysis_running","planning","planning_running","dispatching","verifying","awaiting_approval","resolving","verification_review","review_running","escalated") and p.get("grafana")=="firing" for p in candidates):
         return 0
-    return min(30,max(0,180-max(0,now-case["started"])))
+    if not all(type(v) in (int,float) and math.isfinite(v) for v in (now,case.get("started"))):
+        return -1
+    remaining=180-max(0,now-case["started"])
+    return min(30,remaining) if remaining>0 else -1
 
 
 def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now):
@@ -131,7 +178,7 @@ def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now)
       JOIN resolver_cases c ON c.id=o.incident AND c.generation=o.generation
       WHERE o.incident=? AND o.generation=? AND o.operation=? AND o.outcome='verified_repair'
       AND e.outcome='resolved' AND c.phase='resolved'
-      AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation AND x.outcome IN ('escalated','observed_recovery'))""",(incident,generation,dispatch)).fetchone()
+      AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))""",(incident,generation,dispatch)).fetchone()
     if not proof:
         return False
     db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,? ,?)",(target,incident,generation,dispatch,"verified",now))

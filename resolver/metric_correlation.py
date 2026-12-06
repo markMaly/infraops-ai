@@ -79,6 +79,8 @@ def metric_window_projection(kind,samples,onset,now):
         raise ValueError("Unknown metric")
     _,low,high,threshold,delta,hypothesis=CORRELATION_METRICS[kind]
     base={"category":kind,"hypothesis":hypothesis,"status":"insufficient_evidence","authority":"none"}
+    if not all(type(v) in (int,float) and math.isfinite(v) for v in (onset,now)) or now<onset:
+        return base
     if not isinstance(samples,list) or len(samples)>81:
         return base
     points={}
@@ -104,8 +106,9 @@ def metric_window_projection(kind,samples,onset,now):
         return sum(v>=threshold and v-med>=delta for _,v in rows)/len(rows)>=.75
     pre=sustained(before)
     post=sustained(after)
-    status="pre_onset_anomaly" if pre else "post_onset_anomaly" if post else "no_sustained_anomaly"
-    return {**base,"status":status,"baseline_median":round(med,2),"pre_median":round(statistics.median(v for _,v in before),2),"baseline_samples":len(baseline),"pre_samples":len(before),"post_samples":len(after),"post_window_complete":now>=onset+600,"post_anomaly":post}
+    post_complete=(now>=onset+600 and covered(after,4,480,120) and after[0][0]-onset<=90 and onset+600-after[-1][0]<=90)
+    status="pre_onset_anomaly" if pre else "post_onset_anomaly" if post else "no_sustained_anomaly" if post_complete else "insufficient_evidence"
+    return {**base,"status":status,"baseline_median":round(med,2),"pre_median":round(statistics.median(v for _,v in before),2),"baseline_samples":len(baseline),"pre_samples":len(before),"post_samples":len(after),"post_window_complete":post_complete,"post_anomaly":post if post or post_complete else None}
 
 def incident_metric_evidence(instance,enrollment,onset,now=None,reader=correlation_metric_read):
     now=time.time() if now is None else now

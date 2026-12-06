@@ -112,7 +112,12 @@ def local_ai_benchmark_worker():
                 endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
                 model=resolver_settings().get("local_model") or os.environ.get("INFRAOPS_LOCAL_AI_MODEL","")
                 if endpoint and model:
-                    benchmark_run(DB,endpoint,model)
+                    if os.environ.get('INFRAOPS_AI_POWER_ENABLED')=='1':
+                        with ai_power_activity(DB,'benchmark'):
+                            ai_power_ensure_ready(DB,endpoint,model)
+                            benchmark_run(DB,endpoint,model)
+                    else:
+                        benchmark_run(DB,endpoint,model)
         except Exception as exc:
             print("Local AI benchmark:",type(exc).__name__,flush=True)
         time.sleep(86400)

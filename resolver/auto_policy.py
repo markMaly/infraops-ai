@@ -21,3 +21,22 @@ def authorize_auto_write(mode, operation, checks):
         if checks.get("rollback_ready") is not True:
             return False, "Rollback unavailable"
     return True, "Automatic write authorized by " + mode + " policy"
+
+
+def authorize_live_auto_write(mode, operation, checks, admission):
+    """Revalidate trusted executor evidence immediately before a forward write.
+
+    The admission callback belongs to the enrolled adapter, never to an alert
+    or model. Missing, stale, unavailable or non-boolean evidence denies.
+    """
+    allowed,reason=authorize_auto_write(mode,operation,checks)
+    if not allowed:
+        return allowed,reason
+    if not callable(admission):
+        return False,"Live admission evidence required"
+    try:
+        if admission() is not True:
+            return False,"Live admission denied"
+    except Exception:
+        return False,"Live admission unavailable"
+    return True,"Live automatic write authorized"

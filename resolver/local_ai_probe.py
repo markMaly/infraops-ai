@@ -7,8 +7,12 @@ import time
 def local_ai_probe(endpoint,model,opener=None):
     if not endpoint or not model:
         return {"status":"not_configured"}
-    url=urlsplit(endpoint)
-    if url.scheme not in ("http","https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+    try:
+        url=urlsplit(endpoint)
+        if url.scheme not in ("http","https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+            return {"status":"invalid_endpoint"}
+        _=url.port
+    except (ValueError,TypeError,AttributeError):
         return {"status":"invalid_endpoint"}
     class ProbeNoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):

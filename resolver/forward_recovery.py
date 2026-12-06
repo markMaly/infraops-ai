@@ -1,0 +1,310 @@
+"""Durable forward-only recovery sequence for service availability.
+
+Unlike configuration transactions, successful service starts are not undone.
+Every step requires an enrolled writer and independent verification. A crash
+after claiming a step is ambiguous and never permits a second write.
+"""
+import hashlib
+import json
+import sqlite3
+import time
+from contextlib import closing
+from .recovery_scenarios import recovery_scenario
+from .recovery_orchestration import recovery_reservation_schema
+
+def sequence_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS recovery_sequences (
+        id TEXT PRIMARY KEY, contract TEXT NOT NULL, state TEXT NOT NULL,
+        next_step INTEGER NOT NULL, updated REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS recovery_sequence_steps (
+        sequence_id TEXT NOT NULL, step INTEGER NOT NULL, dispatch TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(sequence_id,step))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS forward_step_tokens (
+        dispatch TEXT PRIMARY KEY, target TEXT NOT NULL, token INTEGER NOT NULL UNIQUE,
+        sequence_id TEXT NOT NULL, step INTEGER NOT NULL)""")
+
+def forward_case_current(db,incident,generation):
+    """Physical sequences require the exact live firing incident and full policy."""
+    row=db.execute("SELECT generation,phase,grafana,attempts,operation FROM resolver_cases WHERE id=?",(incident,)).fetchone()
+    settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+    policy=json.loads(settings[0]) if settings else {}
+    return row==(generation,"dispatching","firing",1,None) and policy.get("emergency_stop") is False and policy.get("auto_mode")=="full"
+
+
+def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time,*,physical_targets=None,incident=None,generation=None):
+    """Advance at most one fixed step; callbacks belong to trusted executor code.
+
+    This engine does not grant authorization or enroll physical devices.
+    An adapter must supply observe(), start(dispatch), verify(after) and an
+    acceptance callback. A separate executor must enforce global exclusion.
+    """
+    import re
+    if not isinstance(sequence_id,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence_id):
+        raise ValueError("Invalid sequence identity")
+    contract=recovery_scenario(name)
+    steps=contract["steps"]
+    if not isinstance(adapters,dict) or set(adapters)!={s["target"] for s in steps}:
+        return "blocked"
+    for step in steps:
+        adapter=adapters[step["target"]]
+        if not isinstance(adapter,dict) or set(adapter)!={"observe","start","verify","accepted"} or not all(callable(v) for v in adapter.values()):
+            return "blocked"
+    if physical_targets is not None:
+        if not isinstance(incident,str) or not 1<=len(incident)<=256 or type(generation) is not int or generation<1:
+            return "blocked"
+        if not isinstance(physical_targets,dict) or set(physical_targets)!=set(adapters) or any(not isinstance(v,str) for v in physical_targets.values()) or len(set(physical_targets.values()))!=len(adapters):
+            return "blocked"
+        physical_targets=dict(physical_targets)
+        for step in steps:
+            target=physical_targets[step["target"]]
+            prefix="service:" if step["kind"]=="technitium" else "docker:"
+            if not isinstance(target,str) or not re.fullmatch(prefix+r"[A-Za-z0-9_.-]{1,128}",target):
+                return "blocked"
+    def allowed():
+        try:
+            if physical_targets is not None:
+                with closing(sqlite3.connect(database,timeout=1)) as db:
+                    if not forward_case_current(db,incident,generation):
+                        return False
+            return admission() is True and all(a["accepted"]() is True for a in adapters.values())
+        except Exception:
+            return False
+    if not allowed():
+        return "blocked"
+    digest=contract["contract_sha256"]
+    binding=json.dumps(physical_targets,sort_keys=True,separators=(",",":")) if physical_targets is not None else None
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        sequence_schema(db)
+        db.execute("CREATE TABLE IF NOT EXISTS forward_sequence_bindings (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,targets TEXT NOT NULL, UNIQUE(incident,generation))")
+        if physical_targets is not None:
+            if not forward_case_current(db,incident,generation):
+                return "blocked"
+            existing=db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence_id,)).fetchone()
+            if existing is not None and existing!=(incident,generation,binding):
+                return "identity_conflict"
+            if db.execute("SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=? AND sequence_id<>?",(incident,generation,sequence_id)).fetchone():
+                return "identity_conflict"
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
+        # A durable unresolved sequence owns the whole forward-recovery domain.
+        # Neither timeout nor a new incident can steal its reservation.
+        other=db.execute("SELECT id FROM recovery_sequences WHERE id<>? AND state NOT IN ('completed','blocked') LIMIT 1",(sequence_id,)).fetchone()
+        if other:
+            return "busy"
+        if row is None:
+            # Shared agent ledger: reserve against both single-target and
+            # transactional multi-step repairs before creating a sequence.
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("recovery_reservations","recovery_multi_gate"):
+                if table in tables and db.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone():
+                    return "busy"
+            db.execute("INSERT INTO recovery_sequences VALUES (?,?,'pending',0,?)",(sequence_id,digest,clock()))
+            if physical_targets is not None:
+                db.execute("INSERT INTO forward_sequence_bindings VALUES (?,?,?,?)",(sequence_id,incident,generation,binding))
+            row=(digest,"pending",0)
+        elif physical_targets is not None and existing is None:
+            return "identity_conflict"
+        elif physical_targets is None and db.execute("SELECT 1 FROM forward_sequence_bindings WHERE sequence_id=?",(sequence_id,)).fetchone():
+            return "identity_conflict"
+        if row[0]!=digest:
+            return "identity_conflict"
+        if row[1]!="pending":
+            return row[1]
+        index=row[2]
+        if not 0<=index<len(steps):
+            return "blocked"
+    # Check all preceding dependencies again; a past successful step is not
+    # a guarantee that its service is still available.
+    step=steps[index]
+    adapter=adapters[step["target"]]
+    try:
+        for dependency in step["depends_on"]:
+            if adapters[dependency]["observe"]()!="healthy":
+                return "waiting_dependency"
+        observation=adapter["observe"]()
+        if observation not in ("healthy","stopped"):
+            return "waiting_evidence"
+        if not allowed():
+            return "blocked"
+    except Exception:
+        return "waiting_evidence"
+    dispatch=hashlib.sha256((sequence_id+":"+str(index)).encode()).hexdigest()
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
+        if db.execute("SELECT 1 FROM recovery_sequences WHERE id<>? AND state NOT IN ('completed','blocked') LIMIT 1",(sequence_id,)).fetchone():
+            return "busy"
+        if row!=(digest,"pending",index):
+            return "busy"
+        db.execute("INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,?)",(sequence_id,index,dispatch,"claimed",clock()))
+        if physical_targets is not None and observation=="stopped":
+            if not forward_case_current(db,incident,generation):
+                db.rollback()
+                return "blocked"
+            recovery_reservation_schema(db)
+            if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone() or db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
+                db.rollback()
+                return "busy"
+            target=physical_targets[step["target"]]
+            token=db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",(target,incident,generation,dispatch,"forward_claimed",clock())).lastrowid
+            db.execute("INSERT INTO forward_step_tokens VALUES (?,?,?,?,?)",(dispatch,target,token,sequence_id,index))
+        db.execute("UPDATE recovery_sequences SET state='claimed',updated=? WHERE id=?",(clock(),sequence_id))
+    # No retry or automatic undo after this durable boundary.
+    status="uncertain"
+    try:
+        if not allowed():
+            status="blocked"
+        elif any(adapters[d]["observe"]()!="healthy" for d in step["depends_on"]):
+            status="blocked"
+        elif adapter["observe"]()!=observation or not allowed():
+            status="blocked"
+        elif observation=="healthy":
+            status="observed_healthy"
+        else:
+            before=clock()
+            if adapter["start"](dispatch) is True and adapter["verify"](before) is True:
+                status="verified"
+    except Exception:
+        pass
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        changed=db.execute("UPDATE recovery_sequence_steps SET state=?,updated=? WHERE sequence_id=? AND step=? AND state='claimed'",(status,clock(),sequence_id,index)).rowcount
+        if changed!=1:
+            return "uncertain"
+        if status in ("verified","observed_healthy"):
+            next_step=index+1
+            state=("terminal_review" if physical_targets is not None else "completed") if next_step==len(steps) else "pending"
+        else:
+            next_step=index
+            state=status
+        if db.execute("UPDATE recovery_sequences SET state=?,next_step=?,updated=? WHERE id=? AND state='claimed' AND next_step=?",(state,next_step,clock(),sequence_id,index)).rowcount!=1:
+            db.rollback()
+            return "uncertain"
+    return state
+
+
+def forward_terminal_evidence(database,sequence,incident,generation,contract,physical,observe,admission,clock=time.time):
+    """Persist fresh all-target evidence; keep the write gate until ACKs settle."""
+    import math
+    with closing(sqlite3.connect(database,timeout=5)) as db:
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+        binding=db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence,)).fetchone()
+        steps=db.execute("""SELECT s.step,s.dispatch,s.state,s.updated,f.target
+            FROM recovery_sequence_steps s LEFT JOIN forward_step_tokens f ON f.dispatch=s.dispatch
+            WHERE s.sequence_id=? ORDER BY s.step""",(sequence,)).fetchall()
+    if row!=(contract,"terminal_review",len(physical)) or binding!=(incident,generation,json.dumps(physical,sort_keys=True,separators=(",",":"))):
+        return None
+    if len(steps)!=len(physical) or any(s[0]!=i or s[2] not in ("verified","observed_healthy") or (s[2]=="verified" and s[4] not in physical.values()) or (s[2]=="observed_healthy" and s[4] is not None) for i,s in enumerate(steps)):
+        return None
+    if not all(type(s[3]) in (int,float) and math.isfinite(s[3]) for s in steps):
+        return None
+    if admission() is not True:
+        return None
+    started=clock()
+    if started<max(s[3] for s in steps):
+        return None
+    if any(observe(name)!="healthy" for name in physical):
+        return None
+    stamp=clock()
+    if not math.isfinite(stamp) or not 0<=stamp-started<=120 or admission() is not True:
+        return None
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if not forward_case_current(db,incident,generation):
+            return None
+        if db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()!=row:
+            return None
+        if db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence,)).fetchone()!=binding:
+            return None
+        current=db.execute("""SELECT s.step,s.dispatch,s.state,s.updated,f.target
+            FROM recovery_sequence_steps s LEFT JOIN forward_step_tokens f ON f.dispatch=s.dispatch
+            WHERE s.sequence_id=? ORDER BY s.step""",(sequence,)).fetchall()
+        if current!=steps:
+            return None
+        db.execute("""CREATE TABLE IF NOT EXISTS forward_terminal_proofs (
+            sequence_id TEXT PRIMARY KEY,contract TEXT NOT NULL,observed REAL NOT NULL,targets TEXT NOT NULL)""")
+        db.execute("INSERT INTO forward_terminal_proofs VALUES (?,?,?,?) ON CONFLICT(sequence_id) DO UPDATE SET observed=excluded.observed",(sequence,contract,stamp,binding[2]))
+    return [(s[1],s[4]) for s in steps if s[2]=="verified"]
+
+
+def forward_finalize(database,sequence,incident,generation,contract,physical,observe,admission,ack,clock=time.time):
+    """Finalize only after exact executor ACKs and a second fresh health check.
+
+    ACK is a ledger-only operation, safe to query again after a lost response.
+    Physical starts are never replayed. Keep the sequence gate on any failure.
+    """
+    operations=forward_terminal_evidence(database,sequence,incident,generation,contract,physical,observe,admission,clock)
+    if operations is None:
+        return "waiting_health"
+    for dispatch,target in operations:
+        if admission() is not True:
+            return "waiting_ack"
+        if ack(target,dispatch)!={"status":"application_verified","target":target,"dispatch_id":dispatch}:
+            return "waiting_ack"
+    confirmed=forward_terminal_evidence(database,sequence,incident,generation,contract,physical,observe,admission,clock)
+    if confirmed is None or confirmed!=operations:
+        return "waiting_health"
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if not forward_case_current(db,incident,generation):
+            return "case_changed"
+        row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+        if row!=(contract,"terminal_review",len(physical)):
+            return "case_changed"
+        proof=db.execute("SELECT observed,targets FROM forward_terminal_proofs WHERE sequence_id=? AND contract=?",(sequence,contract)).fetchone()
+        if not proof or proof[1]!=json.dumps(physical,sort_keys=True,separators=(",",":")) or not 0<=clock()-proof[0]<=120:
+            return "waiting_health"
+        current=db.execute("""SELECT s.dispatch,f.target FROM recovery_sequence_steps s
+            JOIN forward_step_tokens f ON f.dispatch=s.dispatch AND f.sequence_id=s.sequence_id AND f.step=s.step
+            WHERE s.sequence_id=? AND s.state='verified' ORDER BY s.step""",(sequence,)).fetchall()
+        if current!=operations:
+            return "case_changed"
+        db.execute("""CREATE TABLE IF NOT EXISTS forward_finalizations (
+            sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
+            contract TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)""")
+        evidence={"sequence":sequence,"contract_sha256":contract,"independent_health":True,
+                  "observed":proof[0],"operations":[{"dispatch_id":d,"target":t,"status":"application_verified"} for d,t in operations],
+                  "causal_attribution":False}
+        db.execute("INSERT INTO forward_finalizations VALUES (?,?,?,?,?,?)",(sequence,incident,generation,contract,json.dumps(evidence,sort_keys=True),clock()))
+        if db.execute("UPDATE recovery_sequences SET state='completed',updated=? WHERE id=? AND state='terminal_review'",(clock(),sequence)).rowcount!=1:
+            db.rollback()
+            return "case_changed"
+    return "completed"
+
+
+def forward_reconcile_abandoned(database,clock=time.time):
+    """Classify abandoned physical sequences without performing device writes.
+
+    A sequence without any physical claim is safe to abandon. Once a token
+    exists, retain quarantine until an offline operator reconciles the device
+    and executor ledgers. Never infer execution from current availability.
+    """
+    with closing(sqlite3.connect(database,timeout=5)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"recovery_sequences","forward_sequence_bindings","forward_step_tokens","resolver_cases"}<=tables:
+            return []
+        rows=db.execute("""SELECT s.id,s.state,s.updated,b.incident,b.generation
+            FROM recovery_sequences s JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+            LEFT JOIN resolver_cases c ON c.id=b.incident
+            WHERE s.state IN ('pending','claimed','uncertain','terminal_review')
+            AND (c.id IS NULL OR c.generation<>b.generation OR c.phase IN ('escalated','resolved','observing'))
+            ORDER BY s.updated LIMIT 100""").fetchall()
+        db.execute("""CREATE TABLE IF NOT EXISTS forward_reconciliation (
+            sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
+            previous_state TEXT NOT NULL,disposition TEXT NOT NULL,observed REAL NOT NULL)""")
+        result=[]
+        for sequence,state,updated,incident,generation in rows:
+            claimed=db.execute("SELECT 1 FROM forward_step_tokens WHERE sequence_id=? LIMIT 1",(sequence,)).fetchone()
+            # Even a claimed step with no token is not authorized to write.
+            # Retain quarantine for every physical claim, including verified starts.
+            disposition="operator_review" if claimed else "no_physical_claim"
+            new_state="uncertain" if claimed else "blocked"
+            if db.execute("SELECT 1 FROM forward_reconciliation WHERE sequence_id=?",(sequence,)).fetchone():
+                continue
+            changed=db.execute("UPDATE recovery_sequences SET state=?,updated=? WHERE id=? AND state=? AND updated=?",(new_state,clock(),sequence,state,updated)).rowcount
+            if changed!=1:
+                continue
+            db.execute("INSERT INTO forward_reconciliation VALUES (?,?,?,?,?,?)",(sequence,incident,generation,state,disposition,clock()))
+            result.append({"sequence":sequence,"incident":incident,"generation":generation,"disposition":disposition,"automatic_replay":False})
+        return result
