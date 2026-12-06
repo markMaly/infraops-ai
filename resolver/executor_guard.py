@@ -113,6 +113,8 @@ def executor_dispatch_fence(target,dispatch,database=None):
             # agent or an inconsistent ledger supplied a single-target claim.
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone() and db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
                 return False
+            if forward_recovery_quarantine(db):
+                return False
             claims=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
                 FROM recovery_reservations r JOIN resolver_cases c
                 ON c.id=r.incident AND c.generation=r.generation
@@ -174,6 +176,11 @@ def validate_recovery_failure_domains(groups):
     return domains
 
 
+def forward_recovery_quarantine(db):
+    """Shared database predicate; malformed ledgers fail closed at callers."""
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone() and db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+
+
 def executor_multi_quarantine_active():
     """Global gate for legacy/manual writes, independent of automatic dispatch."""
     import os
@@ -186,6 +193,8 @@ def executor_multi_quarantine_active():
             return True
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
             db.execute("BEGIN")
+            if forward_recovery_quarantine(db):
+                return True
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone():
                 return False
             return db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone() is not None
