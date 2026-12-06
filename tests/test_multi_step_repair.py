@@ -178,3 +178,27 @@ class MultiStepTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("SELECT state FROM multi_repair_plans").fetchone()[0],"operator_closed")
             self.assertEqual(db.execute("SELECT COUNT(*) FROM multi_repair_targets").fetchone()[0],2)
+
+
+    def test_dependency_order_rejected_before_claim(self):
+        self.registry["one"]["depends_on"]=["two"]
+        self.assertEqual(self.run_plan(),"blocked")
+        self.assertEqual(self.calls,[])
+
+    def test_atomic_resource_runbook_compensates_in_reverse_order(self):
+        from resolver.device_fencing import DeviceFence,atomic_resource_runbook
+        fence=DeviceFence(self.db.parent/"resources.sqlite")
+        specs={}
+        for key in ("one","two"):
+            fence.provision(key,{"enabled":False})
+            specs[key]={"target":key,"desired":{"enabled":True},
+                        "checks":self.registry[key]["checks"],
+                        "verify":lambda k=key:k=="one",
+                        "verify_restore":lambda k=key:fence.read(k)[1]=={"enabled":False},
+                        "depends_on":[] if key=="one" else ["one"]}
+        registry=atomic_resource_runbook(fence,"a"*64,specs,["one","two"])
+        self.assertEqual(multi_step_repair(self.db,"a"*64,["one","two"],registry,self.store,self.stop),"rolled_back")
+        self.assertEqual(fence.read("one"),(2,{"enabled":False}))
+        self.assertEqual(fence.read("two"),(2,{"enabled":False}))
+        with self.assertRaises(ValueError):
+            atomic_resource_runbook(fence,"b"*64,specs,["two","one"])
