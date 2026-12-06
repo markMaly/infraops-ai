@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 from contextlib import closing
-from .executor_guard import trusted_agent_database
+from .executor_guard import trusted_agent_database,forward_recovery_quarantine
 
 def production_fence_required():
     return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
@@ -24,6 +24,12 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
         if forward_only:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_step_tokens'").fetchone():
                 raise ValueError("Missing or ambiguous token")
+            owner=db.execute("SELECT sequence_id FROM forward_step_tokens WHERE target=? AND dispatch=? LIMIT 2",(target,dispatch)).fetchall()
+            if len(owner)!=1:
+                raise ValueError("Missing or ambiguous token")
+            # Shared quarantine predicate across ordinary/forward/manual/multi-step.
+            if forward_recovery_quarantine(db,exclude_sequence=owner[0][0]):
+                raise ValueError("Missing or ambiguous token")
             rows=db.execute("""SELECT h.seq FROM forward_step_tokens f
                 JOIN recovery_sequence_steps s ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
                 JOIN recovery_sequences p ON p.id=f.sequence_id AND p.next_step=f.step
@@ -39,11 +45,12 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
                 AND EXISTS (SELECT 1 FROM json_each(b.targets) WHERE value=f.target)
                 AND NOT EXISTS (SELECT 1 FROM recovery_reservations)
                 AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
-                AND NOT EXISTS (SELECT 1 FROM recovery_sequences x WHERE x.id<>p.id AND x.state NOT IN ('completed','blocked'))
                 LIMIT 2""",(target,dispatch)).fetchall()
         else:
             # Ordinary tokens must re-validate live case/stop/auto_mode like forward tokens.
             # Manual bound-service approvals mint while awaiting_approval with operation set.
+            if forward_recovery_quarantine(db):
+                raise ValueError("Missing or ambiguous token")
             rows=db.execute("""SELECT h.seq FROM recovery_reservation_history h
                 JOIN recovery_reservations r ON h.target=r.target AND h.dispatch=r.dispatch
                 AND h.incident=r.incident AND h.generation=r.generation
@@ -57,7 +64,6 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
                 )
                 AND json_type(settings.data,'$.emergency_stop')='false'
                 AND NOT EXISTS (SELECT 1 FROM recovery_multi_gate)
-                AND NOT EXISTS (SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked'))
                 LIMIT 2""",(target,dispatch)).fetchall()
     if len(rows)!=1 or type(rows[0][0]) is not int or not 1<=rows[0][0]<2**63:
         raise ValueError("Missing or ambiguous token")

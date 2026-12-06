@@ -176,9 +176,46 @@ def validate_recovery_failure_domains(groups):
     return domains
 
 
-def forward_recovery_quarantine(db):
-    """Shared database predicate; malformed ledgers fail closed at callers."""
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone() and db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+def forward_sequence_has_unresolved_claims(db,sequence_id):
+    """True when a sequence still owns physical forward tokens pending operator release."""
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "forward_step_tokens" not in tables:
+        return False
+    if not db.execute("SELECT 1 FROM forward_step_tokens WHERE sequence_id=? LIMIT 1",(sequence_id,)).fetchone():
+        return False
+    if "forward_reconciliation" in tables:
+        released=db.execute(
+            "SELECT 1 FROM forward_reconciliation WHERE sequence_id=? AND disposition='operator_released' LIMIT 1",
+            (sequence_id,),
+        ).fetchone()
+        if released:
+            return False
+    return True
+
+
+def forward_recovery_quarantine(db,exclude_sequence=None):
+    """Shared write-domain quarantine for ordinary, forward, manual and multi-step paths.
+
+    completed sequences never quarantine.
+    blocked-before-physical-claim may release the domain.
+    blocked-after-physical-claim stays quarantined until verified operator release.
+    Never force-unlocks; malformed ledgers fail closed at callers.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone():
+        return False
+    rows=db.execute("SELECT id,state FROM recovery_sequences").fetchall()
+    for sequence_id,state in rows:
+        if exclude_sequence is not None and sequence_id==exclude_sequence:
+            continue
+        if state=="completed":
+            continue
+        if state=="blocked":
+            if forward_sequence_has_unresolved_claims(db,sequence_id):
+                return True
+            continue
+        # pending, claimed, uncertain, terminal_review, waiting_*, verified path leftovers
+        return True
+    return False
 
 
 def executor_multi_quarantine_active():

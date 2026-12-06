@@ -88,8 +88,9 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
         # A durable unresolved sequence owns the whole forward-recovery domain.
         # Neither timeout nor a new incident can steal its reservation.
-        other=db.execute("SELECT id FROM recovery_sequences WHERE id<>? AND state NOT IN ('completed','blocked') LIMIT 1",(sequence_id,)).fetchone()
-        if other:
+        # Include blocked-after-physical-claim so quarantine cannot be bypassed.
+        from .executor_guard import forward_recovery_quarantine
+        if forward_recovery_quarantine(db,exclude_sequence=sequence_id):
             return "busy"
         if row is None:
             # Shared agent ledger: reserve against both single-target and
@@ -132,7 +133,8 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone()
-        if db.execute("SELECT 1 FROM recovery_sequences WHERE id<>? AND state NOT IN ('completed','blocked') LIMIT 1",(sequence_id,)).fetchone():
+        from .executor_guard import forward_recovery_quarantine
+        if forward_recovery_quarantine(db,exclude_sequence=sequence_id):
             return "busy"
         if row!=(digest,"pending",index):
             return "busy"
@@ -176,7 +178,33 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
             state=("terminal_review" if physical_targets is not None else "completed") if next_step==len(steps) else "pending"
         else:
             next_step=index
-            state=status
+            # BUG-201: blocked-after-physical-claim must keep the write domain
+            # quarantined. Promote to uncertain until verified reconciliation.
+            has_claims=db.execute("SELECT 1 FROM forward_step_tokens WHERE sequence_id=? LIMIT 1",(sequence_id,)).fetchone()
+            if status=="blocked" and has_claims:
+                state="uncertain"
+                db.execute("""CREATE TABLE IF NOT EXISTS forward_reconciliation (
+                    sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
+                    previous_state TEXT NOT NULL,disposition TEXT NOT NULL,observed REAL NOT NULL)""")
+                prior=db.execute("SELECT disposition FROM forward_reconciliation WHERE sequence_id=?",(sequence_id,)).fetchone()
+                if prior is None:
+                    incident_id=incident if physical_targets is not None else ""
+                    generation_id=generation if physical_targets is not None else 0
+                    if physical_targets is not None:
+                        binding=db.execute("SELECT incident,generation FROM forward_sequence_bindings WHERE sequence_id=?",(sequence_id,)).fetchone()
+                        if binding:
+                            incident_id,generation_id=binding
+                    db.execute(
+                        "INSERT INTO forward_reconciliation VALUES (?,?,?,?,?,?)",
+                        (sequence_id,incident_id,generation_id,"claimed","operator_review",clock()),
+                    )
+                elif prior[0]!="operator_released" and prior[0]!="operator_review":
+                    db.execute(
+                        "UPDATE forward_reconciliation SET disposition='operator_review',previous_state=?,observed=? WHERE sequence_id=? AND disposition<>'operator_released'",
+                        ("claimed",clock(),sequence_id),
+                    )
+            else:
+                state=status
         if db.execute("UPDATE recovery_sequences SET state=?,next_step=?,updated=? WHERE id=? AND state='claimed' AND next_step=?",(state,next_step,clock(),sequence_id,index)).rowcount!=1:
             db.rollback()
             return "uncertain"
@@ -278,21 +306,34 @@ def forward_reconcile_abandoned(database,clock=time.time):
     A sequence without any physical claim is safe to abandon. Once a token
     exists, retain quarantine until an offline operator reconciles the device
     and executor ledgers. Never infer execution from current availability.
+
+    BUG-202: blocked-after-physical-claim must not starve reconciliation. Those
+    sequences are upgraded to uncertain and listed for operator review.
     """
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"recovery_sequences","forward_sequence_bindings","forward_step_tokens","resolver_cases"}<=tables:
             return []
-        rows=db.execute("""SELECT s.id,s.state,s.updated,b.incident,b.generation
-            FROM recovery_sequences s JOIN forward_sequence_bindings b ON b.sequence_id=s.id
-            LEFT JOIN resolver_cases c ON c.id=b.incident
-            WHERE s.state IN ('pending','claimed','uncertain','terminal_review')
-            AND (c.id IS NULL OR c.generation<>b.generation OR c.phase IN ('escalated','resolved','observing'))
-            ORDER BY s.updated LIMIT 100""").fetchall()
         db.execute("""CREATE TABLE IF NOT EXISTS forward_reconciliation (
             sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
             previous_state TEXT NOT NULL,disposition TEXT NOT NULL,observed REAL NOT NULL)""")
+        rows=db.execute("""SELECT s.id,s.state,s.updated,b.incident,b.generation
+            FROM recovery_sequences s JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+            LEFT JOIN resolver_cases c ON c.id=b.incident
+            WHERE (
+                s.state IN ('pending','claimed','uncertain','terminal_review')
+                OR (
+                    s.state='blocked'
+                    AND EXISTS (SELECT 1 FROM forward_step_tokens f WHERE f.sequence_id=s.id)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM forward_reconciliation r
+                        WHERE r.sequence_id=s.id AND r.disposition='operator_released'
+                    )
+                )
+            )
+            AND (c.id IS NULL OR c.generation<>b.generation OR c.phase IN ('escalated','resolved','observing'))
+            ORDER BY s.updated LIMIT 100""").fetchall()
         result=[]
         for sequence,state,updated,incident,generation in rows:
             claimed=db.execute("SELECT 1 FROM forward_step_tokens WHERE sequence_id=? LIMIT 1",(sequence,)).fetchone()
@@ -300,7 +341,24 @@ def forward_reconcile_abandoned(database,clock=time.time):
             # Retain quarantine for every physical claim, including verified starts.
             disposition="operator_review" if claimed else "no_physical_claim"
             new_state="uncertain" if claimed else "blocked"
-            if db.execute("SELECT 1 FROM forward_reconciliation WHERE sequence_id=?",(sequence,)).fetchone():
+            prior=db.execute("SELECT disposition FROM forward_reconciliation WHERE sequence_id=?",(sequence,)).fetchone()
+            if prior is not None:
+                if prior[0]=="operator_released":
+                    continue
+                # Repair starved blocked-after-claim rows so operator release can proceed.
+                if state=="blocked" and claimed and new_state=="uncertain":
+                    changed=db.execute(
+                        "UPDATE recovery_sequences SET state=?,updated=? WHERE id=? AND state=? AND updated=?",
+                        (new_state,clock(),sequence,state,updated),
+                    ).rowcount
+                    if changed!=1:
+                        continue
+                    if prior[0]!="operator_review":
+                        db.execute(
+                            "UPDATE forward_reconciliation SET disposition='operator_review',previous_state=?,observed=? WHERE sequence_id=?",
+                            (state,clock(),sequence),
+                        )
+                    result.append({"sequence":sequence,"incident":incident,"generation":generation,"disposition":"operator_review","automatic_replay":False,"repaired_starvation":True})
                 continue
             changed=db.execute("UPDATE recovery_sequences SET state=?,updated=? WHERE id=? AND state=? AND updated=?",(new_state,clock(),sequence,state,updated)).rowcount
             if changed!=1:
