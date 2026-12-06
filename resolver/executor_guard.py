@@ -109,6 +109,10 @@ def executor_dispatch_fence(target,dispatch,database=None):
             settings=json.loads(row[0])
             if not isinstance(settings,dict) or settings.get("emergency_stop") is not False or settings.get("auto_mode")!="full":
                 return False
+            # Independently enforce the multi-step quarantine, even if a legacy
+            # agent or an inconsistent ledger supplied a single-target claim.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone() and db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
+                return False
             claims=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
                 FROM recovery_reservations r JOIN resolver_cases c
                 ON c.id=r.incident AND c.generation=r.generation
