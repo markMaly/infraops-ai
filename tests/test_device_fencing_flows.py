@@ -126,3 +126,27 @@ class DeviceFencingFlows(unittest.TestCase):
         self.assertEqual(self.write(2,"d"*64,self.after,self.before),"applied")
         self.assertFalse(adapter["compare_apply"](self.before,self.after))
         self.assertEqual(self.device.read(self.target),(2,self.before))
+
+
+    def test_adapter_freezes_desired_state(self):
+        from resolver.device_fencing import atomic_resource_adapter
+        desired={"enabled":True}
+        adapter=atomic_resource_adapter(self.device,self.target,"a"*64,desired,lambda:{},lambda:True,lambda:True)
+        desired["enabled"]=False
+        self.assertEqual(adapter["desired"],self.after)
+        self.assertTrue(adapter["compare_apply"](self.before,self.after))
+        self.assertIs(adapter["verify"](),True)
+        self.assertTrue(adapter["compare_restore"](self.after,self.before))
+        self.assertIs(adapter["verify_restore"](),True)
+
+    def test_aba_during_health_check_invalidates_verification(self):
+        from resolver.device_fencing import atomic_resource_adapter
+        def health():
+            self.assertEqual(self.write(2,"c"*64,self.after,self.before),"applied")
+            self.assertEqual(self.write(3,"d"*64),"applied")
+            return True
+        adapter=atomic_resource_adapter(self.device,self.target,"a"*64,self.after,lambda:{},health,lambda:True)
+        self.assertTrue(adapter["compare_apply"](self.before,self.after))
+        self.assertIsNone(adapter["verify"]())
+        self.assertFalse(adapter["compare_restore"](self.after,self.before))
+        self.assertEqual(self.device.read(self.target),(3,self.after))
