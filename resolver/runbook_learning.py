@@ -61,3 +61,42 @@ def runbook_performance(database,fingerprint,now=None):
         result["mean_recovery_seconds"]=round(sum(durations)/len(durations),1)
     result["eligible_fast_path"]=bool(latest=="verified" and result["verified"]>=2 and result["unsuccessful_or_ambiguous"]==0 and result["unclassified"]==0 and result["first_attempt_verified"]==result["verified"] and len(rows)<50)
     return result
+
+
+def multi_runbook_recommendation(database,fingerprint,plan,contract_sha256,now=None):
+    """Recommend exact previously verified plans; never grant write authority.
+
+    Only explicitly version-bound, independently verified terminal episodes
+    qualify. Old observations without a contract are not transferable.
+    """
+    import re
+    result={"strategy":"diagnose_first","verified":0,"ambiguous":0,"authority":"none","automatic_replay":False}
+    if not isinstance(plan,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",plan) or not isinstance(contract_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",contract_sha256):
+        return result
+    now=time.time() if now is None else now
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            rows=db.execute("""SELECT a.audit,e.outcome,j.data,a.updated
+                FROM resolver_multi_audit a JOIN resolver_episodes e
+                ON e.incident=a.incident AND e.generation=a.generation AND e.fingerprint=a.fingerprint
+                JOIN resolver_journal j ON j.incident=a.incident AND j.phase='multi_repair_dispatch'
+                AND json_extract(j.data,'$.generation')=a.generation AND json_extract(j.data,'$.plan_id')=a.plan_id
+                WHERE a.fingerprint=? AND json_extract(j.data,'$.plan')=?
+                AND a.updated BETWEEN ? AND ? ORDER BY a.updated DESC LIMIT 51""",(fingerprint,plan,now-90*86400,now)).fetchall()
+        if len(rows)>50:
+            return result
+        for raw,outcome,binding,stamp in rows:
+            audit=json.loads(raw)
+            binding=json.loads(binding)
+            if binding.get("contract_sha256")!=contract_sha256:
+                result["ambiguous"]+=1
+                continue
+            if outcome=="resolved" and audit.get("state")=="verified" and audit.get("authority")=="none" and audit.get("automatic_replay") is False:
+                result["verified"]+=1
+            else:
+                result["ambiguous"]+=1
+        if result["verified"]>=2 and not result["ambiguous"]:
+            result["strategy"]="recommend_verified_plan"
+    except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError):
+        return {"strategy":"diagnose_first","verified":0,"ambiguous":0,"authority":"none","automatic_replay":False}
+    return result
