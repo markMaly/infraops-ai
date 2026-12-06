@@ -124,3 +124,21 @@ class QnapAcceptance(unittest.TestCase):
             return self.run_command(argv)
         self.assertEqual(plex.recovery(self.plex_policy,"apply","plex",runner=run,now=lambda:100),"blocked")
         self.assertEqual(self.starts,0)
+
+
+    def test_stop_during_final_observation_prevents_host_write(self):
+        import sqlite3
+        stopped=False
+        reads=0
+        def run(argv):
+            nonlocal stopped,reads
+            self.assertEqual(argv[1],"status")
+            reads+=1
+            if reads==2:
+                stopped=True
+            return "ready"
+        args=(self.db,{"plex":{"plex":["apply"]}},"plex","plex","apply",1,"a"*64,"ready")
+        self.assertEqual(host.execute(*args,run=run,stop=lambda:stopped),"blocked")
+        self.assertEqual(reads,2)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT status FROM host_writes").fetchone(),("blocked",))
