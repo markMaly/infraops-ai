@@ -59,11 +59,16 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 | F97 | Voice-Ready JARVIS Interface | partial | `voice_interface` authenticated read-only |
 | F98 | Personalized Maintenance Calendar | partial | `maintenance_calendar` DNS redundancy guard |
 
-## M18
+## M18 – Engineering Intelligence and Platform Evolution
 
-| ID range | Theme | Status |
-|----------|-------|--------|
-| F99–F104 | Local AI / engineering evolution | planned |
+| ID | Feature | Status | Extend |
+|----|---------|--------|--------|
+| F99 | Local AI Hardware Readiness | partial | `local_ai_hardware` NUC control plane; no desktop-GPU assume |
+| F100 | Intelligent Local AI Compute Scheduling | partial | `ai_compute_scheduler` extends `ai_power`; protect workloads |
+| F101 | Infrastructure-Specific Model Evaluation | partial | `infra_model_evaluation` sanitized incident datasets |
+| F102 | Local Model Fine-Tuning Preparation | partial | `local_model_finetune` on `training_pipeline`; no self-policy rewrite |
+| F103 | Engineering Backlog Intelligence | partial | `engineering_backlog` proposals only; no self-deploy |
+| F104 | Infrastructure Evolution Planner | partial | `infrastructure_evolution` no invented prices/specs |
 
 ## Safety invariants
 
@@ -80,3 +85,6 @@ Inventory listed in the feature brief is architectural context, not enrollment a
 - Never auto-replay queued remote-site infrastructure writes or enable cross-site failover without verified capacity.
 - Personal preferences and voice requests never authorize writes or security-sensitive Smart Home actions.
 - NL answers must not invent device data; maintenance calendar must not schedule DNS1 and DNS2 together.
+- Do not assume a desktop GPU is the dedicated inference server; never interrupt protected inference.
+- Models must not rewrite safety policies; JARVIS must not auto-modify/merge/deploy its own code.
+- Evolution plans must not invent hardware specifications or purchase prices.
