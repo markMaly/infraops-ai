@@ -3,6 +3,7 @@
 AI-generated runbooks require explicit promotion. Replay never re-executes physical operations.
 """
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -342,7 +343,13 @@ def advanced_diagnostics_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_ADVANCED_DIAGNOSTICS_ENABLED") == "1":
-                advanced_diagnostics_collect(DB, json.loads(os.environ.get("INFRAOPS_ADVANCED_DIAGNOSTICS_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_ADVANCED_DIAGNOSTICS_TEST_INJECT",
+                    "INFRAOPS_ADVANCED_DIAGNOSTICS_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    advanced_diagnostics_collect(DB, payload)
         except Exception as exc:
             log_worker_failure('advanced_diagnostics', exc)
         time.sleep(120)

@@ -512,6 +512,24 @@ class Rem001008Followups(unittest.TestCase):
         self.assertIn("access_point_status_unknown", kinds)
         self.assertNotIn("access_point_outage", kinds)
 
+    def test_router_health_worker_skips_without_inject(self):
+        import os
+        from resolver import mikrotik_router_health as mod
+        os.environ.pop("INFRAOPS_MIKROTIK_ROUTER_HEALTH_TEST_INJECT", None)
+        os.environ["INFRAOPS_MIKROTIK_ROUTER_HEALTH_OBSERVATION"] = json.dumps({
+            "cpu": 90, "scripts": [], "logs": [],
+        })
+        # Without inject, live_payload_or_skip returns None — collect must not run.
+        from resolver.worker_inputs import live_payload_or_skip, substantive_payload
+        payload = live_payload_or_skip(
+            "INFRAOPS_MIKROTIK_ROUTER_HEALTH_TEST_INJECT",
+            "INFRAOPS_MIKROTIK_ROUTER_HEALTH_OBSERVATION",
+            "{}",
+        )
+        self.assertIsNone(payload)
+        self.assertFalse(substantive_payload(payload))
+        os.environ.pop("INFRAOPS_MIKROTIK_ROUTER_HEALTH_OBSERVATION", None)
+
     def test_wifi_rf_density_is_not_congestion(self):
         from resolver.wifi_rf_optimizer import wifi_rf_recommendations, wifi_rf_enrollment
         enrollment = wifi_rf_enrollment([{"site": "nebula", "protect_iot": False, "iot_macs": []}])[0]

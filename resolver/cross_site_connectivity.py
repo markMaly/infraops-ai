@@ -1,5 +1,6 @@
 """F90: Bernolákovo ↔ Malachov connectivity intelligence from independent observations."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -114,12 +115,23 @@ def cross_site_connectivity_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_CROSS_SITE_ENABLED") == "1":
-                cross_site_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_CROSS_SITE_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_CROSS_SITE_LOCAL_OBS", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_CROSS_SITE_REMOTE_OBS", "{}")),
+                local_obs = live_payload_or_skip(
+                    "INFRAOPS_CROSS_SITE_TEST_INJECT",
+                    "INFRAOPS_CROSS_SITE_LOCAL_OBS",
+                    "{}",
                 )
+                remote_obs = live_payload_or_skip(
+                    "INFRAOPS_CROSS_SITE_TEST_INJECT",
+                    "INFRAOPS_CROSS_SITE_REMOTE_OBS",
+                    "{}",
+                )
+                if local_obs is not None and remote_obs is not None:
+                    cross_site_collect(
+                        DB,
+                        env_json("INFRAOPS_CROSS_SITE_ENROLLMENT", "[]"),
+                        local_obs,
+                        remote_obs,
+                    )
         except Exception as exc:
             log_worker_failure('cross_site_connectivity', exc)
         time.sleep(120)

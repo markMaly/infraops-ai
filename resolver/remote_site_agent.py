@@ -1,5 +1,6 @@
 """F89: lightweight remote-site agent contract — buffer observations, never auto-replay writes."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -141,12 +142,23 @@ def remote_site_agent_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_ENABLED") == "1":
-                remote_site_agent_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_EVENTS", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_CONNECTIVITY", "{}")),
+                events = live_payload_or_skip(
+                    "INFRAOPS_REMOTE_SITE_AGENT_TEST_INJECT",
+                    "INFRAOPS_REMOTE_SITE_AGENT_EVENTS",
+                    "{}",
                 )
+                connectivity = live_payload_or_skip(
+                    "INFRAOPS_REMOTE_SITE_AGENT_TEST_INJECT",
+                    "INFRAOPS_REMOTE_SITE_AGENT_CONNECTIVITY",
+                    "{}",
+                )
+                if events is not None and connectivity is not None:
+                    remote_site_agent_collect(
+                        DB,
+                        env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT", "[]"),
+                        events,
+                        connectivity,
+                    )
         except Exception as exc:
             log_worker_failure('remote_site_agent', exc)
         time.sleep(120)

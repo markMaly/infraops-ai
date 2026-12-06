@@ -3,6 +3,7 @@
 Previous success never authorizes physical execution. Do not invent historical reasons.
 """
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -286,7 +287,13 @@ def operational_memory_advanced_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_OPERATIONAL_MEMORY_ADVANCED_ENABLED") == "1":
-                operational_memory_advanced_collect(DB, json.loads(os.environ.get("INFRAOPS_OPERATIONAL_MEMORY_ADVANCED_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_OPERATIONAL_MEMORY_ADVANCED_TEST_INJECT",
+                    "INFRAOPS_OPERATIONAL_MEMORY_ADVANCED_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    operational_memory_advanced_collect(DB, payload)
         except Exception as exc:
             log_worker_failure('operational_memory_advanced', exc)
         time.sleep(120)

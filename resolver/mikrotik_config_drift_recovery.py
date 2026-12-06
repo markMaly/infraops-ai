@@ -1,5 +1,6 @@
 """F150: MikroTik config drift repair — property-level only; never full RouterOS overwrite."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 import json
 import re
 import sqlite3
@@ -119,12 +120,23 @@ def mikrotik_config_drift_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_ENABLED") == "1":
-                mikrotik_config_drift_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_OBSERVED", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_APPROVED", "{}")),
+                observed = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_OBSERVED",
+                    "{}",
                 )
+                approved = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_APPROVED",
+                    "{}",
+                )
+                if substantive_payload(observed) and approved is not None:
+                    mikrotik_config_drift_collect(
+                        DB,
+                        env_json("INFRAOPS_MIKROTIK_CONFIG_DRIFT_ENROLLMENT", "[]"),
+                        observed,
+                        approved,
+                    )
         except Exception as exc:
             log_worker_failure('mikrotik_config_drift', exc)
         time.sleep(300)

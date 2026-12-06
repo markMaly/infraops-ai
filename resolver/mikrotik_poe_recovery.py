@@ -190,12 +190,11 @@ def mikrotik_poe_recovery_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_MIKROTIK_POE_ENABLED") == "1":
+                # Attempts/group claims come only from durable DB — never env fabrication.
                 mikrotik_poe_collect(
                     DB,
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ENROLLMENT", "[]")),
+                    env_json("INFRAOPS_MIKROTIK_POE_ENROLLMENT", "[]"),
                     live_payload_or_skip("INFRAOPS_MIKROTIK_POE_TEST_INJECT", "INFRAOPS_MIKROTIK_POE_OBSERVATIONS", "[]"),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ATTEMPTS", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_POE_ACTIVE_GROUPS", "[]")),
                 )
         except Exception as exc:
             log_worker_failure('mikrotik_poe', exc)

@@ -25,6 +25,8 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | RES-008 | P1 | Snapshot quarantine uses AUD-005 `forward_recovery_quarantine` | Fixed |
 | RES-009 | P2 | SW `cache.put` awaited | Fixed |
 | RES-010 | P2 | Degraded terminal observe floor uses last step stamp | Fixed |
+| ENV-001 | P1 | Gate remaining OBS/PAYLOAD workers behind TEST_INJECT (drift/router/cross-site/NUC/remote/diag/sim/memory/offline/platform/personal) | Fixed |
+| ENV-002 | P1 | PoE worker no longer fabricates attempts/groups from env | Fixed |
 
 ## 2026-12-06 — Follow-up defect sweep
 

@@ -3,6 +3,7 @@
 Simulation results are never physical acceptance evidence.
 """
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -335,7 +336,13 @@ def infrastructure_simulation_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_INFRASTRUCTURE_SIMULATION_ENABLED") == "1":
-                infrastructure_simulation_collect(DB, json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_SIMULATION_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_INFRASTRUCTURE_SIMULATION_TEST_INJECT",
+                    "INFRAOPS_INFRASTRUCTURE_SIMULATION_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    infrastructure_simulation_collect(DB, payload)
         except Exception as exc:
             log_worker_failure('infrastructure_simulation', exc)
         time.sleep(120)

@@ -3,6 +3,7 @@
 Notification automation never grants infrastructure execution authorization. Profiles never bypass Emergency Stop.
 """
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -339,7 +340,13 @@ def personal_automation_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_PERSONAL_AUTOMATION_ENABLED") == "1":
-                personal_automation_collect(DB, json.loads(os.environ.get("INFRAOPS_PERSONAL_AUTOMATION_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_PERSONAL_AUTOMATION_TEST_INJECT",
+                    "INFRAOPS_PERSONAL_AUTOMATION_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    personal_automation_collect(DB, payload)
         except Exception as exc:
             log_worker_failure('personal_automation', exc)
         time.sleep(120)

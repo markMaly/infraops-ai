@@ -3,6 +3,7 @@
 Never claims tamper-proof storage under privileged local admin rewrite. Never deletes unresolved physical claims.
 """
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import hashlib
 import json
 import re
@@ -336,7 +337,13 @@ def platform_reliability_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_PLATFORM_RELIABILITY_ENABLED") == "1":
-                platform_reliability_collect(DB, json.loads(os.environ.get("INFRAOPS_PLATFORM_RELIABILITY_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_PLATFORM_RELIABILITY_TEST_INJECT",
+                    "INFRAOPS_PLATFORM_RELIABILITY_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    platform_reliability_collect(DB, payload)
         except Exception as exc:
             log_worker_failure('platform_reliability', exc)
         time.sleep(120)
