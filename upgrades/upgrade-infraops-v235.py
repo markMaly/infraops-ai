@@ -75,6 +75,20 @@ def patch_executor(source):
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair':\n        return production_multi_repair_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_reconcile':\n        return production_multi_reconcile_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_readiness':\n        return production_multi_readiness(q)\n    if op == 'ssh_read':")
+    # Wrap the entire RPC dispatcher rather than only the newer ssh_read branch.
+    # This covers legacy handlers which return before the newer operation routes.
+    tree=ast.parse(source)
+    dispatchers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='dispatch']
+    if len(dispatchers)!=1 or not dispatchers[0].body:
+        raise ValueError('Missing or ambiguous executor dispatch function')
+    node=dispatchers[0]
+    lines=source.splitlines(keepends=True)
+    first=node.body[0]
+    if isinstance(first,ast.Expr) and isinstance(first.value,ast.Constant) and isinstance(first.value.value,str):
+        first=node.body[1]
+    indent=' '*first.col_offset
+    lines.insert(first.lineno-1,indent+"if not isinstance(q,dict) or not executor_rpc_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'RPC admission policy denied operation'}\n")
+    source=''.join(lines)
     compile(source,'executor.py','exec')
     return source
 
