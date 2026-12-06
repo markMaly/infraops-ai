@@ -230,3 +230,53 @@ def production_multi_repair_inventory(q):
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
             return {"status":"untrusted","authority":"none"}
         return {"plans":multi_repair_inventory(path),"authority":"none"}
+
+
+def reconcile_multi_repair(database,plan_id,registry,store,quiescent):
+    """Observe an interrupted plan without replay, compensation or release."""
+    if not isinstance(plan_id,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_id):
+        raise ValueError("Invalid plan identity")
+    def result(status,steps=None):
+        return {"status":status,"steps":steps or [],"automatic_replay":False,"requires_operator_review":True}
+    try:
+        if quiescent() is not True:
+            return result("executor_not_quiescent")
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("BEGIN")
+            row=db.execute("SELECT manifest,state,updated FROM multi_repair_plans WHERE id=?",(plan_id,)).fetchone()
+            if row is None or row[1] in ("verified","rolled_back","blocked"):
+                return result("not_pending")
+            manifest=json.loads(row[0])
+            owned={r[0] for r in db.execute("SELECT target FROM multi_repair_targets WHERE plan_id=?",(plan_id,))}
+            if not isinstance(manifest,list) or not 1<=len(manifest)<=4 or any(not isinstance(m,list) or len(m)!=3 or not all(isinstance(v,str) and 0<len(v)<=128 for v in m) for m in manifest):
+                return result("manifest_invalid")
+            if owned!={m[1] for m in manifest} or len(owned)!=len(manifest):
+                return result("reservation_changed")
+        observations=[]
+        for i,(key,target,version) in enumerate(manifest):
+            observation="evidence_unavailable"
+            try:
+                adapter=registry[key]
+                if adapter["target"]!=target or adapter["version"]!=version:
+                    raise ValueError("Adapter identity changed")
+                dispatch=hashlib.sha256((plan_id+":"+str(i)).encode()).hexdigest()
+                snapshot=store.load(dispatch,target,version)
+                current=canonical_state(adapter["read"]())
+                observation="original_state_observed" if current==snapshot.before else "desired_state_observed" if current==snapshot.expected_after else "conflicting_state_observed"
+            except Exception:
+                pass
+            observations.append({"step":i,"target":target,"observation":observation})
+        with closing(sqlite3.connect(database)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            if quiescent() is not True:
+                return result("executor_not_quiescent")
+            if db.execute("SELECT manifest,state,updated FROM multi_repair_plans WHERE id=?",(plan_id,)).fetchone()!=row or {r[0] for r in db.execute("SELECT target FROM multi_repair_targets WHERE plan_id=?",(plan_id,))}!=owned:
+                return result("transaction_changed")
+            encoded=json.dumps(observations,sort_keys=True,separators=(",",":"))
+            db.execute("CREATE TABLE IF NOT EXISTS multi_repair_reconciliation (seq INTEGER PRIMARY KEY,plan_id TEXT,phase TEXT,version REAL,observations TEXT,observed REAL)")
+            prior=db.execute("SELECT phase,version,observations FROM multi_repair_reconciliation WHERE plan_id=? ORDER BY seq DESC LIMIT 1",(plan_id,)).fetchone()
+            if prior!=(row[1],row[2],encoded):
+                db.execute("INSERT INTO multi_repair_reconciliation(plan_id,phase,version,observations,observed) VALUES (?,?,?,?,?)",(plan_id,row[1],row[2],encoded,time.time()))
+        return result("observed",observations)
+    except Exception:
+        return result("evidence_unavailable")
