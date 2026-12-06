@@ -2241,8 +2241,13 @@ def resolver_forward_tick(case,binding):
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'forward_recovery_progress',{'generation':generation,'sequence':sequence,'status':status})
 		if status=='terminal_review':
-			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:resolver_forward_observe(targets[name],case['started']),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
+			# BUG-225: terminal observe threshold is post-operation proof time, not case start.
+			with resolver_database.connect(DB) as _db:
+				proof_row=_db.execute("SELECT MAX(updated) FROM recovery_sequence_steps WHERE sequence_id=?",(sequence,)).fetchone()
+			after=proof_row[0] if proof_row and type(proof_row[0]) in (int,float) else time.time()
+			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:resolver_forward_observe(targets[name],after),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
 		if status=='completed':
+			# BUG-224: finalize evidence in one writer, commit, then generation-bound CAS move.
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				row=db.execute("SELECT evidence FROM forward_finalizations WHERE sequence_id=? AND incident=? AND generation=? AND contract=?",(sequence,ident,generation,binding['contract_sha256'])).fetchone()
@@ -2255,6 +2260,7 @@ def resolver_forward_tick(case,binding):
 				resolver_log(db,ident,'forward_recovery_finalized',{'generation':generation,**proof})
 				# Multi-target proof remains observational; it must not enter
 				# single-target repair learning or authorize a future fast path.
+				db.commit()
 			resolver_move(ident,generation,'verifying','Forward recovery acknowledged; final incident verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
 		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack'):
 			# A same-phase transition may be forbidden by the generic state
@@ -2305,6 +2311,7 @@ def resolver_forward_terminal_tick(case,binding):
 					'authority':'none','automatic_replay':False,'write_authorization':False}
 				db.execute("CREATE TABLE IF NOT EXISTS resolver_forward_memory (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)")
 				db.execute("INSERT OR IGNORE INTO resolver_forward_memory VALUES (?,?,?,?,?,?)",(sequence,ident,generation,case['fingerprint'],json.dumps(memory,sort_keys=True),time.time()))
+				db.commit()
 			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and applications independently healthy.',expected_phase='verifying',next_at=time.time())
 		elif case['phase']=='verification_review':
 			resolver_move(ident,generation,'review_running','Forward terminal review; observational multi-target evidence only.',expected_phase='verification_review',next_at=time.time())
@@ -2317,6 +2324,7 @@ def resolver_forward_terminal_tick(case,binding):
 				if db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(ident,generation)).fetchone():
 					raise ValueError('Forward episode contaminated by verified_repair')
 				resolver_log(db,ident,'forward_terminal_resolved',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'authority':'none'})
+				db.commit()
 			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='review_running')
 	except Exception:
 		resolver_move(ident,generation,'escalated','Forward terminal verification unavailable; no replay.')

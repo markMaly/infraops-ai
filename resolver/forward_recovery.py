@@ -28,12 +28,27 @@ def sequence_schema(db):
     if "operation" not in cols:
         db.execute("ALTER TABLE forward_step_tokens ADD COLUMN operation TEXT")
 
-def forward_case_current(db,incident,generation):
-    """Physical sequences require the exact live firing incident and full policy."""
+def forward_case_current(db,incident,generation,*,write=True):
+    """BUG-225: separate write admission from read-only terminal verification.
+
+    New physical writes require dispatching+firing ownership. Terminal verify may
+    continue after the source alert resolves, but never authorizes another write.
+    """
     row=db.execute("SELECT generation,phase,grafana,attempts,operation FROM resolver_cases WHERE id=?",(incident,)).fetchone()
     settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
     policy=json.loads(settings[0]) if settings else {}
-    return row==(generation,"dispatching","firing",1,None) and policy.get("emergency_stop") is False and policy.get("auto_mode")=="full"
+    if policy.get("emergency_stop") is not False:
+        return False
+    if write:
+        return row==(generation,"dispatching","firing",1,None) and policy.get("auto_mode")=="full"
+    # Read-only terminal/finalize: generation-bound, no new operation minting.
+    if not row or row[0]!=generation or row[3]!=1:
+        return False
+    if row[1]=="dispatching" and row[4] is None:
+        return True
+    if row[1] in ("verifying","verification_review","review_running") and isinstance(row[4],str):
+        return True
+    return False
 
 
 def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=time.time,*,physical_targets=None,incident=None,generation=None):
@@ -357,7 +372,7 @@ def forward_terminal_evidence(database,sequence,incident,generation,contract,phy
         return None
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
-        if not forward_case_current(db,incident,generation):
+        if not forward_case_current(db,incident,generation,write=False):
             return None
         if db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()!=row:
             return None
@@ -393,7 +408,7 @@ def forward_finalize(database,sequence,incident,generation,contract,physical,obs
         return "waiting_health"
     with closing(sqlite3.connect(database,timeout=5)) as db,db:
         db.execute("BEGIN IMMEDIATE")
-        if not forward_case_current(db,incident,generation):
+        if not forward_case_current(db,incident,generation,write=False):
             return "case_changed"
         row=db.execute("SELECT contract,state,next_step FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
         if row!=(contract,"terminal_review",len(physical)):

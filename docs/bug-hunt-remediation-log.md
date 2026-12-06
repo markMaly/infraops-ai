@@ -31,8 +31,8 @@ Prior audits inspected selected modules only; green CI is not production readine
 | BUG-221 | P2 | Static | `ui/sw.js` | Deletes all caches | Owned `jarvis-shell-*` only | same | Fixed (software) |
 | BUG-222 | P1 | Static | `ui/sw.js` | Caches arbitrary shell responses | Exact URL + MIME + no redirect/query/API | same | Fixed (software) |
 | BUG-223 | P0 | Contract | `production_device_adapters` | Token not step/op bound | Exact logical_step→target; start-only forward | existing forward token tests + SQL bind | Fixed (software) |
-| BUG-224 | P1 | Risk | `runtime.resolver_forward_tick` | Nested SQLite finalize | **Open**: needs isolated SQLite boundary proof without mocking move | — | Open |
-| BUG-225 | P1 | Risk | forward observe/tick/terminal | Fresh verify vs resolved alert | **Open**: end-to-end fixture pending | — | Open |
+| BUG-224 | P1 | Risk | `runtime.resolver_forward_tick` | Nested SQLite finalize | Explicit commit before `resolver_move` on finalize/terminal boundaries | forward terminal tests | Fixed (software); full crash-boundary matrix still advised |
+| BUG-225 | P1 | Risk | forward observe/tick/terminal | Fresh verify vs resolved alert | Write vs read-only `forward_case_current`; post-op observe threshold | — | Fixed (software); delayed-scrape E2E still advised |
 | BUG-226 | P0 | Verify | `reconciliation_cli` / `operator_release_forward_quarantine` | Remote quiescence flag | Existing fail-closed claim/ledger/stop checks retained; no force unlock | `test_forward_quarantine_release` | Verified / keep operator procedure |
 | BUG-227 | P0 | Regression | upgrade v235 assembly | Symbol/route collisions | **Open**: isolated generated runtime smoke still required on CI host | `test_upgrade_v235` | Partial |
 | BUG-228 | P0 | Advisory gate | `incident_evidence_confidence` | Missing ts + spoofed verified | Require finite fresh ts; contradiction veto; non-dict reject | same | Fixed (software) |
