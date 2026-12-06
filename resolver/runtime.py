@@ -724,6 +724,30 @@ def resolver_multi_audit_schema(db):
 	db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_jira_delivery (plan_id TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,issue_key TEXT NOT NULL,updated REAL NOT NULL,PRIMARY KEY(plan_id,digest))")
 
 
+def resolver_bind_multi_dispatch(ident,generation,plan_id,plan):
+	"""Bind a trusted, compiled-plan dispatch before RPC. Never call from AI output."""
+	import re
+	if not isinstance(plan_id,str) or not re.fullmatch(r'[a-f0-9]{64}',plan_id) or not isinstance(plan,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}',plan):
+		return False
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		resolver_multi_audit_schema(db)
+		row=db.execute("SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
+		if row!=(generation,'dispatching','firing'):
+			return False
+		settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+		if not settings:
+			return False
+		policy=json.loads(settings[0])
+		if policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full'):
+			return False
+		prior=db.execute("SELECT incident,data FROM resolver_journal WHERE phase='multi_repair_dispatch' AND (json_extract(data,'$.plan_id')=? OR (incident=? AND json_extract(data,'$.generation')=?)) LIMIT 2",(plan_id,ident,generation)).fetchall()
+		if prior:
+			return False
+		resolver_log(db,ident,'multi_repair_dispatch',{'generation':generation,'plan_id':plan_id,'plan':plan})
+	return True
+
+
 def resolver_record_multi_audit(ident,generation,plan_id):
 	import math
 	import re
