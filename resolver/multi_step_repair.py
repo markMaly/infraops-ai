@@ -214,7 +214,13 @@ def production_multi_dispatch_bound(name,dispatch,contract):
                 AND json_extract(j.data,'$.plan_id')=?
                 AND json_extract(j.data,'$.plan')=?
                 AND json_extract(j.data,'$.contract_sha256')=? LIMIT 2""",(dispatch,name,contract)).fetchall()
-            return rows==[("dispatching","firing",None,1)]
+            if rows!=[("dispatching","firing",None,1)]:
+                return False
+            # Until shared multi-target reservations exist, isolate every
+            # multi-step plan from all single-target writes and quarantines.
+            if db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
+                return False
+            return True
     except Exception:
         return False
 
