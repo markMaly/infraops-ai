@@ -1930,6 +1930,50 @@ def resolver_executor_ack_tick():
 			continue
 
 
+def resolver_recovery_scenario_context(case):
+	"""Operator-bound scenario diagnostics; no proposals or write authority."""
+	import os
+	try:
+		if os.environ.get('INFRAOPS_RECOVERY_SCENARIOS_ENABLED')!='1':
+			return None
+		bindings=json.loads(os.environ.get('INFRAOPS_RECOVERY_SCENARIO_BINDINGS','{}'))
+		if not isinstance(bindings,dict) or len(bindings)>128:
+			return None
+		entry=bindings.get(case['fingerprint'])
+		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'}:
+			return None
+		contract=recovery_scenario(entry['scenario'])
+		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict):
+			return None
+		targets={}
+		services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+		probes=application_health_enrollment(json.loads(os.environ.get('INFRAOPS_APPLICATION_HEALTH_ENROLLMENT','[]')))
+		if set(entry['targets'])!={s['target'] for s in contract['steps']}:
+			return None
+		for step in contract['steps']:
+			target=step['target']
+			alias=entry['targets'][target]
+			if not isinstance(alias,str):
+				return None
+			if step['kind']=='technitium':
+				enrolled=services.get(alias)
+				if not enrolled or enrolled['dns_server']!=target:
+					return None
+				targets[target]=enrolled
+			else:
+				if alias!=target or target not in probes:
+					return None
+				targets[target]=target
+		if len({v['device'] for v in targets.values() if isinstance(v,dict)})!=sum(isinstance(v,dict) for v in targets.values()):
+			return None
+		return recovery_scenario_observe(entry['scenario'],targets,
+			lambda target:service_recovery_observe(target,device_rpc,dns_probe),
+			lambda service:device_rpc({'_ui':'docker_service_status','service':service}),
+			lambda target:application_health(probes[target],case['started']))
+	except Exception:
+		return None
+
+
 def resolver_multi_enrollment(case):
 	"""Explicit operator enrollment, never an alert-selected or AI-selected plan."""
 	import os
@@ -2224,6 +2268,12 @@ def resolver_tick():
 						resolver_log(db,ident,'monitoring_evidence',{'generation':generation,'stage':stage,'observations':context['monitoring_evidence']})
 				except (ValueError,TypeError,sqlite3.Error):
 					pass
+			if stage=='analysis' and 'recovery_scenario_observe' in globals():
+				scenario=resolver_recovery_scenario_context(c)
+				if scenario:
+					context['recovery_scenario']=scenario
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'recovery_scenario_observation',{'generation':generation,**scenario})
 			if stage=='analysis' and 'diagnostic_loop' in globals():
 				try:
 					troubleshooting=resolver_troubleshoot(c,labels,service_target,docker_target)
