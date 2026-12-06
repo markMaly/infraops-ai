@@ -148,12 +148,12 @@ def settle_recovery_reservation(db,incident,generation,phase,now):
         if state=="quarantined":
             continue
         if phase=="verification_review":
-            # Phase CAS precedes verified_repair insert. Keep claimed until proof
-            # exists; the verifier re-settles after committing the outcome.
-            proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation=?",(incident,generation,dispatch)).fetchone()
-            if not proof:
+            # Phase CAS precedes verified_repair insert. Keep claimed until any
+            # proof exists; matching proof promotes, mismatched proof quarantines.
+            proofs=db.execute("SELECT operation FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(incident,generation)).fetchall()
+            if not proofs:
                 continue
-            next_state="awaiting_executor_ack"
+            next_state="awaiting_executor_ack" if any(row[0]==dispatch for row in proofs) else "quarantined"
         elif phase=="resolved":
             proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation=?",(incident,generation,dispatch)).fetchone()
             next_state="awaiting_executor_ack" if proof else "quarantined"

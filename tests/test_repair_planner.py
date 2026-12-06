@@ -19,9 +19,9 @@ class RepairPlannerTests(unittest.TestCase):
         self.assertTrue(self.step("reserve"))
         self.assertTrue(self.phase("dispatching"))
         self.assertTrue(self.phase("verifying"))
-        self.assertFalse(self.phase("verification_review"))
-        self.db.execute("INSERT INTO resolver_outcomes VALUES ('inc',1,'verified_repair','op')")
+        # Phase advances before verified_repair proof is committed.
         self.assertTrue(self.phase("verification_review"))
+        self.db.execute("INSERT INTO resolver_outcomes VALUES ('inc',1,'verified_repair','op')")
         self.assertTrue(self.phase("resolved"))
         self.assertFalse(self.phase("dispatching"))
     def test_no_write_without_reservation(self):
