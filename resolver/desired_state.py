@@ -7,6 +7,15 @@ import time
 from contextlib import closing
 
 DESIRED_FIELDS=frozenset(("telnet_enabled","ftp_enabled","http_enabled","api_plain_enabled","ssh_enabled","https_enabled","api_tls_enabled"))
+DESIRED_FIELD_IMPACT={
+    "telnet_enabled":{"security_impact":"elevated","operational_impact":"limited"},
+    "ftp_enabled":{"security_impact":"elevated","operational_impact":"limited"},
+    "http_enabled":{"security_impact":"elevated","operational_impact":"limited"},
+    "api_plain_enabled":{"security_impact":"elevated","operational_impact":"limited"},
+    "ssh_enabled":{"security_impact":"limited","operational_impact":"elevated"},
+    "https_enabled":{"security_impact":"limited","operational_impact":"elevated"},
+    "api_tls_enabled":{"security_impact":"limited","operational_impact":"elevated"},
+}
 
 def desired_state_rules(enrollment):
     if not isinstance(enrollment,list) or len(enrollment)>20:
@@ -66,7 +75,12 @@ def compliance_snapshot(database,now=None):
             return {"checks":[],"history":[],"authority":"none"}
         rows=db.execute("SELECT device,field,version,expected,observed_value,status,observed FROM compliance_latest ORDER BY device,field LIMIT 140").fetchall()
         history=db.execute("SELECT device,field,version,status,observed FROM compliance_history ORDER BY seq DESC LIMIT 100").fetchall()
-    return {"checks":[{"device":d,"field":f,"policy_version":v,"expected":bool(e),"actual":None if a is None or not -5<=now-t<=1800 else bool(a),"status":s if -5<=now-t<=1800 else "stale","observed":t} for d,f,v,e,a,s,t in rows],"history":[dict(zip(("device","field","policy_version","status","observed"),r)) for r in history],"authority":"none"}
+    checks=[]
+    for d,f,v,e,a,s,t in rows:
+        impact=DESIRED_FIELD_IMPACT.get(f,{"security_impact":"limited","operational_impact":"limited"})
+        status=s if -5<=now-t<=1800 else "stale"
+        checks.append({"device":d,"field":f,"policy_version":v,"expected":bool(e),"actual":None if a is None or not -5<=now-t<=1800 else bool(a),"status":status,"observed":t,**impact,"authority":"none"})
+    return {"checks":checks,"history":[dict(zip(("device","field","policy_version","status","observed"),r)) for r in history],"authority":"none"}
 
 def compliance_worker():
     import os

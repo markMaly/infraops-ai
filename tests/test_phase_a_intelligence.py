@@ -10,6 +10,7 @@ from resolver.learning_quality import failed_attempt_record,failed_attempt_block
 from resolver.root_cause import root_cause_candidates,storm_parent_links,first_write_deferred_for_storm
 from resolver.synthetic_journeys import synthetic_journey_enrollment,evaluate_synthetic_journey
 from resolver.topology_graph import topology_graph_at
+from resolver.topology_memory import enrolled_infrastructure_observations,TopologyMemory
 
 class PhaseAIntelligenceTests(unittest.TestCase):
     def test_storm_parent_links_do_not_suppress_children(self):
@@ -83,6 +84,21 @@ class PhaseAIntelligenceTests(unittest.TestCase):
             self.assertTrue(snap["historical"])
             self.assertFalse(snap["physical_attachment_verified"])
             self.assertEqual(snap["authority"],"none")
+
+    def test_enrolled_infrastructure_observations_are_not_physical(self):
+        import json
+        import os
+        import time
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            db=str(Path(d)/"db")
+            os.environ["INFRAOPS_DOCKER_RECOVERY_ENROLLMENT"]=json.dumps([{"device":"nuc","service":"alloy"}])
+            try:
+                result=enrolled_infrastructure_observations(db,now=time.time())
+            finally:
+                os.environ.pop("INFRAOPS_DOCKER_RECOVERY_ENROLLMENT",None)
+            self.assertFalse(result["physical_attachment_verified"])
+            rows=TopologyMemory(db).recent("nuc")
+            self.assertTrue(any(r["relation"]=="hosts_container" and r["source"]=="enrollment" for r in rows))
 
 if __name__=="__main__":
     unittest.main()

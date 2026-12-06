@@ -7,8 +7,13 @@ import time
 from contextlib import closing
 from .change_impact import change_impact,redundancy_enrollment,redundant_change_impact,dependency_edge_kinds
 from .topology_graph import topology_graph_snapshot,topology_graph_at
+from .topology_memory import enrolled_infrastructure_observations
 
 def digital_twin_snapshot(database):
+    try:
+        enrolled_infrastructure_observations(database)
+    except Exception:
+        pass
     graph=topology_graph_snapshot(database)
     try:
         dependencies=json.loads(os.environ.get("INFRAOPS_DEPENDENCIES","{}"))

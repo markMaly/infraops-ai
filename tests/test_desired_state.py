@@ -17,6 +17,7 @@ class DesiredStateTests(unittest.TestCase):
         compliance_collect(self.db,self.rules,read,100)
         result=compliance_snapshot(self.db,100)
         self.assertEqual({r["field"]:r["status"] for r in result["checks"]},{"telnet_enabled":"drift","ssh_enabled":"compliant"})
+        self.assertEqual({r["field"]:r["security_impact"] for r in result["checks"]},{"telnet_enabled":"elevated","ssh_enabled":"limited"})
         compliance_collect(self.db,self.rules,read,101)
         self.assertEqual(len(compliance_snapshot(self.db,101)["history"]),2)
     def test_policy_change_and_stale(self):

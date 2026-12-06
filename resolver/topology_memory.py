@@ -1,16 +1,20 @@
 """Persist explicit topology observations, never infer authority from a link."""
+import json
+import os
+import re
 import sqlite3
 import time
 from contextlib import closing
 
 class TopologyMemory:
-    SOURCES=frozenset(("lldp","cdp","fdb","arp","dns","inventory"))
+    SOURCES=frozenset(("lldp","cdp","fdb","arp","dns","inventory","enrollment"))
+    RELATIONS=frozenset(("neighbor","mac_on_port","ip_to_mac","name_to_ip","enrolled","hosts_container","runs_service","provides_storage","depends_on_dns","uses_uplink","uses_tunnel","manages_device"))
     def __init__(self,database):
         self.database=database
         with closing(sqlite3.connect(database)) as db,db:
             db.execute("CREATE TABLE IF NOT EXISTS topology_observations (device TEXT,relation TEXT,peer TEXT,source TEXT,observed REAL,PRIMARY KEY(device,relation,peer,source))")
     def record(self,device,relation,peer,source,observed=None):
-        if source not in self.SOURCES or relation not in ("neighbor","mac_on_port","ip_to_mac","name_to_ip","enrolled"):
+        if source not in self.SOURCES or relation not in self.RELATIONS:
             raise ValueError("Unsupported topology evidence")
         if not all(isinstance(v,str) and 0<len(v)<=256 for v in (device,peer)):
             raise ValueError("Invalid identity")
@@ -22,3 +26,37 @@ class TopologyMemory:
     def recent(self,device,max_age=3600):
         with closing(sqlite3.connect(self.database)) as db:
             return [dict(zip(("device","relation","peer","source","observed"),row)) for row in db.execute("SELECT * FROM topology_observations WHERE device=? AND observed>=? ORDER BY observed DESC LIMIT 100",(device,time.time()-max_age))]
+
+def enrolled_infrastructure_observations(database,now=None):
+    """Project administrator enrollments into observational twin edges. Never physical proof."""
+    now=time.time() if now is None else now
+    memory=TopologyMemory(database)
+    recorded=0
+    def valid(name):
+        return isinstance(name,str) and bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",name))
+    catalogs=(
+        ("INFRAOPS_DOCKER_RECOVERY_ENROLLMENT","hosts_container","service"),
+        ("INFRAOPS_SERVICE_RECOVERY_ENROLLMENT","runs_service","device"),
+        ("INFRAOPS_NAS_HEALTH_ENROLLMENT","provides_storage","resource"),
+        ("INFRAOPS_WAN_HEALTH_ENROLLMENT","uses_uplink","name"),
+        ("INFRAOPS_CLOUDFLARE_ENROLLMENT","uses_tunnel","device"),
+    )
+    for env_name,relation,key in catalogs:
+        try:
+            entries=json.loads(os.environ.get(env_name,"[]"))
+        except (ValueError,TypeError):
+            continue
+        if not isinstance(entries,list):
+            continue
+        for entry in entries[:30]:
+            if not isinstance(entry,dict):
+                continue
+            host=entry.get("host") or entry.get("device") or entry.get("controller") or entry.get("instance")
+            peer=entry.get(key) or entry.get("service") or entry.get("container") or entry.get("tunnel_id") or entry.get("name")
+            if valid(host) and valid(str(peer)):
+                try:
+                    memory.record(host,relation,str(peer),"enrollment",now)
+                    recorded+=1
+                except ValueError:
+                    continue
+    return {"recorded":recorded,"physical_attachment_verified":False,"authority":"none"}

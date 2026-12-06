@@ -239,6 +239,16 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **va
 				if case:
 					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 						(ident, generation, case[0], 'escalated', case[1], case[2], str(detail)[:1000], time.time()))
+					if case[2] and 'failed_attempt_record' in globals():
+						try:
+							import os
+							row=db.execute("SELECT target FROM recovery_reservation_history WHERE incident=? AND generation=? AND dispatch=? ORDER BY observed DESC LIMIT 1",(ident,generation,case[2])).fetchone() if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'").fetchone() else None
+							target_key=row[0] if row and isinstance(row[0],str) else 'operation:'+str(case[2])[:100]
+							operation_name=target_key.split(':',1)[0] if ':' in target_key else 'dispatched_repair'
+							if re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',operation_name):
+								failed_attempt_record(DB,case[0],operation_name,hashlib.sha256(target_key.encode()).hexdigest(),hashlib.sha256(json.dumps(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),sort_keys=True,separators=(',',':')).encode()).hexdigest(),'escalated',time.time())
+						except Exception:
+							pass
 			if 'settle_recovery_reservation' in globals():
 				settle_recovery_reservation(db,ident,generation,phase,time.time())
 			state = 'resolved' if phase == 'resolved' else 'analysis_incomplete' if phase == 'escalated' else phase
