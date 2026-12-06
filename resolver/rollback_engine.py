@@ -111,9 +111,9 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
         return independent_health()
     def rollback():
         baseline=authenticated()
-        if stop() is not False:
+        if not admission():
             return False
-        return guarded_rollback(baseline,target,adapter_version,read_state,compare_and_restore,stop) in ("rolled_back","already_restored")
+        return guarded_rollback(baseline,target,adapter_version,read_state,compare_and_restore,lambda: not admission()) in ("rolled_back","already_restored")
     def verify_rollback():
         return canonical_state(read_state())==authenticated().before and restored_health() is True
     return execute_repair_transaction(database,dispatch_id,mode,{"kind":"write","rollback_tested":True},initial_checks,apply,verify,rollback,verify_rollback,stop,snapshot_store=store,snapshot=snapshot,admission=admission)
