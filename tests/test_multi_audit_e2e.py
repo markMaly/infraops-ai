@@ -62,3 +62,36 @@ class MultiAuditE2E(unittest.TestCase):
             self.env["resolver_jira_multi_publish"]()
         client.append_multi_audit.assert_called_once()
         self.assertEqual(self.agent.rows("resolver_multi_jira_delivery")[0][2],"uncertain")
+
+
+    def test_unavailable_audits_do_not_starve_newer_plans(self):
+        with legacy.connect(self.agent.db) as db:
+            for i in range(8):
+                self.env["resolver_log"](db,"alert-1","multi_repair_dispatch",
+                    {"generation":i+2,"plan_id":format(i+1,"064x"),"plan":"test-plan"})
+        seen=[]
+        self.env["resolver_record_multi_audit"]=lambda ident,generation,plan_id:seen.append(plan_id) or False
+        with patch.dict(os.environ,self.flags):
+            self.env["resolver_multi_audit_tick"]()
+            self.env["resolver_multi_audit_tick"]()
+        self.assertEqual(len(set(seen)),9)
+
+    def test_delivered_history_does_not_starve_new_jira_report(self):
+        self.assertTrue(self.env["resolver_record_multi_audit"]("alert-1",1,self.plan))
+        with legacy.connect(self.agent.db) as db:
+            raw=db.execute("SELECT audit FROM resolver_multi_audit WHERE plan_id=?",(self.plan,)).fetchone()[0]
+            db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+            db.execute("INSERT INTO jira_delivery VALUES ('alert-1',1,'sent','OPS-1',?)",(time.time(),))
+            for i in range(105):
+                ident="history-"+str(i)
+                plan_id=format(i+1,"064x")
+                db.execute("INSERT INTO resolver_multi_audit VALUES (?,?,?,?,?,?)",(plan_id,ident,1,"historical",raw,1+i))
+                db.execute("INSERT INTO jira_delivery VALUES (?,1,'sent','OPS-2',?)",(ident,time.time()))
+                db.execute("INSERT INTO resolver_multi_jira_delivery VALUES (?,?,'sent','OPS-2',?)",(plan_id,hashlib.sha256(raw.encode()).hexdigest(),time.time()))
+        client=Mock()
+        self.env["resolver_jira_client"]=lambda:client
+        with patch.dict(os.environ,self.flags):
+            self.env["resolver_jira_multi_publish"]()
+            self.env["resolver_jira_multi_publish"]()
+        client.append_multi_audit.assert_called_once()
+        self.assertEqual(client.append_multi_audit.call_args.args[0],"OPS-1")
