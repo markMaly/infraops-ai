@@ -2346,7 +2346,18 @@ def resolver_multi_dispatch_tick(case,binding):
 		resolver_move(ident,generation,'escalated','Multi-step dispatch unconfirmed; inspect audit, no replay.')
 
 
+def resolver_forward_reconciliation_tick():
+	"""Reconcile abandoned sequences, never replay physical operations."""
+	try:
+		for item in forward_reconcile_abandoned(DB):
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,item['incident'],'forward_reconciliation',item)
+	except (ValueError,TypeError,KeyError,sqlite3.Error):
+		print('Forward reconciliation unavailable; quarantine retained',flush=True)
+
+
 def resolver_tick():
+	resolver_forward_reconciliation_tick()
 	resolver_executor_ack_tick()
 	resolver_multi_audit_tick()
 	resolver_multi_reconciliation_tick()
