@@ -899,6 +899,51 @@ def resolver_multi_audit_tick():
 			continue
 
 
+def resolver_multi_reconciliation_tick():
+	"""Bounded observation of the durable global quarantine; never replay."""
+	import os
+	import re
+	if os.environ.get('INFRAOPS_MULTI_RECONCILE_ENABLED')!='1':
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		resolver_multi_audit_schema(db)
+		db.execute("CREATE TABLE IF NOT EXISTS resolver_multi_reconciliation (plan_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,result TEXT,last_attempt REAL NOT NULL)")
+		if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone():
+			return
+		row=db.execute("""SELECT g.plan_id,g.incident,g.generation FROM recovery_multi_gate g
+			LEFT JOIN resolver_multi_reconciliation r ON r.plan_id=g.plan_id
+			WHERE g.slot=1 AND COALESCE(r.last_attempt,0)<=?""",(time.time()-60,)).fetchone()
+		if not row:
+			return
+		plan_id,ident,generation=row
+		db.execute("INSERT INTO resolver_multi_reconciliation VALUES (?,?,?,NULL,?) ON CONFLICT(plan_id) DO UPDATE SET last_attempt=excluded.last_attempt",(plan_id,ident,generation,time.time()))
+	try:
+		reply=device_rpc({'_ui':'multi_repair_reconcile','plan_id':plan_id})
+		if not isinstance(reply,dict) or set(reply)!={'plan_id','status','steps','automatic_replay','requires_operator_review'} or reply['plan_id']!=plan_id or reply['automatic_replay'] is not False or reply['requires_operator_review'] is not True:
+			return
+		status=reply['status']
+		if status not in ('observed','disabled','not_bound','not_enrolled','not_pending','evidence_unavailable','executor_not_quiescent','manifest_invalid','reservation_changed','transaction_changed'):
+			return
+		steps=reply['steps']
+		if not isinstance(steps,list) or len(steps)>4 or (status=='observed' and not steps) or (status!='observed' and steps):
+			return
+		for i,step in enumerate(steps):
+			if not isinstance(step,dict) or set(step)!={'step','observation'} or type(step['step']) is not int or step['step']!=i or step['observation'] not in ('original_state_observed','desired_state_observed','conflicting_state_observed','evidence_unavailable'):
+				return
+		raw=json.dumps(reply,sort_keys=True,separators=(',',':'),allow_nan=False)
+		with resolver_database.connect(DB) as db:
+			db.execute('BEGIN IMMEDIATE')
+			if db.execute("SELECT plan_id,incident,generation FROM recovery_multi_gate WHERE slot=1").fetchone()!=row:
+				return
+			prior=db.execute("SELECT result FROM resolver_multi_reconciliation WHERE plan_id=? AND incident=? AND generation=?",row).fetchone()
+			if prior and prior[0]!=raw:
+				db.execute("UPDATE resolver_multi_reconciliation SET result=? WHERE plan_id=? AND incident=? AND generation=?",(raw,*row))
+				resolver_log(db,ident,'multi_repair_reconciliation',{'generation':generation,'plan_id':plan_id,'status':status,'steps':steps,'requires_operator_review':True})
+	except Exception:
+		return
+
+
 def resolver_jira_multi_publish():
 	import os
 	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
@@ -1888,6 +1933,7 @@ def resolver_executor_ack_tick():
 def resolver_tick():
 	resolver_executor_ack_tick()
 	resolver_multi_audit_tick()
+	resolver_multi_reconciliation_tick()
 	import os
 	global RESOLVER_BACKFILL_NEXT
 	if time.monotonic()>=RESOLVER_BACKFILL_NEXT:
