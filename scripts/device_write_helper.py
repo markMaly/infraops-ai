@@ -110,6 +110,8 @@ def main():
     if os.geteuid()!=0:
         raise SystemExit("Root required")
     root=private("/var/lib/infraops-device",True)
+    if (root/"helpers.pending").exists() or (root/"helpers.pending").is_symlink():
+        raise SystemExit("Interrupted helper installation")
     policyfile=private("/etc/infraops/device-write-policy.json")
     with policyfile.open() as stream:
         raw=stream.read(32769)
@@ -128,6 +130,8 @@ def main():
         if p.exists() or p.is_symlink():
             private(p)
     def stop():
+        if (root/"helpers.pending").exists() or (root/"helpers.pending").is_symlink():
+            return True
         p=Path("/etc/infraops/device-emergency-stop")
         try:
             p.lstat()
