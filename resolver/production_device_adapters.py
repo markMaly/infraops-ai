@@ -10,7 +10,7 @@ from .executor_guard import trusted_agent_database
 def production_fence_required():
     return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
 
-def production_dispatch_token(target,dispatch):
+def production_dispatch_token(target,dispatch,*,forward_only=False):
     """Read the exact durable claimed history event; never mint a token from RPC."""
     path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
     if not trusted_agent_database(path):
@@ -21,6 +21,8 @@ def production_dispatch_token(target,dispatch):
             AND h.incident=r.incident AND h.generation=r.generation
             WHERE h.target=? AND h.dispatch=? AND h.state='claimed' AND r.state='claimed'
             LIMIT 2""",(target,dispatch)).fetchall()
+        if forward_only:
+            rows=[]
         if not rows and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_step_tokens'").fetchone():
             rows=db.execute("""SELECT h.seq FROM forward_step_tokens f
                 JOIN recovery_sequence_steps s ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
