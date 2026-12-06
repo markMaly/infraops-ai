@@ -636,8 +636,9 @@ def continuous_inspection_worker(observation_reader=None):
     import os
     while True:
         try:
-            if os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_ENABLED") == "1":
-                enrollment = json.loads(os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT", "[]"))
+            from .worker_inputs import env_flag, env_json
+            if env_flag("INFRAOPS_CONTINUOUS_INSPECTION_ENABLED"):
+                enrollment = env_json("INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT", "[]")
                 # Explicit test injection only — never treat OBSERVATIONS as production live feed.
                 inject = os.environ.get("INFRAOPS_CONTINUOUS_INSPECTION_TEST_INJECT") == "1"
                 observations = (

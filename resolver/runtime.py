@@ -593,13 +593,41 @@ def resolver_recurrence(fingerprint):
 	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
 
 
+def _resolver_eff_flag(name):
+	import os
+	fn=globals().get('env_flag')
+	if callable(fn):
+		return fn(name)
+	return os.environ.get(name)=='1'
+
+
+def _resolver_eff_raw(name, default=None):
+	import os
+	fn=globals().get('env_raw')
+	if callable(fn):
+		value=fn(name, default)
+		return default if value is None else value
+	raw=os.environ.get(name)
+	return default if raw is None or raw=='' else raw
+
+
+def _resolver_eff_json(name, default):
+	import os,json as _json
+	fn=globals().get('env_json')
+	if callable(fn):
+		return fn(name, default)
+	raw=os.environ.get(name)
+	if raw is None or raw=='':
+		return _json.loads(default) if isinstance(default,str) else default
+	return _json.loads(raw)
+
+
 def resolver_jira_client():
 	import os
-	# The operator must explicitly enroll the Jira site and project outside the UI.
-	# Credentials come from the encrypted store; legacy environment credentials remain supported.
-	origin=os.environ['INFRAOPS_JIRA_URL']
-	project=os.environ['INFRAOPS_JIRA_PROJECT']
-	device=os.environ.get('INFRAOPS_JIRA_PROFILE')
+	# Site/project may come from UI operator-config overlay; secrets stay encrypted/env.
+	origin=_resolver_eff_raw('INFRAOPS_JIRA_URL') or os.environ['INFRAOPS_JIRA_URL']
+	project=_resolver_eff_raw('INFRAOPS_JIRA_PROJECT') or os.environ['INFRAOPS_JIRA_PROJECT']
+	device=_resolver_eff_raw('INFRAOPS_JIRA_PROFILE') or os.environ.get('INFRAOPS_JIRA_PROFILE')
 	if device:
 		service,_=integration_context()
 		profile=service.resolve_for_adapter('jira',device)
@@ -612,7 +640,7 @@ def resolver_jira_client():
 def resolver_jira_open():
 	# Optional early ticket creation. A separate durable claim protects ambiguous writes.
 	import os
-	if os.environ.get('INFRAOPS_JIRA_ENABLED')!='1' or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or os.environ.get('INFRAOPS_JIRA_OPEN_ON_FIRING')!='1':
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1060,8 +1088,7 @@ def resolver_multi_reconciliation_tick():
 
 def resolver_jira_open_reconcile():
 	"""BUG-253: heal uncertain/claimed early-open via GET-only search; never create."""
-	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_OPEN_ON_FIRING')):
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -2278,9 +2305,9 @@ def resolver_forward_enrollment(case):
 	"""Explicit fingerprint binding and independent monitoring probe enrollment."""
 	import os,re
 	try:
-		if os.environ.get('INFRAOPS_FORWARD_RECOVERY_ENABLED')!='1':
+		if not _resolver_eff_flag('INFRAOPS_FORWARD_RECOVERY_ENABLED'):
 			return None
-		entries=json.loads(os.environ.get('INFRAOPS_FORWARD_RECOVERY_BINDINGS','{}'))
+		entries=_resolver_eff_json('INFRAOPS_FORWARD_RECOVERY_BINDINGS','{}')
 		if not isinstance(entries,dict) or len(entries)>128:
 			return None
 		entry=entries.get(case['fingerprint'])
@@ -2290,7 +2317,7 @@ def resolver_forward_enrollment(case):
 		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict) or set(entry['targets'])!={s['target'] for s in contract['steps']}:
 			return None
 		if entry['scenario'] in ('dns-redundancy-v1','dns-redundancy-v2'):
-			services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+			services=service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))
 			targets={name:services[alias] for name,alias in entry['targets'].items()}
 			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:
 				return None

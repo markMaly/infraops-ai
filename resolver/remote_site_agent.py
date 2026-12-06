@@ -213,7 +213,8 @@ def remote_site_agent_worker():
     import os
     while True:
         try:
-            if os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_ENABLED") == "1":
+            from .worker_inputs import env_flag, env_raw
+            if env_flag("INFRAOPS_REMOTE_SITE_AGENT_ENABLED"):
                 events = live_payload_or_skip(
                     "INFRAOPS_REMOTE_SITE_AGENT_TEST_INJECT",
                     "INFRAOPS_REMOTE_SITE_AGENT_EVENTS",
@@ -233,7 +234,7 @@ def remote_site_agent_worker():
                     )
                 # BUG-220: signed observation transport under TEST_INJECT only.
                 # Without TRANSPORT_SECRET, do not fabricate observations from env.
-                secret = os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET") or ""
+                secret = env_raw("INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET") or ""
                 if secret and test_inject_enabled("INFRAOPS_REMOTE_SITE_AGENT_TEST_INJECT"):
                     signed_body = os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_SIGNED_BODY")
                     signed_mac = os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_SIGNED_MAC")

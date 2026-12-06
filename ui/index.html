@@ -402,7 +402,58 @@ function modelRegistrySettings(root){
   }catch(error){result.textContent='Model registry unavailable: '+error.message;}finally{load.disabled=false;}
  });
 }
-async function resolverSettingsPage(root){await settings(root);await resolverSettings(root);await integrationSettings(root);await topologySettings(root);await capacitySettings(root);await complianceSettings(root);await recoveryReadinessSettings(root);await aiQualitySettings(root);modelRegistrySettings(root);await wanHealthSettings(root);await multiwanIntelSettings(root);await nasHealthSettings(root);await fibaroHealthSettings(root);await fibaroTwinSettings(root);await smarthomeHealthSettings(root);await netatmoHeatingSettings(root);await deviceClassificationSettings(root);await zyxelWifiSettings(root);await wifiRfSettings(root);await portIntelligenceSettings(root);await connectivityInvestigationSettings(root);await maintenanceRcaSettings(root);}
+async function operatorConfigSettings(root,token){
+const c=card('Operator configuration','Feature flags and enrollments. Set the first identity; smart fill derives the rest. Secrets are write-only.');root.append(c);
+if(!token){const unlock=el('button','Unlock operator configuration');unlock.type='button';unlock.addEventListener('click',()=>{const value=prompt('Integration administrator token');if(value){c.remove();operatorConfigSettings(root,value);}});c.append(unlock,el('p','Admin token required. Test-inject and bootstrap secrets stay out of this editor.','muted'));return;}
+const status=el('p','Loading…','muted');c.append(status);
+try{
+ const data=await request('/operator-config',undefined,token);status.textContent='';
+ const flagBox=el('div',undefined,'stack');flagBox.append(el('h3','Feature flags'));
+ const flagInputs={};
+ for(const item of (data.groups.flags||[])){const label=el('label',item.label||item.key),input=el('input');input.type='checkbox';input.checked=item.value===true;flagInputs[item.key]=input;label.append(input);flagBox.append(label);}
+ const saveFlags=el('button','Save flags','primary');saveFlags.type='button';
+ saveFlags.addEventListener('click',async()=>{saveFlags.disabled=true;try{const values={};for(const [k,input] of Object.entries(flagInputs))values[k]=input.checked;await request('/operator-config',{action:'save',values},token);toast('Flags saved.');}catch(e){toast(e.message||'Unable to save flags');}finally{saveFlags.disabled=false;}});
+ flagBox.append(saveFlags);c.append(flagBox);
+ const enroll=el('div',undefined,'stack');enroll.append(el('h3','Enrollment editor'),el('p','Pick a group, paste or edit JSON, or use smart fill for the first row.','muted'));
+ const group=el('select');
+ for(const [id,title] of [['forward','Forward bindings'],['dns','DNS / service recovery'],['inspection','Continuous inspection'],['poe','PoE'],['port','Port recovery'],['remote','Remote site'],['jira','Jira site'],['secrets','Secrets']])group.append(new Option(title,id));
+ const area=el('textarea');area.rows=12;area.style.width='100%';area.style.fontFamily='ui-monospace,monospace';
+ const hint=el('p','','muted');
+ function loadGroup(){
+  const items=data.groups[group.value]||[];
+  if(group.value==='jira'){area.value=JSON.stringify({INFRAOPS_JIRA_URL:(items.find(i=>i.key==='INFRAOPS_JIRA_URL')||{}).value||'',INFRAOPS_JIRA_PROJECT:(items.find(i=>i.key==='INFRAOPS_JIRA_PROJECT')||{}).value||'',INFRAOPS_JIRA_PROFILE:(items.find(i=>i.key==='INFRAOPS_JIRA_PROFILE')||{}).value||''},null,2);hint.textContent='Credentials stay in Integrations; here only URL/project/profile id.';return;}
+  if(group.value==='secrets'){area.value=JSON.stringify({INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET:''},null,2);hint.textContent='Leave blank to clear. Values are never shown after save.';return;}
+  const key=items[0]&&items[0].key;const value=items[0]?items[0].value:null;
+  area.value=JSON.stringify(value==null?(group.value==='forward'?{}:[]):value,null,2);
+  hint.textContent=key?('Writes '+key+' · source '+(items[0].source||'unset')):'';
+ }
+ group.addEventListener('change',loadGroup);loadGroup();
+ const smart=el('div',undefined,'row');
+ const fillScenario=el('button','Smart: DNS forward from fingerprint');fillScenario.type='button';
+ fillScenario.addEventListener('click',async()=>{const fp=prompt('Incident fingerprint (64 hex)');if(!fp)return;try{const r=await request('/operator-config',{action:'derive',kind:'forward_from_dns',input:{fingerprint:fp}},token);area.value=JSON.stringify(r.derived,null,2);group.value='forward';hint.textContent='Derived dns-redundancy-v2 binding with contract hash.';}catch(e){toast(e.message||'Derive failed');}});
+ const fillPoe=el('button','Smart: PoE defaults');fillPoe.type='button';
+ fillPoe.addEventListener('click',async()=>{const switchName=prompt('Switch id (first value)');if(!switchName)return;const port=prompt('Port name');if(!port)return;const endpoint=prompt('Endpoint id');if(!endpoint)return;try{const r=await request('/operator-config',{action:'derive',kind:'poe_defaults',input:{switch:switchName,port,endpoint}},token);area.value=JSON.stringify([r.derived],null,2);group.value='poe';hint.textContent='Filled max_attempts/cooldown; physical_acceptance stays false.';}catch(e){toast(e.message||'Derive failed');}});
+ const fillPort=el('button','Smart: Port defaults');fillPort.type='button';
+ fillPort.addEventListener('click',async()=>{const device=prompt('Device id');if(!device)return;const iface=prompt('Interface');if(!iface)return;try{const r=await request('/operator-config',{action:'derive',kind:'port_defaults',input:{device,interface:iface}},token);area.value=JSON.stringify([r.derived],null,2);group.value='port';}catch(e){toast(e.message||'Derive failed');}});
+ const fillPeer=el('button','Smart: clone DNS peer');fillPeer.type='button';
+ fillPeer.addEventListener('click',async()=>{try{const rows=JSON.parse(area.value);if(!Array.isArray(rows)||!rows[0])throw new Error('Need first DNS row in editor');const r=await request('/operator-config',{action:'derive',kind:'dns_peer_clone',input:rows[0]},token);area.value=JSON.stringify([rows[0],r.derived],null,2);group.value='dns';hint.textContent='Second peer suggested from the first row.';}catch(e){toast(e.message||'Clone failed');}});
+ const fillInspect=el('button','Smart: max_poll from interval');fillInspect.type='button';
+ fillInspect.addEventListener('click',async()=>{try{const rows=JSON.parse(area.value);const row=Array.isArray(rows)?rows[0]:rows;const r=await request('/operator-config',{action:'derive',kind:'inspection_max_poll',input:{interval_seconds:Number(row.interval_seconds)}},token);if(Array.isArray(rows)){rows[0].max_poll_per_hour=r.derived.max_poll_per_hour;area.value=JSON.stringify(rows,null,2);}else{row.max_poll_per_hour=r.derived.max_poll_per_hour;area.value=JSON.stringify(row,null,2);}hint.textContent='max_poll_per_hour derived from interval.';}catch(e){toast(e.message||'Derive failed');}});
+ smart.append(fillScenario,fillPoe,fillPort,fillPeer,fillInspect);
+ const saveEnroll=el('button','Validate & save enrollment','primary');saveEnroll.type='button';
+ saveEnroll.addEventListener('click',async()=>{saveEnroll.disabled=true;try{let parsed=JSON.parse(area.value);const values={};const map={forward:'INFRAOPS_FORWARD_RECOVERY_BINDINGS',dns:'INFRAOPS_SERVICE_RECOVERY_ENROLLMENT',inspection:'INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT',poe:'INFRAOPS_MIKROTIK_POE_ENROLLMENT',port:'INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT',remote:'INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT'};
+  if(group.value==='jira'){Object.assign(values,parsed);}
+  else if(group.value==='secrets'){Object.assign(values,parsed);}
+  else {values[map[group.value]]=parsed;}
+  await request('/operator-config',{action:'preview',values},token);
+  await request('/operator-config',{action:'save',values},token);
+  toast('Operator config saved.');c.remove();await operatorConfigSettings(root,token);
+ }catch(e){toast(e.message||'Unable to save enrollment');}finally{saveEnroll.disabled=false;}});
+ enroll.append(group,hint,area,smart,saveEnroll);c.append(enroll);
+ c.append(jsonDetails('Effective catalog snapshot',data));
+}catch(e){status.textContent='Operator configuration unavailable: '+(e.message||'error');}
+}
+async function resolverSettingsPage(root){await settings(root);await resolverSettings(root);await operatorConfigSettings(root);await integrationSettings(root);await topologySettings(root);await capacitySettings(root);await complianceSettings(root);await recoveryReadinessSettings(root);await aiQualitySettings(root);modelRegistrySettings(root);await wanHealthSettings(root);await multiwanIntelSettings(root);await nasHealthSettings(root);await fibaroHealthSettings(root);await fibaroTwinSettings(root);await smarthomeHealthSettings(root);await netatmoHeatingSettings(root);await deviceClassificationSettings(root);await zyxelWifiSettings(root);await wifiRfSettings(root);await portIntelligenceSettings(root);await connectivityInvestigationSettings(root);await maintenanceRcaSettings(root);}
 async function adminSnapshotPage(root,title,lede,path,emptyNote){
  head(root,title,lede);
  const c=card(title,'Read-only backend evidence. Physical writes still require explicit authorization.');

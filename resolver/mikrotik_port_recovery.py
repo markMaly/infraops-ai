@@ -163,10 +163,11 @@ def mikrotik_port_recovery_worker():
     import os
     while True:
         try:
-            if os.environ.get("INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED") == "1":
+            from .worker_inputs import env_flag, env_json
+            if env_flag("INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED"):
                 mikrotik_port_recovery_collect(
                     DB,
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT", "[]")),
+                    env_json("INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT", "[]"),
                     live_payload_or_skip("INFRAOPS_MIKROTIK_PORT_RECOVERY_TEST_INJECT", "INFRAOPS_MIKROTIK_PORT_RECOVERY_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:

@@ -25,6 +25,7 @@ Software completeness is tracked separately from physical lab acceptance. Column
 | Multi-audit author validation | Done | Done | Done | Existing | N/A | Matches forward evidence author checks |
 | Ops visibility | Done | Done | `/forward-recovery` | Done | Admin token | Sequences, quarantine, reconciliation, Jira delivery |
 | PWA shell | Done | Done | Done | Static | — | Owned jarvis-shell caches only |
+| Operator config UI | Done (typed overlay) | Partial | Deploy agent | Done | Secrets write-only | Settings → flags/enrollments + smart derive; not free-form env |
 | UI contract / mobile | Narrow CSS done | Done (hermetic) | — | Viewport matrix | Optional device soak | BUG-234 software fixed |
 | Maintenance helpers (QNAP/Plex/Fibaro/WAN/Cert) | Candidates only | Gated off | Docs | Helper tests | **Required before enable** | See `docs/p0-maintenance-acceptance.md` |
 | Bytecode hygiene | Done | N/A | N/A | `git ls-files` | N/A | BUG-207 |

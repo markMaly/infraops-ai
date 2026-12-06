@@ -228,7 +228,8 @@ def mikrotik_poe_recovery_worker():
     import os
     while True:
         try:
-            if os.environ.get("INFRAOPS_MIKROTIK_POE_ENABLED") == "1":
+            from .worker_inputs import env_flag
+            if env_flag("INFRAOPS_MIKROTIK_POE_ENABLED"):
                 # Attempts/group claims come only from durable DB — never env fabrication.
                 mikrotik_poe_collect(
                     DB,

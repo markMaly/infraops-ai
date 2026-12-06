@@ -118,9 +118,10 @@ class V235StagingTests(unittest.TestCase):
             duplicates=sorted({name for name in top_names if top_names.count(name)>1 and name not in allowlist})
             self.assertEqual(duplicates,[],f"duplicate top-level names: {duplicates}")
             symbol_names=set(top_names)
-            for required in ("remote_site_agent_snapshot","mikrotik_poe_snapshot","resolver_jira_worker","poe_write_accepted","port_write_accepted","mikrotik_physical_write_accepted"):
+            for required in ("remote_site_agent_snapshot","mikrotik_poe_snapshot","resolver_jira_worker","poe_write_accepted","port_write_accepted","mikrotik_physical_write_accepted","operator_config_request"):
                 self.assertGreaterEqual(staged.count(required),1,required)
                 self.assertIn(required,symbol_names,required)
+            self.assertGreaterEqual(staged.count("if self.path=='/operator-config':"),1)
             if sys.platform != "win32":
                 self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
