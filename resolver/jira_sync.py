@@ -85,6 +85,36 @@ class JiraHistory:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
 
+    def find_forward_evidence(self,key,sequence,proof):
+        """Read-only positive reconciliation; require original integration author."""
+        key=self._validate_key(key)
+        if not isinstance(sequence,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence) or not isinstance(proof,dict) or proof.get("sequence")!=sequence or proof.get("independent_health") is not True or proof.get("causal_attribution") is not False:
+            return False
+        operations=proof.get("operations")
+        if not isinstance(operations,list) or len(operations)>4:
+            return False
+        digest=hashlib.sha256(json.dumps(proof,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        expected="InfraOps forward sequence "+sequence+" evidence "+digest+": independent application health confirmed; "+str(len(operations))+" acknowledged starts. Observational evidence only; no automatic replay."
+        identity=self._read("/rest/api/3/myself").get("accountId")
+        if not isinstance(identity,str) or not identity:
+            return False
+        found=set()
+        total_seen=None
+        for start in range(0,500,50):
+            page=self._read("/rest/api/3/issue/"+key+"/comment?startAt="+str(start)+"&maxResults=50&orderBy=-created")
+            comments,total=page.get("comments"),page.get("total")
+            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start or type(total) is not int or total<start+len(comments) or (total_seen is not None and total!=total_seen):
+                return False
+            total_seen=total
+            for comment in comments:
+                if isinstance(comment,dict) and isinstance(comment.get("id"),str) and (comment.get("author") or {}).get("accountId")==identity and (comment.get("updateAuthor") or {}).get("accountId")==identity and self.text_from_document(comment.get("body"),8192)==expected:
+                    found.add(comment["id"])
+            if start+len(comments)>=total:
+                return len(found)==1
+            if len(comments)!=50:
+                return False
+        return False
+
     def append_forward_evidence(self,key,sequence,proof):
         key=self._validate_key(key)
         if not isinstance(sequence,str) or not re.fullmatch(r"[a-f0-9]{64}",sequence):
