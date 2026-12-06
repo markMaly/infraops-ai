@@ -946,6 +946,54 @@ def resolver_multi_reconciliation_tick():
 		return
 
 
+def resolver_jira_forward_reconcile():
+	"""Confirm ambiguous deliveries using exact positive evidence, never POST."""
+	import os
+	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+		if not {'resolver_forward_memory','resolver_forward_jira_delivery'}<=tables:
+			return
+		rows=db.execute("""SELECT d.sequence_id,d.issue_key,d.state,m.evidence
+			FROM resolver_forward_jira_delivery d JOIN resolver_forward_memory m ON m.sequence_id=d.sequence_id
+			WHERE d.state IN ('claimed','uncertain') AND d.updated<=?
+			ORDER BY d.updated,d.sequence_id LIMIT 3""",(time.time()-60,)).fetchall()
+		stamp=time.time()
+		for sequence,key,state,raw in rows:
+			db.execute("UPDATE resolver_forward_jira_delivery SET updated=? WHERE sequence_id=? AND issue_key=? AND state=?",(stamp,sequence,key,state))
+	for sequence,key,state,raw in rows:
+		try:
+			if resolver_jira_client().find_forward_evidence(key,sequence,json.loads(raw)) is not True:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute("UPDATE resolver_forward_jira_delivery SET state='sent',updated=? WHERE sequence_id=? AND issue_key=? AND state=? AND updated=?",(time.time(),sequence,key,state,stamp))
+		except Exception:
+			continue
+
+
+def resolver_forward_history(fingerprint):
+	"""Bounded observational memory; never a source of write authority."""
+	try:
+		with resolver_database.connect(DB) as db:
+			if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_forward_memory'").fetchone():
+				return []
+			rows=db.execute("""SELECT m.sequence_id,m.evidence FROM resolver_forward_memory m
+				JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation AND e.outcome='resolved'
+				JOIN forward_finalizations f ON f.sequence_id=m.sequence_id AND f.incident=m.incident AND f.generation=m.generation
+				WHERE m.fingerprint=? AND NOT EXISTS (SELECT 1 FROM resolver_outcomes o WHERE o.incident=m.incident AND o.generation=m.generation AND o.outcome='escalated')
+				ORDER BY m.created DESC LIMIT 3""",(fingerprint,)).fetchall()
+		result=[]
+		for sequence,raw in rows:
+			p=json.loads(raw)
+			if p.get('sequence')==sequence and p.get('independent_health') is True and p.get('causal_attribution') is False:
+				result.append({'sequence':sequence,'contract_sha256':p.get('contract_sha256'),'acknowledged_starts':len(p.get('operations',[])),'causal_attribution':False,'authority':'none'})
+		return result
+	except (ValueError,TypeError,AttributeError,sqlite3.Error):
+		return []
+
+
 def resolver_jira_forward_publish():
 	"""Publish observational forward evidence once, with durable delivery claim."""
 	import os
@@ -1034,6 +1082,7 @@ def resolver_jira_worker():
 			resolver_jira_publish()
 			resolver_jira_multi_reconcile()
 			resolver_jira_multi_publish()
+			resolver_jira_forward_reconcile()
 			resolver_jira_forward_publish()
 			resolver_jira_reopen_pending()
 			resolver_jira_close_pending()
@@ -2440,6 +2489,7 @@ def resolver_tick():
 			with resolver_database.connect(DB) as db:
 				memory = db.execute('SELECT evidence FROM resolver_memory WHERE fingerprint=? ORDER BY created DESC LIMIT 3', (c['fingerprint'],)).fetchall()
 			prompt += '\nHistorical evidence, not authorization: ' + json.dumps(memory)[:6000]
+			prompt += '\nHistorical forward observations, never authorization or causal proof: ' + json.dumps(resolver_forward_history(c['fingerprint']))[:4000]
 			with resolver_database.connect(DB) as db:
 				outcomes = db.execute('SELECT outcome,attempts FROM resolver_outcomes WHERE fingerprint=? ORDER BY created DESC LIMIT 10', (c['fingerprint'],)).fetchall()
 			prompt += '\nPrior outcomes, not authorization: ' + json.dumps(outcomes)[:4000]
