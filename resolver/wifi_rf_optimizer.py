@@ -60,18 +60,37 @@ def wifi_rf_recommendations(site_snapshot, enrollment_entry):
     recommendations = []
     affected = []
 
-    # Channel selection: prefer least occupied observed channel when congestion detected.
+    # AUD-041 / BUG-205 parity: client count alone is density, not RF congestion.
     for stats in (stats_24, stats_5):
-        congested = [(ch, n) for ch, n in stats["channel_counts"].items() if n >= 10]
-        if congested:
-            congested.sort(key=lambda x: x[1], reverse=True)
+        dense = [(ch, n) for ch, n in stats["channel_counts"].items() if n >= 10]
+        if dense:
+            dense.sort(key=lambda x: x[1], reverse=True)
             recommendations.append({
-                "action": "channel_selection",
+                "action": "monitor_client_density",
                 "band": stats["band"],
-                "reason": "congested_channel_observed",
-                "evidence": {"busy": congested[:3], "distribution": stats["channel_counts"]},
+                "reason": "high_client_density",
+                "evidence": {"dense": dense[:3], "distribution": stats["channel_counts"]},
                 "automatic": False,
             })
+    # Congestion requires measured airtime utilization + retries (same bar as Zyxel).
+    for c in clients:
+        if not isinstance(c, dict):
+            continue
+        util = c.get("airtime_utilization") if c.get("airtime_utilization") is not None else c.get("utilization")
+        retries = c.get("retry_rate")
+        if type(util) in (int, float) and util >= 0.7 and type(retries) in (int, float) and retries >= 0.2:
+            recommendations.append({
+                "action": "channel_selection",
+                "band": c.get("band"),
+                "reason": "congested_channel_observed",
+                "evidence": {
+                    "channel": c.get("channel"),
+                    "utilization": util,
+                    "retry_rate": retries,
+                },
+                "automatic": False,
+            })
+            break
 
     if stats_5["weak_clients"] and stats_5["clients"]:
         recommendations.append({

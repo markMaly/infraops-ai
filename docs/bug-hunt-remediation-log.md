@@ -12,6 +12,9 @@ HEAD: see latest push on `fix/bug-201-202-forward-quarantine`.
 | REM-011 | P0 | CI commit fail-closed when `resolver_settings` table missing/invalid | Fixed |
 | REM-012 | P1 | MultiWAN / management-path / 13 collectors return durable snapshot on same-second skip | Fixed |
 | REM-013 | P1 | PoE group claims expire on cooldown/recovery; advisory claims no longer burn attempts | Fixed |
+| AUD-040 | P1 | Management-path worker CHANGE/STATUS only via TEST_INJECT (`live_payload_or_skip`) | Fixed |
+| AUD-041 | P2 | Wi-Fi RF client density ≠ congestion; channel advice needs util+retries | Fixed |
+| AUD-042 | P2 | Peer observed-healthy ledger never observes under write lock | Fixed |
 
 ## 2026-12-06 — Follow-up defect sweep
 

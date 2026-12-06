@@ -1,5 +1,6 @@
 """F152: verify management path independence before network modifications."""
 from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 import json
 import re
 import sqlite3
@@ -137,13 +138,23 @@ def mikrotik_management_path_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_ENABLED") == "1":
-                change = json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_CHANGE", "{}"))
-                if change:
+                # AUD-040: CHANGE/STATUS are live feeds — only under TEST_INJECT.
+                change = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_CHANGE",
+                    "{}",
+                )
+                path_status = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_STATUS",
+                    "{}",
+                )
+                if substantive_payload(change) and path_status is not None:
                     mikrotik_management_path_collect(
                         DB,
-                        json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_ENROLLMENT", "[]")),
+                        env_json("INFRAOPS_MIKROTIK_MGMT_PATH_ENROLLMENT", "[]"),
                         change,
-                        json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_STATUS", "{}")),
+                        path_status,
                     )
         except Exception as exc:
             log_worker_failure('mikrotik_management_path', exc)

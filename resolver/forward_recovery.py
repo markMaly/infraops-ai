@@ -44,13 +44,11 @@ def ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock,
             if existing[0] not in ("verified", "observed_healthy"):
                 return False
             continue
-        if observations is not None and step["target"] in observations:
-            obs = observations[step["target"]]
-        else:
-            try:
-                obs = adapters[step["target"]]["observe"]()
-            except Exception:
-                return False
+        # AUD-042 / AUD-014: never perform network observe under a write lock.
+        # Callers must pre-collect observations; missing targets fail closed.
+        if observations is None or step["target"] not in observations:
+            return False
+        obs = observations[step["target"]]
         if obs != "healthy":
             return False
         dispatch = hashlib.sha256((sequence_id + ":" + str(i)).encode()).hexdigest()

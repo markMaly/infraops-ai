@@ -512,6 +512,26 @@ class Rem001008Followups(unittest.TestCase):
         self.assertIn("access_point_status_unknown", kinds)
         self.assertNotIn("access_point_outage", kinds)
 
+    def test_wifi_rf_density_is_not_congestion(self):
+        from resolver.wifi_rf_optimizer import wifi_rf_recommendations, wifi_rf_enrollment
+        enrollment = wifi_rf_enrollment([{"site": "nebula", "protect_iot": False, "iot_macs": []}])[0]
+        clients = [{"band": "band5", "channel": 36, "rssi": -50} for _ in range(12)]
+        out = wifi_rf_recommendations({"clients": clients, "access_points": []}, enrollment)
+        kinds = {r["reason"] for r in out["recommendations"]}
+        self.assertIn("high_client_density", kinds)
+        self.assertNotIn("congested_channel_observed", kinds)
+        congested = wifi_rf_recommendations(
+            {
+                "clients": [{
+                    "band": "band5", "channel": 36, "rssi": -50,
+                    "airtime_utilization": 0.8, "retry_rate": 0.3,
+                }],
+                "access_points": [],
+            },
+            enrollment,
+        )
+        self.assertIn("congested_channel_observed", {r["reason"] for r in congested["recommendations"]})
+
     def test_wan_same_second_returns_durable_snapshot(self):
         from resolver.wan_autonomous_healing import wan_autonomous_collect
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
