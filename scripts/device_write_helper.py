@@ -87,6 +87,11 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
                 with db:
                     db.execute("UPDATE host_writes SET status='blocked' WHERE dispatch=?",(dispatch,))
                 return "blocked"
+            # A device read may block; check stop again after it completes.
+            if stop() is not False:
+                with db:
+                    db.execute("UPDATE host_writes SET status='blocked' WHERE dispatch=? AND status='applying'",(dispatch,))
+                return "blocked"
             output=run(command)
             if kind in MAINTENANCE_HELPERS and output!="applied":
                 return "uncertain"
