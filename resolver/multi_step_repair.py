@@ -381,3 +381,55 @@ def production_multi_repair_audit(q):
             return {"status":"observed","audit":audit} if audit else {"status":"not_found"}
         except (OSError,ValueError,sqlite3.Error):
             return {"status":"unavailable"}
+
+
+def production_multi_reconcile_dispatch(q):
+    """Observe a quarantined plan using a separately compiled read-only factory."""
+    import os
+    import stat
+    from pathlib import Path
+    if not isinstance(q,dict) or set(q)!={"_ui","plan_id"} or q["_ui"]!="multi_repair_reconcile":
+        raise ValueError("Invalid reconciliation request")
+    ident=q["plan_id"]
+    if not isinstance(ident,str) or not re.fullmatch(r"[a-f0-9]{64}",ident):
+        raise ValueError("Invalid plan identity")
+    def reply(status,steps=None):
+        return {"plan_id":ident,"status":status,"steps":steps or [],
+                "automatic_replay":False,"requires_operator_review":True}
+    if os.environ.get("INFRAOPS_EXECUTOR_MULTI_RECONCILE")!="1":
+        return reply("disabled")
+    with LOCK:
+        try:
+            agent=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+            if not trusted_agent_database(agent):
+                return reply("evidence_unavailable")
+            def binding():
+                with closing(sqlite3.connect(agent.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+                    rows=db.execute("""SELECT json_extract(j.data,'$.plan'),json_extract(j.data,'$.contract_sha256')
+                        FROM resolver_journal j JOIN recovery_multi_gate g ON g.slot=1
+                        AND g.incident=j.incident AND g.generation=json_extract(j.data,'$.generation')
+                        AND g.plan_id=json_extract(j.data,'$.plan_id')
+                        WHERE j.phase='multi_repair_dispatch' AND g.plan_id=? LIMIT 2""",(ident,)).fetchall()
+                    return rows[0] if len(rows)==1 else None
+            bound=binding()
+            if not bound:
+                return reply("not_bound")
+            name,contract=bound
+            plan=PRODUCTION_MULTI_STEP_PLANS.get(name)
+            if not isinstance(plan,dict) or plan.get("contract_sha256")!=contract or not callable(plan.get("reconcile_readers")):
+                return reply("not_enrolled")
+            path=Path(BASE)/"automatic-multi-repair.sqlite"
+            info=path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
+                return reply("evidence_unavailable")
+            # Do not rebuild forward adapters, capture new baselines, or provision
+            # resources during reconciliation. The compiled factory supplies reads only.
+            readers=plan["reconcile_readers"](ident)
+            store=plan["store"](path)
+            def quiescent():
+                return (os.environ.get("INFRAOPS_EXECUTOR_MULTI_RECONCILE")=="1"
+                        and binding()==bound and plan["exclusive"]() is True)
+            result=reconcile_multi_repair(path,ident,readers,store,quiescent)
+            return reply(result["status"],[{"step":s["step"],"observation":s["observation"]} for s in result["steps"]])
+        except Exception:
+            return reply("evidence_unavailable")
