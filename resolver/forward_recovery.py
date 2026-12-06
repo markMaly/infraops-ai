@@ -55,6 +55,12 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
         if other:
             return "busy"
         if row is None:
+            # Shared agent ledger: reserve against both single-target and
+            # transactional multi-step repairs before creating a sequence.
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("recovery_reservations","recovery_multi_gate"):
+                if table in tables and db.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone():
+                    return "busy"
             db.execute("INSERT INTO recovery_sequences VALUES (?,?,'pending',0,?)",(sequence_id,digest,clock()))
             row=(digest,"pending",0)
         if row[0]!=digest:
