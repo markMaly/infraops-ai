@@ -2952,6 +2952,11 @@ def resolver_tick():
 	ident, generation, phase = c['id'], c['generation'], c['phase']
 	event = json.loads(c['event'])
 	labels = event['labels']
+	# Self-monitoring is diagnostic only; use the existing terminal Jira outbox.
+	# Do not intercept reconciliation of previously dispatched operations.
+	if phase=='diagnosing' and not c['operation'] and c['attempts']==0 and (labels.get('remediation')=='manual_review' or labels.get('component')=='infraops-soak'):
+		resolver_move(ident,generation,'escalated','Self-monitoring alert requires operator review; no automatic recovery.',expected_phase='diagnosing')
+		return
 	if event.get('origin')=='preventive_maintenance' and not c['operation'] and phase not in ('verification_review',) and not resolver_preventive_guard(c):
 		resolver_move(ident,generation,'escalated','Preventive enrollment or evidence no longer valid.')
 		return
