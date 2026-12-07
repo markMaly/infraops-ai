@@ -27,6 +27,7 @@ import urllib.request
 EXAMPLE = {
 	'database_paths': ['/REPLACE/host-visible/history.db'],
 	'executor_ledger_paths': ['/REPLACE/executor/audit/operations.jsonl'],
+	'quiescence_targets': [{'kind':'docker','id':'REPLACE-container-id'}, {'kind':'systemd','id':'REPLACE-executor.service'}],
 	'agent_path': '/REPLACE/installed/app.py',
 	'executor_path': '/REPLACE/installed/executor.py',
 	'state_path': '/var/lib/infraops-deploy/state.json',
@@ -86,9 +87,12 @@ def sandbox_candidate_run(work,cwd,argv,timeout=300):
 	output.mkdir(mode=0o700,exist_ok=True)
 	if output.is_symlink() or not output.is_dir():
 		raise ValueError('Invalid candidate output directory')
-	if os.geteuid()==0:
-		os.chown(output,65534,65534)
-		os.chown(work/'candidate-home',65534,65534)
+	# Bubblewrap maps its requested inner UID to the invoking host UID.
+	# Keep host ownership; chown to an unmapped host UID denies writes.
+	for folder in (output,work/'candidate-home'):
+		info=folder.lstat()
+		if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+			raise ValueError('Untrusted sandbox writable directory')
 	cmd+=['--ro-bind',str(work),'/work','--bind',str(output),'/work/candidate-output','--bind',str(work/'candidate-home'),'/work/candidate-home','--chdir',inside(str(cwd))]
 	for key,value in env.items():
 		cmd+=['--setenv',key,value]
@@ -166,6 +170,7 @@ def load_config(path):
 		raise ValueError('Agent, executor and state paths must differ')
 	validate_database_paths(config)
 	validate_executor_ledgers(config)
+	validate_quiescence_targets(config)
 	return config
 
 
@@ -492,6 +497,44 @@ def preflight_lifecycle(config):
 				raise ValueError('Lifecycle executable unavailable')
 
 
+def validate_quiescence_targets(config):
+	targets=config.get('quiescence_targets')
+	if not isinstance(targets,list) or not 1<=len(targets)<=32:
+		raise ValueError('Explicit quiescence_targets required')
+	seen=set()
+	for row in targets:
+		if not isinstance(row,dict) or set(row)!={'kind','id'} or not isinstance(row['id'],str):
+			raise ValueError('Invalid quiescence target')
+		kind,ident=row['kind'],row['id']
+		if not ((kind=='docker' and re.fullmatch(r'[a-f0-9]{64}',ident)) or (kind=='systemd' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,100}\\.(?:service|timer|socket|path)',ident))):
+			raise ValueError('Invalid quiescence identity')
+		if (kind,ident) in seen:
+			raise ValueError('Duplicate quiescence target')
+		seen.add((kind,ident))
+	return targets
+
+
+def observe_quiescence(config,stopped=False):
+	"""Check explicitly enrolled identities, not service names inferred from commands."""
+	for row in validate_quiescence_targets(config):
+		ident=row['id']
+		if row['kind']=='docker':
+			fmt='{{.Id}}|{{.State.Status}}|{{.State.Pid}}|{{.HostConfig.RestartPolicy.Name}}'
+			raw=run(['/usr/bin/docker','inspect','--type','container','--format',fmt,'--',ident],timeout=8).decode().strip()
+			parts=raw.split('|')
+			if len(parts)!=4 or parts[0]!=ident or parts[3]!='no':
+				raise RuntimeError('Docker identity or restart policy unsafe')
+			if stopped and (parts[1]!='exited' or parts[2]!='0'):
+				raise RuntimeError('Docker quiescence not verified')
+		else:
+			raw=run(['/usr/bin/systemctl','show','--property=Id,LoadState,ActiveState,SubState,MainPID,ControlPID','--',ident],timeout=8).decode()
+			fields=dict(line.split('=',1) for line in raw.splitlines())
+			if fields.get('Id')!=ident or fields.get('LoadState')!='loaded':
+				raise RuntimeError('Systemd identity unavailable')
+			if stopped and (fields.get('ActiveState')!='inactive' or fields.get('SubState')!='dead' or fields.get('MainPID','0')!='0' or fields.get('ControlPID','0')!='0'):
+				raise RuntimeError('Systemd quiescence not verified')
+
+
 def database_preflight(config):
 	# Read-only schema/quick_check; include WAL and journal bytes in estimates.
 	result=[]
@@ -558,6 +601,7 @@ def install(config, plan, sources):
 	ledgers=[]
 	if plan['route']:
 		preflight_lifecycle(config)
+		observe_quiescence(config)
 		estimates=database_preflight(config)
 		ledgers=validate_executor_ledgers(config)
 	check_install_space(config, original, sources, previous_state, estimates+ledgers)
@@ -589,6 +633,7 @@ def install(config, plan, sources):
 		if plan['route']:
 			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
+			observe_quiescence(config,stopped=True)
 			stop_confirmed = True
 			stopped_estimates=database_preflight(config)
 			if [(r['path'],r['device'],r['inode']) for r in stopped_estimates]!=[(r['path'],r['device'],r['inode']) for r in estimates]:
@@ -602,6 +647,10 @@ def install(config, plan, sources):
 			marker['database_backups']=manifest['database_backups']
 			marker['executor_ledger_backups']=manifest['executor_ledger_backups']
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
+			# An unexpected restart invalidates the previously confirmed stop.
+			stop_confirmed=False
+			observe_quiescence(config,stopped=True)
+			stop_confirmed=True
 			touched = True
 			for key, data in sources.items():
 				atomic_write(Path(config[key]), data, metadata[key])
@@ -625,6 +674,7 @@ def install(config, plan, sources):
 		if touched:
 			try:
 				lifecycle(config, 'stop_commands')
+				observe_quiescence(config,stopped=True)
 			except Exception as failure:
 				failures.append('stop: ' + type(failure).__name__)
 			if candidate_start_attempted:

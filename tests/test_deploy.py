@@ -46,6 +46,10 @@ class DeploymentTests(unittest.TestCase):
 		ledger.write_text('{"status":"executed"}\n')
 		ledger.chmod(0o600)
 		self.config['executor_ledger_paths']=[str(ledger)]
+		self.config['quiescence_targets']=[{'kind':'docker','id':'a'*64}]
+		patcher=mock.patch.object(DEPLOY,'observe_quiescence')
+		self.quiescence=patcher.start()
+		self.addCleanup(patcher.stop)
 		self.config['command_cwd'] = str(self.base)
 		self.config['stop_commands'] = [['true', 'stop']]
 		self.config['start_commands'] = [['true', 'start']]
@@ -441,6 +445,26 @@ class DeploymentTests(unittest.TestCase):
 		DEPLOY.os.link(target,self.base/'hard.py')
 		with self.assertRaises(ValueError):
 			DEPLOY.read_candidate_output(self.base,target)
+
+	def test_unverified_stop_keeps_pending_and_does_not_replace(self):
+		original=DEPLOY.installed_sources(self.config)
+		self.quiescence.side_effect=[None,RuntimeError('still running')]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError,'quiescence unknown'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		lifecycle.assert_called_once_with(self.config,'stop_commands')
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+
+	def test_restart_after_backup_keeps_pending(self):
+		original=DEPLOY.installed_sources(self.config)
+		self.quiescence.side_effect=[None,None,RuntimeError('restarted')]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError,'quiescence unknown'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		lifecycle.assert_called_once()
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
 
 
 if __name__ == '__main__':
