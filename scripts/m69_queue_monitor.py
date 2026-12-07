@@ -171,6 +171,26 @@ def collect(path, now=None):
                     emit("recovery_episodes",count,'{outcome="'+state+'"}')
                 emit("verified_repair_duration_seconds_sum",duration_sum)
                 emit("verified_repair_duration_seconds_count",duration_count)
+            # Recent inference observations, not active provider probes.
+            ai_ready="resolver_journal" in tables
+            emit("ai_backend_schema_available",int(ai_ready))
+            if ai_ready:
+                states=dict.fromkeys(("local","cloud"))
+                for backend in states:
+                    states[backend]=dict.fromkeys(("success","failed","circuit_open"),0)
+                for stamp,raw in db.execute("SELECT ts,data FROM resolver_journal WHERE phase='ai_backend' AND ts>=? ORDER BY ts DESC LIMIT 10001",(now-900,)):
+                    if time.monotonic()>deadline or sum(sum(v.values()) for v in states.values())>=10000:
+                        raise ValueError("AI observation scan limit")
+                    age(now,stamp)
+                    event=json.loads(raw)
+                    if not isinstance(event,dict) or event.get("backend") not in states or not isinstance(event.get("outcome"),str):
+                        raise ValueError("Invalid AI observation")
+                    outcome=event["outcome"]
+                    states[event["backend"]][outcome if outcome in ("success","circuit_open") else "failed"]+=1
+                for backend,counts in states.items():
+                    emit("ai_backend_observations",sum(counts.values()),'{backend="'+backend+'"}')
+                    for outcome,count in counts.items():
+                        emit("ai_backend_recent_events",count,'{backend="'+backend+'",outcome="'+outcome+'"}')
             jira_ready={"resolver_jira_outbox","jira_delivery"}<=tables
             emit("jira_schema_available",int(jira_ready))
             if jira_ready:
