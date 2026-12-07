@@ -111,7 +111,7 @@ class V235StagingTests(unittest.TestCase):
                         self.assertEqual(ns["check_stop"]({"_ui":op}),"continue",op)
             with mock.patch.object(executor_guard,"unified_executor_stop_active",side_effect=OSError):
                 self.assertEqual(ns["check_stop"]({"_ui":"forward_recovery_step"})["status"],"blocked")
-            with mock.patch.object(executor_guard,"unified_executor_stop_active",return_value=False):
+            with mock.patch.object(executor_guard,"unified_executor_stop_active",return_value=False),mock.patch.object(executor_guard,"executor_distributed_quarantine_active",return_value=False):
                 self.assertEqual(ns["check_stop"]({"_ui":"full_auto_service_start"}),"continue")
             manual=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Multi-step write quarantine active" in ast.unparse(n))
             wrapper=ast.parse("def check_manual(action):\n    pass")

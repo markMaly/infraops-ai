@@ -90,8 +90,12 @@ def poe_cycle_command(identity, port, object_id):
         ':local p [/interface ethernet find where name="' + port + '"]; '
         ':if ([:len $p] != 1) do={ :error "not unique" }; '
         ':if ([:tostr $p] != "' + object_id + '") do={ :error "object changed" }; '
+        ':if ([/interface ethernet get $p disabled] != false) do={ :error "port disabled" }; '
+        ':if ([/interface ethernet poe get $p poe-out] != "auto-on") do={ :error "PoE mode changed" }; '
         '/interface ethernet poe set $p poe-out=off; :delay 3s; '
-        '/interface ethernet poe set $p poe-out=auto-on'
+        ':if ([/interface ethernet poe get $p poe-out] != "off") do={ :error "PoE state changed" }; '
+        '/interface ethernet poe set $p poe-out=auto-on; '
+        ':if ([/interface ethernet poe get $p poe-out] != "auto-on") do={ :error "PoE restoration unverified" }'
     )
 
 

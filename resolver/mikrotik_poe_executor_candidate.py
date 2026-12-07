@@ -1,0 +1,70 @@
+"""PoE execution candidate for isolated acceptance only; not wired to live RPC.
+
+Injected adapters must be independently reviewed. A local ledger is not a
+RouterOS atomic fence. Any interrupted or ambiguous operation blocks all further
+cycles until a separately implemented operator reconciliation procedure.
+"""
+import math
+import re
+import sqlite3
+import time
+from contextlib import closing
+from .mikrotik_physical_acceptance import poe_cycle_command
+
+def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,clock=time.time):
+    required={"switch","port","endpoint","identity","object_id","role","physical_acceptance","management_independent","max_attempts","cooldown_seconds"}
+    if not isinstance(spec,dict) or set(spec)!=required or spec["role"]!="access" or spec["physical_acceptance"] is not True or spec["management_independent"] is not True:
+        return "blocked"
+    spec=dict(spec)
+    if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return "blocked"
+    if not all(isinstance(spec[k],str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",spec[k]) for k in ("switch","port","endpoint")) or type(spec["max_attempts"]) is not int or not 1<=spec["max_attempts"]<=3 or type(spec["cooldown_seconds"]) is not int or not 60<=spec["cooldown_seconds"]<=3600:
+        return "blocked"
+    try:
+        command=poe_cycle_command(spec["identity"],spec["port"],spec["object_id"])
+        now=clock()
+        def preflight():
+            evidence=observe(dict(spec))
+            if not isinstance(evidence,dict):
+                return False
+            stamp=evidence.get("observed")
+            return (type(stamp) in (int,float) and math.isfinite(stamp) and -5<=clock()-stamp<=30
+                and all(evidence.get(k)==spec[k] for k in ("switch","port","endpoint","identity","object_id","role"))
+                and evidence.get("protected") is False and evidence.get("endpoint_mapped") is True
+                and evidence.get("management_independent") is True and evidence.get("disabled") is False
+                and evidence.get("poe_out")=="auto-on" and evidence.get("application_healthy") is False
+                and evidence.get("overload") is False and admit(dict(spec),dispatch) is True)
+        if not preflight():
+            return "blocked"
+        with closing(sqlite3.connect(database)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS poe_execution_claims(dispatch TEXT PRIMARY KEY,device TEXT,port TEXT,created REAL,state TEXT)")
+            if db.execute("SELECT 1 FROM poe_execution_claims WHERE dispatch=? OR state NOT IN ('verified','blocked') LIMIT 1",(dispatch,)).fetchone():
+                return "blocked"
+            count,last=db.execute("SELECT COUNT(*),MAX(created) FROM poe_execution_claims WHERE device=? AND port=? AND state<>'blocked'",(spec["switch"],spec["port"])).fetchone()
+            if count>=spec["max_attempts"] or (last is not None and now-last<spec["cooldown_seconds"]):
+                return "blocked"
+            db.execute("INSERT INTO poe_execution_claims VALUES (?,?,?,?,'claimed')",(dispatch,spec["switch"],spec["port"],now))
+    except Exception:
+        return "blocked"
+    outcome="uncertain"
+    try:
+        if not preflight():
+            outcome="blocked"
+        else:
+            with closing(sqlite3.connect(database)) as db,db:
+                if db.execute("UPDATE poe_execution_claims SET state='executing' WHERE dispatch=? AND state='claimed'",(dispatch,)).rowcount!=1:
+                    return "uncertain"
+            if admit(dict(spec),dispatch) is not True:
+                outcome="blocked"
+            else:
+                started=clock()
+                if apply(dict(spec),command,dispatch) is True:
+                    proof=verify(dict(spec),started)
+                    if isinstance(proof,dict) and all(proof.get(k)==spec[k] for k in ("switch","port","endpoint","identity","object_id")) and proof.get("application_healthy") is True and proof.get("poe_out")=="auto-on" and proof.get("disabled") is False and type(proof.get("observed")) in (int,float) and started<proof["observed"]<=clock()+5:
+                        outcome="verified"
+    except Exception:
+        pass
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("UPDATE poe_execution_claims SET state=? WHERE dispatch=? AND state IN ('claimed','executing')",(outcome,dispatch))
+    return outcome
