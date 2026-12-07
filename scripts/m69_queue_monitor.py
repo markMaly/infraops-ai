@@ -113,6 +113,15 @@ def collect(path, now=None):
                 emit("execution_claims_unresolved",count,label)
                 emit("execution_claims_stale",stale,label)
                 emit("execution_claim_oldest_age_seconds",oldest,label)
+            # Reuse the actual forward admission guard instead of inferring
+            # quarantine solely from the terminal sequence state.
+            forward_ready={"recovery_sequences","forward_step_tokens","recovery_sequence_steps","forward_reconciliation"}<=tables
+            emit("forward_quarantine_evidence_available",int(forward_ready))
+            if forward_ready:
+                from resolver.executor_guard import forward_recovery_quarantine
+                emit("forward_quarantine_active",int(forward_recovery_quarantine(db)))
+                if time.monotonic()>deadline:
+                    raise ValueError("Forward quarantine scan deadline")
             # Aggregate only enrolled credential profiles. Never expose device names,
             # endpoints, credentials or arbitrary database strings as metric labels.
             adapter_ready={"integration_credentials","integration_check_status"}<=tables
