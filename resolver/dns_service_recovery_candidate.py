@@ -10,15 +10,21 @@ import time
 from contextlib import closing
 from .dns_peer_protection import reserve, mark_uncertain
 from .dns_recovery_fencing import issue, owns
+from .dns_recovery_verification import record
+from copy import deepcopy
 from .dns_failure_detection import classify
 from .dns_live_probe import dns_probe_enrollment
 
 
-def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.time):
+def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.time,baseline=None,collect_verification=None):
     if role not in ("dns1","dns2") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+        return "blocked"
+    strict=baseline is not None or collect_verification is not None
+    if strict and (not isinstance(baseline,dict) or not callable(collect_verification)):
         return "blocked"
     claimed=False
     try:
+        approved=deepcopy(baseline) if strict else None
         targets=dns_probe_enrollment(enrollment)
         target=next(t for t in targets if t["role"]==role)
         peer="dns2" if role=="dns1" else "dns1"
@@ -64,6 +70,7 @@ def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.t
             mark_uncertain(database,role,dispatch)
             return "uncertain"
         outcome="uncertain"
+        samples=None
         if start(dict(target),dispatch) is True:
             after=evidence()
             finished=clock()
@@ -74,11 +81,16 @@ def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.t
                 stamps=[p["udp"],p["tcp"],e["doh"]["observed"],e["dot"]["observed"],after["services"][name]["observed"]]
                 return all(type(t) in (int,float) and math.isfinite(t) and started<t<=finished for t in stamps)
             if all(members[name]["state"]=="HEALTHY" and members[name]["process"]=="running" and post_fresh(name) for name in (role,peer)):
+                if strict:
+                    samples=collect_verification(deepcopy(targets),started)
                 outcome="verified_reserved"
         with closing(sqlite3.connect(database,timeout=2)) as db,db:
             db.execute("BEGIN IMMEDIATE")
             if not owns(db,role,dispatch,token):
                 raise ValueError("Fence ownership lost")
+            if outcome=="verified_reserved" and strict:
+                if not record(db,role,dispatch,token,targets,approved,samples,started=started,now=clock()):
+                    outcome="uncertain"
             if db.execute("UPDATE dns_recovery_attempts SET state=? WHERE dispatch=? AND role=? AND state='executing'",(outcome,dispatch,role)).rowcount!=1:
                 raise ValueError("Attempt changed")
         if outcome=="uncertain":
