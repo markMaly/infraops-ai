@@ -514,6 +514,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			raise ValueError('Empty local model response')
 		return report
 	def cloud():
+		if mode=='local_only' or resolver_settings().get('ai_mode') not in ('local_first','cloud_first','hybrid'):
+			raise RuntimeError('Cloud inference is not authorized by current routing policy')
 		# Cloud receives only a fixed incident category and bounded outcome metadata.
 		# Do not send free-form labels, previous reports, topology or local credentials.
 		# Direct model call avoids chat history and tool-result leakage.
@@ -532,6 +534,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
 		# Use the same transactional budget ledger as the existing chat API.
 		reservation=reserve_cost(payload,session,True)
+		if resolver_settings().get('ai_mode') not in ('local_first','cloud_first','hybrid'):
+			raise RuntimeError('Cloud authorization revoked before transport')
 		with opener.open(request, timeout=20) as response:
 			raw=response.read(1048577)
 		if len(raw)>1048576:
@@ -564,7 +568,9 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,**decision})
 	providers={'local':local,'cloud':cloud}
-	backends=[(name,providers[name]) for name in decision['backends']]
+	# Routing plugins may restrict or reorder providers, never grant new authority.
+	allowed={'local'} if mode=='local_only' else {'local','cloud'}
+	backends=[(name,providers[name]) for name in dict.fromkeys(decision['backends']) if name in allowed]
 	for name, backend in backends:
 		circuit_key=('local',model,endpoint) if name=='local' else ('cloud',cloud_model)
 		# Retire expired entries so configuration changes do not accumulate indefinitely.

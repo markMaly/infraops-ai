@@ -37,11 +37,11 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('def preventive_maintenance_worker():',staged)
             self.assertIn("if self.path=='/maintenance':",staged)
             self.assertIn("if self.path=='/certificate-health':",staged)
-            self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
+            self.assertIn("start_observed_worker('certificate_health_worker',certificate_health_worker)",staged)
             # The full V2.34 -> V2.35 staging path must register each worker
             # and each endpoint once, not apply overlapping incremental hooks.
             import re
-            workers=re.findall(r"threading\.Thread\(target=([a-z_]+_worker),daemon=True\)\.start\(\)",staged)
+            workers=re.findall(r"start_observed_worker\('([a-z_]+_worker)',\1\)",staged)
             for name in ("netatmo_heating_worker","smarthome_dependency_worker","hdhomerun_tv_worker","cross_site_dr_worker","maintenance_calendar_worker","infrastructure_evolution_worker","continuous_inspection_worker","recovery_eligibility_worker","mikrotik_router_health_worker","mikrotik_management_path_worker","wan_autonomous_healing_worker","offline_independence_worker","platform_reliability_worker","advanced_diagnostics_worker","operational_memory_advanced_worker","infrastructure_simulation_worker","personal_automation_worker"):
                 self.assertEqual(workers.count(name),1,name)
             for route in ("netatmo-heating","smarthome-dependency","hdhomerun-tv","cross-site-dr","maintenance-calendar","infrastructure-evolution","continuous-inspection","recovery-eligibility","mikrotik-router-health","mikrotik-management-path","wan-autonomous","offline-independence","platform-reliability","advanced-diagnostics","operational-memory","infrastructure-simulation","personal-automation"):
@@ -139,7 +139,8 @@ class V235StagingTests(unittest.TestCase):
                 self.assertFalse(ns["application_admin_authorized"](h))
             get=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="do_GET")
             post=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="do_POST")
-            self.assertIn("application_admin_authorized",ast.unparse(get.body[1]))
+            self.assertIn("application_admin_authorized",ast.unparse(get.body[0]))
+            self.assertIn("application_admin_authorized",ast.unparse(get.body[2]))
             self.assertIn("application_admin_authorized",ast.unparse(post.body[1]))
 
             top_names=[]
