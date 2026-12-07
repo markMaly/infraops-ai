@@ -122,3 +122,66 @@ groups:
           component: infraops-soak
         annotations:
           summary: "Jira delivery requires reconciliation"
+      - alert: InfraOpsCollectorFailed
+        expr: "infraops_soak_collector_success{job=\"infraops-soak\"} != 1"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector reports unsuccessful diagnostics"
+      - alert: InfraOpsCollectorCompletionMissing
+        expr: "up{job=\"infraops-soak\"} unless on(job,instance) infraops_soak_collector_completed_timestamp_seconds{job=\"infraops-soak\"}"
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector completion evidence missing"
+      - alert: InfraOpsCollectorCompletionInvalid
+        expr: "time() - infraops_soak_collector_completed_timestamp_seconds{job=\"infraops-soak\"} > 180 or infraops_soak_collector_completed_timestamp_seconds{job=\"infraops-soak\"} - time() > 5"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector completion timestamp stale or in future"
+      - alert: InfraOpsDatabaseIntegrityFailed
+        expr: "infraops_soak_queue_database_integrity_ok{job=\"infraops-soak\"} == 0"
+        for: 0m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "SQLite integrity check failed; operator review required"
+      - alert: InfraOpsDatabaseLocked
+        expr: "infraops_soak_queue_database_locked{job=\"infraops-soak\"} == 1"
+        for: 2m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "SQLite remains locked"
+      - alert: InfraOpsExecutionClaimsStale
+        expr: "infraops_soak_queue_execution_claims_stale{job=\"infraops-soak\"} > 0"
+        for: 1m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Unresolved physical execution claim; retain quarantine"
+      - alert: InfraOpsSoakScrapeFailed
+        expr: "up{job=\"infraops-soak\"} == 0"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Soak exporter scrape failed"
