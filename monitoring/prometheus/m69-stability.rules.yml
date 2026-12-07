@@ -185,3 +185,66 @@ groups:
           remediation: manual_review
         annotations:
           summary: "Soak exporter scrape failed"
+      - alert: InfraOpsAgentEmergencyStopActive
+        expr: "infraops_soak_queue_agent_stop_active{job=\"infraops-soak\"} == 1"
+        for: 0m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Agent emergency stop is active; do not clear automatically"
+      - alert: InfraOpsAgentEmergencyStopUnknown
+        expr: "infraops_soak_queue_agent_stop_observed{job=\"infraops-soak\"} == 0 or (infraops_soak_queue_up{job=\"infraops-soak\"} == 1 unless on(job,instance) infraops_soak_queue_agent_stop_observed{job=\"infraops-soak\"})"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Persisted agent emergency stop evidence unavailable"
+      - alert: InfraOpsQuarantineClaimsPresent
+        expr: "infraops_soak_queue_quarantine_claims{job=\"infraops-soak\"} > 0"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Quarantine ledger claims require operator reconciliation"
+      - alert: InfraOpsAdapterChecksFailed
+        expr: "infraops_soak_queue_adapter_profiles{job=\"infraops-soak\",status=\"check_failed\"} > 0"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Integration connection checks failed"
+      - alert: InfraOpsAdapterEvidenceStale
+        expr: "infraops_soak_queue_adapter_profiles{job=\"infraops-soak\",status=~\"stale|unknown\"} > 0"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Integration health evidence stale or unknown"
+      - alert: InfraOpsAIBackendRecentFailures
+        expr: "infraops_soak_queue_ai_backend_recent_events{job=\"infraops-soak\",outcome=\"failed\"} >= 3"
+        for: 2m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Recent AI backend failures; availability not independently verified"
+      - alert: InfraOpsAIBackendCircuitObserved
+        expr: "infraops_soak_queue_ai_backend_recent_events{job=\"infraops-soak\",outcome=\"circuit_open\"} > 0"
+        for: 1m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Recent AI circuit breaker rejection; current state not independently verified"
