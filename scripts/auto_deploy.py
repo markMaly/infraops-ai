@@ -48,6 +48,8 @@ def main():
         root_owned(Path(config[key]))
     for database in deploy.validate_database_paths(config):
         root_owned(database.parent)
+    for ledger in deploy.validate_executor_ledgers(config):
+        root_owned(Path(ledger['path']))
     # Existing backup directory or its nearest existing parent must be trusted.
     backup_parent = Path(config['backup_root'])
     while not backup_parent.exists():

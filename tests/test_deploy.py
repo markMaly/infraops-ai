@@ -42,6 +42,10 @@ class DeploymentTests(unittest.TestCase):
 			db.execute('CREATE TABLE evidence (id INTEGER PRIMARY KEY)')
 			db.execute('INSERT INTO evidence VALUES (1)')
 		self.config['database_paths']=[str(database)]
+		ledger=self.base/'operations.jsonl'
+		ledger.write_text('{"status":"executed"}\n')
+		ledger.chmod(0o600)
+		self.config['executor_ledger_paths']=[str(ledger)]
 		self.config['command_cwd'] = str(self.base)
 		self.config['stop_commands'] = [['true', 'stop']]
 		self.config['start_commands'] = [['true', 'start']]
@@ -399,6 +403,21 @@ class DeploymentTests(unittest.TestCase):
 		with mock.patch.object(DEPLOY,'run') as run:
 			DEPLOY.lifecycle(self.config,'stop_commands')
 			self.assertEqual(run.call_args.kwargs['timeout'],60)
+
+	def test_executor_ledger_backup_exact_bytes(self):
+		with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health'):
+			backup=DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		row=json.loads((backup/'deployment.json').read_text())['executor_ledger_backups'][0]
+		self.assertEqual((backup/row['file']).read_bytes(),Path(row['source']).read_bytes())
+		self.assertEqual(row['sha256'],DEPLOY.digest((backup/row['file']).read_bytes()))
+		self.assertFalse(row['automatic_restore'])
+
+	def test_missing_ledger_prevents_service_stop(self):
+		Path(self.config['executor_ledger_paths'][0]).unlink()
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaises(OSError):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
 
 
 if __name__ == '__main__':

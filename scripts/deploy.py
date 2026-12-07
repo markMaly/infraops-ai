@@ -26,6 +26,7 @@ import urllib.request
 
 EXAMPLE = {
 	'database_paths': ['/REPLACE/host-visible/history.db'],
+	'executor_ledger_paths': ['/REPLACE/executor/audit/operations.jsonl'],
 	'agent_path': '/REPLACE/installed/app.py',
 	'executor_path': '/REPLACE/installed/executor.py',
 	'state_path': '/var/lib/infraops-deploy/state.json',
@@ -95,6 +96,7 @@ def load_config(path):
 	if len(set(paths)) != 3:
 		raise ValueError('Agent, executor and state paths must differ')
 	validate_database_paths(config)
+	validate_executor_ledgers(config)
 	return config
 
 
@@ -114,6 +116,64 @@ def validate_database_paths(config):
 			raise ValueError('Invalid or duplicate database identity')
 		seen.add(identity)
 	return [Path(v) for v in values]
+
+
+def validate_executor_ledgers(config):
+	values=config.get('executor_ledger_paths')
+	if not isinstance(values,list) or not 1<=len(values)<=128:
+		raise ValueError('Explicit executor_ledger_paths required')
+	reserved={Path(config[k]).resolve() for k in ('agent_path','executor_path','state_path')}
+	reserved.update(p.resolve() for p in validate_database_paths(config))
+	seen=set()
+	result=[]
+	for value in values:
+		if not isinstance(value,str) or not Path(value).is_absolute() or 'REPLACE' in value:
+			raise ValueError('Invalid executor ledger path')
+		path=Path(value)
+		info=path.lstat()
+		ident=(info.st_dev,info.st_ino)
+		if path.resolve()!=path or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode&0o077 or ident in seen or path in reserved:
+			raise ValueError('Invalid or duplicate private executor ledger')
+		if path.suffix not in ('.json','.jsonl'):
+			raise ValueError('Only explicit JSON/JSONL executor ledgers; SQLite belongs in database_paths')
+		seen.add(ident)
+		result.append({'path':str(path),'device':info.st_dev,'inode':info.st_ino,'estimated_bytes':info.st_size})
+	return result
+
+
+def backup_executor_ledgers(config,backup,expected):
+	# Copy exact bytes; no interpretation, replay, or implicit restoration.
+	current=validate_executor_ledgers(config)
+	if [(r['path'],r['device'],r['inode']) for r in current]!=[(r['path'],r['device'],r['inode']) for r in expected]:
+		raise ValueError('Executor ledger identity changed')
+	result=[]
+	for index,row in enumerate(current):
+		path=Path(row['path'])
+		name=f'executor-ledger-{index}.bak'
+		dest=backup/name
+		fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+		with os.fdopen(fd,'rb') as src:
+			before=os.fstat(src.fileno())
+			identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+			if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_mode&0o077 or (before.st_dev,before.st_ino)!=(row['device'],row['inode']):
+				raise ValueError('Executor ledger changed before backup')
+			checksum=hashlib.sha256()
+			outfd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+			with os.fdopen(outfd,'wb') as out:
+				for chunk in iter(lambda:src.read(1048576),b''):
+					checksum.update(chunk)
+					out.write(chunk)
+				out.flush()
+				os.fsync(out.fileno())
+			if identity(before)!=identity(os.fstat(src.fileno())) or identity(before)!=identity(path.lstat()):
+				raise ValueError('Executor ledger changed during backup')
+		private_file(dest)
+		with dest.open('rb') as copied:
+			if hashlib.file_digest(copied,'sha256').hexdigest()!=checksum.hexdigest():
+				raise ValueError('Executor ledger backup checksum mismatch')
+		result.append({'source':str(path),'file':name,'sha256':checksum.hexdigest(),'bytes':before.st_size,'automatic_restore':False})
+	sync_directory(backup)
+	return result
 
 
 def deployment_database_backup(config,backup):
@@ -414,10 +474,12 @@ def install(config, plan, sources):
 	if not plan['route'] and sources != original:
 		raise ValueError('Metadata-only deployment cannot change source hashes')
 	estimates=[]
+	ledgers=[]
 	if plan['route']:
 		preflight_lifecycle(config)
 		estimates=database_preflight(config)
-	check_install_space(config, original, sources, previous_state, estimates)
+		ledgers=validate_executor_ledgers(config)
+	check_install_space(config, original, sources, previous_state, estimates+ledgers)
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
 	sync_directory(backup.parent)
@@ -450,12 +512,14 @@ def install(config, plan, sources):
 			stopped_estimates=database_preflight(config)
 			if [(r['path'],r['device'],r['inode']) for r in stopped_estimates]!=[(r['path'],r['device'],r['inode']) for r in estimates]:
 				raise ValueError('Database identity changed after preflight')
-			check_install_space(config, original, sources, previous_state, stopped_estimates)
+			check_install_space(config, original, sources, previous_state, stopped_estimates+validate_executor_ledgers(config))
 			# Snapshot after service stop and before replacing any source.
 			manifest['database_backups']=deployment_database_backup(config,backup)
+			manifest['executor_ledger_backups']=backup_executor_ledgers(config,backup,ledgers)
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
 			marker['database_backups']=manifest['database_backups']
+			marker['executor_ledger_backups']=manifest['executor_ledger_backups']
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			touched = True
 			for key, data in sources.items():
