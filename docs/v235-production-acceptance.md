@@ -34,3 +34,36 @@ NO-GO for production deployment or enabling autonomous physical writes. GO for i
 7. Record results with exact candidate SHA, configuration hashes (not secrets), timestamps and operator approval. Re-audit before production promotion.
 
 Do not treat this report as authorization to deploy, remove quarantine, generate acceptance attestations or enable physical recovery.
+
+
+## M5 regression review — 2026-12-07
+
+Audited revision: `78f1fbf30f5e07f006fde2ffb27933250a90b0f7`. CI run 47828068135 completed successfully: 1529 tests run, 1528 passed, 1 skipped, 73% statement coverage (25228 statements, 6742 missed). This supersedes the earlier CI evidence, not the physical acceptance gates.
+
+| Gate | M5 progress | Remaining acceptance |
+|---|---|---|
+| PA-01 | PASS for audited revision | Repeat on final SHA |
+| PA-02 | Bounded database preflight and staged upgrade tests | Actual installed sources and copied production DB |
+| PA-03 | Explicit JSON/JSONL ledger and SQLite backup support | Complete host inventory, remote ledgers, offsite copy and restore drill |
+| PA-04 | Durable pending marker and no automatic old-code restart after candidate startup | Actual crash/recovery exercise and reconciliation |
+| PA-05 | Isolated PoE and port execution candidates | Production RPC still explicitly blocked; trusted live adapters, independent verification, physical lab and interrupted-cycle recovery |
+| PA-06 | v2 preview and guarded API enrollment changes | Actual DNS bindings, independent live probes and crash tests |
+| PA-07 | Authenticated ingest and persistent observation queue | Sender service, fresh live collector, actual transport test; queued observations are historical |
+| PA-08 | Lifecycle command preflight and timeout | Actual Docker/systemd identities and independent quiescence verification |
+| PA-09 | Bubblewrap invocation and output path checks | Real namespace execution, workspace permissions, dependencies, trust root and least privilege; mocked command tests do not establish sandbox effectiveness |
+| PA-10 | Generated HTTP handler negative loopback tests | Real browser, Grafana receiver, tunnel, metrics scrape and successful authenticated flows |
+| PA-11 | Jira authorization rechecks and read-retry ordering; AI routing checks | Isolated real provider tests, ticket profile binding and ambiguous mutation reconciliation |
+| PA-12 | Existing short tests | 24h soak not run |
+| PA-13 | Conservative global distributed quarantine | No resource-bound remote atomic fencing or trusted DR artifact verifier |
+| PA-14 | Enhanced signed deployer | Installed trusted deployment scripts and updated configuration including database_paths and executor_ledger_paths; operator approval |
+
+Decision remains NO-GO for production or merge into automatically deployed main. GO only for isolated staging with no production credentials or network access. M5 implementation review is complete, not all blockers closed. No physical acceptance records are minted.
+
+### Next execution order
+
+1. Rehearse sandbox on isolated Ubuntu host with actual service identity, including negative access tests, valid staged output, dependency availability and workspace permissions. Verify candidate cannot modify trusted test inputs or escape the workspace.
+2. Inventory actual deployment paths, Docker volumes, services and local/remote ledger files read-only; verify separate quiescence evidence before any installation.
+3. Rehearse upgrade from copied V2.34 state and restore to a new path; keep all write paths disabled.
+4. Exercise Grafana ingress, browser, Jira and AI against isolated services, then run long soak.
+5. Wire and test trusted physical adapters separately in a lab; never remove blocked RPC stubs solely because unit tests pass.
+
