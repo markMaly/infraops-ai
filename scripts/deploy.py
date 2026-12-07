@@ -4,6 +4,7 @@
 import argparse
 import ast
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -22,6 +23,7 @@ import urllib.request
 
 
 EXAMPLE = {
+	'database_paths': ['/REPLACE/host-visible/history.db'],
 	'agent_path': '/REPLACE/installed/app.py',
 	'executor_path': '/REPLACE/installed/executor.py',
 	'state_path': '/var/lib/infraops-deploy/state.json',
@@ -76,7 +78,41 @@ def load_config(path):
 	paths = [Path(config[k]).resolve() for k in ('agent_path', 'executor_path', 'state_path')]
 	if len(set(paths)) != 3:
 		raise ValueError('Agent, executor and state paths must differ')
+	validate_database_paths(config)
 	return config
+
+
+def validate_database_paths(config):
+	values=config.get('database_paths')
+	if not isinstance(values,list) or not 1<=len(values)<=16:
+		raise ValueError('Configure all host-visible SQLite database_paths')
+	seen=set()
+	reserved={Path(config[k]).resolve() for k in ('agent_path','executor_path','state_path')}
+	for value in values:
+		if not isinstance(value,str) or not Path(value).is_absolute() or 'REPLACE' in value:
+			raise ValueError('Invalid database path')
+		path=Path(value)
+		info=path.lstat()
+		identity=(info.st_dev,info.st_ino)
+		if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or identity in seen or path.resolve() in reserved:
+			raise ValueError('Invalid or duplicate database identity')
+		seen.add(identity)
+	return [Path(v) for v in values]
+
+
+def deployment_database_backup(config,backup):
+	# Load the trusted installed sibling, not code from the candidate snapshot.
+	spec=importlib.util.spec_from_file_location('deployment_sqlite_backup',Path(__file__).with_name('sqlite_backup.py'))
+	module=importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	result=[]
+	for index,source in enumerate(validate_database_paths(config)):
+		name=f'database-{index}.sqlite'
+		path=backup/name
+		checksum=module.online_backup(source,path)
+		module.verify_backup(path,checksum)
+		result.append({'source':str(source),'file':name,'sha256':checksum})
+	return result
 
 
 def installed_sources(config):
@@ -312,6 +348,8 @@ def install(config, plan, sources):
 		raise ValueError('Candidate source set differs from installed source set')
 	if not plan['route'] and sources != original:
 		raise ValueError('Metadata-only deployment cannot change source hashes')
+	if plan['route']:
+		validate_database_paths(config)
 	check_install_space(config, original, sources, previous_state)
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -342,6 +380,12 @@ def install(config, plan, sources):
 			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
 			stop_confirmed = True
+			# Snapshot after service stop and before replacing any source.
+			manifest['database_backups']=deployment_database_backup(config,backup)
+			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
+			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
+			marker['database_backups']=manifest['database_backups']
+			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			touched = True
 			for key, data in sources.items():
 				atomic_write(Path(config[key]), data, metadata[key])

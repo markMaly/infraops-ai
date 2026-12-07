@@ -29,7 +29,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run as root from a dedicated checkout')
-    for path in (Path(__file__).absolute(), Path(deploy.__file__).absolute(),
+    for path in (Path(__file__).absolute(), Path(deploy.__file__).absolute(), Path(deploy.__file__).absolute().with_name('sqlite_backup.py'),
                  args.repo / '.git' / 'config', args.config, args.signers):
         root_owned(path)
     config = deploy.load_config(args.config)
@@ -38,6 +38,8 @@ def main():
     deploy.private_file(state_path)
     for key in ('agent_path','executor_path','command_cwd'):
         root_owned(Path(config[key]))
+    for database in deploy.validate_database_paths(config):
+        root_owned(database.parent)
     # Existing backup directory or its nearest existing parent must be trusted.
     backup_parent = Path(config['backup_root'])
     while not backup_parent.exists():

@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sqlite3
 import tarfile
 import tempfile
 import unittest
@@ -36,6 +37,11 @@ class DeploymentTests(unittest.TestCase):
 		self.config = dict(DEPLOY.EXAMPLE)
 		for key in ('agent_path', 'executor_path', 'state_path', 'backup_root'):
 			self.config[key] = str(self.base / key)
+		database=self.base/'history.db'
+		with sqlite3.connect(database) as db:
+			db.execute('CREATE TABLE evidence (id INTEGER PRIMARY KEY)')
+			db.execute('INSERT INTO evidence VALUES (1)')
+		self.config['database_paths']=[str(database)]
 		self.config['command_cwd'] = str(self.base)
 		self.config['stop_commands'] = [['fake-service', 'stop']]
 		self.config['start_commands'] = [['fake-service', 'start']]
@@ -146,6 +152,10 @@ class DeploymentTests(unittest.TestCase):
 			backup = DEPLOY.install(self.config, plan, sources)
 		self.assertEqual(Path(self.config['agent_path']).read_bytes(), sources['agent_path'])
 		self.assertEqual((backup / 'agent_path.bak').read_bytes(), agent('2.30'))
+		manifest=json.loads((backup/'deployment.json').read_text())
+		self.assertEqual(len(manifest['database_backups']),1)
+		with sqlite3.connect(backup/manifest['database_backups'][0]['file']) as db:
+			self.assertEqual(db.execute('SELECT id FROM evidence').fetchall(),[(1,)])
 		self.assertEqual(json.loads(Path(self.config['state_path']).read_text())['commit'], plan['commit'])
 		self.assertEqual([c.args[1] for c in lifecycle.call_args_list], ['stop_commands', 'start_commands'])
 
@@ -329,6 +339,22 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(DEPLOY.installed_sources(self.config),original)
 		self.assertFalse(DEPLOY.pending_path(self.config).exists())
 		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','stop_commands','start_commands'])
+
+	def test_database_backup_failure_prevents_source_replacement(self):
+		plan=self.plan()
+		original=DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY,'deployment_database_backup',side_effect=OSError('backup failed')),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'):
+			with self.assertRaisesRegex(RuntimeError,'backup failed'):
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','start_commands'])
+
+	def test_duplicate_database_paths_denied_before_service_stop(self):
+		self.config['database_paths']*=2
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'duplicate database'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
 
 
 if __name__ == '__main__':
