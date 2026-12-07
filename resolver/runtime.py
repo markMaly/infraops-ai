@@ -611,6 +611,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 				if deadline<=now:
 					RESOLVER_BACKEND_FAILURES.pop(expired,None)
 			blocked=RESOLVER_BACKEND_FAILURES.get(circuit_key,0)>now
+		if name=='cloud' and resolver_settings().get('ai_mode') not in ('local_first','cloud_first','hybrid'):
+			continue
 		if blocked:
 			record(name, 'circuit_open')
 			continue
@@ -717,7 +719,16 @@ def resolver_jira_open():
 		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
 		if len(matches)>1:
 			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
-		key=client._validate_key(matches[0]['key']) if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		if matches:
+			key=client._validate_key(matches[0]['key'])
+		else:
+			if resolver_offline_recovery_pending() or not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
+				raise RuntimeError('Early Jira write authorization revoked')
+			with resolver_database.connect(DB) as db:
+				current=db.execute("SELECT generation,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
+			if current!=(generation,'firing'):
+				raise RuntimeError('Early Jira episode no longer firing')
+			key=client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		state='sent'
 	except Exception as exc:
 		with resolver_database.connect(DB) as db:
@@ -762,7 +773,7 @@ def resolver_jira_publish():
 		db.execute('BEGIN IMMEDIATE')
 		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
 		resolver_jira_outbox_schema(db)
-		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE d.incident IS NULL OR (d.state='read_retry' AND d.updated<=?) ORDER BY e.created,e.incident,e.generation LIMIT 1",(time.time()-60,)).fetchone()
+		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE (d.incident IS NULL OR (d.state='read_retry' AND d.updated<=?)) AND NOT EXISTS (SELECT 1 FROM resolver_jira_outbox older JOIN jira_delivery retry ON retry.incident=older.incident AND retry.generation=older.generation WHERE older.fingerprint=e.fingerprint AND retry.state='read_retry' AND (older.created,older.incident,older.generation)<(e.created,e.incident,e.generation)) ORDER BY e.created,e.incident,e.generation LIMIT 1",(time.time()-60,)).fetchone()
 		if not row: return
 		ident,generation,fingerprint,outcome,attempts=row
 		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?) ON CONFLICT(incident,generation) DO UPDATE SET state='claimed',updated=excluded.updated WHERE jira_delivery.state='read_retry'",(ident,generation,time.time()))
@@ -852,7 +863,7 @@ def resolver_jira_reopen_pending():
 	try:
 		with resolver_database.connect(DB) as db:
 			current=db.execute("SELECT generation,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
-		if current!=(generation,'firing') or any(not _resolver_eff_flag(k) for k in flags):
+		if current!=(generation,'firing') or resolver_offline_recovery_pending() or any(not _resolver_eff_flag(k) for k in flags):
 			state='cancelled'
 		else:
 			reply=resolver_jira_client().reopen_recurring_incident(key,transition)
@@ -902,7 +913,7 @@ def resolver_jira_close_pending():
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
 			return
-		if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+		if resolver_offline_recovery_pending() or any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
 			return
