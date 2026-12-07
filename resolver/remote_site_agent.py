@@ -188,6 +188,17 @@ def remote_site_agent_collect(database, enrollment, events_by_agent, connectivit
                 db.execute("DELETE FROM remote_site_agent_latest WHERE agent_id=? AND observed<=?", (agent_id, now))
 
 
+def remote_site_reconcile_enrollment(database, enrollment):
+    """Revoke cached agents without discarding nonce history."""
+    active = {s["agent_id"]:s["site_id"] for s in remote_site_agent_enrollment(enrollment)}
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS remote_site_agent_latest (agent_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
+        for ident,raw in db.execute("SELECT agent_id,result FROM remote_site_agent_latest").fetchall():
+            if ident not in active or json.loads(raw).get("site_id") != active[ident]:
+                db.execute("DELETE FROM remote_site_agent_latest WHERE agent_id=?",(ident,))
+
+
 def remote_site_agent_snapshot(database, now=None):
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db:
@@ -225,6 +236,7 @@ def remote_site_agent_worker():
         try:
             from .worker_inputs import env_flag, env_raw
             if env_flag("INFRAOPS_REMOTE_SITE_AGENT_ENABLED"):
+                remote_site_reconcile_enrollment(DB,env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT","[]"))
                 events = live_payload_or_skip(
                     "INFRAOPS_REMOTE_SITE_AGENT_TEST_INJECT",
                     "INFRAOPS_REMOTE_SITE_AGENT_EVENTS",

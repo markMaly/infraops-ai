@@ -186,7 +186,26 @@ def ai_scheduler_finish(database, control_plane, job_id, token, outcome, *, now=
         if not row:
             return False
         state = "uncertain" if row[2] <= now else ("queued" if outcome=="not_started" and row[0]<=row[1] else "failed" if outcome=="not_started" else outcome)
-        return db.execute("UPDATE ai_compute_scheduler_jobs SET state=?,token=NULL,lease_until=NULL,updated=? WHERE control_plane=? AND job_id=? AND token=? AND state='claimed'", (state,now,control_plane,job_id,token)).rowcount == 1
+        return db.execute("UPDATE ai_compute_scheduler_jobs SET state=?,token=CASE WHEN ?='uncertain' THEN token ELSE NULL END,lease_until=NULL,updated=? WHERE control_plane=? AND job_id=? AND token=? AND state='claimed'", (state,state,now,control_plane,job_id,token)).rowcount == 1
+
+
+def ai_scheduler_reconcile(database, control_plane, job_id, token, *, proof_reader, now=None):
+    """Trusted local executor adapter supplies terminal, identity-bound evidence.
+    Never requeue an ambiguous inference; only settle after verified quiescence.
+    """
+    now = time.time() if now is None else now
+    if not callable(proof_reader) or not isinstance(token,str) or not re.fullmatch(r"[a-f0-9]{32}",token):
+        return False
+    proof = proof_reader(control_plane,job_id,token)
+    if not isinstance(proof,dict) or proof.get("control_plane") != control_plane or proof.get("job_id") != job_id or proof.get("token") != token or proof.get("quiescent") is not True or proof.get("outcome") not in ("completed","failed"):
+        return False
+    stamp = proof.get("observed")
+    if type(stamp) not in (int,float) or not math.isfinite(stamp) or not -5 <= now-stamp <= 60:
+        return False
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        ai_scheduler_job_schema(db)
+        return db.execute("UPDATE ai_compute_scheduler_jobs SET state=?,token=NULL,lease_until=NULL,updated=?,result=? WHERE control_plane=? AND job_id=? AND token=? AND state='uncertain' AND updated<=?",(proof["outcome"],now,json.dumps({"reconciled":True,"observed":stamp}),control_plane,job_id,token,stamp)).rowcount == 1
 
 
 def ai_scheduler_ledger(database):

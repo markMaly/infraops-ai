@@ -249,7 +249,7 @@ def _ci_fingerprint(site, target, check):
     return hashlib.sha256(f"continuous:{site}:{target}:{check}".encode()).hexdigest()
 
 
-_CI_RESOLVABLE_PHASES = frozenset(("diagnosing", "analysis_running", "planning", "planning_running", "resolving"))
+_CI_RESOLVABLE_PHASES = frozenset(("diagnosing", "analysis_running", "planning", "planning_running", "resolving", "escalated"))
 _CI_WRITE_PHASES = frozenset(("dispatching", "awaiting_approval", "verifying", "verification_review", "review_running"))
 
 
@@ -304,6 +304,8 @@ def _ci_lifecycle_resolve(db, tables, incident, generation, phase, detail, now):
             )
     if "incidents" in tables:
         db.execute("UPDATE incidents SET state=?,updated=? WHERE id=?", ("resolved", now, incident))
+    db.execute("CREATE TABLE IF NOT EXISTS ci_recovery_observations (incident TEXT,generation INTEGER,observed REAL,PRIMARY KEY(incident,generation))")
+    db.execute("INSERT OR REPLACE INTO ci_recovery_observations VALUES (?,?,?)",(incident,generation,now))
     if "resolver_log" in tables:
         try:
             db.execute(
@@ -365,7 +367,7 @@ def continuous_inspection_resolve_recovered(database, results, now=None):
                 fingerprint = _ci_fingerprint(site, target, check)
                 rows = db.execute(
                     """SELECT id,generation,phase,started,attempt_at FROM resolver_cases
-                       WHERE fingerprint=? AND phase NOT IN ('resolved','escalated','observing')""",
+                       WHERE fingerprint=? AND phase NOT IN ('resolved','observing')""",
                     (fingerprint,),
                 ).fetchall()
                 for incident, generation, phase, started, attempt_at in rows:

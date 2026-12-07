@@ -152,12 +152,16 @@ def cross_site_dr_snapshot(database, now=None):
     return {"plans": plans, "authority": "none", "failover_enabled": False, "capacity_assumed": False}
 
 
-def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None):
+def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, remote_enrollment=None):
     """Read only current authenticated observations from the explicitly pinned agent."""
     now = time.time() if now is None else now
     plan = cross_site_dr_enrollment(enrollment)[0]
     if not isinstance(agent_id,str) or not _ID.fullmatch(agent_id):
         return None,None
+    if remote_enrollment is not None:
+        from .remote_site_agent import remote_site_agent_enrollment
+        if not any(a["agent_id"] == agent_id and a["site_id"] == plan["secondary_site"] for a in remote_site_agent_enrollment(remote_enrollment)):
+            return None,None
     with closing(sqlite3.connect(database)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_site_agent_latest'").fetchone():
             return None,None
@@ -196,7 +200,9 @@ def cross_site_dr_worker():
                 capacity = live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_CAPACITY", "{}")
                 tests = live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_TESTS", "[]")
                 if capacity is None and tests is None:
-                    capacity, tests = cross_site_dr_live_evidence(DB, enrollment, os.environ.get("INFRAOPS_CROSS_SITE_DR_AGENT_ID"))
+                    from .worker_inputs import env_json, env_flag
+                    if env_flag("INFRAOPS_REMOTE_SITE_AGENT_ENABLED"):
+                        capacity, tests = cross_site_dr_live_evidence(DB, enrollment, os.environ.get("INFRAOPS_CROSS_SITE_DR_AGENT_ID"), remote_enrollment=env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT","[]"))
                 cross_site_dr_collect(DB, enrollment, capacity, tests)
         except Exception as exc:
             log_worker_failure('cross_site_dr', exc)
