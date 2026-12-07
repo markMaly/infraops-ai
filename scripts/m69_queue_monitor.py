@@ -113,6 +113,27 @@ def collect(path, now=None):
                 emit("execution_claims_unresolved",count,label)
                 emit("execution_claims_stale",stale,label)
                 emit("execution_claim_oldest_age_seconds",oldest,label)
+            # Aggregate only enrolled credential profiles. Never expose device names,
+            # endpoints, credentials or arbitrary database strings as metric labels.
+            adapter_ready={"integration_credentials","integration_check_status"}<=tables
+            emit("adapter_health_schema_available",int(adapter_ready))
+            if adapter_ready:
+                states=dict.fromkeys(("healthy","unknown","stale","check_failed","not_enrolled","not_configured"),0)
+                for status,stamp in db.execute("""SELECT s.status,s.checked_at
+                    FROM integration_credentials c LEFT JOIN integration_check_status s
+                    ON c.integration=s.integration AND c.device=s.device"""):
+                    if time.monotonic()>deadline:
+                        raise ValueError("Adapter scan deadline")
+                    state="unknown"
+                    if type(stamp) in (int,float) and math.isfinite(stamp) and 0<=stamp<=now+5:
+                        if now-stamp>900:
+                            state="stale"
+                        elif isinstance(status,str):
+                            state={"ok":"healthy","failed":"check_failed",
+                                   "not_enrolled":"not_enrolled","not_configured":"not_configured"}.get(status,"unknown")
+                    states[state]+=1
+                for state,count in states.items():
+                    emit("adapter_profiles",count,'{status="'+state+'"}')
             jira_ready={"resolver_jira_outbox","jira_delivery"}<=tables
             emit("jira_schema_available",int(jira_ready))
             if jira_ready:
