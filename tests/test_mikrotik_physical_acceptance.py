@@ -25,7 +25,7 @@ class PhysicalAcceptanceArmingTests(unittest.TestCase):
         }])[0]
         result = evaluate_poe_recovery(spec, {
             "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-            "independent_app_ok": False, "now": 1000, "unknown_device": False,
+            "independent_app_ok": False, "now": 1000, "observed": 999, "unknown_device": False,
         }, acceptance_path="/nonexistent/poe-acceptance.json")
         self.assertTrue(result["recovery_candidate"])
         self.assertTrue(result["physical_acceptance"])
@@ -40,7 +40,7 @@ class PhysicalAcceptanceArmingTests(unittest.TestCase):
         with patch("resolver.mikrotik_physical_acceptance.poe_write_accepted", return_value=True):
             result = evaluate_poe_recovery(spec, {
                 "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-                "independent_app_ok": False, "now": 1000, "unknown_device": False,
+                "independent_app_ok": False, "now": 1000, "observed": 999, "unknown_device": False,
             })
         self.assertTrue(result["recovery_candidate"])
         self.assertTrue(result["automatic_recover"])
@@ -54,7 +54,7 @@ class PhysicalAcceptanceArmingTests(unittest.TestCase):
         with patch("resolver.mikrotik_physical_acceptance.poe_write_accepted", return_value=True):
             result = evaluate_poe_recovery(spec, {
                 "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-                "independent_app_ok": False, "now": 1000, "unknown_device": False,
+                "independent_app_ok": False, "now": 1000, "observed": 999, "unknown_device": False,
             })
         self.assertTrue(result["recovery_candidate"])
         self.assertFalse(result["automatic_recover"])
@@ -96,7 +96,7 @@ class PhysicalAcceptanceArmingTests(unittest.TestCase):
         obs = [{
             "switch": "crs328", "port": "ether10", "endpoint_unreachable": True,
             "endpoint_mapped": True, "endpoint": "ap1", "independent_app_ok": False,
-            "unknown_device": False,
+            "unknown_device": False, "observed": 999,
         }]
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)

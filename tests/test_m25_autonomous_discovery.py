@@ -117,7 +117,7 @@ class RecoveryEligibilityTests(unittest.TestCase):
         auto = classify_recovery_eligibility(
             enrollment,
             {"resource_id": "alloy", "evidence_sufficient": True},
-            {"emergency_stop": False, "fencing_ok": True, "independent_verification": True},
+            {"emergency_stop": False, "fencing_ok": True, "independent_verification": True, "maintenance_restricted": False, "recovery_in_progress": False},
             {"monitoring": 4},
         )
         self.assertEqual(auto["classification"], "automatically_recoverable")
@@ -129,6 +129,6 @@ class RecoveryEligibilityTests(unittest.TestCase):
         )
         self.assertEqual(stop["classification"], "operator_approval_required")
         unknown = classify_recovery_eligibility(
-            enrollment, {"resource_id": "unknown"}, {"emergency_stop": False, "fencing_ok": True, "independent_verification": True}, {}
+            enrollment, {"resource_id": "unknown"}, {"emergency_stop": False, "fencing_ok": True, "independent_verification": True, "maintenance_restricted": False, "recovery_in_progress": False}, {}
         )
         self.assertEqual(unknown["classification"], "unsupported_recovery")

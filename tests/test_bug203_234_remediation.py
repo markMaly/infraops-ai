@@ -347,7 +347,7 @@ class Bug210211Eligibility(unittest.TestCase):
             "physical_acceptance": False,
         }]
         incident = {"resource_id": "port1", "evidence_sufficient": True, "requires_physical_acceptance": False}
-        policy = {"emergency_stop": False, "fencing_ok": True, "independent_verification": True}
+        policy = {"emergency_stop": False, "fencing_ok": True, "independent_verification": True, "maintenance_restricted": False, "recovery_in_progress": False}
         out = classify_recovery_eligibility(enrollment, incident, policy)
         self.assertEqual(out["classification"], "operator_approval_required")
         self.assertEqual(out["reason"], "physical_acceptance_pending")
