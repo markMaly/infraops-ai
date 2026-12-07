@@ -12,6 +12,8 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import sqlite3
+from contextlib import closing
 import stat
 import subprocess
 import sys
@@ -35,8 +37,8 @@ EXAMPLE = {
 }
 
 
-def run(argv, cwd=None, *, env=None):
-	return subprocess.run(argv, cwd=cwd, env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+def run(argv, cwd=None, *, env=None, timeout=None):
+	return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
 def candidate_environment(work):
@@ -326,10 +328,58 @@ def check_health(config, version, attempts=30):
 
 def lifecycle(config, key):
 	for argv in config[key]:
-		run(argv, cwd=config['command_cwd'])
+		run(argv, cwd=config['command_cwd'],timeout=60)
 
 
-def check_install_space(config, original, sources, previous_state):
+def preflight_lifecycle(config):
+	# Resolve executables without running any lifecycle command.
+	cwd=Path(config['command_cwd'])
+	if not cwd.is_dir():
+		raise ValueError('Lifecycle working directory unavailable')
+	for key in ('stop_commands','start_commands'):
+		if not 1<=len(config[key])<=16:
+			raise ValueError('Lifecycle command count outside limit')
+		for argv in config[key]:
+			if '/' in argv[0]:
+				path=Path(argv[0])
+				if not path.is_absolute():
+					raise ValueError('Relative lifecycle executable not allowed')
+				valid=path.is_file() and os.access(path,os.X_OK)
+			else:
+				valid=shutil.which(argv[0]) is not None
+			if not valid:
+				raise ValueError('Lifecycle executable unavailable')
+
+
+def database_preflight(config):
+	# Read-only schema/quick_check; include WAL and journal bytes in estimates.
+	result=[]
+	for path in validate_database_paths(config):
+		info=path.lstat()
+		deadline=time.monotonic()+15
+		with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+			db.set_progress_handler(lambda:int(time.monotonic()>=deadline),1000)
+			if db.execute('PRAGMA quick_check(1)').fetchall()!=[('ok',)]:
+				raise ValueError('Database preflight integrity check failed')
+			pages=db.execute('PRAGMA page_count').fetchone()[0]
+			page_size=db.execute('PRAGMA page_size').fetchone()[0]
+		current=path.lstat()
+		if (current.st_dev,current.st_ino)!=(info.st_dev,info.st_ino):
+			raise ValueError('Database identity changed during preflight')
+		size=max(info.st_size,current.st_size,pages*page_size)
+		for suffix in ('-wal','-journal','-shm'):
+			try:
+				sidecar=Path(str(path)+suffix).lstat()
+			except FileNotFoundError:
+				continue
+			if not stat.S_ISREG(sidecar.st_mode) or sidecar.st_nlink!=1:
+				raise ValueError('Untrusted SQLite sidecar')
+			size+=sidecar.st_size
+		result.append({'path':str(path),'estimated_bytes':size,'device':info.st_dev,'inode':info.st_ino})
+	return result
+
+
+def check_install_space(config, original, sources, previous_state, database_estimates=()):
 	# Aggregate requirements for paths sharing a filesystem. Keep a small reserve
 	# for state, manifests, filesystem metadata and rollback temporary files.
 	needs = {}
@@ -340,7 +390,7 @@ def check_install_space(config, original, sources, previous_state):
 		device = parent.stat().st_dev
 		entry = needs.setdefault(device, [parent, 1048576])
 		entry[1] += size
-	account(Path(config['backup_root']) / 'backup', sum(map(len, original.values())) + len(previous_state or b''))
+	account(Path(config['backup_root']) / 'backup', sum(map(len, original.values())) + len(previous_state or b'') + sum(2*r['estimated_bytes'] for r in database_estimates))
 	for key, data in original.items():
 		account(config[key], max(len(data), len(sources[key])))
 	account(config['state_path'], len(previous_state or b'') + 65536)
@@ -363,9 +413,11 @@ def install(config, plan, sources):
 		raise ValueError('Candidate source set differs from installed source set')
 	if not plan['route'] and sources != original:
 		raise ValueError('Metadata-only deployment cannot change source hashes')
+	estimates=[]
 	if plan['route']:
-		validate_database_paths(config)
-	check_install_space(config, original, sources, previous_state)
+		preflight_lifecycle(config)
+		estimates=database_preflight(config)
+	check_install_space(config, original, sources, previous_state, estimates)
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
 	sync_directory(backup.parent)
@@ -395,6 +447,10 @@ def install(config, plan, sources):
 			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
 			stop_confirmed = True
+			stopped_estimates=database_preflight(config)
+			if [(r['path'],r['device'],r['inode']) for r in stopped_estimates]!=[(r['path'],r['device'],r['inode']) for r in estimates]:
+				raise ValueError('Database identity changed after preflight')
+			check_install_space(config, original, sources, previous_state, stopped_estimates)
 			# Snapshot after service stop and before replacing any source.
 			manifest['database_backups']=deployment_database_backup(config,backup)
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())

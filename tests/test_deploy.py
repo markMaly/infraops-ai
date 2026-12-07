@@ -43,8 +43,8 @@ class DeploymentTests(unittest.TestCase):
 			db.execute('INSERT INTO evidence VALUES (1)')
 		self.config['database_paths']=[str(database)]
 		self.config['command_cwd'] = str(self.base)
-		self.config['stop_commands'] = [['fake-service', 'stop']]
-		self.config['start_commands'] = [['fake-service', 'start']]
+		self.config['stop_commands'] = [['true', 'stop']]
+		self.config['start_commands'] = [['true', 'start']]
 		Path(self.config['agent_path']).write_bytes(agent('2.30'))
 		Path(self.config['executor_path']).write_bytes(b'original = True\n')
 
@@ -372,6 +372,33 @@ class DeploymentTests(unittest.TestCase):
 				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
 		self.assertNotIn('private-token',str(caught.exception))
 		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
+	def test_preflight_invalid_database_stops_before_lifecycle(self):
+		Path(self.config['database_paths'][0]).write_bytes(b'not sqlite')
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaises((ValueError,sqlite3.DatabaseError)):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
+
+	def test_missing_lifecycle_executable_stops_before_backup(self):
+		self.config['stop_commands']=[['/nonexistent/infraops-stop']]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'executable unavailable'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
+		self.assertFalse(Path(self.config['backup_root']).exists())
+
+	def test_database_estimates_are_included_in_disk_budget(self):
+		original=DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY.shutil,'disk_usage',return_value=mock.Mock(free=2*1024*1024)):
+			DEPLOY.check_install_space(self.config,original,original,None)
+			with self.assertRaisesRegex(OSError,'Insufficient free space'):
+				DEPLOY.check_install_space(self.config,original,original,None,[{'estimated_bytes':2*1024*1024}])
+
+	def test_lifecycle_timeout_is_bounded(self):
+		with mock.patch.object(DEPLOY,'run') as run:
+			DEPLOY.lifecycle(self.config,'stop_commands')
+			self.assertEqual(run.call_args.kwargs['timeout'],60)
 
 
 if __name__ == '__main__':
