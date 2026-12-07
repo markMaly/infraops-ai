@@ -76,6 +76,31 @@ def _ensure(db):
     )
 
 
+def _operator_secret_cipher():
+    from cryptography.fernet import Fernet
+    key = os.environ.get("INFRAOPS_CREDENTIAL_KEY")
+    if not key:
+        raise RuntimeError("Credential encryption key not configured")
+    return Fernet(key.encode("ascii"))
+
+
+def _operator_secret_encode(name, value):
+    payload = json.dumps({"key":name,"value":value},separators=(",",":")).encode()
+    return "fernet:v1:" + _operator_secret_cipher().encrypt(payload).decode("ascii")
+
+
+def _operator_secret_decode(name, value):
+    if not value.startswith("fernet:v1:"):
+        raise RuntimeError("Legacy plaintext secret requires replacement")
+    try:
+        payload = json.loads(_operator_secret_cipher().decrypt(value[len("fernet:v1:"):].encode("ascii")))
+        if payload["key"] != name or not isinstance(payload["value"],str):
+            raise ValueError("Secret identity mismatch")
+        return payload["value"]
+    except Exception as exc:
+        raise RuntimeError("Operator secret unavailable") from exc
+
+
 def operator_config_overlay_get(name, database=None):
     """Return overlay string for a catalogued key, or None."""
     if not isinstance(name, str) or name not in OPERATOR_CONFIG_CATALOG:
@@ -87,6 +112,8 @@ def operator_config_overlay_get(name, database=None):
         with closing(_connect(database)) as db:
             _ensure(db)
             row = db.execute("SELECT value FROM operator_config WHERE key=?", (name,)).fetchone()
+        if row and OPERATOR_CONFIG_CATALOG[name]["type"] == "secret":
+            return _operator_secret_decode(name,row[0])
         return row[0] if row else None
     except sqlite3.Error as exc:
         raise RuntimeError("Operator configuration unavailable") from exc
@@ -281,6 +308,20 @@ def operator_config_snapshot(database=None):
     for key, meta in OPERATOR_CONFIG_CATALOG.items():
         group = meta["group"]
         groups.setdefault(group, [])
+        # Secret metadata must remain accessible for replacing a legacy or
+        # undecryptable value without returning its contents.
+        if meta["type"] == "secret":
+            with closing(_connect(database)) as db:
+                _ensure(db)
+                row = db.execute("SELECT value FROM operator_config WHERE key=?",(key,)).fetchone()
+            entry = {"key":key,"label":meta["label"],"type":"secret","source":"overlay" if row else "env" if os.environ.get(key) else "unset","value":None,"configured":False}
+            try:
+                entry["configured"] = bool(_operator_secret_decode(key,row[0]) if row else os.environ.get(key))
+            except RuntimeError:
+                entry["invalid"] = True
+                entry["replacement_required"] = True
+            groups[group].append(entry)
+            continue
         entry = {
             "key": key,
             "label": meta["label"],
@@ -336,6 +377,8 @@ def operator_config_save(database, values, *, clear_keys=None):
             if OPERATOR_CONFIG_CATALOG[key]["type"] == "secret" and encoded == "":
                 db.execute("DELETE FROM operator_config WHERE key=?", (key,))
                 continue
+            if OPERATOR_CONFIG_CATALOG[key]["type"] == "secret":
+                encoded = _operator_secret_encode(key,encoded)
             db.execute(
                 "INSERT OR REPLACE INTO operator_config VALUES (?,?,?,?)",
                 (key, encoded, now, "ui"),

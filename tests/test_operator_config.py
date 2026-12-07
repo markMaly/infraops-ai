@@ -37,11 +37,33 @@ class OperatorConfigTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(oc, "operator_config_overlay_get", self._orig))
 
     def test_snapshot_redacts_secrets(self):
-        operator_config_save(self.db, {"INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET": "supersecret"})
-        snap = operator_config_snapshot(self.db)
+        from cryptography.fernet import Fernet
+        from unittest.mock import patch
+        import sqlite3
+        with patch.dict("os.environ",{"INFRAOPS_CREDENTIAL_KEY":Fernet.generate_key().decode()}):
+            operator_config_save(self.db, {"INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET": "supersecret"})
+            snap = operator_config_snapshot(self.db)
+            with sqlite3.connect(self.db) as db:
+                stored = db.execute("SELECT value FROM operator_config WHERE key LIKE '%TRANSPORT_SECRET'").fetchone()[0]
+            self.assertTrue(stored.startswith("fernet:v1:"))
+            self.assertNotIn("supersecret",stored)
+            from resolver.operator_config import operator_config_overlay_get
+            self.assertEqual(operator_config_overlay_get("INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET",self.db),"supersecret")
         secret = next(i for i in snap["groups"]["secrets"] if i["key"].endswith("TRANSPORT_SECRET"))
         self.assertTrue(secret["configured"])
         self.assertIsNone(secret["value"])
+
+    def test_legacy_plaintext_secret_is_not_used(self):
+        import sqlite3
+        from resolver.operator_config import operator_config_overlay_get
+        operator_config_snapshot(self.db)
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO operator_config VALUES (?,?,?,?)",("INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET","legacysecret",1,"ui"))
+        with self.assertRaises(RuntimeError):
+            operator_config_overlay_get("INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET",self.db)
+        entry=operator_config_snapshot(self.db)["groups"]["secrets"][0]
+        self.assertTrue(entry["replacement_required"])
+        self.assertIsNone(entry["value"])
 
     def test_flag_and_enrollment_overlay_beats_env(self):
         import os
