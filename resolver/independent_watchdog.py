@@ -175,7 +175,10 @@ def watchdog_tick(database,config,inspect=watchdog_inspect,probe=watchdog_probe,
                         db.execute("UPDATE watchdog_attempts SET status=? WHERE id=?",(outcome,claim))
                     result["status"]=outcome
             except Exception:
-                # A durable claimed/executing row remains quarantined after interruption.
+                # Unknown observations must break consecutive failure confirmation.
+                # Never remove durable claims: interrupted writes remain quarantined.
+                with db:
+                    db.execute("DELETE FROM watchdog_state WHERE service=?",(service,))
                 result["status"]="unknown"
             results.append(result)
     return results
