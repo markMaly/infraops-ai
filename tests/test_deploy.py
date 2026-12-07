@@ -149,16 +149,19 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(json.loads(Path(self.config['state_path']).read_text())['commit'], plan['commit'])
 		self.assertEqual([c.args[1] for c in lifecycle.call_args_list], ['stop_commands', 'start_commands'])
 
-	def test_health_failure_restores_sources_and_prior_ledger(self):
+	def test_health_failure_preserves_candidate_and_prior_ledger(self):
 		plan = self.plan()
 		self.ledger(plan['commit'])
 		before = Path(self.config['state_path']).read_bytes()
 		original = DEPLOY.installed_sources(self.config)
 		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
-		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=[RuntimeError('bad health'), None]):
-			with self.assertRaisesRegex(RuntimeError, 'original sources restored'):
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('bad health')) as health:
+			with self.assertRaisesRegex(RuntimeError, 'database compatibility'):
 				DEPLOY.install(self.config, plan, sources)
-		self.assertEqual(DEPLOY.installed_sources(self.config), original)
+		self.assertEqual(DEPLOY.installed_sources(self.config), sources)
+		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','start_commands','stop_commands'])
+		health.assert_called_once()
+		self.assertTrue(json.loads(DEPLOY.pending_path(self.config).read_text())['candidate_start_attempted'])
 		self.assertEqual(Path(self.config['state_path']).read_bytes(), before)
 
 	def test_rollback_failure_is_not_reported_as_success(self):
@@ -267,7 +270,7 @@ class DeploymentTests(unittest.TestCase):
 			lifecycle.assert_not_called()
 
 	def test_pending_marker_cleared_only_after_success_or_complete_rollback(self):
-		for health,remain in (([None],False),([RuntimeError('offline'),None],False),([RuntimeError('offline'),RuntimeError('still offline')],True)):
+		for health,remain in (([None],False),([RuntimeError('offline'),None],True),([RuntimeError('offline'),RuntimeError('still offline')],True)):
 			with self.subTest(remain=remain,health=health):
 				plan=self.plan()
 				original=DEPLOY.installed_sources(self.config)
@@ -278,6 +281,9 @@ class DeploymentTests(unittest.TestCase):
 						with self.assertRaises(RuntimeError):
 							DEPLOY.install(self.config,plan,original)
 				self.assertEqual(DEPLOY.pending_path(self.config).exists(),remain)
+				if remain:
+					# Independent fixture iteration, not production reconciliation.
+					DEPLOY.clear_pending(self.config)
 
 
 	def test_git_replace_ref_cannot_change_materialized_commit(self):
@@ -307,6 +313,22 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(DEPLOY.installed_sources(self.config),sources)
 		self.assertEqual([c.args[1] for c in lifecycle.call_args_list],['stop_commands','start_commands','stop_commands'])
 		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
+	def test_pre_start_source_failure_can_restore_old_sources(self):
+		plan=self.plan()
+		original=DEPLOY.installed_sources(self.config)
+		sources={'agent_path':agent('2.35'),'executor_path':b'updated=True\n'}
+		write=DEPLOY.atomic_write
+		def fail_candidate(path,data,metadata=None):
+			if path==Path(self.config['executor_path']) and data==sources['executor_path']:
+				raise OSError('simulated installation failure')
+			return write(path,data,metadata)
+		with mock.patch.object(DEPLOY,'atomic_write',side_effect=fail_candidate),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'):
+			with self.assertRaisesRegex(RuntimeError,'original sources restored'):
+				DEPLOY.install(self.config,plan,sources)
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+		self.assertFalse(DEPLOY.pending_path(self.config).exists())
+		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','stop_commands','start_commands'])
 
 
 if __name__ == '__main__':

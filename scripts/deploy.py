@@ -336,6 +336,7 @@ def install(config, plan, sources):
 	touched = False
 	lifecycle_attempted = False
 	stop_confirmed = False
+	candidate_start_attempted = False
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
@@ -344,6 +345,12 @@ def install(config, plan, sources):
 			touched = True
 			for key, data in sources.items():
 				atomic_write(Path(config[key]), data, metadata[key])
+			# Persist the boundary before startup: the candidate may migrate the
+			# database or dispatch an external operation even if startup fails.
+			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
+			marker['candidate_start_attempted']=True
+			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
+			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
 		check_health(config, plan['target'])
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
@@ -360,6 +367,11 @@ def install(config, plan, sources):
 				lifecycle(config, 'stop_commands')
 			except Exception as failure:
 				failures.append('stop: ' + str(failure))
+			if candidate_start_attempted:
+				# No proven backwards-compatible DB migration or external ledger
+				# reconciliation exists. Preserve candidate sources and evidence;
+				# never automatically start old code over possibly upgraded data.
+				failures.append('candidate startup attempted; database compatibility and external operation reconciliation required')
 			if not failures:
 				for key, data in original.items():
 					try:
