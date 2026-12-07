@@ -50,11 +50,14 @@ def validate(config):
 
 
 def collect_once(config, output):
-    validate(config)
     try:
+        validate(config)
         report=resources.collect(config["containers"],config["databases"])
         ok,metrics=queues.collect(config["queue_database"])
-        healthy=ok and all(row["up"]==1 for group in ("containers","databases") for row in report[group].values())
+        # Empty or partial inventory must never satisfy all() vacuously.
+        if set(report["containers"])!=set(config["containers"]) or set(report["databases"])!={str(i) for i in range(len(config["databases"]))}:
+            raise ValueError("Incomplete resource inventory")
+        healthy=ok is True and all(type(row["up"]) is int and row["up"]==1 for group in ("containers","databases") for row in report[group].values())
         content=resources.prometheus(report)+metrics
     except Exception:
         healthy=False
