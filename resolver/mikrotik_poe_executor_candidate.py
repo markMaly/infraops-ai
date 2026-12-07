@@ -12,13 +12,18 @@ from contextlib import closing
 from .mikrotik_physical_acceptance import poe_cycle_command
 
 from .mikrotik_identity_ledger import capture, inspect
+from .mikrotik_verification_pipeline import record_verification
+from copy import deepcopy
 from .mikrotik_trusted_enrollment import validate, review
 
-def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,clock=time.time,enrollment=None):
+def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,clock=time.time,enrollment=None,verification_policy=None,collect_verification=None):
     required={"switch","port","endpoint","identity","object_id","role","physical_acceptance","management_independent","max_attempts","cooldown_seconds"}
     if not isinstance(spec,dict) or set(spec)!=required or spec["role"]!="access" or spec["physical_acceptance"] is not True or spec["management_independent"] is not True:
         return "blocked"
     spec=dict(spec)
+    strict_verification=verification_policy is not None or collect_verification is not None
+    if strict_verification and (enrollment is None or not isinstance(verification_policy,dict) or not callable(collect_verification)):
+        return "blocked"
     if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return "blocked"
     if not all(isinstance(spec[k],str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",spec[k]) for k in ("switch","port","endpoint")) or type(spec["max_attempts"]) is not int or not 1<=spec["max_attempts"]<=3 or type(spec["cooldown_seconds"]) is not int or not 60<=spec["cooldown_seconds"]<=3600:
@@ -29,6 +34,12 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
         if type(now) not in (int,float) or not math.isfinite(now):
             return "blocked"
         enrolled=None if enrollment is None else validate(enrollment)
+        policy=deepcopy(verification_policy) if strict_verification else None
+        if strict_verification:
+            from .mikrotik_trusted_enrollment import contract
+            matches=[r for r in enrolled if r['device']==spec['switch'] and r['port']==spec['port']]
+            if len(matches)!=1 or policy.get('contract_sha256')!=contract(matches[0]) or policy.get('endpoint')!=spec['endpoint']:
+                return "blocked"
         identity_observation=None
         def matched(evidence):
             nonlocal identity_observation
@@ -72,6 +83,7 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
     except Exception:
         return "blocked"
     outcome="uncertain"
+    samples=None
     try:
         if not preflight():
             outcome="blocked"
@@ -93,13 +105,19 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
                     proof=verify(dict(spec),started)
                     if isinstance(proof,dict) and all(proof.get(k)==spec[k] for k in ("switch","port","endpoint","identity","object_id")) and proof.get("application_healthy") is True and proof.get("poe_out")=="auto-on" and proof.get("disabled") is False and type(proof.get("observed")) in (int,float) and math.isfinite(proof["observed"]) and started<proof["observed"]<=clock()+5 and -5<=clock()-proof["observed"]<=30:
                         if matched(proof):
+                            if strict_verification:
+                                samples=collect_verification(deepcopy(policy),started)
                             outcome="verified"
     except Exception:
         pass
     try:
         with closing(sqlite3.connect(database)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            if outcome=="verified" and strict_verification:
+                if not record_verification(db,"poe",dispatch,policy,samples,started=started,now=clock()):
+                    outcome="uncertain"
             if db.execute("UPDATE poe_execution_claims SET state=? WHERE dispatch=? AND state IN ('claimed','executing')",(outcome,dispatch)).rowcount!=1:
-                return "uncertain"
+                raise ValueError("Claim changed during finalization")
     except Exception:
         return "uncertain"
     return outcome
