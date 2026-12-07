@@ -25,7 +25,7 @@ def evaluate(samples, containers, databases, duration, interval):
     previous=None
     for sample in samples:
         stamp=sample["elapsed"]
-        if not math.isfinite(stamp) or stamp<0 or (previous is not None and
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp<0 or (previous is not None and
                 (stamp<=previous or stamp-previous>interval*2)):
             failures.add("sample_gap_or_clock")
         previous=stamp
@@ -36,7 +36,7 @@ def evaluate(samples, containers, databases, duration, interval):
             for name in names:
                 row=rows.get(name,{})
                 prefix=group+":"+name
-                if row.get("up")!=1:
+                if type(row.get("up")) is not int or row["up"]!=1:
                     failures.add(prefix+":unavailable")
                     continue
                 required=set(LIMITS)|{"restart_count","memory_limit_bytes"} if group=="containers" else {"bytes","wal_bytes","disk_free_bytes"}
@@ -58,7 +58,7 @@ def evaluate(samples, containers, databases, duration, interval):
                     if row["bytes"]+row["wal_bytes"]-base["bytes"]-base["wal_bytes"]>DB_GROWTH:
                         failures.add(prefix+":database_growth")
     complete=(len(samples)>=2 and samples[0]["elapsed"]<=interval and
-              samples[-1]["elapsed"]>=duration and len(samples)>=math.floor(duration/(2*interval))+1)
+              samples[-1]["elapsed"]-samples[0]["elapsed"]>=duration and len(samples)>=math.ceil(duration/(2*interval))+1)
     return {"status":"FAIL" if failures else ("PASS" if complete else "INCOMPLETE"),
             "scope":"resource_only","samples":len(samples),"complete":complete,
             "elapsed_seconds":samples[-1]["elapsed"] if samples else 0,
