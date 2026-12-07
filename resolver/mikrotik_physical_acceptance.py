@@ -117,8 +117,11 @@ def port_bounce_command(identity, interface, object_id):
         ':local p [/interface ethernet find where name="' + interface + '"]; '
         ':if ([:len $p] != 1) do={ :error "not unique" }; '
         ':if ([:tostr $p] != "' + object_id + '") do={ :error "object changed" }; '
+        ':if ([/interface ethernet get $p disabled] != false) do={ :error "port already disabled" }; '
         '/interface ethernet set $p disabled=yes; :delay 2s; '
-        '/interface ethernet set $p disabled=no'
+        ':if ([/interface ethernet get $p disabled] != true) do={ :error "state changed" }; '
+        '/interface ethernet set $p disabled=no; '
+        ':if ([/interface ethernet get $p disabled] != false) do={ :error "restoration unverified" }'
     )
 
 
