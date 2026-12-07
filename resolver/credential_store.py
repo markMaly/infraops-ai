@@ -59,3 +59,28 @@ class CredentialStore:
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("DELETE FROM integration_credentials WHERE integration=? AND device=?", identity)
             self._invalidate_check(db, identity)
+
+    def rotate_encryption_key(self, new_key):
+        """Offline maintenance only: stop all users of the old key first.
+
+        Re-encrypt all integration profiles atomically. No key material or
+        decrypted profiles are returned. This does not rotate operator_config
+        secrets, external credentials, or backups.
+        """
+        from cryptography.fernet import Fernet
+        replacement = Fernet(new_key)
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT integration,device,ciphertext FROM integration_credentials").fetchall()
+            for integration, device, ciphertext in rows:
+                identity = self._identity(integration, device)
+                raw = self.cipher.decrypt(ciphertext)
+                payload = json.loads(raw)
+                if tuple(payload["identity"]) != identity or not isinstance(payload["credentials"], dict) or not payload["credentials"]:
+                    raise ValueError("Invalid credential profile identity or payload")
+                encrypted = replacement.encrypt(raw)
+                if db.execute("UPDATE integration_credentials SET ciphertext=? WHERE integration=? AND device=? AND ciphertext=?",
+                              (encrypted, integration, device, ciphertext)).rowcount != 1:
+                    raise RuntimeError("Credential profile changed during rotation")
+        self.cipher = replacement
+        return len(rows)
