@@ -1,0 +1,46 @@
+rule_files:
+  - m69-stability.rules.yml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_database_integrity_ok{job="infraops-soak",instance="test"}'
+        values: '1 0 0'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: InfraOpsDatabaseIntegrityFailed
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: InfraOpsDatabaseIntegrityFailed
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              severity: critical
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "SQLite integrity check failed; operator review required"
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_execution_claims_stale{job="infraops-soak",instance="test",kind="poe"}'
+        values: '0 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: InfraOpsExecutionClaimsStale
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: InfraOpsExecutionClaimsStale
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              kind: poe
+              severity: critical
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Unresolved physical execution claim; retain quarantine"
+      - eval_time: 2m
+        alertname: InfraOpsExecutionClaimsStale
+        exp_alerts: []
