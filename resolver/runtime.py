@@ -24,12 +24,20 @@ resolver_database = ResolverDatabase()
 
 def resolver_init():
 	with resolver_database.connect(DB) as db:
+		# SQLite DDL is not automatically transactional in legacy Python sqlite3.
+		# Acquire the write reservation before any schema change or backfill.
+		db.execute('BEGIN IMMEDIATE')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_settings (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_cases (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, phase TEXT NOT NULL, generation INTEGER NOT NULL, attempts INTEGER NOT NULL, operation TEXT, next_at REAL NOT NULL, started REAL NOT NULL, attempt_at REAL, grafana TEXT NOT NULL, last_received REAL NOT NULL, detail TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_journal (seq INTEGER PRIMARY KEY, incident TEXT NOT NULL, ts REAL NOT NULL, phase TEXT NOT NULL, data TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_memory (id TEXT PRIMARY KEY, incident TEXT NOT NULL, fingerprint TEXT NOT NULL, runbook TEXT NOT NULL, evidence TEXT NOT NULL, created REAL NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_episodes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, started REAL NOT NULL, ended REAL, outcome TEXT, PRIMARY KEY(incident,generation))')
-		db.execute("INSERT OR IGNORE INTO resolver_episodes SELECT id,generation,fingerprint,started,NULL,NULL FROM resolver_cases")
+		# Backfill only missing episodes. Existing terminal outcomes are immutable.
+		db.execute("""INSERT OR IGNORE INTO resolver_episodes
+			SELECT id,generation,fingerprint,started,
+			CASE WHEN phase IN ('resolved','escalated') THEN MAX(started,last_received) ELSE NULL END,
+			CASE WHEN phase IN ('resolved','escalated') THEN phase ELSE NULL END
+			FROM resolver_cases""")
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
 		# Keep hot queries indexed as historical incident volume grows.
 		db.execute('CREATE INDEX IF NOT EXISTS resolver_cases_fingerprint_received ON resolver_cases(fingerprint,last_received DESC)')
