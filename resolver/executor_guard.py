@@ -98,6 +98,9 @@ def distributed_coordination_quarantine(db):
     """
     if physical_candidate_quarantine(db):
         return True
+    from .dns_peer_protection import quarantine as dns_quarantine
+    if dns_quarantine(db):
+        return True
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_coordination_claims'").fetchone():
         return False
     return db.execute("SELECT 1 FROM cross_site_coordination_claims LIMIT 1").fetchone() is not None
