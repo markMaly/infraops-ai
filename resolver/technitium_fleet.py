@@ -1,6 +1,7 @@
 """F82: Technitium DNS1/DNS2 fleet intelligence. Compare only; never blind overwrite."""
 from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
+from .dns_live_probe import dns_live_observations
 import json
 import math
 import re
@@ -107,6 +108,7 @@ def compare_fleet(observations, now=None):
         "verified_dns": verified,
         "source_times": source_times,
         "latency_ms": latency,
+        "dns_transports": {role:obs.get("dns_transports") if fresh(obs) else None for role,obs in observations.items()},
         "query_failures": {
             "dns1": a.get("query_failures"),
             "dns2": b.get("query_failures"),
@@ -166,11 +168,16 @@ def technitium_fleet_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_TECHNITIUM_FLEET_ENABLED") == "1":
-                technitium_fleet_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_TECHNITIUM_FLEET_ENROLLMENT", "[]")),
-                    live_payload_or_skip("INFRAOPS_TECHNITIUM_FLEET_TEST_INJECT", "INFRAOPS_TECHNITIUM_FLEET_OBSERVATIONS", "{}"),
-                )
+                enrollment=technitium_fleet_enrollment(json.loads(os.environ.get("INFRAOPS_TECHNITIUM_FLEET_ENROLLMENT","[]")))
+                observations=live_payload_or_skip("INFRAOPS_TECHNITIUM_FLEET_TEST_INJECT","INFRAOPS_TECHNITIUM_FLEET_OBSERVATIONS","{}")
+                if observations is None and os.environ.get("INFRAOPS_DNS_LIVE_PROBE_ENABLED")=="1":
+                    try:
+                        observations=dns_live_observations(json.loads(os.environ.get("INFRAOPS_DNS_LIVE_PROBE_ENROLLMENT","[]")))
+                        if any(observations[r["role"]]["device"]!=r["device"] for r in enrollment):
+                            raise ValueError("Probe device enrollment mismatch")
+                    except Exception:
+                        observations=None
+                technitium_fleet_collect(DB,enrollment,observations)
         except Exception as exc:
             log_worker_failure('technitium_fleet', exc)
         time.sleep(120)
