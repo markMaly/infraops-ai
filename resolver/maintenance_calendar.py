@@ -1,6 +1,7 @@
 """F98: unified maintenance calendar for enrolled equipment with DNS redundancy guards."""
 from .worker_diagnostics import log_worker_failure
 import json
+import math
 import re
 import sqlite3
 import time
@@ -68,16 +69,46 @@ def plan_maintenance_calendar(enrollment, scheduled_windows=None):
     items = maintenance_calendar_enrollment(enrollment)
     scheduled_windows = scheduled_windows if isinstance(scheduled_windows, dict) else {}
     by_window = {}
+    def interval(name):
+        value = scheduled_windows.get(name)
+        if not isinstance(value, dict):
+            return None
+        start, end = value.get("start"), value.get("end")
+        if any(type(x) not in (int, float) or not math.isfinite(x) for x in (start, end)) or start >= end:
+            return None
+        return start, end
+    def overlaps(a, b):
+        if a == b:
+            return True
+        left, right = interval(a), interval(b)
+        return left is None or right is None or max(left[0], right[0]) < min(left[1], right[1])
+    by_id = {i["item_id"]: i for i in items}
+    def dependency_conflict(item, stack=()):
+        if item["item_id"] in stack:
+            return "dependency_cycle"
+        for dep in item["depends_on"]:
+            parent = by_id.get(dep)
+            if parent is None:
+                return "unknown_dependency"
+            problem = dependency_conflict(parent, (*stack, item["item_id"]))
+            if problem:
+                return problem
+            a, b = interval(parent["window"]), interval(item["window"])
+            if a is None or b is None or a[1] > b[0]:
+                return "dependency_order_unverified"
+        return None
     blocked = []
     planned = []
     jira_proposals = []
     for item in items:
         window_busy = scheduled_windows.get(item["window"]) if isinstance(scheduled_windows.get(item["window"]), list) else []
-        conflict = None
+        conflict = dependency_conflict(item)
         if item["dns_role"] in ("dns1", "dns2"):
-            peers = [x for x in items if x["dns_role"] in ("dns1", "dns2") and x["item_id"] != item["item_id"] and x["window"] == item["window"]]
+            peers = [x for x in items if x["dns_role"] in ("dns1", "dns2") and x["item_id"] != item["item_id"] and overlaps(x["window"], item["window"])]
             if peers or any(isinstance(x, dict) and x.get("dns_role") in ("dns1", "dns2") for x in window_busy):
                 conflict = "simultaneous_dns_maintenance"
+        if item["dns_role"] and interval(item["window"]) is None and not conflict:
+            conflict = "dns_window_time_unverified"
         entry = {**item, "conflict": conflict, "automatic_apply": False, "authority": "none"}
         if conflict:
             blocked.append(entry)

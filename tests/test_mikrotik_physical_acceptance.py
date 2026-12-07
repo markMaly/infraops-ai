@@ -66,11 +66,11 @@ class PhysicalAcceptanceArmingTests(unittest.TestCase):
             "expected_enabled": True, "role": "access", "physical_acceptance": True,
         }])[0]
         with patch("resolver.mikrotik_physical_acceptance.port_write_accepted", return_value=False):
-            denied = evaluate_port_recovery(access, {"link_down": True})
+            denied = evaluate_port_recovery(access, {"link_down": True, "link_down_sustained": True, "observed": 999, "device": "crs1", "interface": "ether8"}, now=1000)
         self.assertTrue(denied["recovery_candidate"])
         self.assertFalse(denied["automatic_recover"])
         with patch("resolver.mikrotik_physical_acceptance.port_write_accepted", return_value=True):
-            armed = evaluate_port_recovery(access, {"link_down": True})
+            armed = evaluate_port_recovery(access, {"link_down": True, "link_down_sustained": True, "observed": 999, "device": "crs1", "interface": "ether8"}, now=1000)
         self.assertTrue(armed["automatic_recover"])
         self.assertTrue(armed["automatic_write"])
 

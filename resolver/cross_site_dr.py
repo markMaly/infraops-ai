@@ -1,6 +1,8 @@
 """F92: cross-site disaster-recovery planning and isolated tests — no assumed capacity."""
 from .worker_diagnostics import log_worker_failure
 import json
+import math
+from .worker_inputs import live_payload_or_skip
 import re
 import sqlite3
 import time
@@ -51,7 +53,8 @@ def cross_site_dr_enrollment(entries):
     }]
 
 
-def evaluate_dr_readiness(plan, capacity_evidence, tests):
+def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None):
+    now = time.time() if now is None else now
     """Plan restoration and isolated tests; never enable failover without verified capacity."""
     if not isinstance(capacity_evidence, dict):
         raise ValueError("Invalid capacity evidence")
@@ -63,9 +66,13 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests):
     # Default: do not assume secondary has enough capacity.
     if sufficient is None:
         sufficient = False
+    stamp = capacity_evidence.get("observed")
+    capacity_fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= now - stamp <= 900
+    sufficient = sufficient is True and capacity_fresh and capacity_evidence.get("site_id") == plan["secondary_site"]
     verified_tests = []
+    seen = set()
     for test in tests:
-        if not isinstance(test, dict) or set(test) != {"name", "isolated", "passed"}:
+        if not isinstance(test, dict) or not {"name", "isolated", "passed"} <= set(test) or set(test) - {"name", "isolated", "passed", "observed", "site_id"}:
             raise ValueError("Invalid DR test record")
         name, isolated, passed = test["name"], test["isolated"], test["passed"]
         if not isinstance(name, str) or not _ID.fullmatch(name):
@@ -74,8 +81,14 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests):
             raise ValueError("DR tests must be isolated")
         if passed is not True and passed is not False:
             raise ValueError("Invalid test passed flag")
-        verified_tests.append({"name": name, "isolated": True, "passed": passed})
-    all_passed = bool(verified_tests) and all(t["passed"] for t in verified_tests)
+        if name in seen:
+            raise ValueError("Duplicate DR test")
+        seen.add(name)
+        stamp = test.get("observed")
+        fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= now - stamp <= 30 * 86400
+        verified_tests.append({"name": name, "isolated": True, "passed": passed, "observed": stamp, "verified": fresh and test.get("site_id") == plan["secondary_site"]})
+    required_tests = {"config_restore", "database_restore", "manifest_restore", "remote_monitoring", "management_path", "dns_recovery", "control_plane_restore"}
+    all_passed = required_tests <= seen and all(t["passed"] and t["verified"] for t in verified_tests)
     present = [k for k, v in plan["capabilities"].items() if v]
     missing = [k for k, v in plan["capabilities"].items() if not v]
     failover_enabled = False  # never auto-enable
@@ -88,6 +101,8 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests):
         "secondary_capacity_sufficient": sufficient,
         "capacity_assumed": False,
         "tests": verified_tests,
+        "capacity_observed": capacity_evidence.get("observed"),
+        "missing_tests": sorted(required_tests - seen),
         "restoration_planning_only": True,
         "failover_enabled": failover_enabled,
         "ready_for_failover": bool(sufficient and all_passed and not missing),
@@ -97,8 +112,10 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests):
 
 def cross_site_dr_collect(database, enrollment, capacity_evidence, tests, now=None):
     now = time.time() if now is None else now
+    if capacity_evidence is None or tests is None:
+        return {"status": "unavailable", "ready_for_failover": False, "authority": "none"}
     plans = cross_site_dr_enrollment(enrollment)
-    result = evaluate_dr_readiness(plans[0], capacity_evidence, tests)
+    result = evaluate_dr_readiness(plans[0], capacity_evidence, tests, now)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS cross_site_dr_latest (plan_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
@@ -122,8 +139,10 @@ def cross_site_dr_snapshot(database, now=None):
     plans = []
     for plan_id, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 3600:
+        capacity_stamp = value.get("capacity_observed")
+        if not -5 <= now - stamp <= 900 or type(capacity_stamp) not in (int, float) or not -5 <= now - capacity_stamp <= 900 or any(type(t.get("observed")) not in (int, float) or not -5 <= now - t["observed"] <= 30 * 86400 for t in value.get("tests", [])):
             value["status"] = "stale"
+            value["ready_for_failover"] = False
         value["authority"] = "none"
         value["failover_enabled"] = False
         value["capacity_assumed"] = False
@@ -139,8 +158,8 @@ def cross_site_dr_worker():
                 cross_site_dr_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_CROSS_SITE_DR_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_CROSS_SITE_DR_CAPACITY", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_CROSS_SITE_DR_TESTS", "[]")),
+                    live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_CAPACITY", "{}"),
+                    live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_TESTS", "[]"),
                 )
         except Exception as exc:
             log_worker_failure('cross_site_dr', exc)
