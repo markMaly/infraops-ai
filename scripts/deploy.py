@@ -80,7 +80,16 @@ def sandbox_candidate_run(work,cwd,argv,timeout=300):
 			cmd+=['--symlink',target,str(path)]
 		elif path.is_dir():
 			cmd+=['--ro-bind',str(path),str(path)]
-	cmd+=['--bind',str(work),'/work','--chdir',inside(str(cwd))]
+	# Root-owned staging inputs are readable but immutable to the sandbox UID.
+	# Only a dedicated output directory is writable; never chown arbitrary trees.
+	output=work/'candidate-output'
+	output.mkdir(mode=0o700,exist_ok=True)
+	if output.is_symlink() or not output.is_dir():
+		raise ValueError('Invalid candidate output directory')
+	if os.geteuid()==0:
+		os.chown(output,65534,65534)
+		os.chown(work/'candidate-home',65534,65534)
+	cmd+=['--ro-bind',str(work),'/work','--bind',str(output),'/work/candidate-output','--bind',str(work/'candidate-home'),'/work/candidate-home','--chdir',inside(str(cwd))]
 	for key,value in env.items():
 		cmd+=['--setenv',key,value]
 	cmd+=['--',*map(inside,argv)]
@@ -372,18 +381,30 @@ def materialize(repo, commit, destination):
 
 
 def prepare(repo, config, plan, work):
-	work=Path(work).resolve()
+	outer=Path(work).resolve()
+	work=outer/'sandbox-work'
+	work.mkdir(mode=0o700)
 	snapshot = work / 'snapshot'
 	snapshot.mkdir(mode=0o700)
 	materialize(repo, plan['commit'], snapshot)
+	# The private outer temp directory is mounted read-only. Files inside it
+	# must be readable by the mapped non-root user.
+	if os.geteuid()==0:
+		work.chmod(0o711)
+		for path in [snapshot,*snapshot.rglob('*')]:
+			path.chmod(0o755 if path.is_dir() else 0o644)
 	# Candidate code is executed only after the explicit commit confirmation.
 	sandbox_candidate_run(work,snapshot,[sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'])
 	live = installed_sources(config)
 	agent, executor = work / 'app.py', work / 'executor.py'
 	agent.write_bytes(live['agent_path'])
 	executor.write_bytes(live['executor_path'])
+	if os.geteuid()==0:
+		for path in (agent,executor):
+			os.chown(path,0,65534)
+			path.chmod(0o640)
 	for number, item in enumerate(plan['route']):
-		output = work / ('stage-' + str(number))
+		output = work / 'candidate-output' / ('stage-' + str(number))
 		sandbox_candidate_run(work,snapshot,[sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)])
 		agent, executor = output / 'app.py', output / 'executor.py'
 		if application_version(read_candidate_output(work,agent)) != item['version']:

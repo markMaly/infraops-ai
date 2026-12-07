@@ -38,3 +38,11 @@ jobs:
         with:
           name: resolver-coverage
           path: coverage.xml
+
+  sandbox-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Real isolated candidate smoke test
+        run: sudo /usr/bin/python3 -B tests/sandbox_integration_smoke.py
