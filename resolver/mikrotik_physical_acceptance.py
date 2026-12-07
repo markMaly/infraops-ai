@@ -14,7 +14,10 @@ def mikrotik_physical_write_accepted(contract, path, now=None):
     """True only with a valid, unexpired, root-owned acceptance file for contract."""
     try:
         now = time.time() if now is None else now
-        if not isinstance(contract, str) or not contract or not isinstance(path, str) or not path:
+        import re
+        if (not isinstance(contract, str) or not re.fullmatch(r"[a-f0-9]{64}", contract)
+                or not isinstance(path, str) or not os.path.isabs(path)
+                or type(now) not in (int, float) or not math.isfinite(now) or now < 0):
             return False
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "r") as stream:
@@ -42,7 +45,7 @@ def mikrotik_physical_write_accepted(contract, path, now=None):
             and a["isolated_test_passed"] is True
             and a["exclusive_change_window"] is True
             and all(type(a[k]) in (int, float) and math.isfinite(a[k]) for k in ("accepted_at", "expires_at"))
-            and a["accepted_at"] <= now < a["expires_at"] <= a["accepted_at"] + 900
+            and 0 <= a["accepted_at"] <= now < a["expires_at"] <= a["accepted_at"] + 900
         )
     except Exception:
         return False
