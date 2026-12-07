@@ -758,7 +758,7 @@ class AudE2EScenarios(unittest.TestCase):
             self.assertEqual(row[1], seq)
             self.assertIn("terminal", row[2])
 
-    def test_poe_group_claim_releases_after_cooldown(self):
+    def test_poe_group_claim_survives_cooldown_without_recovery(self):
         from resolver.mikrotik_poe_recovery import mikrotik_poe_collect, mikrotik_poe_snapshot
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -795,12 +795,12 @@ class AudE2EScenarios(unittest.TestCase):
         ports = {p["key"]: p for p in snap["ports"]}
         self.assertFalse(ports["crs1:ether4"].get("recovery_candidate"))
         self.assertFalse(ports["crs1:ether4"]["automatic_recover"])
-        # After cooldown the stale claim is released and may be re-acquired.
+        # Cooldown is not proof of recovery; preserve the original claim.
         mikrotik_poe_collect(db_path, enr, obs, now=200.0)
         with sqlite3.connect(db_path) as db:
             claimed = db.execute("SELECT claimed FROM mikrotik_poe_group_claims").fetchone()
             self.assertIsNotNone(claimed)
-            self.assertEqual(claimed[0], 200.0)
+            self.assertEqual(claimed[0], 100.0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM mikrotik_poe_attempts").fetchone()[0], 0)
 
 
