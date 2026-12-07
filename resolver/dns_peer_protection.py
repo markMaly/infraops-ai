@@ -23,6 +23,9 @@ def reserve(database, role, dispatch, enrollment, plain, encrypted, services, *,
             return False
         with closing(sqlite3.connect(database,timeout=2)) as db,db:
             db.execute("BEGIN IMMEDIATE")
+            from .candidate_recovery_coordination import conflict
+            if conflict(db,"dns"):
+                return False
             db.execute("""CREATE TABLE IF NOT EXISTS dns_recovery_reservation (
                 slot INTEGER PRIMARY KEY CHECK(slot=1), role TEXT NOT NULL,
                 dispatch TEXT UNIQUE NOT NULL, created REAL NOT NULL,
