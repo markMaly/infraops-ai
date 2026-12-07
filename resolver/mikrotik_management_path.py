@@ -126,8 +126,12 @@ def mikrotik_management_path_snapshot(database, now=None):
     executors = []
     for eid, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 1800:
+        if not -5 <= now - stamp <= 120:
             value["status"] = "stale"
+            value["allowed"] = False
+            value["graph_fresh"] = False
+            value["independent_recovery"] = False
+            value["reason"] = "management_graph_incomplete_or_stale"
         value["authority"] = "none"
         executors.append({"executor_id": eid, "observed": stamp, **value})
     return {"executors": executors, "authority": "none"}

@@ -24,7 +24,7 @@ COMPARE_FIELDS = (
 def technitium_fleet_enrollment(entries):
     if not isinstance(entries, list) or len(entries) != 2:
         raise ValueError("Technitium fleet requires exactly dns1 and dns2")
-    result, roles, devices, endpoints = [], set(), set()
+    result, roles, devices, endpoints = [], set(), set(), set()
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {"device", "role", "endpoint"}:
             raise ValueError("Invalid Technitium fleet target")

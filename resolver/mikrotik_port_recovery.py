@@ -19,6 +19,7 @@ def mikrotik_port_recovery_enrollment(entries):
     if not isinstance(entries, list) or len(entries) > 30:
         raise ValueError("Invalid port recovery enrollment")
     result = []
+    seen=set()
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError("Invalid port recovery enrollment")
@@ -29,6 +30,10 @@ def mikrotik_port_recovery_enrollment(entries):
         if set(base_entry) != {"instance", "device", "interface", "expected_enabled", "role"}:
             raise ValueError("Invalid network enrollment")
         spec = network_recovery_enrollment([base_entry])[base_entry["instance"]]
+        key=(spec["device"],spec["interface"])
+        if key in seen:
+            raise ValueError("Duplicate physical port enrollment")
+        seen.add(key)
         result.append({**spec, "physical_acceptance": physical})
     return result
 
@@ -92,7 +97,7 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
     current = time.time() if now is None else now
     stamp = obs.get("observed")
     fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= current - stamp <= 300
-    sustained = obs.get("link_down_sustained") is True or obs.get("flapping_sustained") is True or ("crc_errors" in detections)
+    sustained = ("link_down" in detections and obs.get("link_down_sustained") is True) or ("port_flapping" in detections and obs.get("flapping_sustained") is True) or ("crc_errors" in detections)
     accepted = (
         candidate
         and fresh
@@ -110,6 +115,7 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
         "diagnosed": diagnosed,
         "recovery_candidate": candidate,
         "evidence_fresh": fresh,
+        "source_observed":stamp if fresh else None,
         "sustained_fault": sustained,
         "write_blocked_reason": None if accepted else "write_evidence_or_attestation_missing",
         "automatic_recover": accepted,
@@ -162,7 +168,8 @@ def mikrotik_port_recovery_snapshot(database, now=None):
     ports = []
     for key, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 300:
+        source=value.get("source_observed")
+        if not -5 <= now - stamp <= 300 or type(source) not in (int,float) or not -5<=now-source<=300:
             value["status"] = "stale"
             value["automatic_write"] = False
             value["automatic_recover"] = False

@@ -108,6 +108,7 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
         "endpoint": spec["endpoint"],
         "detections": detections,
         "evidence_fresh": fresh,
+        "source_observed":stamp if fresh else None,
         "endpoint_mapping_verified": mapped,
         "attempts": attempts,
         "cooldown_ok": cooldown_ok,
@@ -156,8 +157,13 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
                 and obs.get("overload") is not True
                 and obs.get("power_delivery_failed") is not True
                 and obs.get("independent_app_ok") is True
+                and obs.get("endpoint_mapped") is True
+                and any(s["switch"]==switch and s["port"]==port and s["endpoint"]==obs.get("endpoint") for s in specs)
+                and type(obs.get("observed")) in (int,float)
+                and claimed<obs["observed"] and -5<=now-obs["observed"]<=300
             )
-            if recovered or (type(claimed) in (int, float) and now - claimed >= cooldown):
+            # Cooldown expiry cannot establish recovery.
+            if recovered:
                 db.execute("DELETE FROM mikrotik_poe_group_claims WHERE group_name=?", (group_name,))
         if observations is None:
             return {
@@ -225,11 +231,13 @@ def mikrotik_poe_snapshot(database, now=None):
     ports = []
     for key, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 300:
+        source=value.get("source_observed")
+        if not -5 <= now - stamp <= 300 or type(source) not in (int,float) or not -5<=now-source<=300:
             value["status"] = "stale"
             value["automatic_write"] = False
             value["automatic_recover"] = False
             value["recovery_candidate"] = False
+            value["write_pending_executor"] = False
         value["authority"] = "none"
         value["power_cycle_unknown"] = False
         ports.append({"key": key, "observed": stamp, **value})

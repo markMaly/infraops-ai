@@ -638,7 +638,7 @@ class AudE2EScenarios(unittest.TestCase):
         ]
         multiwan_collect(
             db_path, enrollment,
-            [{"id": "s1", "status": "healthy"}, {"id": "t1", "status": "healthy"}],
+            [{"id": "s1", "status": "healthy", "observed":10,"sample_times":{"s":10}}, {"id": "t1", "status": "healthy","observed":10,"sample_times":{"t":10}}],
             {"starlink": {"latency_ms": 40, "loss_ratio": 0.0}},
             now=10,
         )
