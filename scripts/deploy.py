@@ -50,6 +50,13 @@ def git(repo, *args):
 	return run(['git', '--no-replace-objects', '--no-pager', '-C', str(repo), *args])
 
 
+def signed_git(repo,*args):
+	# Ignore inherited Git configuration overrides and executable search paths.
+	# Use the system SSH verifier, no external diff/filter or remote helpers.
+	env={'PATH':'/usr/bin:/bin','HOME':'/root','LANG':'C.UTF-8','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_TERMINAL_PROMPT':'0','GIT_ALLOW_PROTOCOL':'https:ssh'}
+	return run(['/usr/bin/git','--no-replace-objects','--no-pager','-c','core.hooksPath=/dev/null','-c','gpg.ssh.program=/usr/bin/ssh-keygen','-C',str(repo),*args],env=env)
+
+
 def digest(data):
 	return hashlib.sha256(data).hexdigest()
 

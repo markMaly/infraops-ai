@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import sys
@@ -20,6 +21,12 @@ def root_owned(path):
         info = entry.lstat()
         if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
             raise ValueError(f'Expected a root-controlled path: {entry}')
+
+
+def verify_signed_revision(repo,signers,commit):
+    if not isinstance(commit,str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',commit):
+        raise ValueError('Invalid commit identity')
+    deploy.signed_git(repo,'-c','gpg.format=ssh','-c',f'gpg.ssh.allowedSignersFile={signers}','-c','gpg.minTrustLevel=fully','verify-commit',commit)
 
 
 def main():
@@ -51,14 +58,14 @@ def main():
     poll_lock = state_path.with_name('auto-deploy.lock')
     with os.fdopen(os.open(poll_lock, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        deploy.git(args.repo, 'fetch', '--no-tags', 'origin',
+        deploy.signed_git(args.repo, 'fetch', '--no-tags', 'origin',
                    '+refs/heads/main:refs/remotes/origin/main')
-        commit = deploy.git(args.repo, 'rev-parse', '--verify',
+        commit = deploy.signed_git(args.repo, 'rev-parse', '--verify',
                             'refs/remotes/origin/main^{commit}').decode().strip()
         deploy.require_no_pending(config)
-        deploy.git(args.repo, '-c', 'gpg.format=ssh',
-                   '-c', f'gpg.ssh.allowedSignersFile={args.signers}',
-                   '-c', 'gpg.minTrustLevel=fully', 'verify-commit', commit)
+        verify_signed_revision(args.repo,args.signers,commit)
+        # All later Git reads must use the same constrained environment.
+        deploy.git=deploy.signed_git
         apply_lock = Path(str(state_path) + '.lock')
         apply_lock.mkdir(mode=0o700)
         try:
