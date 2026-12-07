@@ -28,7 +28,7 @@ OPERATOR_CONFIG_CATALOG = {
     "INFRAOPS_REMOTE_SITE_AGENT_ENABLED": {"group": "flags", "type": "flag", "label": "Remote site agent"},
     "INFRAOPS_JIRA_ENABLED": {"group": "flags", "type": "flag", "label": "Jira integration"},
     "INFRAOPS_JIRA_OPEN_ON_FIRING": {"group": "flags", "type": "flag", "label": "Jira early-open on firing"},
-    "INFRAOPS_REQUIRE_DEVICE_FENCING": {"group": "flags", "type": "flag", "label": "Require device fencing"},
+    "INFRAOPS_REQUIRE_DEVICE_FENCING": {"group": "flags", "type": "flag", "label": "Require device fencing", "restart_required": True, "read_only": True},
     # Enrollments (JSON)
     "INFRAOPS_FORWARD_RECOVERY_BINDINGS": {"group": "forward", "type": "json", "label": "Forward recovery bindings", "validator": "forward_bindings"},
     "INFRAOPS_SERVICE_RECOVERY_ENROLLMENT": {"group": "dns", "type": "json", "label": "DNS/service recovery enrollment", "validator": "service_recovery"},
@@ -80,7 +80,8 @@ def operator_config_overlay_get(name, database=None):
     """Return overlay string for a catalogued key, or None."""
     if not isinstance(name, str) or name not in OPERATOR_CONFIG_CATALOG:
         return None
-    if name in _FORBIDDEN or name.endswith(_INJECT_SUFFIX):
+    if name in _FORBIDDEN or name.endswith(_INJECT_SUFFIX) or OPERATOR_CONFIG_CATALOG[name].get("read_only"):
+
         return None
     try:
         with closing(_connect(database)) as db:
@@ -112,6 +113,8 @@ def operator_config_effective_json(name, default="null", database=None):
 def _validate_value(key, value):
     meta = OPERATOR_CONFIG_CATALOG[key]
     kind = meta["type"]
+    if meta.get("read_only"):
+        raise ValueError("Deployment-managed configuration")
     if kind == "flag":
         if value is True or value == 1 or value == "1":
             return "1"
@@ -282,6 +285,7 @@ def operator_config_snapshot(database=None):
             "key": key,
             "label": meta["label"],
             "type": meta["type"],
+            "read_only": meta.get("read_only", False),
             "source": "overlay" if operator_config_overlay_get(key, database=database) is not None else (
                 "env" if os.environ.get(key) not in (None, "") else "unset"
             ),
@@ -307,6 +311,7 @@ def operator_config_snapshot(database=None):
         "scenarios": ["dns-redundancy-v2", "dns-redundancy-v1", "monitoring-recovery-v1"],
         "authority": "none",
         "writes_require_restart": False,
+        "executor_fencing_managed_by_deployment": True,
     }
 
 
@@ -319,11 +324,11 @@ def operator_config_save(database, values, *, clear_keys=None):
         _ensure(db)
         db.execute("BEGIN IMMEDIATE")
         for key in clear_keys:
-            if key not in OPERATOR_CONFIG_CATALOG or key in _FORBIDDEN:
+            if key not in OPERATOR_CONFIG_CATALOG or key in _FORBIDDEN or OPERATOR_CONFIG_CATALOG[key].get("read_only"):
                 raise ValueError("Forbidden clear key")
             db.execute("DELETE FROM operator_config WHERE key=?", (key,))
         for key, value in values.items():
-            if key not in OPERATOR_CONFIG_CATALOG or key in _FORBIDDEN:
+            if key not in OPERATOR_CONFIG_CATALOG or key in _FORBIDDEN or OPERATOR_CONFIG_CATALOG[key].get("read_only"):
                 raise ValueError("Forbidden key")
             if key.endswith(_INJECT_SUFFIX):
                 raise ValueError("Test inject keys are not writable")

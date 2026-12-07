@@ -35,7 +35,7 @@ def env_raw(name, default=None):
     raw = _overlay_raw(name)
     if raw is None:
         raw = os.environ.get(name)
-    return default if raw is None or raw == "" else raw
+    return default if raw is None else raw
 
 
 def env_json(name, default):

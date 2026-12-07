@@ -625,9 +625,9 @@ def _resolver_eff_json(name, default):
 def resolver_jira_client():
 	import os
 	# Site/project may come from UI operator-config overlay; secrets stay encrypted/env.
-	origin=_resolver_eff_raw('INFRAOPS_JIRA_URL') or os.environ['INFRAOPS_JIRA_URL']
-	project=_resolver_eff_raw('INFRAOPS_JIRA_PROJECT') or os.environ['INFRAOPS_JIRA_PROJECT']
-	device=_resolver_eff_raw('INFRAOPS_JIRA_PROFILE') or os.environ.get('INFRAOPS_JIRA_PROFILE')
+	origin=_resolver_eff_raw('INFRAOPS_JIRA_URL')
+	project=_resolver_eff_raw('INFRAOPS_JIRA_PROJECT')
+	device=_resolver_eff_raw('INFRAOPS_JIRA_PROFILE')
 	if device:
 		service,_=integration_context()
 		profile=service.resolve_for_adapter('jira',device)
@@ -700,7 +700,7 @@ def resolver_jira_outbox_schema(db):
 def resolver_jira_publish():
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
 	import os
-	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1' or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED') != '1':
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED') != '1':
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -749,7 +749,7 @@ def resolver_jira_reopen_pending():
 	"""Reopen a previously confirmed closed ticket once per firing episode."""
 	import os
 	flags=('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_REOPEN')
-	if any(os.environ.get(k)!='1' for k in flags):
+	if any(not _resolver_eff_flag(k) for k in flags):
 		return
 	transition=os.environ.get('INFRAOPS_JIRA_REOPEN_TRANSITION_ID','')
 	if not transition.isascii() or not transition.isdecimal():
@@ -776,7 +776,7 @@ def resolver_jira_reopen_pending():
 	try:
 		with resolver_database.connect(DB) as db:
 			current=db.execute("SELECT generation,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
-		if current!=(generation,'firing') or any(os.environ.get(k)!='1' for k in flags):
+		if current!=(generation,'firing') or any(not _resolver_eff_flag(k) for k in flags):
 			state='cancelled'
 		else:
 			reply=resolver_jira_client().reopen_recurring_incident(key,transition)
@@ -792,7 +792,7 @@ def resolver_jira_reopen_pending():
 def resolver_jira_close_pending():
 	"""Independent durable closure claim; never replay an ambiguous transition."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -824,7 +824,7 @@ def resolver_jira_close_pending():
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
 			return
-		if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+		if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
 			return
@@ -840,7 +840,7 @@ def resolver_jira_close_pending():
 
 def resolver_jira_problems():
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_PROBLEM_ENABLED','INFRAOPS_MAINTENANCE_ENABLED')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_PROBLEM_ENABLED','INFRAOPS_MAINTENANCE_ENABLED')):
 		return
 	client=resolver_jira_client()
 	issue_type=os.environ['INFRAOPS_JIRA_PROBLEM_TYPE_ID']
@@ -1118,7 +1118,7 @@ def resolver_jira_open_reconcile():
 def resolver_jira_forward_reconcile():
 	"""Confirm ambiguous deliveries using exact positive evidence, never POST."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1166,7 +1166,7 @@ def resolver_forward_history(fingerprint):
 def resolver_jira_forward_publish():
 	"""Publish observational forward evidence once, with durable delivery claim."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1199,7 +1199,7 @@ def resolver_jira_forward_publish():
 
 def resolver_jira_multi_publish():
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1225,7 +1225,7 @@ def resolver_jira_multi_publish():
 def resolver_jira_multi_reconcile():
 	"""Confirm ambiguous deliveries using positive remote evidence; never POST."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1269,7 +1269,7 @@ def resolver_jira_worker():
 def resolver_jira_history(case):
 	# Explicit opt-in; disabled by default, and never authorizes a repair.
 	import os
-	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1':
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED'):
 		return []
 	try:
 		client = resolver_jira_client()
@@ -1570,7 +1570,7 @@ def resolver_service_target(labels):
 	try:
 		if os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENABLED')!='1':
 			return None
-		return match_service_recovery(labels,service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))))
+		return match_service_recovery(labels,service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
 	except (NameError,ValueError,TypeError,KeyError):
 		return None
 
@@ -2593,7 +2593,7 @@ def resolver_recovery_scenario_context(case):
 		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict):
 			return None
 		targets={}
-		services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+		services=service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))
 		probes=application_health_enrollment(json.loads(os.environ.get('INFRAOPS_APPLICATION_HEALTH_ENROLLMENT','[]')))
 		if set(entry['targets'])!={s['target'] for s in contract['steps']}:
 			return None

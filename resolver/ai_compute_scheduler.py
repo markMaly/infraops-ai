@@ -92,7 +92,7 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
         if classified["job_id"] in seen_ids:
             raise ValueError("Duplicate job_id")
         seen_ids.add(classified["job_id"])
-        if protected_active and classified["route"] == "dedicated_gpu" and classified["priority"] != "protected":
+        if protected_active and classified["route"] == "dedicated_gpu":
             deferred.append({**classified, "reason": "protected_workload_active"})
             continue
         if classified["route"] == "dedicated_gpu" and not compute_ready:
@@ -107,7 +107,7 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
         if classified["route"] not in ROUTES:
             rejected.append(classified)
             continue
-        # Snapshot label only — durable lease/claim lives in ai_compute_scheduler_jobs.
+        # Persistence is established by collect, not by classification.
         queued.append({**classified, "state": "queued", "persistent": False})
     return {
         "control_plane": profile["control_plane"],
