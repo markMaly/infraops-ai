@@ -202,7 +202,14 @@ class Handler(""")
             return self.respond(403,'{"error":"Administrator authorization required"}')""")
     source=once(source,"            return self.remote_observation_post()", """            return self.remote_observation_post()
         if not self.application_admin_authorized():
-            return self.respond(403,'{"error":"Administrator authorization required"}')""")
+            return self.respond(403,'{"error":"Administrator authorization required"}')
+        if self.headers.get('Transfer-Encoding') is not None:
+            self.close_connection=True
+            return self.respond(400,'{}')
+        lengths=self.headers.get_all('Content-Length') or []
+        if len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit() or len(lengths[0])>5 or not 0<int(lengths[0])<=20000 or self.headers.get_content_type()!='application/json':
+            self.close_connection=True
+            return self.respond(400,'{}')""")
     result=source
     compile(result,'app.py','exec')
     return result

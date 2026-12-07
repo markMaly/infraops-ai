@@ -52,3 +52,39 @@ class RemoteHttpSecurityTests(unittest.TestCase):
         ingest.assert_not_called()
         self.assertEqual(request(),200)
         ingest.assert_called_once()
+        # Run the actual generated handler over a real loopback HTTP socket,
+        # without importing the production bootstrap or touching live services.
+        import http.server
+        import http.client
+        import threading
+        methods=[n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name in ('application_admin_authorized','do_POST')]
+        generated=ast.ClassDef(name='TestHandler',bases=[ast.Name(id='BaseHTTPRequestHandler',ctx=ast.Load())],keywords=[],body=methods,decorator_list=[])
+        ns.update(BaseHTTPRequestHandler=http.server.BaseHTTPRequestHandler)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[generated],type_ignores=[])),'generated_http','exec'),ns)
+        cls=ns['TestHandler']
+        cls.valid=lambda self:True
+        cls.respond=lambda self,status,data,*args:(self.send_response(status),self.end_headers(),self.wfile.write(data.encode()))
+        cls.log_message=lambda *args:None
+        server=http.server.HTTPServer(('127.0.0.1',0),cls)
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join,2)
+        self.addCleanup(server.shutdown)
+        def post(headers):
+            conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=2)
+            try:
+                conn.putrequest('POST','/resolver')
+                for k,v in headers:conn.putheader(k,v)
+                conn.endheaders(b'{}')
+                response=conn.getresponse()
+                response.read()
+                return response.status
+            finally:conn.close()
+        with mock.patch.dict(os.environ,{'INFRAOPS_INTEGRATION_ADMIN_TOKEN':'x'*32}):
+            self.assertEqual(post([('Content-Length','2')]),403)
+            auth=[('Authorization','Bearer '+'x'*32),('Content-Type','application/json')]
+            self.assertEqual(post(auth+[('Content-Length','2'),('Content-Length','2')]),400)
+            self.assertEqual(post(auth+[('Transfer-Encoding','chunked'),('Content-Length','2')]),400)
+            self.assertEqual(post(auth+[('Content-Length','999999')]),400)
+
