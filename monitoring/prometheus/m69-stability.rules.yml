@@ -1,0 +1,84 @@
+groups:
+  - name: infraops-soak
+    interval: 30s
+    rules:
+      - alert: InfraOpsSoakCollectorMissing
+        expr: "absent(infraops_soak_sample_timestamp_seconds{job=\"infraops-soak\"})"
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "No soak samples received"
+      - alert: InfraOpsSoakCollectorStale
+        expr: "time() - infraops_soak_sample_timestamp_seconds{job=\"infraops-soak\"} > 180"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Soak sample is stale"
+      - alert: InfraOpsSoakResourceUnavailable
+        expr: "infraops_soak_containers_up{job=\"infraops-soak\"} == 0 or infraops_soak_databases_up{job=\"infraops-soak\"} == 0"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Resource sample unavailable"
+      - alert: InfraOpsSoakMemoryPressure
+        expr: "infraops_soak_containers_memory_bytes{job=\"infraops-soak\"} / infraops_soak_containers_memory_limit_bytes{job=\"infraops-soak\"} >= 0.9"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Container memory pressure"
+      - alert: InfraOpsSoakMemoryGrowth
+        expr: "delta(infraops_soak_containers_memory_bytes{job=\"infraops-soak\"}[1h]) > 134217728"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Container memory increased by 128 MiB"
+      - alert: InfraOpsSoakFDGrowth
+        expr: "delta(infraops_soak_containers_main_fds{job=\"infraops-soak\"}[1h]) > 32"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "File descriptor count increased"
+      - alert: InfraOpsSoakThreadGrowth
+        expr: "delta(infraops_soak_containers_main_threads{job=\"infraops-soak\"}[1h]) > 16"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Thread count increased"
+      - alert: InfraOpsSoakRestartChanged
+        expr: "changes(infraops_soak_containers_restart_count{job=\"infraops-soak\"}[1h]) > 0"
+        for: 0m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Restart count changed"
+      - alert: InfraOpsSoakDiskLow
+        expr: "infraops_soak_databases_disk_free_bytes{job=\"infraops-soak\"} < 2147483648"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Database filesystem has less than 2 GiB free"
+      - alert: InfraOpsSoakDatabaseGrowth
+        expr: "delta(infraops_soak_databases_bytes{job=\"infraops-soak\"}[1h]) + delta(infraops_soak_databases_wal_bytes{job=\"infraops-soak\"}[1h]) > 1073741824"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Database and WAL grew by over 1 GiB"
