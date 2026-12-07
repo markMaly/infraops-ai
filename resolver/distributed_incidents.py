@@ -107,7 +107,7 @@ def coordinate_incidents(enrollment, evidence, now=None):
         "groups": groups,
         "local_incidents": local_only,
         "globally_unique_ids": True,
-        "conflicting_cross_site_recovery": False,
+        "conflicting_cross_site_recovery": None,
         "authority": "none",
     }
 
@@ -196,7 +196,7 @@ def distributed_incidents_snapshot(database, now=None):
                 "groups": [],
                 "local_incidents": [],
                 "authority": "none",
-                "conflicting_cross_site_recovery": False,
+                "conflicting_cross_site_recovery": None,
                 "globally_unique_ids": True,
             }
         row = db.execute(
@@ -207,7 +207,7 @@ def distributed_incidents_snapshot(database, now=None):
             "groups": [],
             "local_incidents": [],
             "authority": "none",
-            "conflicting_cross_site_recovery": False,
+            "conflicting_cross_site_recovery": None,
             "globally_unique_ids": True,
         }
     stamp, raw = row
@@ -219,7 +219,7 @@ def distributed_incidents_snapshot(database, now=None):
                 value.setdefault("local_incidents",[]).append({**incident,"shared_cause":None,"proposed_lock_domain":None})
         value["groups"]=[]
     value["authority"] = "none"
-    value["conflicting_cross_site_recovery"] = False
+    value["conflicting_cross_site_recovery"] = None
     value["globally_unique_ids"] = True
     value["observed"] = stamp
     value["coordination_claims"] = cross_site_coordination_snapshot(database)

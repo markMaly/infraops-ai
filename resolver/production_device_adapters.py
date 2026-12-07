@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 from contextlib import closing
-from .executor_guard import trusted_agent_database,forward_recovery_quarantine
+from .executor_guard import trusted_agent_database,forward_recovery_quarantine,distributed_coordination_quarantine
 
 def production_fence_required():
     return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
@@ -23,6 +23,8 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
         # All token ownership and quarantine checks share one SQLite snapshot.
         db.execute("BEGIN")
+        if distributed_coordination_quarantine(db):
+            raise ValueError("Distributed coordination quarantine active")
         if forward_only:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_step_tokens'").fetchone():
                 raise ValueError("Missing or ambiguous token")

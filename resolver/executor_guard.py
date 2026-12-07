@@ -81,6 +81,17 @@ def unified_executor_stop_active():
     return executor_stop_active() or unified_agent_stop_active()
 
 
+def distributed_coordination_quarantine(db):
+    """Until resource-bound cross-site permits exist, any central claim blocks writes.
+
+    A central claim is not a device-local fencing token. Never infer ownership
+    from an incident name or let an expired/uncertain claim release the gate.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_coordination_claims'").fetchone():
+        return False
+    return db.execute("SELECT 1 FROM cross_site_coordination_claims LIMIT 1").fetchone() is not None
+
+
 def executor_dispatch_fence(target,dispatch,database=None):
     """Fail closed unless the exact dispatch owns the current firing generation.
 
@@ -113,7 +124,7 @@ def executor_dispatch_fence(target,dispatch,database=None):
             # agent or an inconsistent ledger supplied a single-target claim.
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone() and db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
                 return False
-            if forward_recovery_quarantine(db):
+            if distributed_coordination_quarantine(db) or forward_recovery_quarantine(db):
                 return False
             claims=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
                 FROM recovery_reservations r JOIN resolver_cases c
@@ -249,7 +260,7 @@ def executor_multi_quarantine_active():
             return True
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
             db.execute("BEGIN")
-            if forward_recovery_quarantine(db):
+            if distributed_coordination_quarantine(db) or forward_recovery_quarantine(db):
                 return True
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone():
                 return False
@@ -301,12 +312,28 @@ def executor_rpc_admitted(op):
 # Emergency stop is independent of the compatibility and quarantine admission
 # gates. Only explicitly typed observations and reconciliation acknowledgments
 # may proceed while physical writes are stopped.
+def executor_distributed_quarantine_active():
+    import os
+    import sqlite3
+    from pathlib import Path
+    from contextlib import closing
+    try:
+        path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return True
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            return distributed_coordination_quarantine(db)
+    except Exception:
+        return True
+
+
 def executor_rpc_stop_admitted(op):
     if not isinstance(op,str):
         return False
     if op in EXECUTOR_RESTRICTED_READ_RPC:
         return True
     try:
-        return unified_executor_stop_active() is False
+        return unified_executor_stop_active() is False and not executor_distributed_quarantine_active()
     except Exception:
         return False
