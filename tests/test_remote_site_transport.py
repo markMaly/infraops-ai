@@ -170,6 +170,30 @@ class RemoteSiteTransportTests(unittest.TestCase):
             self.assertFalse(snap["automatic_write_replay"])
             self.assertEqual(len(snap["agents"][0]["rejected_writes"]), 1)
 
+    def test_reconnect_does_not_promote_historical_events(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"db"
+            events=[{"kind":"health","payload":{"ok":True},"observed":100,"held_during_outage":True},
+                    {"kind":"health","payload":{"ok":True},"observed":499,"held_during_outage":False},
+                    {"kind":"health","payload":{"ok":True}}]
+            result=ingest_signed_observations(db,self.enrollment,self.agent_id,events,True,
+                secret=self.secret,mac=_mac(self.secret,self.agent_id,events,True,observed=500,nonce="reconnect-001"),
+                now=500,observed=500,nonce="reconnect-001")
+            self.assertTrue(result["applied"])
+            self.assertEqual([x["live_evidence"] for x in result["buffered"]],[False,True,False])
+            self.assertEqual([x["live_evidence"] for x in remote_site_agent_snapshot(db,800)["agents"][0]["buffered"]],[False,False,False])
+
+    def test_out_of_order_batch_reports_not_applied(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"db"
+            for stamp,up,nonce in [(100,False,"offline-001"),(99,True,"offline-002")]:
+                result=ingest_signed_observations(db,self.enrollment,self.agent_id,[],up,
+                    secret=self.secret,mac=_mac(self.secret,self.agent_id,[],up,observed=stamp,nonce=nonce),
+                    now=100,observed=stamp,nonce=nonce)
+            self.assertFalse(result["applied"])
+            self.assertEqual(result["status"],"superseded")
+            self.assertFalse(remote_site_agent_snapshot(db,100)["agents"][0]["connectivity_up"])
+
 
 if __name__ == "__main__":
     unittest.main()

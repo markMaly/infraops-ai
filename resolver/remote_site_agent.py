@@ -4,6 +4,7 @@ from .worker_inputs import live_payload_or_skip, env_json, test_inject_enabled
 import hashlib
 import hmac
 import json
+import math
 import re
 import sqlite3
 import time
@@ -59,7 +60,7 @@ def ingest_signed_observations(database, enrollment, agent_id, events, connectiv
     if not isinstance(agent_id, str) or not _ID.fullmatch(agent_id):
         raise ValueError("Invalid agent_id")
     now = time.time() if now is None else now
-    if type(observed) not in (int, float) or not (now - 300 <= observed <= now + 30):
+    if type(now) not in (int,float) or not math.isfinite(now) or type(observed) not in (int, float) or not (now - 300 <= observed <= now + 5):
         raise ValueError("Stale or missing observation timestamp")
     if not isinstance(nonce, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", nonce):
         raise ValueError("Invalid observation nonce")
@@ -70,7 +71,7 @@ def ingest_signed_observations(database, enrollment, agent_id, events, connectiv
     body = _canonical_observation_body(events, connectivity_up, observed=observed, nonce=nonce)
     if not verify_agent_observation_mac(secret, agent_id, body, mac):
         raise ValueError("Invalid observation MAC")
-    buffered = buffer_observations(entry, events, connectivity_up)
+    buffered = buffer_observations(entry, events, connectivity_up, received=now, batch_observed=observed)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS remote_site_agent_nonces (
@@ -83,11 +84,12 @@ def ingest_signed_observations(database, enrollment, agent_id, events, connectiv
             raise ValueError("Replayed observation nonce")
         # Update only the authenticated agent; do not reconcile enrollment here.
         prior = db.execute("SELECT observed FROM remote_site_agent_latest WHERE agent_id=?", (agent_id,)).fetchone()
-        if prior is None or observed > prior[0]:
+        applied=prior is None or observed > prior[0]
+        if applied:
             stored = {**buffered, "received_at": now, "authenticated_transport": True, "key_epoch":remote_agent_key_epoch(secret,agent_id)}
             db.execute("INSERT OR REPLACE INTO remote_site_agent_latest VALUES (?,?,?)",
                        (agent_id, observed, json.dumps(stored)))
-    return buffered
+    return {**buffered,"applied":applied,"status":"accepted" if applied else "superseded"}
 
 
 def remote_site_agent_enrollment(entries):
@@ -132,7 +134,7 @@ def remote_site_agent_enrollment(entries):
     return result
 
 
-def buffer_observations(enrollment_entry, events, connectivity_up):
+def buffer_observations(enrollment_entry, events, connectivity_up, *, received=None, batch_observed=None):
     """Queue local events while disconnected; never auto-replay infrastructure writes."""
     if not isinstance(enrollment_entry, dict):
         raise ValueError("Invalid enrollment entry")
@@ -154,10 +156,20 @@ def buffer_observations(enrollment_entry, events, connectivity_up):
             continue
         if kind not in ("observation", "health", "inventory", "diagnostic"):
             raise ValueError("Unsupported event kind")
+        payload=event.get("payload") if isinstance(event.get("payload"),dict) else {}
+        source=event.get("observed")
+        # A newly signed envelope cannot turn buffered historical events into
+        # fresh evidence. Legacy batches remain visible but not live-verified.
+        historical=event.get("held_during_outage") is not False
+        source_valid=(type(source) in (int,float) and math.isfinite(source)
+                      and received is not None and batch_observed is not None
+                      and -5<=received-source<=300 and -5<=batch_observed-source<=300)
         buffered.append({
             "kind": kind,
-            "payload": event.get("payload") if isinstance(event.get("payload"), dict) else {},
-            "held_during_outage": not connectivity_up,
+            "payload": payload,
+            "held_during_outage": not connectivity_up or event.get("held_during_outage") is True,
+            "source_observed":source if source_valid else None,
+            "live_evidence":bool(connectivity_up and not historical and source_valid),
         })
     return {
         "agent_id": enrollment_entry["agent_id"],
@@ -228,6 +240,10 @@ def remote_site_agent_snapshot(database, now=None, *, enrollment=None, keys=None
             value["connectivity_up"]=False
             value["sync_observations_on_reconnect"]=False
             value["status"] = "stale"
+        for event in value.get("buffered",[]):
+            source=event.get("source_observed")
+            if value.get("connectivity_up") is not True or type(source) not in (int,float) or not -5<=now-source<=300:
+                event["live_evidence"]=False
         value["authority"] = "none"
         agents.append({"agent_id": agent_id, "observed": stamp, **value})
     return {"agents": agents, "authority": "none", "automatic_write_replay": False}
