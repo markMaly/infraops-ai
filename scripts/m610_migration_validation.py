@@ -121,11 +121,13 @@ def compare(before,after,*,repeat=False):
                     report["errors"].append(label+":foreign_keys")
             ai,bi=inventory(a),inventory(b)
             for table in REQUIRED:
+                if table not in ai:
+                    report["errors"].append(table+":missing_required_before")
                 if table not in bi:
                     report["errors"].append(table+":missing_required_after")
-            for table in TABLES:
-                if table not in ai:
-                    continue
+            # Preserve every existing user table, not just the known ledger list.
+            # New integration and incident-memory schemas must not silently escape review.
+            for table in sorted(ai - {"sqlite_sequence", "sqlite_stat1", "sqlite_stat4"}):
                 if table not in bi:
                     report["errors"].append(table+":removed")
                     continue
