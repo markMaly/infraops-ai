@@ -33,6 +33,11 @@ Path('/work/candidate-output/proof').write_text('ok')
 """)
     script.chmod(0o644)
     os.environ["HOST_SENTINEL"]=str(secret)
-    deploy.sandbox_candidate_run(work,work,["/usr/bin/python3",str(script)])
+    try:
+        deploy.sandbox_candidate_run(work,work,["/usr/bin/python3",str(script)])
+    except __import__("subprocess").CalledProcessError as exc:
+        # Synthetic fixture only: expose the actual namespace failure to CI.
+        print(exc.stderr.decode("utf-8",errors="replace")[:2000])
+        raise
     assert deploy.read_candidate_output(work,work/"candidate-output"/"proof")==b"ok"
 print("Real sandbox smoke passed")
