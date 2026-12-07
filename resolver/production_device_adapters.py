@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 from contextlib import closing
-from .executor_guard import trusted_agent_database,forward_recovery_quarantine,distributed_coordination_quarantine
+from .executor_guard import trusted_agent_database,forward_recovery_quarantine,distributed_coordination_quarantine,executor_stop_active
 
 def production_fence_required():
     return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
@@ -17,6 +17,8 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
     domains. An ordinary write must never consume a forward_step_tokens row,
     and a forward write must never consume a recovery_reservations claim.
     """
+    if executor_stop_active():
+        raise ValueError("Executor emergency stop active")
     path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
     if not trusted_agent_database(path):
         raise ValueError("Untrusted dispatch ledger")
@@ -98,6 +100,8 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     if state not in ("active","inactive","failed") or not isinstance(invocation,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",invocation):
         return False
     token=production_dispatch_token("service:"+device,dispatch,forward_only=forward)
+    if executor_stop_active():
+        return False
     code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
     return code==0 and raw=="applied"
 
@@ -105,6 +109,8 @@ def production_docker_write(service,ident,dispatch,*,forward=False):
     if not re.fullmatch(r"[a-f0-9]{64}",ident) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
     token=production_dispatch_token("docker:"+service,dispatch,forward_only=forward)
+    if executor_stop_active():
+        return False
     result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
     return result.returncode==0 and result.stdout.strip()=="applied"
 
@@ -118,6 +124,8 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     target="maintenance:"+hashlib.sha256((kind+":"+device+":"+resource).encode()).hexdigest()
     token=production_dispatch_token(target,dispatch)
     command="sudo -n /usr/local/sbin/infraops-device-write "+kind+" "+resource+" apply "+str(token)+" "+dispatch+" ready"
+    if executor_stop_active():
+        return False
     code,raw=ssh(config,command)
     return code==0 and raw=="applied"
 
