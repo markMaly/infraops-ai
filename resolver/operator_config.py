@@ -215,8 +215,8 @@ def _validate_forward_bindings(parsed):
             contract = expected
         if contract != expected:
             raise ValueError("contract_sha256 mismatch for scenario")
-        if not isinstance(targets, dict) or not targets:
-            raise ValueError("Invalid targets")
+        if not isinstance(targets,dict) or set(targets)!={s["target"] for s in recovery_scenario(scenario)["steps"]} or any(not isinstance(v,str) or not v for v in targets.values()) or len(set(targets.values()))!=len(targets):
+            raise ValueError("Invalid or duplicate targets")
         out[fingerprint] = {"scenario": scenario, "contract_sha256": contract, "targets": targets}
     return out
 
@@ -285,6 +285,16 @@ def operator_config_derive(kind, payload):
         else:
             peer["device"] = device + "-peer"
         return peer
+    if kind == "dns_v2_migration_preview":
+        from .recovery_scenarios import recovery_scenario
+        bindings=_validate_forward_bindings(payload)
+        changed=[]
+        for fingerprint,binding in bindings.items():
+            if binding["scenario"]=="dns-redundancy-v1":
+                binding["scenario"]="dns-redundancy-v2"
+                binding["contract_sha256"]=recovery_scenario("dns-redundancy-v2")["contract_sha256"]
+                changed.append(fingerprint)
+        return {"bindings":bindings,"changed":sorted(changed),"requires_emergency_stop":True,"authority":"none"}
     if kind == "forward_from_dns":
         from .recovery_scenarios import recovery_scenario
         scenario = "dns-redundancy-v2"
@@ -364,6 +374,19 @@ def operator_config_save(database, values, *, clear_keys=None):
     with closing(_connect(database)) as db, db:
         _ensure(db)
         db.execute("BEGIN IMMEDIATE")
+        protected={"INFRAOPS_FORWARD_RECOVERY_BINDINGS","INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"}
+        if protected.intersection(set(values)|set(clear_keys)):
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "resolver_cases" in tables:
+                # The binding is part of the durable sequence ID. Never rotate
+                # it while an incident can still execute or finalize.
+                if db.execute("SELECT 1 FROM resolver_cases WHERE phase NOT IN ('resolved','escalated','observing') LIMIT 1").fetchone():
+                    raise ValueError("Active recovery cases prevent binding changes")
+                if "recovery_reservations" in tables and db.execute("SELECT 1 FROM recovery_reservations LIMIT 1").fetchone():
+                    raise ValueError("Recovery reservations require reconciliation before binding changes")
+                row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone() if "resolver_settings" in tables else None
+                if not row or json.loads(row[0]).get("emergency_stop") is not True:
+                    raise ValueError("Emergency Stop required before binding changes")
         for key in clear_keys:
             if key not in OPERATOR_CONFIG_CATALOG or key in _FORBIDDEN or OPERATOR_CONFIG_CATALOG[key].get("read_only"):
                 raise ValueError("Forbidden clear key")

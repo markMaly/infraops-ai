@@ -2446,7 +2446,7 @@ def resolver_forward_enrollment(case):
 		if entry['scenario'] in ('dns-redundancy-v1','dns-redundancy-v2'):
 			services=service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))
 			targets={name:services[alias] for name,alias in entry['targets'].items()}
-			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:
+			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device'].lower()==targets['dns2']['device'].lower():
 				return None
 		else:
 			if os.environ.get('INFRAOPS_FORWARD_MONITORING_ENABLED')!='1':
