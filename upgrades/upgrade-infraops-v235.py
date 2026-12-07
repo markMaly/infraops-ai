@@ -167,7 +167,7 @@ class Handler(""")
                 return self.respond(400,'{}')
             body=json.loads(raw)
             result=remote_site_ingest_request(DB,body,self.headers.get('X-InfraOps-MAC',''),env_json('INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT','[]'),json.loads(os.environ.get('INFRAOPS_REMOTE_SITE_AGENT_KEYS','{}')))
-            return self.respond(200,json.dumps({'accepted':True,'agent_id':result['agent_id'],'authority':'none'}))
+            return self.respond(200,json.dumps({'accepted':True,'applied':result['applied'],'status':result['status'],'agent_id':result['agent_id'],'authority':'none'}))
         except (ValueError,TypeError,KeyError,UnicodeError):
             return self.respond(403,'{}')
         except Exception:

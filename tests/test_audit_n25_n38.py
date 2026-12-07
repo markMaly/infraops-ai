@@ -60,10 +60,13 @@ class DurableAuditTests(unittest.TestCase):
         events = [{"kind": "diagnostic", "observed":100,"held_during_outage":False,"payload": {"type": "dr_readiness", "plan_id": "dr",
                     "capacity": capacity, "tests": []}}]
         body = _canonical_observation_body(events, True, observed=100, nonce="nonce0001")
-        mac = hmac.new(b"test-key", b"remote\n" + body, hashlib.sha256).hexdigest()
-        ingest_signed_observations(self.db, agents, "remote", events, True, secret="test-key",
+        mac = hmac.new(b"x"*32, b"remote\n" + body, hashlib.sha256).hexdigest()
+        ingest_signed_observations(self.db, agents, "remote", events, True, secret="x"*32,
                                    mac=mac, observed=100, nonce="nonce0001", now=100)
-        self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "remote", now=101), (capacity, []))
+        self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "remote", now=101), (None, None))
+        self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "remote", now=101, remote_enrollment=agents, remote_keys={"remote":"x"*32}), (capacity, []))
+        self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "remote", now=101, remote_enrollment=agents, remote_keys={"remote":"y"*32}), (None, None))
+        self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "remote", now=101, remote_enrollment=[], remote_keys={"remote":"x"*32}), (None, None))
         self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "wrong", now=101), (None, None))
         self.assertEqual(cross_site_dr_live_evidence(self.db, plan, "remote", now=401), (None, None))
 

@@ -3,7 +3,7 @@ from .worker_diagnostics import log_worker_failure
 import json
 import math
 from .worker_inputs import live_payload_or_skip, env_json, env_flag
-from .remote_site_agent import remote_report_current
+from .remote_site_agent import remote_report_current, remote_site_agent_enrollment
 import re
 import sqlite3
 import time
@@ -161,10 +161,10 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
     plan = cross_site_dr_enrollment(enrollment)[0]
     if not isinstance(agent_id,str) or not _ID.fullmatch(agent_id):
         return None,None
-    if remote_enrollment is not None:
-        from .remote_site_agent import remote_site_agent_enrollment
-        if not any(a["agent_id"] == agent_id and a["site_id"] == plan["secondary_site"] for a in remote_site_agent_enrollment(remote_enrollment)):
-            return None,None
+    if remote_enrollment is None or remote_keys is None:
+        return None,None
+    if not any(a["agent_id"] == agent_id and a["site_id"] == plan["secondary_site"] for a in remote_site_agent_enrollment(remote_enrollment)):
+        return None,None
     with closing(sqlite3.connect(database)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_site_agent_latest'").fetchone():
             return None,None
@@ -172,7 +172,7 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
     if not row or not -5 <= now-row[0] <= 300:
         return None,None
     report = json.loads(row[1])
-    if remote_keys is not None and not remote_report_current(report,agent_id,remote_enrollment,remote_keys):
+    if not remote_report_current(report,agent_id,remote_enrollment,remote_keys):
         return None,None
     if report.get("authenticated_transport") is not True or report.get("site_id") != plan["secondary_site"] or report.get("connectivity_up") is not True:
         return None,None
