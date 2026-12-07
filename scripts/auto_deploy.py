@@ -29,6 +29,22 @@ def verify_signed_revision(repo,signers,commit):
     deploy.signed_git(repo,'-c','gpg.format=ssh','-c',f'gpg.ssh.allowedSignersFile={signers}','-c','gpg.minTrustLevel=fully','verify-commit',commit)
 
 
+def open_poll_lock(path):
+    """Reject non-regular, shared or replaced lock objects before acquiring flock."""
+    fd = os.open(path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
+    try:
+        info = os.fstat(fd)
+        current = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o077 or info.st_nlink != 1
+                or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
+            raise ValueError("Untrusted deployment poll lock")
+        return os.fdopen(fd, 'r+')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', required=True, type=Path)
@@ -58,7 +74,7 @@ def main():
         backup_parent = backup_parent.parent
     root_owned(backup_parent)
     poll_lock = state_path.with_name('auto-deploy.lock')
-    with os.fdopen(os.open(poll_lock, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
+    with open_poll_lock(poll_lock) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         deploy.signed_git(args.repo, 'fetch', '--no-tags', 'origin',
                    '+refs/heads/main:refs/remotes/origin/main')
