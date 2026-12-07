@@ -19,6 +19,21 @@ class RuntimeConfigurationTests(unittest.TestCase):
         self.assertEqual(result["ai_mode"],"local_only")
         self.assertEqual(result["local_model"],"local:v1")
         self.assertEqual(result["auto_mode"],"full")
+    def test_legacy_config_does_not_clear_concurrent_stop(self):
+        config=self.env["resolver_config"]
+        config(dict(self.defaults,emergency_stop=False))
+        original=self.env["resolver_settings"]
+        import sqlite3,json
+        def stale_read():
+            old=original()
+            with sqlite3.connect(self.env["DB"]) as db:
+                db.execute("UPDATE resolver_settings SET data=? WHERE id=1",(json.dumps(dict(old,emergency_stop=True)),))
+            return old
+        old={k:v for k,v in self.defaults.items() if k not in ("emergency_stop","ai_mode","auto_mode","local_model","recovery_failure_domains")}
+        with patch.dict(self.env,{"resolver_settings":stale_read}):
+            config(old)
+        self.assertIs(original()["emergency_stop"],True)
+
     def test_invalid_configuration_does_not_modify_saved_settings(self):
         config=self.env["resolver_config"]
         config(dict(self.defaults,emergency_stop=True))

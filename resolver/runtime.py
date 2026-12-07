@@ -37,17 +37,21 @@ def resolver_init():
 		# A process may have died after dispatch. Never infer that a retry is safe.
 		# AUD-027 / REM-002: if forward finalization already committed, resume verifying
 		# instead of escalating and orphaning a completed physical sequence.
+		# Acquire the writer reservation before reading interrupted generations.
+		if not db.in_transaction:
+			db.execute('BEGIN IMMEDIATE')
 		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
 		for ident,generation,fingerprint,attempts,operation in interrupted:
 			if _resume_completed_forward_dispatch(db,ident,generation,operation):
 				resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
 				continue
 			detail='Interrupted stage; inspect journal and executor audit before retrying.'
-			db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",(detail,ident,generation))
+			if db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",(detail,ident,generation)).rowcount!=1:
+				continue
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
 			resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':detail})
 		db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE EXISTS (SELECT 1 FROM resolver_cases c WHERE c.id=resolver_episodes.incident AND c.generation=resolver_episodes.generation AND c.phase='escalated')",(time.time(),))
-		db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id IN (SELECT id FROM resolver_cases WHERE phase='escalated')")
+		db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE state<>'analysis_incomplete' AND id IN (SELECT id FROM resolver_cases WHERE phase='escalated')",(time.time(),))
 		if 'release_undispatched_reservations' in globals():
 			release_undispatched_reservations(db,time.time())
 		if 'quarantine_orphaned_reservations' in globals():
@@ -258,7 +262,13 @@ def resolver_config(body=None):
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
 			row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
-			current_domains=json.loads(row[0]).get('recovery_failure_domains',[]) if row else []
+			current_settings={**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
+			# Preserve fields omitted by legacy clients using the current committed
+			# settings, not the pre-transaction validation snapshot.
+			for key in RESOLVER_DEFAULTS:
+				if key not in provided:
+					body[key]=current_settings[key]
+			current_domains=current_settings['recovery_failure_domains']
 			if 'recovery_failure_domains' not in provided:
 				body['recovery_failure_domains']=current_domains
 			elif body['recovery_failure_domains']!=current_domains and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservations'").fetchone() and db.execute('SELECT 1 FROM recovery_reservations LIMIT 1').fetchone():
