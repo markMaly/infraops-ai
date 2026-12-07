@@ -25,12 +25,15 @@ def recovery_eligibility_enrollment(entries):
     result, seen = [], set()
     for entry in entries:
         required = {"resource_id", "capability", "domain"}
-        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"physical_acceptance", "redundant"}:
+        if not isinstance(entry, dict) or not required.issubset(entry) or set(entry) - required - {"physical_acceptance", "redundant", "site_id"}:
             raise ValueError("Invalid eligibility target")
         rid, cap, domain = entry["resource_id"], entry["capability"], entry["domain"]
         if any(not isinstance(v, str) or not _ID.fullmatch(v) for v in (rid, cap, domain)):
             raise ValueError("Invalid eligibility identity")
-        if rid in seen:
+        site = entry.get("site_id", "legacy")
+        if site not in ("legacy", "bernolakovo", "malachov", "shared"):
+            raise ValueError("Invalid site_id")
+        if (site, rid) in seen:
             raise ValueError("Duplicate resource_id")
         physical = entry.get("physical_acceptance", False)
         redundant = entry.get("redundant", False)
@@ -38,9 +41,10 @@ def recovery_eligibility_enrollment(entries):
             raise ValueError("Invalid physical_acceptance")
         if redundant is not True and redundant is not False:
             raise ValueError("Invalid redundant")
-        seen.add(rid)
+        seen.add((site, rid))
         result.append({
             "resource_id": rid,
+            "site_id": site,
             "capability": cap,
             "domain": domain,
             "physical_acceptance": physical,
@@ -50,7 +54,7 @@ def recovery_eligibility_enrollment(entries):
 
 
 def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=None):
-    specs = {e["resource_id"]: e for e in recovery_eligibility_enrollment(enrollment)}
+    specs = {(e["site_id"], e["resource_id"]): e for e in recovery_eligibility_enrollment(enrollment)}
     if not isinstance(incident, dict) or "resource_id" not in incident:
         raise ValueError("Invalid incident")
     if not isinstance(policy, dict):
@@ -58,6 +62,10 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
     rid = incident["resource_id"]
     if not isinstance(rid, str) or not _ID.fullmatch(rid):
         raise ValueError("Invalid resource_id")
+    site = incident.get("site_id", "legacy")
+    if site not in ("legacy", "bernolakovo", "malachov", "shared"):
+        raise ValueError("Invalid site_id")
+    spec = specs.get((site, rid))
     # BUG-210: missing/null/string emergency_stop must fail closed — only explicit False is clear.
     stop_raw = policy.get("emergency_stop") if isinstance(policy, dict) else None
     emergency_stop_clear = stop_raw is False
@@ -68,11 +76,10 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
     existing_recovery = policy.get("recovery_in_progress") is not False
     levels = autonomy_level_enrollment(autonomy_levels or {})
 
-    if rid not in specs:
+    if spec is None:
         klass = "unsupported_recovery"
         reason = "unregistered_capability"
     else:
-        spec = specs[rid]
         # BUG-211: physical acceptance comes from immutable enrollment contract, not incident AI fields.
         requires_acceptance = spec["physical_acceptance"] is not True
         if emergency_stop_blocks:
@@ -117,11 +124,12 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
 
     return {
         "resource_id": rid,
+        "site_id": site,
         "classification": klass,
         "reason": reason,
-        "capability": specs[rid]["capability"] if rid in specs else None,
-        "redundant": specs[rid]["redundant"] if rid in specs else False,
-        "physical_acceptance": specs[rid]["physical_acceptance"] if rid in specs else False,
+        "capability": spec["capability"] if spec else None,
+        "redundant": spec["redundant"] if spec else False,
+        "physical_acceptance": spec["physical_acceptance"] if spec else False,
         "emergency_stop_blocks": emergency_stop_blocks,
         "authority": "none",
     }
@@ -137,11 +145,20 @@ def recovery_eligibility_collect(database, enrollment, incident, policy, autonom
         }
     now = time.time() if now is None else now
     result = classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels)
+    incident_id = incident.get("incident_id") or incident.get("id") or "legacy"
+    generation = incident.get("generation", 1)
+    if not isinstance(incident_id, str) or not _ID.fullmatch(incident_id) or type(generation) is not int or generation < 1:
+        raise ValueError("Invalid incident context")
+    result.update(incident_id=incident_id, generation=generation)
+    key = (result["site_id"], result["resource_id"], incident_id, generation)
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS recovery_eligibility_latest (resource_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS recovery_eligibility_scoped (
+            site_id TEXT NOT NULL, resource_id TEXT NOT NULL, incident_id TEXT NOT NULL,
+            generation INTEGER NOT NULL, observed REAL, result TEXT,
+            PRIMARY KEY(site_id, resource_id, incident_id, generation))""")
         prior = db.execute(
-            "SELECT observed,result FROM recovery_eligibility_latest WHERE resource_id=?", (result["resource_id"],)
+            "SELECT observed,result FROM recovery_eligibility_scoped WHERE site_id=? AND resource_id=? AND incident_id=? AND generation=?", key
         ).fetchone()
         if prior and prior[0] >= now:
             try:
@@ -149,8 +166,8 @@ def recovery_eligibility_collect(database, enrollment, incident, policy, autonom
             except (TypeError, ValueError, json.JSONDecodeError):
                 return {"authority": "none", "status": "unavailable"}
         db.execute(
-            "INSERT OR REPLACE INTO recovery_eligibility_latest VALUES (?,?,?)",
-            (result["resource_id"], now, json.dumps(result)),
+            "INSERT OR REPLACE INTO recovery_eligibility_scoped VALUES (?,?,?,?,?,?)",
+            (*key, now, json.dumps(result)),
         )
     return result
 
@@ -158,10 +175,10 @@ def recovery_eligibility_collect(database, enrollment, incident, policy, autonom
 def recovery_eligibility_snapshot(database, now=None):
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_eligibility_latest'").fetchone():
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_eligibility_scoped'").fetchone():
             return {"resources": [], "authority": "none"}
         rows = db.execute(
-            "SELECT resource_id,observed,result FROM recovery_eligibility_latest ORDER BY resource_id LIMIT 64"
+            "SELECT resource_id,observed,result FROM recovery_eligibility_scoped ORDER BY observed DESC LIMIT 64"
         ).fetchall()
     resources = []
     for rid, stamp, raw in rows:

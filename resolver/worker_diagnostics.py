@@ -1,6 +1,15 @@
 """AUD-026: sanitized structured worker diagnostics."""
 
 
+import json
+import os
+import time
+import traceback
+import threading
+
+_WORKER_FAILURES = {}
+_WORKER_FAILURE_LOCK = threading.Lock()
+
 _SENSITIVE = ("password", "token", "authorization", "api_key", "secret", "credential", "cookie")
 
 
@@ -24,5 +33,20 @@ def log_worker_failure(worker, exc, **fields):
         "degraded": True,
         **fields,
     })
-    parts = [f"{k}={payload[k]}" for k in sorted(payload)]
-    print(*parts, flush=True)
+    # Do not log exception messages, source text, locals or full filesystem paths.
+    payload["observed"] = time.time()
+    payload["frames"] = [
+        {"file": os.path.basename(frame.filename), "function": frame.name, "line": frame.lineno}
+        for frame in traceback.extract_tb(exc.__traceback__)[-8:]
+    ]
+    with _WORKER_FAILURE_LOCK:
+        previous = _WORKER_FAILURES.get(worker, {})
+        _WORKER_FAILURES[worker] = {"count": previous.get("count", 0) + 1,
+                                    "last_failure": payload["observed"],
+                                    "error_category": payload["error_category"]}
+    print(json.dumps(payload, sort_keys=True), flush=True)
+
+
+def worker_failure_snapshot():
+    with _WORKER_FAILURE_LOCK:
+        return {name: dict(value) for name, value in _WORKER_FAILURES.items()}

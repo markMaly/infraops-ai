@@ -81,6 +81,7 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
              and -5 <= current - stamp <= 300)
     allowed = bool(
         detections
+        and fresh
         and mapped
         and verified_app is False  # app currently down; will re-verify after
         and attempts < spec["max_attempts"]
@@ -106,6 +107,7 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
         "port": spec["port"],
         "endpoint": spec["endpoint"],
         "detections": detections,
+        "evidence_fresh": fresh,
         "endpoint_mapping_verified": mapped,
         "attempts": attempts,
         "cooldown_ok": cooldown_ok,
@@ -181,7 +183,7 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
             if prior and prior[0] >= now:
                 continue
             obs = dict(index.get((spec["switch"], spec["port"]), {}))
-            obs.setdefault("now", now)
+            obs["now"] = now
             result = evaluate_poe_recovery(spec, obs, durable_history, list(active_groups))
             # Group claim for candidates; burn attempts only when write is armed.
             if result.get("recovery_candidate") is True and spec["redundant_group"]:
@@ -223,8 +225,11 @@ def mikrotik_poe_snapshot(database, now=None):
     ports = []
     for key, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 1800:
+        if not -5 <= now - stamp <= 300:
             value["status"] = "stale"
+            value["automatic_write"] = False
+            value["automatic_recover"] = False
+            value["recovery_candidate"] = False
         value["authority"] = "none"
         value["power_cycle_unknown"] = False
         ports.append({"key": key, "observed": stamp, **value})

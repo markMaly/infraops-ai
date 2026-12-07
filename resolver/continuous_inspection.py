@@ -573,13 +573,27 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
             results.append(result)
             continue
         prior = db.execute(
-            "SELECT observed FROM continuous_inspection_latest WHERE site=? AND target=?",
+            "SELECT observed,result FROM continuous_inspection_latest WHERE site=? AND target=?",
             (spec["site"], spec["target"]),
         ).fetchone()
         # Preserve monotonic sample ordering: never restamp older observation as newer.
         obs_time = result.get("observation_time")
         store_stamp = obs_time if _finite_stamp(obs_time) else now
-        if prior and prior[0] >= store_stamp:
+        if prior:
+            previous = json.loads(prior[1])
+            old_checks = {f["check"]: f for f in previous.get("findings", [])}
+            # Reject the entire mixed batch if any check regresses; never drive
+            # lifecycle transitions from a partially superseded observation.
+            regressed = any(
+                f["check"] in old_checks
+                and _finite_stamp(old_checks[f["check"]].get("observation_time"))
+                and (not _finite_stamp(f.get("observation_time"))
+                     or f["observation_time"] < old_checks[f["check"]]["observation_time"])
+                for f in result["findings"]
+            )
+        else:
+            regressed = False
+        if regressed or (prior and prior[0] >= store_stamp):
             _schedule_record(db, spec, now, success=False)
             results.append({**result, "skipped": True, "reason": "non_monotonic_observation", "incident_candidate": False, "incidents": []})
             continue
@@ -631,6 +645,16 @@ def continuous_inspection_snapshot(database, now=None):
             value["status"] = "stale"
             value["incident_candidate"] = False
             value["actionable"] = False
+        for finding in value.get("findings", []):
+            observed = finding.get("observation_time")
+            if not _finite_stamp(observed) or not -5 <= now - observed <= _OBSERVATION_TTL:
+                finding.update(status="stale", fresh=False, evidence=False)
+        value["incidents"] = [
+            item for item in value.get("incidents", [])
+            if any(f.get("check") == item.get("check") and f.get("fresh") is True
+                   and f.get("evidence") is True for f in value.get("findings", []))
+        ]
+        value["incident_candidate"] = bool(value["incidents"])
         value["authority"] = "none"
         value["fabricated"] = False
         targets.append({"site": site, "target": target, "observed": stamp, **value})
