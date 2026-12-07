@@ -66,6 +66,9 @@ def port_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,c
             return "blocked"
         with closing(sqlite3.connect(database)) as db,db:
             db.execute("BEGIN IMMEDIATE")
+            from .candidate_recovery_coordination import conflict
+            if conflict(db,"port"):
+                return "blocked"
             db.execute("CREATE TABLE IF NOT EXISTS port_execution_claims(dispatch TEXT PRIMARY KEY,device TEXT,port TEXT,created REAL,state TEXT)")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='poe_execution_claims'").fetchone() and db.execute("SELECT 1 FROM poe_execution_claims WHERE dispatch=? OR state IS NULL OR state NOT IN ('verified','blocked') OR (lower(device)=? AND lower(port)=? AND state='verified' AND created>?) LIMIT 1",(dispatch,device,port,now-spec["cooldown_seconds"])).fetchone():
                 return "blocked"
