@@ -51,8 +51,8 @@ def env_json(name, default):
 
 
 def deployment_is_production():
-    marker = (os.environ.get("INFRAOPS_DEPLOYMENT") or os.environ.get("INFRAOPS_ENV") or "").strip().lower()
-    return marker in _PRODUCTION_MARKERS
+    return any((os.environ.get(name) or "").strip().lower() in _PRODUCTION_MARKERS
+               for name in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV"))
 
 
 def test_inject_enabled(*flag_names):
@@ -95,8 +95,8 @@ def substantive_payload(payload):
     if isinstance(payload, dict):
         return any(key != "_provenance" for key in payload)
     if isinstance(payload, list):
-        return True
-    return True
+        return bool(payload)
+    return False
 
 
 def require_live_or_unavailable(payload, *, worker=None):

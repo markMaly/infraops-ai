@@ -391,7 +391,7 @@ def continuous_inspection_commit_incidents(database, results, now=None):
         if not isinstance(policy, dict) or policy.get("emergency_stop") is not False:
             return committed
         for result in results:
-            if not result.get("incident_candidate"):
+            if result.get("skipped") or not result.get("incident_candidate"):
                 continue
             for item in result.get("incidents") or []:
                 site = item.get("site")
@@ -399,7 +399,7 @@ def continuous_inspection_commit_incidents(database, results, now=None):
                     continue
                 fingerprint = _ci_fingerprint(site, item["target"], item["check"])
                 active = db.execute(
-                    """SELECT id FROM resolver_cases WHERE fingerprint=? AND phase NOT IN ('resolved','escalated','observing') LIMIT 1""",
+                    """SELECT id FROM resolver_cases WHERE fingerprint=? AND phase NOT IN ('resolved','observing') LIMIT 1""",
                     (fingerprint,),
                 ).fetchone()
                 if active:
@@ -557,8 +557,8 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
         # NEW-010: schedule CAS already claimed next_due — do not re-skip on interval
         # (that would burn the slot without _schedule_record refund).
         result = evaluate_inspection(spec, obs, now, None)
-        results.append(result)
         if result.get("skipped"):
+            results.append(result)
             continue
         prior = db.execute(
             "SELECT observed FROM continuous_inspection_latest WHERE site=? AND target=?",
@@ -567,9 +567,11 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
         # Preserve monotonic sample ordering: never restamp older observation as newer.
         obs_time = result.get("observation_time")
         store_stamp = obs_time if _finite_stamp(obs_time) else now
-        if prior and prior[0] > store_stamp:
+        if prior and prior[0] >= store_stamp:
             _schedule_record(db, spec, now, success=False)
+            results.append({**result, "skipped": True, "reason": "non_monotonic_observation", "incident_candidate": False, "incidents": []})
             continue
+        results.append(result)
         db.execute(
             "INSERT OR REPLACE INTO continuous_inspection_latest(site,target,observed,result) VALUES (?,?,?,?)",
             (spec["site"], spec["target"], store_stamp, json.dumps(result)),

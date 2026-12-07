@@ -64,8 +64,8 @@ def classify_recovery_eligibility(enrollment, incident, policy, autonomy_levels=
     emergency_stop_blocks = not emergency_stop_clear
     fencing_ok = policy.get("fencing_ok") is True
     verification = policy.get("independent_verification") is True
-    maintenance = policy.get("maintenance_restricted") is True
-    existing_recovery = policy.get("recovery_in_progress") is True
+    maintenance = policy.get("maintenance_restricted") is not False
+    existing_recovery = policy.get("recovery_in_progress") is not False
     levels = autonomy_level_enrollment(autonomy_levels or {})
 
     if rid not in specs:

@@ -179,12 +179,16 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
     if peer_selection:
         observations={}
         accepted_map={}
-        try:
-            for i,candidate in enumerate(steps):
-                observations[candidate["target"]]=adapters[candidate["target"]]["observe"]()
-                accepted_map[candidate["target"]]=adapters[candidate["target"]]["accepted"]() is True
-        except Exception:
-            return "waiting_evidence"
+        for candidate in steps:
+            target=candidate["target"]
+            try:
+                observations[target]=adapters[target]["observe"]()
+            except Exception:
+                observations[target]=None
+            try:
+                accepted_map[target]=adapters[target]["accepted"]() is True
+            except Exception:
+                accepted_map[target]=False
         from .recovery_scenarios import select_recoverable_dns_peers
         selection=select_recoverable_dns_peers(observations,accepted_map)
         with closing(sqlite3.connect(database,timeout=5)) as db,db:
@@ -195,6 +199,9 @@ def forward_recovery_tick(database,sequence_id,name,adapters,admission,clock=tim
                 "INSERT INTO forward_peer_selection VALUES (?,?,?) ON CONFLICT(sequence_id) DO UPDATE SET selected_order=excluded.selected_order,updated=excluded.updated",
                 (sequence_id,json.dumps(selection["selected_order"]),clock()),
             )
+            if db.execute("SELECT contract,state FROM recovery_sequences WHERE id=?",(sequence_id,)).fetchone() != (digest,"pending"):
+                db.rollback()
+                return "busy"
             # Protect surviving healthy DNS — never stop them to compensate.
             if selection["redundancy_complete"]:
                 if not ensure_peer_observed_healthy_ledger(db, sequence_id, steps, adapters, clock, observations=observations):
@@ -549,8 +556,8 @@ def forward_reconcile_abandoned(database,clock=time.time):
             WHERE (
                 s.state IN ('pending','claimed','uncertain','terminal_review')
                 OR (
-                    s.state='blocked'
-                    AND EXISTS (SELECT 1 FROM forward_step_tokens f WHERE f.sequence_id=s.id)
+                    s.state IN ('blocked','degraded')
+                    AND EXISTS (SELECT 1 FROM forward_step_tokens f LEFT JOIN recovery_sequence_steps st ON st.sequence_id=f.sequence_id AND st.step=f.step AND st.dispatch=f.dispatch WHERE f.sequence_id=s.id AND (s.state='blocked' OR st.state IS NULL OR st.state NOT IN ('verified','observed_healthy')))
                 )
             )
             AND (c.id IS NULL OR c.generation<>b.generation OR c.phase IN ('escalated','resolved','observing'))

@@ -133,7 +133,6 @@ def diagnostic_workflow_collect(database, enrollment, incident, evidence, previo
             "fabricated": False,
         }
     now = time.time() if now is None else now
-    result = select_diagnostic_workflow(enrollment, incident, evidence, previous_incidents)
     incident_id = incident.get("incident_id") or incident.get("id")
     generation = incident.get("generation", 1)
     if not isinstance(incident_id, str) or not _ID.fullmatch(incident_id):
@@ -145,8 +144,9 @@ def diagnostic_workflow_collect(database, enrollment, incident, evidence, previo
     for prior in previous_incidents:
         if not isinstance(prior, dict):
             raise ValueError("Invalid previous incident history")
-        if prior.get("incident_id") not in (None, incident_id) and prior.get("site_id") not in (None, incident.get("site_id")):
+        if prior.get("site_id") not in (None, incident.get("site_id")):
             raise ValueError("History not scoped to live incident context")
+    result = select_diagnostic_workflow(enrollment, incident, evidence, previous_incidents)
     scope = f"{incident.get('site_id') or 'default'}:{incident_id}:{generation}"
     result = {**result, "incident_id": incident_id, "generation": generation, "scope": scope}
     with closing(sqlite3.connect(database)) as db, db:
@@ -155,37 +155,42 @@ def diagnostic_workflow_collect(database, enrollment, incident, evidence, previo
                 scope TEXT PRIMARY KEY, observed REAL, result TEXT, generation INTEGER NOT NULL)"""
         )
         db.execute("BEGIN IMMEDIATE")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(diagnostic_workflow_latest)")}
+        if "generation" not in cols:
+            db.execute("ALTER TABLE diagnostic_workflow_latest ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
         prior = db.execute(
-            "SELECT observed,generation FROM diagnostic_workflow_latest WHERE scope=?", (scope,)
+            "SELECT observed,generation,result FROM diagnostic_workflow_latest WHERE scope=?", (scope,)
         ).fetchone()
-        if prior and (prior[0] > now or prior[1] > generation):
-            return result
+        if prior and (prior[0] >= now or prior[1] > generation):
+            return json.loads(prior[2])
         db.execute(
-            "INSERT OR REPLACE INTO diagnostic_workflow_latest VALUES (?,?,?,?)",
+            "INSERT OR REPLACE INTO diagnostic_workflow_latest(scope,observed,result,generation) VALUES (?,?,?,?)",
             (scope, now, json.dumps(result), generation),
         )
     return result
 
 
-def diagnostic_workflow_snapshot(database, now=None, incident_id=None, generation=None):
+def diagnostic_workflow_snapshot(database, now=None, incident_id=None, generation=None, site_id=None):
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnostic_workflow_latest'").fetchone():
             return {"latest": None, "workflows": [], "authority": "none", "bounded": True}
         cols = {r[1] for r in db.execute("PRAGMA table_info(diagnostic_workflow_latest)")}
-        if incident_id is not None:
-            rows = db.execute(
-                "SELECT scope,observed,result FROM diagnostic_workflow_latest WHERE scope LIKE ? ORDER BY observed DESC LIMIT 16",
-                (f"%:{incident_id}:%",),
-            ).fetchall()
-        else:
-            rows = db.execute(
-                "SELECT scope,observed,result FROM diagnostic_workflow_latest ORDER BY observed DESC LIMIT 64"
-            ).fetchall()
+        rows = db.execute(
+            "SELECT scope,observed,result FROM diagnostic_workflow_latest ORDER BY observed DESC"
+        ).fetchall()
     workflows = []
     latest = None
     for scope, stamp, raw in rows:
         value = json.loads(raw)
+        if incident_id is not None and value.get("incident_id") != incident_id:
+            continue
+        if generation is not None and value.get("generation") != generation:
+            continue
+        if site_id is not None and scope != f"{site_id}:{value.get('incident_id')}:{value.get('generation')}":
+            continue
+        if len(workflows) >= (16 if incident_id is not None else 64):
+            break
         if not -5 <= now - stamp <= 3600:
             value["status"] = "stale"
         value["authority"] = "none"
