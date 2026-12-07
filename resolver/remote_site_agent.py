@@ -35,6 +35,19 @@ def verify_agent_observation_mac(secret, agent_id, body_bytes, provided_mac):
     return hmac.compare_digest(expected, provided_mac)
 
 
+def remote_agent_key_epoch(secret,agent):
+    key=secret.encode("utf-8") if isinstance(secret,str) else secret
+    return hmac.new(key,b"infraops:remote-key-epoch:v1:"+agent.encode("utf-8"),hashlib.sha256).hexdigest()
+
+
+def remote_report_current(report,agent,enrollment,keys):
+    if not isinstance(report,dict) or not isinstance(keys,dict):
+        return False
+    spec=next((s for s in remote_site_agent_enrollment(enrollment) if s["agent_id"]==agent),None)
+    secret=keys.get(agent)
+    return bool(spec and isinstance(secret,str) and len(secret.encode("utf-8"))>=32 and list(keys.values()).count(secret)==1 and report.get("agent_id")==agent and report.get("site_id")==spec["site_id"] and report.get("authenticated_transport") is True and isinstance(report.get("key_epoch"),str) and hmac.compare_digest(report["key_epoch"],remote_agent_key_epoch(secret,agent)))
+
+
 def ingest_signed_observations(database, enrollment, agent_id, events, connectivity_up, *, secret, mac, now=None, observed=None, nonce=None):
     """Verify a signed observation batch and collect for that agent only.
 
@@ -71,7 +84,7 @@ def ingest_signed_observations(database, enrollment, agent_id, events, connectiv
         # Update only the authenticated agent; do not reconcile enrollment here.
         prior = db.execute("SELECT observed FROM remote_site_agent_latest WHERE agent_id=?", (agent_id,)).fetchone()
         if prior is None or observed > prior[0]:
-            stored = {**buffered, "received_at": now, "authenticated_transport": True}
+            stored = {**buffered, "received_at": now, "authenticated_transport": True, "key_epoch":remote_agent_key_epoch(secret,agent_id)}
             db.execute("INSERT OR REPLACE INTO remote_site_agent_latest VALUES (?,?,?)",
                        (agent_id, observed, json.dumps(stored)))
     return buffered
@@ -199,7 +212,7 @@ def remote_site_reconcile_enrollment(database, enrollment):
                 db.execute("DELETE FROM remote_site_agent_latest WHERE agent_id=?",(ident,))
 
 
-def remote_site_agent_snapshot(database, now=None):
+def remote_site_agent_snapshot(database, now=None, *, enrollment=None, keys=None):
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_site_agent_latest'").fetchone():
@@ -208,7 +221,12 @@ def remote_site_agent_snapshot(database, now=None):
     agents = []
     for agent_id, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 1800:
+        if enrollment is not None and not remote_report_current(value,agent_id,enrollment,keys):
+            continue
+        value.pop("key_epoch",None)
+        if not -5 <= now - stamp <= 300:
+            value["connectivity_up"]=False
+            value["sync_observations_on_reconnect"]=False
             value["status"] = "stale"
         value["authority"] = "none"
         agents.append({"agent_id": agent_id, "observed": stamp, **value})

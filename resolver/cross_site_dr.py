@@ -2,7 +2,8 @@
 from .worker_diagnostics import log_worker_failure
 import json
 import math
-from .worker_inputs import live_payload_or_skip
+from .worker_inputs import live_payload_or_skip, env_json, env_flag
+from .remote_site_agent import remote_report_current
 import re
 import sqlite3
 import time
@@ -154,7 +155,7 @@ def cross_site_dr_snapshot(database, now=None):
     return {"plans": plans, "authority": "none", "failover_enabled": False, "capacity_assumed": False}
 
 
-def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, remote_enrollment=None):
+def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, remote_enrollment=None, remote_keys=None):
     """Read only current authenticated observations from the explicitly pinned agent."""
     now = time.time() if now is None else now
     plan = cross_site_dr_enrollment(enrollment)[0]
@@ -171,6 +172,8 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
     if not row or not -5 <= now-row[0] <= 300:
         return None,None
     report = json.loads(row[1])
+    if remote_keys is not None and not remote_report_current(report,agent_id,remote_enrollment,remote_keys):
+        return None,None
     if report.get("authenticated_transport") is not True or report.get("site_id") != plan["secondary_site"] or report.get("connectivity_up") is not True:
         return None,None
     capacity, tests = None, None
@@ -188,7 +191,7 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
         if capacity.get("site_id") != plan["secondary_site"]:
             return None,None
         stamp = capacity.get("observed")
-        if type(stamp) not in (int,float) or not -5 <= row[0]-stamp <= 900:
+        if type(stamp) not in (int,float) or not -5 <= row[0]-stamp <= 900 or not -5 <= now-stamp <= 900:
             return None,None
     return capacity,tests
 
@@ -204,7 +207,7 @@ def cross_site_dr_worker():
                 if capacity is None and tests is None:
                     from .worker_inputs import env_json, env_flag
                     if env_flag("INFRAOPS_REMOTE_SITE_AGENT_ENABLED"):
-                        capacity, tests = cross_site_dr_live_evidence(DB, enrollment, os.environ.get("INFRAOPS_CROSS_SITE_DR_AGENT_ID"), remote_enrollment=env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT","[]"))
+                        capacity, tests = cross_site_dr_live_evidence(DB, enrollment, os.environ.get("INFRAOPS_CROSS_SITE_DR_AGENT_ID"), remote_enrollment=env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT","[]"), remote_keys=json.loads(os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_KEYS","{}")))
                 cross_site_dr_collect(DB, enrollment, capacity, tests)
         except Exception as exc:
             log_worker_failure('cross_site_dr', exc)

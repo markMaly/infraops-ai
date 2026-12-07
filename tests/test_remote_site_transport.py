@@ -63,6 +63,20 @@ class RemoteSiteTransportTests(unittest.TestCase):
             self.assertEqual(snap["agents"][0]["agent_id"], self.agent_id)
             self.assertFalse(snap["automatic_write_replay"])
 
+    def test_rotation_and_revocation_hide_cached_evidence(self):
+        secret="a"*32
+        events=[{"kind":"health","payload":{}}]
+        mac=_mac(secret,self.agent_id,events,True,observed=100,nonce="nonce-rotation")
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"db"
+            ingest_signed_observations(db,self.enrollment,self.agent_id,events,True,secret=secret,mac=mac,now=100,observed=100,nonce="nonce-rotation")
+            snap=remote_site_agent_snapshot(db,101,enrollment=self.enrollment,keys={self.agent_id:secret})
+            self.assertEqual(len(snap["agents"]),1)
+            self.assertNotIn("key_epoch",snap["agents"][0])
+            self.assertEqual(remote_site_agent_snapshot(db,101,enrollment=self.enrollment,keys={self.agent_id:"b"*32})["agents"],[])
+            self.assertEqual(remote_site_agent_snapshot(db,101,enrollment=[],keys={self.agent_id:secret})["agents"],[])
+            self.assertFalse(remote_site_agent_snapshot(db,401,enrollment=self.enrollment,keys={self.agent_id:secret})["agents"][0]["connectivity_up"])
+
     def test_bad_mac_rejects(self):
         events = [{"kind": "health", "payload": {}}]
         with tempfile.TemporaryDirectory() as d:
