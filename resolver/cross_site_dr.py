@@ -178,7 +178,8 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
         return None,None
     capacity, tests = None, None
     for event in report.get("buffered", []):
-        if event.get("kind") != "diagnostic" or event.get("held_during_outage") is not False:
+        source=event.get("source_observed")
+        if event.get("kind") != "diagnostic" or event.get("held_during_outage") is not False or event.get("live_evidence") is not True or type(source) not in (int,float) or not -5<=now-source<=300:
             continue
         payload = event.get("payload", {})
         if payload.get("type") != "dr_readiness" or payload.get("plan_id") != plan["plan_id"]:

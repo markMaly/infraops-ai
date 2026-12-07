@@ -47,24 +47,33 @@ def distributed_incident_enrollment(entries):
     return result
 
 
-def coordinate_incidents(enrollment, evidence):
+def coordinate_incidents(enrollment, evidence, now=None):
+    now=time.time() if now is None else now
     """Group only when dependency evidence supports a shared cause."""
     specs = distributed_incident_enrollment(enrollment)
     if not isinstance(evidence, dict):
         raise ValueError("Invalid evidence")
     shared_causes = evidence.get("shared_causes") if isinstance(evidence.get("shared_causes"), list) else []
     cause_index = {}
+    ambiguous=set()
+    if len(shared_causes)>128:
+        raise ValueError("Too many shared causes")
     for cause in shared_causes:
         if not isinstance(cause, dict):
             continue
         dep = cause.get("dependency")
-        if isinstance(dep, str) and _ID.fullmatch(dep):
-            cause_index[dep] = cause
+        stamp=cause.get("observed")
+        if isinstance(dep,str) and _ID.fullmatch(dep) and cause.get("verified") is True and type(stamp) in (int,float) and math.isfinite(stamp) and -5<=now-stamp<=120:
+            if dep in cause_index:
+                ambiguous.add(dep)
+            cause_index[dep]={"dependency":dep,"observed":stamp,"verified":True}
+    for dep in ambiguous:
+        cause_index.pop(dep,None)
     groups, local_only = [], []
     used = set()
     for spec in specs:
         matched = None
-        for dep in spec["depends_on"]:
+        for dep in spec["depends_on"] if spec["scope"]=="global" else []:
             if dep in cause_index:
                 matched = cause_index[dep]
                 break
@@ -161,15 +170,10 @@ def cross_site_coordination_snapshot(database):
 
 
 def distributed_incidents_collect(database, enrollment, evidence, now=None):
-    if evidence is None:
-        return {
-            "status": "unavailable",
-            "reason": "live_collector_not_configured",
-            "authority": "none",
-            "fabricated": False,
-        }
     now = time.time() if now is None else now
-    result = coordinate_incidents(enrollment, evidence)
+    result = coordinate_incidents(enrollment, evidence or {},now)
+    if evidence is None:
+        result.update(status="unavailable",reason="live_collector_not_configured",fabricated=False)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS distributed_incidents_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
@@ -208,8 +212,12 @@ def distributed_incidents_snapshot(database, now=None):
         }
     stamp, raw = row
     value = json.loads(raw)
-    if not -5 <= now - stamp <= 1800:
+    if not -5 <= now - stamp <= 120 or any(type(g.get("cause",{}).get("observed")) not in (int,float) or not -5<=now-g["cause"]["observed"]<=120 for g in value.get("groups",[])):
         value["status"] = "stale"
+        for group in value.get("groups",[]):
+            for incident in group["incidents"]:
+                value.setdefault("local_incidents",[]).append({**incident,"shared_cause":None,"proposed_lock_domain":None})
+        value["groups"]=[]
     value["authority"] = "none"
     value["conflicting_cross_site_recovery"] = False
     value["globally_unique_ids"] = True

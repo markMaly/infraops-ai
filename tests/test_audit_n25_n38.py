@@ -57,7 +57,7 @@ class DurableAuditTests(unittest.TestCase):
                  "capabilities": {k: True for k in CAPABILITY_KEYS}}]
         agents = [{"agent_id": "remote", "site_id": "malachov", "write_authority_enrolled": False}]
         capacity = {"site_id": "malachov", "observed": 100, "secondary_capacity_sufficient": True}
-        events = [{"kind": "diagnostic", "payload": {"type": "dr_readiness", "plan_id": "dr",
+        events = [{"kind": "diagnostic", "observed":100,"held_during_outage":False,"payload": {"type": "dr_readiness", "plan_id": "dr",
                     "capacity": capacity, "tests": []}}]
         body = _canonical_observation_body(events, True, observed=100, nonce="nonce0001")
         mac = hmac.new(b"test-key", b"remote\n" + body, hashlib.sha256).hexdigest()
