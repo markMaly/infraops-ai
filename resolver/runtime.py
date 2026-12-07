@@ -3295,6 +3295,9 @@ def resolver_tick():
 	except Exception:
 		resolver_move(ident, generation, 'escalated', 'Executor response unknown; inspect executor audit, no automatic replay.')
 		return
+	if not isinstance(result,dict):
+		resolver_move(ident,generation,'escalated','Malformed executor response; inspect audit, no automatic replay.',expected_phase='dispatching')
+		return
 	# Persist an allowlisted audit projection, not arbitrary executor output.
 	with resolver_database.connect(DB) as db:
 		resolver_log(db, ident, 'operation_audit', {
