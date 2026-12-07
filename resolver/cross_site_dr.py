@@ -68,7 +68,9 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None, *, artifact_
     if sufficient is None:
         sufficient = False
     stamp = capacity_evidence.get("observed")
-    capacity_fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= now - stamp <= 900
+    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+        raise ValueError("Invalid DR clock")
+    capacity_fresh = type(stamp) in (int, float) and math.isfinite(stamp) and 0 <= stamp and -5 <= now - stamp <= 900
     sufficient = sufficient is True and capacity_fresh and capacity_evidence.get("site_id") == plan["secondary_site"]
     verified_tests = []
     seen = set()
@@ -86,9 +88,16 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None, *, artifact_
             raise ValueError("Duplicate DR test")
         seen.add(name)
         stamp = test.get("observed")
-        fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= now - stamp <= 30 * 86400
+        fresh = type(stamp) in (int, float) and math.isfinite(stamp) and 0 <= stamp and -5 <= now - stamp <= 30 * 86400
         artifact_ok = all(isinstance(test.get(k),str) and _ID.fullmatch(test[k]) for k in ("artifact_id","run_id")) and isinstance(test.get("sha256"),str) and re.fullmatch(r"[a-f0-9]{64}",test["sha256"]) is not None
-        independent = artifact_ok and callable(artifact_verifier) and artifact_verifier(plan,test) is True
+        # Never invoke a verifier for stale, failed or wrong-site evidence.
+        independent = False
+        if artifact_ok and fresh and passed is True and test.get("site_id") == plan["secondary_site"] and callable(artifact_verifier):
+            try:
+                independent = artifact_verifier(plan,test) is True
+            except Exception:
+                # Unavailable verification is not a successful DR rehearsal.
+                independent = False
         verified_tests.append({"name": name, "isolated": True, "passed": passed, "observed": stamp, "verified": bool(fresh and test.get("site_id") == plan["secondary_site"] and independent), "artifact_id":test.get("artifact_id"), "sha256":test.get("sha256"), "run_id":test.get("run_id")})
     required_tests = {"config_restore", "database_restore", "manifest_restore", "remote_monitoring", "management_path", "dns_recovery", "control_plane_restore"}
     all_passed = required_tests <= seen and all(t["passed"] and t["verified"] for t in verified_tests)
