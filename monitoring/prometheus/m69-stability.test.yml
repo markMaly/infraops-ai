@@ -44,3 +44,164 @@ tests:
       - eval_time: 2m
         alertname: InfraOpsExecutionClaimsStale
         exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_agent_stop_active{job="infraops-soak",instance="test"}'
+        values: '0 1 0'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: InfraOpsAgentEmergencyStopActive
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: InfraOpsAgentEmergencyStopActive
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              severity: warning
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Agent emergency stop is active; do not clear automatically"
+      - eval_time: 60s
+        alertname: InfraOpsAgentEmergencyStopActive
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_agent_stop_observed{job="infraops-soak",instance="test"}'
+        values: '1 0 0 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: InfraOpsAgentEmergencyStopUnknown
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: InfraOpsAgentEmergencyStopUnknown
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              severity: critical
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Persisted agent emergency stop evidence unavailable"
+      - eval_time: 180s
+        alertname: InfraOpsAgentEmergencyStopUnknown
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_quarantine_claims{job="infraops-soak",instance="test",kind="cross_site"}'
+        values: '0 1 1 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: InfraOpsQuarantineClaimsPresent
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: InfraOpsQuarantineClaimsPresent
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              kind: cross_site
+              severity: critical
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Quarantine ledger claims require operator reconciliation"
+      - eval_time: 180s
+        alertname: InfraOpsQuarantineClaimsPresent
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_adapter_profiles{job="infraops-soak",instance="test",status="check_failed"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 300s
+        alertname: InfraOpsAdapterChecksFailed
+        exp_alerts: []
+      - eval_time: 330s
+        alertname: InfraOpsAdapterChecksFailed
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              status: check_failed
+              severity: warning
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Integration connection checks failed"
+      - eval_time: 360s
+        alertname: InfraOpsAdapterChecksFailed
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_adapter_profiles{job="infraops-soak",instance="test",status="unknown"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 300s
+        alertname: InfraOpsAdapterEvidenceStale
+        exp_alerts: []
+      - eval_time: 330s
+        alertname: InfraOpsAdapterEvidenceStale
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              status: unknown
+              severity: warning
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Integration health evidence stale or unknown"
+      - eval_time: 360s
+        alertname: InfraOpsAdapterEvidenceStale
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_ai_backend_recent_events{job="infraops-soak",instance="test",backend="cloud",outcome="failed"}'
+        values: '0 3 3 3 3 3 0'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: InfraOpsAIBackendRecentFailures
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: InfraOpsAIBackendRecentFailures
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              backend: cloud
+              outcome: failed
+              severity: warning
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Recent AI backend failures; availability not independently verified"
+      - eval_time: 180s
+        alertname: InfraOpsAIBackendRecentFailures
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_queue_ai_backend_recent_events{job="infraops-soak",instance="test",backend="local",outcome="circuit_open"}'
+        values: '0 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: InfraOpsAIBackendCircuitObserved
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: InfraOpsAIBackendCircuitObserved
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              backend: local
+              outcome: circuit_open
+              severity: warning
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Recent AI circuit breaker rejection; current state not independently verified"
+      - eval_time: 120s
+        alertname: InfraOpsAIBackendCircuitObserved
+        exp_alerts: []
