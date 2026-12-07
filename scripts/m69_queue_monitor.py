@@ -134,6 +134,43 @@ def collect(path, now=None):
                     states[state]+=1
                 for state,count in states.items():
                     emit("adapter_profiles",count,'{status="'+state+'"}')
+            # Episode-level outcomes, not raw attempts or resolved webhooks.
+            # A proof followed by escalation is not a successful terminal repair.
+            outcome_ready={"resolver_episodes","resolver_outcomes"}<=tables
+            emit("recovery_outcome_schema_available",int(outcome_ready))
+            if outcome_ready:
+                counts=dict.fromkeys(("verified_repair","observed_recovery","escalated_after_attempt","escalated_without_attempt","superseded","unverified_terminal"),0)
+                duration_sum=0
+                duration_count=0
+                for started,ended,terminal,verified,observed,attempted,escalated in db.execute("""SELECT e.started,e.ended,e.outcome,
+                    EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation AND o.fingerprint=e.fingerprint AND o.outcome='verified_repair' AND o.attempts>0 AND o.operation IS NOT NULL),
+                    EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation AND o.fingerprint=e.fingerprint AND o.outcome='observed_recovery' AND o.operation IS NULL),
+                    EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation AND o.fingerprint=e.fingerprint AND o.attempts>0),
+                    EXISTS(SELECT 1 FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation AND o.fingerprint=e.fingerprint AND o.outcome='escalated')
+                    FROM resolver_episodes e WHERE e.outcome IS NOT NULL"""):
+                    if time.monotonic()>deadline:
+                        raise ValueError("Outcome scan deadline")
+                    if terminal=="escalated":
+                        state="escalated_after_attempt" if attempted else "escalated_without_attempt"
+                    elif terminal=="superseded":
+                        state="superseded"
+                    elif terminal=="resolved" and verified and not escalated:
+                        age(now,started)
+                        age(now,ended)
+                        if ended<started:
+                            raise ValueError("Invalid episode duration")
+                        state="verified_repair"
+                        duration_sum+=ended-started
+                        duration_count+=1
+                    elif terminal=="resolved" and observed and not verified and not escalated and not attempted:
+                        state="observed_recovery"
+                    else:
+                        state="unverified_terminal"
+                    counts[state]+=1
+                for state,count in counts.items():
+                    emit("recovery_episodes",count,'{outcome="'+state+'"}')
+                emit("verified_repair_duration_seconds_sum",duration_sum)
+                emit("verified_repair_duration_seconds_count",duration_count)
             jira_ready={"resolver_jira_outbox","jira_delivery"}<=tables
             emit("jira_schema_available",int(jira_ready))
             if jira_ready:
