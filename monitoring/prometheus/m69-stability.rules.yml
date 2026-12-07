@@ -82,3 +82,43 @@ groups:
           component: infraops-soak
         annotations:
           summary: "Database and WAL grew by over 1 GiB"
+      - alert: InfraOpsQueueMissing
+        expr: "absent(infraops_soak_queue_up{job=\"infraops-soak\"}) or infraops_soak_queue_up{job=\"infraops-soak\"} == 0"
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Queue collector missing or unavailable"
+      - alert: InfraOpsQueueOverdue
+        expr: "infraops_soak_queue_oldest_due_seconds{job=\"infraops-soak\"} > 600"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Incident scheduling overdue"
+      - alert: InfraOpsQueueHeartbeatStale
+        expr: "infraops_soak_queue_heartbeat_fresh{job=\"infraops-soak\"} == 0"
+        for: 3m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Persisted worker heartbeat missing, stale or unhealthy"
+      - alert: InfraOpsJiraBacklog
+        expr: "infraops_soak_queue_jira_oldest_pending_seconds{job=\"infraops-soak\"} > 1800"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Jira backlog aging"
+      - alert: InfraOpsJiraUncertain
+        expr: "infraops_soak_queue_jira_delivery{job=\"infraops-soak\",state=\"uncertain\"} > 0"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Jira delivery requires reconciliation"
