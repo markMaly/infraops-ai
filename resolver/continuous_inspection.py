@@ -240,8 +240,8 @@ def _schedule_record(db, spec, now, success):
     if success:
         db.execute(
             """UPDATE continuous_inspection_schedule
-               SET last_success=? WHERE site=? AND target=?""",
-            (now, spec["site"], spec["target"]),
+               SET last_success=? WHERE site=? AND target=? AND last_attempt=?""",
+            (now, spec["site"], spec["target"], now),
         )
 
 
@@ -315,6 +315,16 @@ def _ci_lifecycle_resolve(db, tables, incident, generation, phase, detail, now):
     return True
 
 
+def _ci_current_result(db, tables, result):
+    if "continuous_inspection_latest" not in tables:
+        return True  # legacy direct-call compatibility
+    row = db.execute("SELECT result FROM continuous_inspection_latest WHERE site=? AND target=?", (result.get("site"),result.get("target"))).fetchone()
+    if not row:
+        return False
+    current = json.loads(row[0])
+    return current.get("findings") == result.get("findings") and current.get("incidents") == result.get("incidents")
+
+
 def continuous_inspection_resolve_recovered(database, results, now=None):
     """Resolve open CI cases when verified healthy evidence replaces the candidate.
 
@@ -330,7 +340,7 @@ def continuous_inspection_resolve_recovered(database, results, now=None):
             return resolved
         db.execute("BEGIN IMMEDIATE")
         for result in results:
-            if result.get("skipped"):
+            if result.get("skipped") or not _ci_current_result(db,tables,result):
                 continue
             site = result.get("site")
             target = result.get("target")
@@ -391,11 +401,14 @@ def continuous_inspection_commit_incidents(database, results, now=None):
         if not isinstance(policy, dict) or policy.get("emergency_stop") is not False:
             return committed
         for result in results:
-            if result.get("skipped") or not result.get("incident_candidate"):
+            if result.get("skipped") or not result.get("incident_candidate") or not _ci_current_result(db,tables,result):
                 continue
             for item in result.get("incidents") or []:
                 site = item.get("site")
                 if site not in KNOWN_SITES:
+                    continue
+                stamp = item.get("observation_time")
+                if not _finite_stamp(stamp) or not -5 <= now-stamp <= _OBSERVATION_TTL:
                     continue
                 fingerprint = _ci_fingerprint(site, item["target"], item["check"])
                 active = db.execute(

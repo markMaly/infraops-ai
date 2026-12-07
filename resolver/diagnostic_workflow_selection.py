@@ -176,9 +176,18 @@ def diagnostic_workflow_snapshot(database, now=None, incident_id=None, generatio
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnostic_workflow_latest'").fetchone():
             return {"latest": None, "workflows": [], "authority": "none", "bounded": True}
         cols = {r[1] for r in db.execute("PRAGMA table_info(diagnostic_workflow_latest)")}
-        rows = db.execute(
-            "SELECT scope,observed,result FROM diagnostic_workflow_latest ORDER BY observed DESC"
-        ).fetchall()
+        clauses, params = [], []
+        if incident_id is not None:
+            clauses.append("json_extract(result,'$.incident_id')=?")
+            params.append(incident_id)
+        if generation is not None:
+            clauses.append("json_extract(result,'$.generation')=?")
+            params.append(generation)
+        if site_id is not None:
+            clauses.append("substr(scope,1,?)=?")
+            params.extend((len(site_id)+1,site_id+":"))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        rows = db.execute("SELECT scope,observed,result FROM diagnostic_workflow_latest"+where+" ORDER BY observed DESC LIMIT ?", (*params,16 if incident_id is not None else 64)).fetchall()
     workflows = []
     latest = None
     for scope, stamp, raw in rows:
@@ -213,11 +222,11 @@ def diagnostic_live_cases(database, enrollment, now=None):
         cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_latest)")}
         if "site" not in cols:
             return []
-        rows = db.execute("""SELECT c.id,c.generation,i.event FROM resolver_cases c
+        rows = db.execute("""SELECT c.id,c.generation,i.event,c.started FROM resolver_cases c
             JOIN incidents i ON i.id=c.id WHERE c.phase NOT IN ('resolved','escalated','observing')
             ORDER BY c.last_received DESC LIMIT 64""").fetchall()
         output = []
-        for ident, generation, raw in rows:
+        for ident, generation, raw, started in rows:
             try:
                 labels = json.loads(raw).get("labels", {})
                 site, target = labels.get("site"), labels.get("target")
@@ -237,7 +246,7 @@ def diagnostic_live_cases(database, enrollment, now=None):
                 observations = []
                 for f in json.loads(sample[0]).get("findings", []):
                     stamp = f.get("observation_time")
-                    if type(stamp) in (int, float) and -5 <= now - stamp <= 900 and f.get("evidence") is True:
+                    if type(stamp) in (int, float) and type(started) in (int, float) and stamp >= started and -5 <= now - stamp <= 900 and f.get("evidence") is True:
                         observations.append({"check": f["check"], "status": f["status"], "observed": stamp})
                 if observations:
                     output.append(({"incident_id": ident, "generation": generation, "site_id": site,

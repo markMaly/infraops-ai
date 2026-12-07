@@ -112,10 +112,11 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None):
 
 def cross_site_dr_collect(database, enrollment, capacity_evidence, tests, now=None):
     now = time.time() if now is None else now
-    if capacity_evidence is None or tests is None:
-        return {"status": "unavailable", "ready_for_failover": False, "authority": "none"}
     plans = cross_site_dr_enrollment(enrollment)
-    result = evaluate_dr_readiness(plans[0], capacity_evidence, tests, now)
+    if capacity_evidence is None or tests is None:
+        result = {"plan_id": plans[0]["plan_id"], "primary_site": plans[0]["primary_site"], "secondary_site": plans[0]["secondary_site"], "status": "unavailable", "ready_for_failover": False, "authority": "none", "failover_enabled": False}
+    else:
+        result = evaluate_dr_readiness(plans[0], capacity_evidence, tests, now)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS cross_site_dr_latest (plan_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
@@ -141,7 +142,8 @@ def cross_site_dr_snapshot(database, now=None):
         value = json.loads(raw)
         capacity_stamp = value.get("capacity_observed")
         if not -5 <= now - stamp <= 900 or type(capacity_stamp) not in (int, float) or not -5 <= now - capacity_stamp <= 900 or any(type(t.get("observed")) not in (int, float) or not -5 <= now - t["observed"] <= 30 * 86400 for t in value.get("tests", [])):
-            value["status"] = "stale"
+            if value.get("status") != "unavailable":
+                value["status"] = "stale"
             value["ready_for_failover"] = False
         value["authority"] = "none"
         value["failover_enabled"] = False

@@ -31,7 +31,7 @@ def log_worker_failure(worker, exc, **fields):
         "worker": worker,
         "error_category": type(exc).__name__,
         "degraded": True,
-        **fields,
+        **{k: v for k,v in fields.items() if k in ("generation","attempt","count") and type(v) is int},
     })
     # Do not log exception messages, source text, locals or full filesystem paths.
     payload["observed"] = time.time()

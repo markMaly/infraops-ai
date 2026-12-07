@@ -185,6 +185,8 @@ def recovery_eligibility_snapshot(database, now=None):
         value = json.loads(raw)
         if not -5 <= now - stamp <= 3600:
             value["status"] = "stale"
+            value["classification"] = "more_diagnostics_required"
+            value["reason"] = "expired_evidence"
         value["authority"] = "none"
         resources.append({"resource_id": rid, "observed": stamp, **value})
     return {"resources": resources, "authority": "none"}
