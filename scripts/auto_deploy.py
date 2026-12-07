@@ -35,6 +35,16 @@ def main():
     config = deploy.load_config(args.config)
     state_path = Path(config['state_path'])
     root_owned(state_path)
+    deploy.private_file(state_path)
+    for key in ('agent_path','executor_path','command_cwd'):
+        root_owned(Path(config[key]))
+    # Existing backup directory or its nearest existing parent must be trusted.
+    backup_parent = Path(config['backup_root'])
+    while not backup_parent.exists():
+        if backup_parent.is_symlink():
+            raise ValueError('Untrusted backup root')
+        backup_parent = backup_parent.parent
+    root_owned(backup_parent)
     poll_lock = state_path.with_name('auto-deploy.lock')
     with os.fdopen(os.open(poll_lock, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -43,9 +53,6 @@ def main():
         commit = deploy.git(args.repo, 'rev-parse', '--verify',
                             'refs/remotes/origin/main^{commit}').decode().strip()
         deploy.require_no_pending(config)
-        if json.loads(state_path.read_text())['commit'] == commit:
-            print('Already deployed', commit)
-            return
         deploy.git(args.repo, '-c', 'gpg.format=ssh',
                    '-c', f'gpg.ssh.allowedSignersFile={args.signers}',
                    '-c', 'gpg.minTrustLevel=fully', 'verify-commit', commit)
@@ -54,6 +61,7 @@ def main():
         try:
             plan = deploy.make_plan(args.repo, config, commit)
             if not plan['pending']:
+                print('Already deployed; installed hashes verified', commit)
                 return
             with tempfile.TemporaryDirectory(prefix='infraops-auto-deploy-') as directory:
                 sources = deploy.prepare(args.repo, config, plan, Path(directory))

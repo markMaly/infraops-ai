@@ -280,6 +280,24 @@ class DeploymentTests(unittest.TestCase):
 				self.assertEqual(DEPLOY.pending_path(self.config).exists(),remain)
 
 
+	def test_git_replace_ref_cannot_change_materialized_commit(self):
+		original=self.git('rev-parse','HEAD').decode().strip()
+		(self.repo/'deploy'/'manifest.json').write_text('{}',encoding='utf-8')
+		replacement=self.commit()
+		self.git('replace',original,replacement)
+		self.assertEqual(json.loads(DEPLOY.git(self.repo,'show',original+':deploy/manifest.json')),MANIFEST)
+
+	def test_partial_initial_stop_keeps_pending_and_never_restarts(self):
+		plan=self.plan()
+		original=DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=RuntimeError('partial stop')) as lifecycle,mock.patch.object(DEPLOY,'check_health') as health:
+			with self.assertRaisesRegex(RuntimeError,'initial stop incomplete'):
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_called_once_with(self.config,'stop_commands')
+			health.assert_not_called()
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+
 	def test_failed_rollback_stop_never_overwrites_or_restarts(self):
 		plan=self.plan()
 		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}

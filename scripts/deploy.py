@@ -38,7 +38,7 @@ def run(argv, cwd=None):
 
 
 def git(repo, *args):
-	return run(['git', '--no-pager', '-C', str(repo), *args])
+	return run(['git', '--no-replace-objects', '--no-pager', '-C', str(repo), *args])
 
 
 def digest(data):
@@ -47,8 +47,8 @@ def digest(data):
 
 def private_file(path):
 	info = path.lstat()
-	if not stat.S_ISREG(info.st_mode):
-		raise ValueError(f'Expected a regular, non-symlink file: {path}')
+	if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+		raise ValueError(f'Expected a regular, non-symlink file with one link: {path}')
 	if os.name == 'posix' and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
 		raise ValueError(f'File must be private and deployment-user owned: {path}')
 
@@ -335,10 +335,12 @@ def install(config, plan, sources):
 	atomic_write(pending_path(config), json.dumps({'schema': 1, 'commit': plan['commit'], 'backup': str(backup), 'original_hashes': plan['hashes'], 'candidate_hashes': {key: digest(data) for key, data in sources.items()}}, indent=2).encode())
 	touched = False
 	lifecycle_attempted = False
+	stop_confirmed = False
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
+			stop_confirmed = True
 			touched = True
 			for key, data in sources.items():
 				atomic_write(Path(config[key]), data, metadata[key])
@@ -349,6 +351,10 @@ def install(config, plan, sources):
 		atomic_write(state_path, json.dumps(state, indent=2).encode())
 	except Exception as error:
 		failures = []
+		if lifecycle_attempted and not stop_confirmed:
+			# A partially stopped stack is not a verified rollback. Keep the
+			# pending marker and require manual reconciliation before restart.
+			failures.append('initial stop incomplete; service quiescence unknown')
 		if touched:
 			try:
 				lifecycle(config, 'stop_commands')
