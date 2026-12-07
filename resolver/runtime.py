@@ -735,6 +735,7 @@ def resolver_jira_outbox_schema(db):
 
 
 def resolver_jira_publish():
+	import urllib.error
 	if resolver_offline_recovery_pending():
 		return
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
@@ -745,10 +746,10 @@ def resolver_jira_publish():
 		db.execute('BEGIN IMMEDIATE')
 		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
 		resolver_jira_outbox_schema(db)
-		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE d.incident IS NULL ORDER BY e.created,e.incident,e.generation LIMIT 1").fetchone()
+		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE d.incident IS NULL OR (d.state='read_retry' AND d.updated<=?) ORDER BY e.created,e.incident,e.generation LIMIT 1",(time.time()-60,)).fetchone()
 		if not row: return
 		ident,generation,fingerprint,outcome,attempts=row
-		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?)",(ident,generation,time.time()))
+		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?) ON CONFLICT(incident,generation) DO UPDATE SET state='claimed',updated=excluded.updated WHERE jira_delivery.state='read_retry'",(ident,generation,time.time()))
 	key=None
 	state='uncertain'
 	try:
@@ -768,17 +769,27 @@ def resolver_jira_publish():
 			raise RuntimeError('Early Jira ticket creation requires reconciliation')
 		if not prior and opened and opened[1]:
 			prior=(opened[1],)
-		matches=client.search(fingerprint) if not prior else []
+		try:
+			matches=client.search(fingerprint) if not prior else []
+		except (TimeoutError,ConnectionError,urllib.error.URLError):
+			# Search is read-only: only this pre-mutation failure can be retried.
+			state='read_retry'
+			raise
 		if not prior and len(matches)>1:
 			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
-		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		if prior or matches:
+			key=prior[0] if prior else matches[0]['key']
+		else:
+			if resolver_offline_recovery_pending() or not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1':
+				raise RuntimeError('Jira write authorization revoked')
+			key=client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		# Persist the known ticket before attempting the comment. A crash must not
 		# erase the ticket identity needed for read-only reconciliation.
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
 			if db.execute("UPDATE jira_delivery SET issue_key=?,updated=? WHERE incident=? AND generation=? AND state='claimed'",(key,time.time(),ident,generation)).rowcount!=1:
 				return
-		if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1':
+		if resolver_offline_recovery_pending() or not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1':
 			raise RuntimeError('Jira write authorization revoked')
 		client.append_episode(key,marker,outcome,attempts)
 		state='sent'

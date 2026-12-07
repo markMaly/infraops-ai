@@ -269,3 +269,32 @@ class EarlyJiraTests(unittest.TestCase):
         self.assertFalse(client.find_episode("OPS-1",marker,"resolved",1))
         client._read=Mock(side_effect=[{"accountId":"bot"},{"startAt":0,"total":1,"comments":[comment]}])
         self.assertTrue(client.find_episode("OPS-1",marker,"resolved",1))
+
+    def test_read_only_search_timeout_retries_after_cooldown(self):
+        import sqlite3,time
+        self.fixture.event()
+        self.fixture.phase("escalated")
+        self.client.search.side_effect=TimeoutError
+        self.env["resolver_jira_publish"]()
+        self.assertEqual(self.fixture.rows("jira_delivery")[0][2],"read_retry")
+        self.client.create_incident.assert_not_called()
+        self.env["resolver_jira_publish"]()
+        self.client.search.assert_called_once()
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("UPDATE jira_delivery SET updated=?",(time.time()-120,))
+        self.client.search.side_effect=None
+        self.env["resolver_jira_publish"]()
+        self.assertEqual(self.fixture.rows("jira_delivery")[0][2],"sent")
+        self.client.create_incident.assert_called_once()
+        self.client.append_episode.assert_called_once()
+
+    def test_revoked_write_during_search_never_creates_ticket(self):
+        self.fixture.event()
+        self.fixture.phase("escalated")
+        def revoke(*args):
+            os.environ["INFRAOPS_JIRA_WRITE_ENABLED"]="0"
+            return []
+        self.client.search.side_effect=revoke
+        self.env["resolver_jira_publish"]()
+        self.client.create_incident.assert_not_called()
+        self.client.append_episode.assert_not_called()
