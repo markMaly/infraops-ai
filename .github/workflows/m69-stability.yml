@@ -5,6 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
+  monitoring-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Prometheus tooling
+        run: sudo apt-get update && sudo apt-get install -y prometheus
+      - name: Validate alert rules and evaluate fault scenarios
+        working-directory: monitoring/prometheus
+        run: |
+          promtool check rules m69-stability.rules.yml
+          promtool test rules m69-stability.test.yml
+      - name: Validate Grafana dashboard JSON
+        run: python3 -m json.tool monitoring/grafana/m69-stability.json >/dev/null
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
