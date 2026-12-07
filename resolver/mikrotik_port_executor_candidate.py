@@ -47,7 +47,12 @@ def port_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,c
                 return "blocked"
             if db.execute("SELECT 1 FROM port_execution_claims WHERE dispatch=? OR state NOT IN ('verified','blocked') LIMIT 1",(dispatch,)).fetchone():
                 return "blocked"
-            count,last=db.execute("SELECT COUNT(*),MAX(created) FROM port_execution_claims WHERE device=? AND port=? AND state<>'blocked'",(device,port)).fetchone()
+            count,last=db.execute("SELECT COUNT(*),MAX(created) FROM port_execution_claims WHERE lower(device)=? AND lower(port)=? AND state<>'blocked'",(device,port)).fetchone()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='poe_execution_claims'").fetchone():
+                other_count,other_last=db.execute("SELECT COUNT(*),MAX(created) FROM poe_execution_claims WHERE lower(device)=? AND lower(port)=? AND state<>'blocked'",(device,port)).fetchone()
+                count+=other_count
+                if other_last is not None:
+                    last=other_last if last is None else max(last,other_last)
             if count>=spec["max_attempts"] or (last is not None and now-last<spec["cooldown_seconds"]):
                 return "blocked"
             db.execute("INSERT INTO port_execution_claims VALUES (?,?,?,?,'claimed')",(dispatch,device,port,now))
