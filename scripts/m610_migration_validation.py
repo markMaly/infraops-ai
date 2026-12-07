@@ -20,7 +20,17 @@ TABLES=("incidents","incident_aliases","resolver_cases","resolver_journal",
         "jira_delivery","jira_open_cases","resolver_jira_outbox",
         "recovery_reservations","jira_closure","jira_reopen",
         "resolver_forward_memory","resolver_forward_jira_delivery",
-        "resolver_multi_audit","resolver_multi_jira_delivery")
+        "resolver_multi_audit","resolver_multi_jira_delivery",
+        "recovery_reservation_history","recovery_multi_gate","repair_plans","repair_plan_events",
+        "recovery_sequences","recovery_sequence_steps","forward_step_tokens",
+        "forward_sequence_bindings","forward_peer_selection","forward_reconciliation",
+        "forward_terminal_proofs","forward_finalizations",
+        "resolver_multi_reconciliation","multi_repair_plans","multi_repair_events",
+        "multi_repair_targets","multi_repair_reconciliation","cross_site_coordination_claims",
+        "poe_execution_claims","port_execution_claims","physical_identity_evidence",
+        "physical_verification_evidence","dns_recovery_reservation","dns_recovery_attempts",
+        "dns_recovery_fences","dns_recovery_verification","authenticated_recovery_evidence",
+        "integration_credentials","operator_config","resolver_settings","offline_recovery_manifest")
 REQUIRED=("incidents","resolver_cases","resolver_journal","resolver_memory",
           "resolver_episodes","resolver_outcomes")
 MAX_ROWS=250000
