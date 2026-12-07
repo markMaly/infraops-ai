@@ -121,6 +121,8 @@ def executor_dispatch_fence(target,dispatch,database=None):
                 WHERE r.target=? AND r.dispatch=? LIMIT 2""",(target,dispatch)).fetchall()
             if claims!=[("claimed","dispatching","firing",1,None)]:
                 return False
+            if db.execute("SELECT 1 FROM recovery_reservations WHERE target=? AND dispatch<>? LIMIT 1",(target,dispatch)).fetchone():
+                return False
             # Recheck the global network exclusion at executor admission too,
             # including claims created by older agent versions.
             if target.startswith("network:"):

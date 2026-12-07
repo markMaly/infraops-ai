@@ -21,6 +21,8 @@ def production_dispatch_token(target,dispatch,*,forward_only=False):
     if not trusted_agent_database(path):
         raise ValueError("Untrusted dispatch ledger")
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+        # All token ownership and quarantine checks share one SQLite snapshot.
+        db.execute("BEGIN")
         if forward_only:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_step_tokens'").fetchone():
                 raise ValueError("Missing or ambiguous token")

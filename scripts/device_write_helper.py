@@ -77,7 +77,11 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
                 prior=db.execute("SELECT target,token,action,expected,status FROM host_writes WHERE dispatch=?",(dispatch,)).fetchone()
                 if prior:
                     return "duplicate" if prior[:4]==(key,token,action,expected) else "identity_conflict"
-                if db.execute("SELECT 1 FROM host_writes WHERE target=? AND (token>=? OR status='applying')",(key,token)).fetchone():
+                # Unknown physical outcome quarantines the entire host, not only
+                # its resource alias. A different subsystem can share dependencies.
+                if db.execute("SELECT 1 FROM host_writes WHERE status NOT IN ('completed','blocked') LIMIT 1").fetchone():
+                    return "blocked"
+                if db.execute("SELECT 1 FROM host_writes WHERE target=? AND token>=? LIMIT 1",(key,token)).fetchone():
                     return "blocked"
                 if stop() is not False or read()!=expected:
                     return "blocked"
@@ -104,7 +108,8 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
             elif kind=="docker" and read()!=target+":running":
                 return "uncertain"
             with db:
-                db.execute("UPDATE host_writes SET status='completed' WHERE dispatch=? AND status='applying'",(dispatch,))
+                if db.execute("UPDATE host_writes SET status='completed' WHERE dispatch=? AND status='applying'",(dispatch,)).rowcount != 1:
+                    return "uncertain"
             return "applied"
     except BlockingIOError:
         return "busy"
