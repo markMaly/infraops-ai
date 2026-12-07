@@ -2,6 +2,8 @@
 from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
+import uuid
+import math
 import re
 import sqlite3
 import time
@@ -101,6 +103,55 @@ def coordinate_incidents(enrollment, evidence):
     }
 
 
+def cross_site_coordination_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS cross_site_coordination_claims (
+        dependency TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+        generation INTEGER NOT NULL, claimed REAL NOT NULL, state TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cross_site_coordination_history (
+        seq INTEGER PRIMARY KEY, dependency TEXT, owner TEXT, generation INTEGER,
+        state TEXT, observed REAL)""")
+
+
+def cross_site_coordination_claim(database, dependency, owner, generation, now=None):
+    """Central, durable coordination claim. No TTL-based automatic ownership transfer."""
+    now = time.time() if now is None else now
+    if not all(isinstance(x,str) and _ID.fullmatch(x) for x in (dependency,owner)) or type(generation) is not int or generation < 1 or type(now) not in (int,float) or not math.isfinite(now):
+        raise ValueError("Invalid coordination claim")
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        cross_site_coordination_schema(db)
+        if db.execute("SELECT 1 FROM cross_site_coordination_claims WHERE dependency=?", (dependency,)).fetchone():
+            return None
+        token = uuid.uuid4().hex
+        db.execute("INSERT INTO cross_site_coordination_claims VALUES (?,?,?,?,?,'claimed')", (dependency,owner,token,generation,now))
+        db.execute("INSERT INTO cross_site_coordination_history(dependency,owner,generation,state,observed) VALUES (?,?,?,'claimed',?)", (dependency,owner,generation,now))
+        return token
+
+
+def cross_site_coordination_finish(database, dependency, owner, generation, token, *, verified_complete=False, now=None):
+    """Release only on trusted completion, otherwise retain quarantine for reconciliation."""
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        cross_site_coordination_schema(db)
+        key = (dependency,owner,generation,token)
+        if not db.execute("SELECT 1 FROM cross_site_coordination_claims WHERE dependency=? AND owner=? AND generation=? AND token=?",key).fetchone():
+            return False
+        state = "released" if verified_complete is True else "quarantined"
+        if verified_complete is True:
+            db.execute("DELETE FROM cross_site_coordination_claims WHERE dependency=? AND owner=? AND generation=? AND token=?", key)
+        else:
+            db.execute("UPDATE cross_site_coordination_claims SET state='quarantined' WHERE dependency=? AND owner=? AND generation=? AND token=?",key)
+        db.execute("INSERT INTO cross_site_coordination_history(dependency,owner,generation,state,observed) VALUES (?,?,?,?,?)", (dependency,owner,generation,state,now))
+        return True
+
+
+def cross_site_coordination_snapshot(database):
+    with closing(sqlite3.connect(database)) as db, db:
+        cross_site_coordination_schema(db)
+        return [{"dependency":r[0],"owner":r[1],"generation":r[2],"state":r[3],"claimed":r[4]} for r in db.execute("SELECT dependency,owner,generation,state,claimed FROM cross_site_coordination_claims ORDER BY dependency")]
+
+
 def distributed_incidents_collect(database, enrollment, evidence, now=None):
     if evidence is None:
         return {
@@ -155,6 +206,7 @@ def distributed_incidents_snapshot(database, now=None):
     value["conflicting_cross_site_recovery"] = False
     value["globally_unique_ids"] = True
     value["observed"] = stamp
+    value["coordination_claims"] = cross_site_coordination_snapshot(database)
     return value
 
 

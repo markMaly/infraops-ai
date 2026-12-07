@@ -2,6 +2,8 @@
 from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
+import uuid
+import math
 import re
 import sqlite3
 import time
@@ -118,6 +120,71 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
     }
 
 
+def ai_scheduler_job_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS ai_compute_scheduler_jobs (
+        control_plane TEXT NOT NULL, job_id TEXT NOT NULL, kind TEXT NOT NULL,
+        priority TEXT NOT NULL, route TEXT NOT NULL, state TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL,
+        token TEXT, lease_until REAL, updated REAL NOT NULL, result TEXT,
+        PRIMARY KEY(control_plane,job_id))""")
+
+
+def ai_scheduler_claim(database, control_plane, job_id, *, readiness, now=None, lease_seconds=300):
+    """Claim a persisted inference job; expired ownership is uncertain, never replayed."""
+    now = time.time() if now is None else now
+    if type(now) not in (int,float) or not math.isfinite(now) or type(lease_seconds) is not int or not 1 <= lease_seconds <= 1800:
+        raise ValueError("Invalid lease")
+    if not isinstance(readiness, dict):
+        return None
+    stamp = readiness.get("observed")
+    if type(stamp) not in (int,float) or not math.isfinite(stamp) or not -5 <= now-stamp <= 60:
+        return None
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        ai_scheduler_job_schema(db)
+        db.execute("UPDATE ai_compute_scheduler_jobs SET state='uncertain',updated=? WHERE state='claimed' AND lease_until<=?", (now,now))
+        row = db.execute("SELECT route,priority,state,attempts,max_retries FROM ai_compute_scheduler_jobs WHERE control_plane=? AND job_id=?", (control_plane,job_id)).fetchone()
+        if not row or row[2] != "queued" or row[3] > row[4]:
+            return None
+        route = row[0]
+        if route == "dedicated_gpu":
+            if readiness.get("compute_ready") is not True or readiness.get("model_ready") is not True or readiness.get("protected_active") is not False:
+                return None
+            if db.execute("SELECT 1 FROM ai_compute_scheduler_jobs WHERE control_plane=? AND route='dedicated_gpu' AND state IN ('claimed','uncertain')", (control_plane,)).fetchone():
+                return None
+        elif route == "small_local" and readiness.get("model_ready") is not True:
+            return None
+        elif route == "cloud_permitted" and readiness.get("cloud_permitted") is not True:
+            return None
+        elif route == "deferred":
+            return None
+        token = uuid.uuid4().hex
+        if db.execute("UPDATE ai_compute_scheduler_jobs SET state='claimed',attempts=attempts+1,token=?,lease_until=?,updated=? WHERE control_plane=? AND job_id=? AND state='queued'", (token,now+lease_seconds,now,control_plane,job_id)).rowcount != 1:
+            return None
+        return token
+
+
+def ai_scheduler_finish(database, control_plane, job_id, token, outcome, *, now=None):
+    """Only the current owner can finish. Retry requires confirmed no execution."""
+    now = time.time() if now is None else now
+    if outcome not in ("completed","failed","not_started","uncertain"):
+        raise ValueError("Invalid outcome")
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        ai_scheduler_job_schema(db)
+        row = db.execute("SELECT attempts,max_retries,lease_until FROM ai_compute_scheduler_jobs WHERE control_plane=? AND job_id=? AND token=? AND state='claimed'", (control_plane,job_id,token)).fetchone()
+        if not row:
+            return False
+        state = "uncertain" if row[2] <= now else ("queued" if outcome=="not_started" and row[0]<=row[1] else "failed" if outcome=="not_started" else outcome)
+        return db.execute("UPDATE ai_compute_scheduler_jobs SET state=?,token=NULL,lease_until=NULL,updated=? WHERE control_plane=? AND job_id=? AND token=? AND state='claimed'", (state,now,control_plane,job_id,token)).rowcount == 1
+
+
+def ai_scheduler_ledger(database):
+    with closing(sqlite3.connect(database)) as db, db:
+        ai_scheduler_job_schema(db)
+        return [{"control_plane":r[0],"job_id":r[1],"route":r[2],"state":r[3],"attempts":r[4],"updated":r[5]} for r in db.execute("SELECT control_plane,job_id,route,state,attempts,updated FROM ai_compute_scheduler_jobs ORDER BY updated DESC LIMIT 256")]
+
+
 def ai_compute_scheduler_collect(database, enrollment, jobs, readiness=None, now=None):
     if readiness is None:
         return {
@@ -142,6 +209,19 @@ def ai_compute_scheduler_collect(database, enrollment, jobs, readiness=None, now
         prior = db.execute("SELECT observed FROM ai_compute_scheduler_latest WHERE scope=?", ("scheduler",)).fetchone()
         if prior and prior[0] >= now:
             return
+        ai_scheduler_job_schema(db)
+        for group in ("queued","deferred"):
+            for job in result[group]:
+                key = (result["control_plane"],job["job_id"])
+                existing = db.execute("SELECT kind,priority,route,state FROM ai_compute_scheduler_jobs WHERE control_plane=? AND job_id=?",key).fetchone()
+                if existing and existing[:3] != (job["kind"],job["priority"],job["route"]):
+                    raise ValueError("Job identity reused with different contract")
+                if not existing:
+                    db.execute("INSERT INTO ai_compute_scheduler_jobs(control_plane,job_id,kind,priority,route,state,max_retries,updated) VALUES (?,?,?,?,?,?,?,?)",(*key,job["kind"],job["priority"],job["route"],group,job["bounded_retries"],now))
+                elif existing[3] in ("queued","deferred"):
+                    db.execute("UPDATE ai_compute_scheduler_jobs SET state=?,updated=? WHERE control_plane=? AND job_id=?", (group,now,*key))
+                job["persistent"] = True
+                job["state"] = db.execute("SELECT state FROM ai_compute_scheduler_jobs WHERE control_plane=? AND job_id=?",key).fetchone()[0]
         db.execute(
             "INSERT OR REPLACE INTO ai_compute_scheduler_latest VALUES (?,?,?)",
             ("scheduler", now, json.dumps(result)),
@@ -164,6 +244,7 @@ def ai_compute_scheduler_snapshot(database, now=None):
     value["interrupt_protected_work"] = False
     value["idle_shutdown_protected"] = True
     value["observed"] = stamp
+    value["ledger"] = ai_scheduler_ledger(database)
     return value
 
 

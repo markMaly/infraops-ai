@@ -71,7 +71,7 @@ def ingest_signed_observations(database, enrollment, agent_id, events, connectiv
         # Update only the authenticated agent; do not reconcile enrollment here.
         prior = db.execute("SELECT observed FROM remote_site_agent_latest WHERE agent_id=?", (agent_id,)).fetchone()
         if prior is None or observed > prior[0]:
-            stored = {**buffered, "received_at": now}
+            stored = {**buffered, "received_at": now, "authenticated_transport": True}
             db.execute("INSERT OR REPLACE INTO remote_site_agent_latest VALUES (?,?,?)",
                        (agent_id, observed, json.dumps(stored)))
     return buffered

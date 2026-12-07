@@ -150,17 +150,52 @@ def cross_site_dr_snapshot(database, now=None):
     return {"plans": plans, "authority": "none", "failover_enabled": False, "capacity_assumed": False}
 
 
+def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None):
+    """Read only current authenticated observations from the explicitly pinned agent."""
+    now = time.time() if now is None else now
+    plan = cross_site_dr_enrollment(enrollment)[0]
+    if not isinstance(agent_id,str) or not _ID.fullmatch(agent_id):
+        return None,None
+    with closing(sqlite3.connect(database)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_site_agent_latest'").fetchone():
+            return None,None
+        row = db.execute("SELECT observed,result FROM remote_site_agent_latest WHERE agent_id=?", (agent_id,)).fetchone()
+    if not row or not -5 <= now-row[0] <= 300:
+        return None,None
+    report = json.loads(row[1])
+    if report.get("authenticated_transport") is not True or report.get("site_id") != plan["secondary_site"] or report.get("connectivity_up") is not True:
+        return None,None
+    capacity, tests = None, None
+    for event in report.get("buffered", []):
+        if event.get("kind") != "diagnostic" or event.get("held_during_outage") is not False:
+            continue
+        payload = event.get("payload", {})
+        if payload.get("type") != "dr_readiness" or payload.get("plan_id") != plan["plan_id"]:
+            continue
+        if capacity is not None:
+            return None,None
+        capacity, tests = payload.get("capacity"), payload.get("tests")
+        if not isinstance(capacity,dict) or not isinstance(tests,list):
+            return None,None
+        if capacity.get("site_id") != plan["secondary_site"]:
+            return None,None
+        stamp = capacity.get("observed")
+        if type(stamp) not in (int,float) or not -5 <= row[0]-stamp <= 900:
+            return None,None
+    return capacity,tests
+
+
 def cross_site_dr_worker():
     import os
     while True:
         try:
             if os.environ.get("INFRAOPS_CROSS_SITE_DR_ENABLED") == "1":
-                cross_site_dr_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_CROSS_SITE_DR_ENROLLMENT", "[]")),
-                    live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_CAPACITY", "{}"),
-                    live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_TESTS", "[]"),
-                )
+                enrollment = json.loads(os.environ.get("INFRAOPS_CROSS_SITE_DR_ENROLLMENT", "[]"))
+                capacity = live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_CAPACITY", "{}")
+                tests = live_payload_or_skip("INFRAOPS_CROSS_SITE_DR_TEST_INJECT", "INFRAOPS_CROSS_SITE_DR_TESTS", "[]")
+                if capacity is None and tests is None:
+                    capacity, tests = cross_site_dr_live_evidence(DB, enrollment, os.environ.get("INFRAOPS_CROSS_SITE_DR_AGENT_ID"))
+                cross_site_dr_collect(DB, enrollment, capacity, tests)
         except Exception as exc:
             log_worker_failure('cross_site_dr', exc)
         time.sleep(300)
