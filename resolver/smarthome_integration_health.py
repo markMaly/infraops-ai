@@ -2,6 +2,7 @@
 from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
+import math
 import re
 import sqlite3
 import time
@@ -64,7 +65,9 @@ def classify_integration_health(observation):
         return {**base, "status": "integration_failed", "failure_kind": "api_connectivity"}
     if auth is not True or api is not True:
         return {**base, "status": "unknown", "failure_kind": "incomplete_evidence"}
-    if type(freshness) in (int, float) and freshness > 900:
+    if type(freshness) not in (int, float) or not math.isfinite(freshness) or freshness < 0:
+        return {**base, "status": "unknown", "failure_kind": "invalid_freshness_evidence"}
+    if freshness > 900:
         return {**base, "status": "integration_degraded", "failure_kind": "stale_data", "data_freshness_seconds": freshness}
     unreachable = [d for d in devices if isinstance(d, dict) and d.get("reachable") is False]
     reachable = [d for d in devices if isinstance(d, dict) and d.get("reachable") is True]
@@ -87,6 +90,8 @@ def classify_integration_health(observation):
         }
     if observation.get("repeated_failures") is True:
         return {**base, "status": "integration_degraded", "failure_kind": "repeated_integration_failures"}
+    if not reachable or len(reachable) != len(devices):
+        return {**base, "status": "unknown", "failure_kind": "incomplete_device_evidence"}
     return {
         **base,
         "status": "healthy",
