@@ -61,6 +61,31 @@ def collect(path, now=None):
                 else:
                     emit("heartbeat_fresh",0,label)
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # Only the persisted agent flag is observable here, not the executor host stop file.
+            import json
+            stop=None
+            if "resolver_settings" in tables:
+                rows=db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+                if len(rows)==1:
+                    try:
+                        settings=json.loads(rows[0][0])
+                        if isinstance(settings,dict) and type(settings.get("emergency_stop")) is bool:
+                            stop=settings["emergency_stop"]
+                    except (ValueError,TypeError):
+                        pass
+            emit("agent_stop_observed",int(stop is not None))
+            if stop is not None:
+                emit("agent_stop_active",int(stop))
+            # Direct ledger observations are not proof that the global write gate is open.
+            for kind,table,predicate in (
+                ("ordinary","recovery_reservations","state IS NULL OR state NOT IN ('claimed')"),
+                ("cross_site","cross_site_coordination_claims","1=1"),
+                ("dns","dns_recovery_reservation","state IS NULL OR state NOT IN ('claimed')"),
+            ):
+                label='{kind="'+kind+'"}'
+                emit("quarantine_schema_available",int(table in tables),label)
+                if table in tables:
+                    emit("quarantine_claims",db.execute("SELECT COUNT(*) FROM "+table+" WHERE "+predicate).fetchone()[0],label)
             # Durable physical claims are not leases: age never grants release.
             claim_sources=(
                 ("poe","poe_execution_claims","created","state IS NULL OR state NOT IN ('verified','blocked')"),
