@@ -138,10 +138,16 @@ def multiwan_collect(database, enrollment, wan_snapshot_rows, path_metrics=None,
     paths = {}
     for ident, spec in specs.items():
         wan = health.get(spec["wan_health_id"], {})
+        stamp=wan.get("observed")
+        times=wan.get("sample_times",{})
+        if type(stamp) not in (int,float) or not -5<=now-stamp<=180 or (wan.get("status") not in ("unknown","intentionally_inactive") and (not isinstance(times,dict) or not times or any(type(t) not in (int,float) or not -5<=now-t<=120 for t in times.values()))):
+            wan={"status":"unknown"}
         quality = evaluate_path_quality(path_metrics.get(ident, {}))
         paths[ident] = {
             **spec,
             "wan_status": wan.get("status", "unknown"),
+            "source_observed":wan.get("observed"),
+            "source_sample_times":wan.get("sample_times",{}),
             "persistent_warning": bool(wan.get("persistent_warning")),
             "reachable_probes": wan.get("reachable_probes"),
             "quality": quality,
@@ -181,6 +187,14 @@ def multiwan_snapshot(database, now=None):
     value = json.loads(raw)
     if not -5 <= now - stamp <= 300:
         value["status"] = "stale"
+    for path in value.get("paths",{}).values():
+        source=path.get("source_observed")
+        times=path.get("source_sample_times",{})
+        if value.get("status")=="stale" or type(source) not in (int,float) or not -5<=now-source<=180 or (path.get("wan_status") not in ("unknown","intentionally_inactive") and (not times or any(type(t) not in (int,float) or not -5<=now-t<=120 for t in times.values()))):
+            path.update(wan_status="unknown",persistent_warning=False,reachable_probes=None)
+            if value.get("status")=="stale":
+                path["quality"]={"quality":"unknown","authority":"none"}
+    value["recommendations"]=multiwan_recommend(value.get("paths",{}),value.get("preferred"))
     value["authority"] = "none"
     value["automatic_failover"] = False
     value["overwrites_multiwan_v10"] = False

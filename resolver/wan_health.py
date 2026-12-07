@@ -107,6 +107,12 @@ def wan_collect(database,enrollment,reader=wan_probe_sample,now=None):
             previous=db.execute("SELECT observed,result,consecutive FROM wan_health WHERE id=?",(ident,)).fetchone()
             if previous and previous[0]>=now:
                 continue
+            # A newer collector timestamp does not make an older source sample new.
+            if previous:
+                old_times=json.loads(previous[1]).get("sample_times",{})
+                new_times=result.get("sample_times",{})
+                if any(p in old_times and stamp<old_times[p] for p,stamp in new_times.items()):
+                    continue
             consecutive=1
             if previous and now-previous[0]<=180 and json.loads(previous[1])["status"]==result["status"]:
                 old=json.loads(previous[1]).get("sample_times",{})

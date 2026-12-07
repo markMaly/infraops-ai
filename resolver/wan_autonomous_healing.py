@@ -288,17 +288,14 @@ def complete_internet_outage(local_state, queued_writes=None):
 
 
 def wan_autonomous_collect(database, payload, now=None):
-    if payload is None:
-        return {
-            "status": "unavailable",
-            "reason": "live_collector_not_configured",
-            "authority": "none",
-            "fabricated": False,
-        }
+    unavailable=payload is None
+    if unavailable:
+        payload={}
     now = time.time() if now is None else now
     if not isinstance(payload, dict):
         raise ValueError("Invalid WAN payload")
     result = {
+        "status":"unavailable" if unavailable else "observed",
         "diagnosis": payload.get("diagnosis"),
         "starlink": payload.get("starlink"),
         "teltonika": payload.get("teltonika"),
@@ -340,6 +337,8 @@ def wan_autonomous_snapshot(database, now=None):
     value = json.loads(raw)
     if not -5 <= now - stamp <= 1800:
         value["status"] = "stale"
+        for field in ("diagnosis","starlink","teltonika","failover","performance","outage"):
+            value[field]=None
     value["authority"] = "none"
     value["competing_controller"] = False
     value["replay_queued_physical_writes"] = False
