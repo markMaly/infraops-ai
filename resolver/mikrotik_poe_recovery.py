@@ -2,6 +2,7 @@
 from .worker_diagnostics import log_worker_failure
 from .worker_inputs import live_payload_or_skip, env_json
 import json
+import math
 import re
 import sqlite3
 import time
@@ -73,6 +74,11 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
     cooldown_ok = last is None or (type(obs.get("now")) in (int, float) and obs["now"] - last >= spec["cooldown_seconds"])
     group_conflict = spec["redundant_group"] is not None and spec["redundant_group"] in active
 
+    stamp = obs.get("observed")
+    current = obs.get("now")
+    fresh = (type(stamp) in (int, float) and math.isfinite(stamp)
+             and type(current) in (int, float) and math.isfinite(current)
+             and -5 <= current - stamp <= 300)
     allowed = bool(
         detections
         and mapped
@@ -85,6 +91,7 @@ def evaluate_poe_recovery(spec, observation, attempt_history=None, active_group_
     # Arm only with enrollment physical_acceptance + short-lived write attestation.
     accepted = (
         allowed
+        and fresh
         and spec.get("physical_acceptance") is True
         and poe_write_accepted(
             spec["switch"],
@@ -160,7 +167,7 @@ def mikrotik_poe_collect(database, enrollment, observations, attempt_history=Non
         durable_history = [
             {"switch": s, "port": p, "endpoint": e, "at": at, "redundant_group": g}
             for s, p, e, at, g in db.execute(
-                "SELECT switch,port,endpoint,at,group_name FROM mikrotik_poe_attempts ORDER BY at DESC LIMIT 512"
+                "SELECT switch,port,endpoint,at,group_name FROM mikrotik_poe_attempts ORDER BY at DESC"
             ).fetchall()
         ]
         if attempt_history:

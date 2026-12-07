@@ -463,13 +463,25 @@ def continuous_inspection_collect(
         raise ValueError("Invalid observations")
     last_polled = last_polled if isinstance(last_polled, dict) else {}
     results = []
+    if observation_reader is not None:
+        # Claim polling slots before network I/O; never hold a write lock during reads.
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            _inspection_schema(db)
+            due = [spec for spec in specs if _schedule_allows(db, spec, now)[0]]
+        observations = {}
+        for spec in due:
+            observations[f"{spec['site']}:{spec['target']}"] = _resolve_observation(spec, {}, observation_reader, {})
+        observation_reader = None
+        claimed = {(spec["site"], spec["target"]) for spec in due}
+    else:
+        claimed = None
     with closing(sqlite3.connect(database)) as db:
-        _inspection_schema(db)
-        db.commit()
         db.execute("BEGIN IMMEDIATE")
+        _inspection_schema(db)
         try:
             results = _continuous_inspection_collect_locked(
-                db, specs, observations, last_polled, now, observation_reader
+                db, specs, observations, last_polled, now, observation_reader, claimed
             )
             db.commit()
         except Exception:
@@ -515,7 +527,7 @@ def _resolve_observation(spec, observations, observation_reader, target_counts):
     return obs
 
 
-def _continuous_inspection_collect_locked(db, specs, observations, last_polled, now, observation_reader):
+def _continuous_inspection_collect_locked(db, specs, observations, last_polled, now, observation_reader, claimed=None):
     results = []
     active = set()
     target_counts = {}
@@ -539,7 +551,7 @@ def _continuous_inspection_collect_locked(db, specs, observations, last_polled, 
                 "processed_at": now,
             })
             continue
-        allowed, schedule_last = _schedule_allows(db, spec, now)
+        allowed, schedule_last = ((spec["site"], spec["target"]) in claimed, None) if claimed is not None else _schedule_allows(db, spec, now)
         if not allowed:
             results.append({
                 "target": spec["target"],

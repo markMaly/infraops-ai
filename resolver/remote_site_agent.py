@@ -57,28 +57,23 @@ def ingest_signed_observations(database, enrollment, agent_id, events, connectiv
     body = _canonical_observation_body(events, connectivity_up, observed=observed, nonce=nonce)
     if not verify_agent_observation_mac(secret, agent_id, body, mac):
         raise ValueError("Invalid observation MAC")
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS remote_site_agent_nonces (
-                agent_id TEXT NOT NULL, nonce TEXT NOT NULL, observed REAL NOT NULL,
-                PRIMARY KEY(agent_id, nonce))"""
-        )
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("DELETE FROM remote_site_agent_nonces WHERE observed<?", (now - 3600,))
-        inserted = db.execute(
-            "INSERT OR IGNORE INTO remote_site_agent_nonces VALUES (?,?,?)",
-            (agent_id, nonce, observed),
-        ).rowcount
-        if inserted != 1:
-            raise ValueError("Replayed observation nonce")
     buffered = buffer_observations(entry, events, connectivity_up)
-    remote_site_agent_collect(
-        database,
-        [entry],
-        {agent_id: events},
-        {agent_id: connectivity_up},
-        now=now,
-    )
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS remote_site_agent_nonces (
+            agent_id TEXT NOT NULL, nonce TEXT NOT NULL, observed REAL NOT NULL,
+            PRIMARY KEY(agent_id, nonce))""")
+        db.execute("CREATE TABLE IF NOT EXISTS remote_site_agent_latest (agent_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
+        db.execute("DELETE FROM remote_site_agent_nonces WHERE observed<?", (now - 3600,))
+        if db.execute("INSERT OR IGNORE INTO remote_site_agent_nonces VALUES (?,?,?)",
+                      (agent_id, nonce, observed)).rowcount != 1:
+            raise ValueError("Replayed observation nonce")
+        # Update only the authenticated agent; do not reconcile enrollment here.
+        prior = db.execute("SELECT observed FROM remote_site_agent_latest WHERE agent_id=?", (agent_id,)).fetchone()
+        if prior is None or observed > prior[0]:
+            stored = {**buffered, "received_at": now}
+            db.execute("INSERT OR REPLACE INTO remote_site_agent_latest VALUES (?,?,?)",
+                       (agent_id, observed, json.dumps(stored)))
     return buffered
 
 
