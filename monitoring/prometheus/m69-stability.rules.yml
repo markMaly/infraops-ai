@@ -248,3 +248,21 @@ groups:
           remediation: manual_review
         annotations:
           summary: "Recent AI circuit breaker rejection; current state not independently verified"
+      - alert: InfraOpsForwardQuarantineActive
+        expr: 'infraops_soak_queue_forward_quarantine_active{job="infraops-soak"} == 1'
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Forward write-domain quarantine active; operator reconciliation required"
+      - alert: InfraOpsForwardQuarantineEvidenceMissing
+        expr: 'infraops_soak_queue_forward_quarantine_evidence_available{job="infraops-soak"} == 0 or (infraops_soak_queue_up{job="infraops-soak"} == 1 unless on(job,instance) infraops_soak_queue_forward_quarantine_evidence_available{job="infraops-soak"})'
+        for: 2m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Forward quarantine evidence unavailable; do not infer write authority"
