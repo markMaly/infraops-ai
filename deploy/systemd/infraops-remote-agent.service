@@ -1,0 +1,30 @@
+[Unit]
+Description=InfraOps remote observation agent (read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=infraops-remote
+Group=infraops-remote
+WorkingDirectory=/opt/infraops-remote
+ExecStart=/usr/bin/python3 -B -m scripts.remote_agent_service --config /etc/infraops-remote/agent.json --queue /var/lib/infraops-remote/observations.sqlite
+StateDirectory=infraops-remote
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
