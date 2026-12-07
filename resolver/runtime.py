@@ -1760,7 +1760,7 @@ def resolver_service_tick(c,target,settings):
 	try:
 		policy=resolver_settings()
 		current=resolver_case(ident)
-		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or resolver_service_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or resolver_service_target(json.loads(current['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Service policy or enrollment changed before dispatch.')
 			return
 		if json.loads(c['event']).get('origin')=='preventive_maintenance' and (not resolver_preventive_guard(c) or policy.get('auto_mode')!='full' or not os_service_full_auto_enabled()):
@@ -1943,7 +1943,7 @@ def resolver_docker_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(current['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Policy changed before container dispatch.')
 			return
 		if not resolver_preventive_guard(c):
@@ -2003,7 +2003,7 @@ def resolver_cloudflare_auto_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(current['event'])['labels'])!=target:
 			raise ValueError('Connector policy changed')
 		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch,'expected_id':observation['id']})
 		if result.get('id')!=dispatch or result.get('status')!='executed':
@@ -2275,7 +2275,7 @@ def resolver_maintenance_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_maintenance_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_maintenance_target(json.loads(current['event'])['labels'])!=target:
 			raise ValueError('Maintenance policy changed')
 		if not resolver_preventive_guard(c):
 			raise ValueError('Preventive evidence no longer authorizes dispatch')
@@ -2746,8 +2746,10 @@ def resolver_multi_dispatch_tick(case,binding):
 			return
 		if not resolver_move(ident,generation,'dispatching','Persisted before multi-step RPC; no replay.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 			return
-		if resolver_multi_enrollment(case)!=binding or resolver_multi_health_probes(case,binding)!=probes:
-			resolver_move(ident,generation,'escalated','Multi-step enrollment revoked; inspect reservation.')
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or current['attempts']!=1 or current['operation'] is not None or policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full') or resolver_multi_enrollment(current)!=binding or resolver_multi_health_probes(current,binding)!=probes:
+			resolver_move(ident,generation,'escalated','Multi-step enrollment or live policy revoked; inspect reservation.')
 			return
 		reply=device_rpc({'_ui':'multi_repair','plan':plan,'dispatch':dispatch})
 		# Only the independently fetched, validated executor journal settles the gate.
