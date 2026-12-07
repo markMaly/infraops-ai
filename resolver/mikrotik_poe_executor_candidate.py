@@ -11,7 +11,10 @@ import time
 from contextlib import closing
 from .mikrotik_physical_acceptance import poe_cycle_command
 
-def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,clock=time.time):
+from .mikrotik_identity_ledger import capture, inspect
+from .mikrotik_trusted_enrollment import validate, review
+
+def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,clock=time.time,enrollment=None):
     required={"switch","port","endpoint","identity","object_id","role","physical_acceptance","management_independent","max_attempts","cooldown_seconds"}
     if not isinstance(spec,dict) or set(spec)!=required or spec["role"]!="access" or spec["physical_acceptance"] is not True or spec["management_independent"] is not True:
         return "blocked"
@@ -25,6 +28,16 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
         now=clock()
         if type(now) not in (int,float) or not math.isfinite(now):
             return "blocked"
+        enrolled=None if enrollment is None else validate(enrollment)
+        identity_observation=None
+        def matched(evidence):
+            nonlocal identity_observation
+            if enrolled is None:
+                return True
+            if not isinstance(evidence,dict):
+                return False
+            identity_observation=dict(evidence,device=evidence.get("switch"),port=evidence.get("port"))
+            return review(enrolled,spec["switch"],spec["port"],identity_observation,now=clock())["identity_matched"]
         def preflight():
             evidence=observe(dict(spec))
             if not isinstance(evidence,dict):
@@ -35,7 +48,7 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
                 and evidence.get("protected") is False and evidence.get("endpoint_mapped") is True
                 and evidence.get("management_independent") is True and evidence.get("disabled") is False
                 and evidence.get("poe_out")=="auto-on" and evidence.get("application_healthy") is False
-                and evidence.get("overload") is False and admit(dict(spec),dispatch) is True)
+                and evidence.get("overload") is False and matched(evidence) and admit(dict(spec),dispatch) is True)
         if not preflight():
             return "blocked"
         with closing(sqlite3.connect(database)) as db,db:
@@ -54,6 +67,8 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
             if count>=spec["max_attempts"] or (last is not None and now-last<spec["cooldown_seconds"]):
                 return "blocked"
             db.execute("INSERT INTO poe_execution_claims VALUES (?,?,?,?,'claimed')",(dispatch,spec["switch"].lower(),spec["port"].lower(),now))
+            if enrolled is not None:
+                capture(db,"poe",dispatch,enrolled,identity_observation,clock())
     except Exception:
         return "blocked"
     outcome="uncertain"
@@ -62,6 +77,12 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
             outcome="blocked"
         else:
             with closing(sqlite3.connect(database)) as db,db:
+                db.execute("BEGIN IMMEDIATE")
+                if enrolled is not None:
+                    stored=inspect(db,"poe",dispatch)
+                    fresh=review(enrolled,spec["switch"],spec["port"],identity_observation,now=clock())
+                    if stored["status"]!="RECORDED_CLAIM" or stored.get("contract_sha256")!=fresh.get("contract_sha256"):
+                        return "uncertain"
                 if db.execute("UPDATE poe_execution_claims SET state='executing' WHERE dispatch=? AND state='claimed'",(dispatch,)).rowcount!=1:
                     return "uncertain"
             if admit(dict(spec),dispatch) is not True:
@@ -71,7 +92,8 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
                 if apply(dict(spec),command,dispatch) is True:
                     proof=verify(dict(spec),started)
                     if isinstance(proof,dict) and all(proof.get(k)==spec[k] for k in ("switch","port","endpoint","identity","object_id")) and proof.get("application_healthy") is True and proof.get("poe_out")=="auto-on" and proof.get("disabled") is False and type(proof.get("observed")) in (int,float) and math.isfinite(proof["observed"]) and started<proof["observed"]<=clock()+5 and -5<=clock()-proof["observed"]<=30:
-                        outcome="verified"
+                        if matched(proof):
+                            outcome="verified"
     except Exception:
         pass
     try:
