@@ -125,8 +125,11 @@ def release_undispatched_reservations(db,now):
       JOIN repair_plans p ON p.incident=r.incident AND p.generation=r.generation
       WHERE r.state='pre_dispatch' AND c.phase='resolving' AND c.attempts=0 AND c.operation IS NULL
       AND c.attempt_at IS NULL AND p.stage='reserve'
-      AND NOT EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch AND h.state!='pre_dispatch')
-      AND NOT EXISTS (SELECT 1 FROM repair_plan_events e WHERE e.incident=r.incident AND e.generation=r.generation AND e.stage NOT IN ('precheck','reserve'))""").fetchall()
+      AND EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch
+          AND h.target=r.target AND h.incident=r.incident AND h.generation=r.generation AND h.state='pre_dispatch')
+      AND NOT EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch
+          AND (h.state IS NOT 'pre_dispatch' OR h.target IS NOT r.target OR h.incident IS NOT r.incident OR h.generation IS NOT r.generation))
+      AND NOT EXISTS (SELECT 1 FROM repair_plan_events e WHERE e.incident=r.incident AND e.generation=r.generation AND (e.stage IS NULL OR e.stage NOT IN ('precheck','reserve')))""").fetchall()
     for target,incident,generation,dispatch in rows:
         # Keep the original dispatch ID consumed; a new generation is required.
         db.execute("UPDATE resolver_cases SET phase='escalated',detail='Undispatched reservation released after worker interruption; new episode required' WHERE id=? AND generation=?",(incident,generation))
