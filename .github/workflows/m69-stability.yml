@@ -20,11 +20,17 @@ jobs:
       - run: |
           set -o pipefail
           python -B -m unittest discover -s tests -p test_long_soak.py -v 2>&1 | tee smoke.log
+      - name: Repeated fault recovery
+        run: |
+          set -o pipefail
+          INFRAOPS_FAULT_ROUNDS=5 python -B -m unittest discover -s tests -p test_m69_fault_soak.py -v 2>&1 | tee faults.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: m69-smoke
-          path: smoke.log
+          path: |
+            smoke.log
+            faults.log
   extended:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
