@@ -1,0 +1,48 @@
+name: M6.9 Stability
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      INFRAOPS_DEPLOYMENT: test
+      INFRAOPS_SOAK_SMOKE_SECONDS: '300'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - run: |
+          set -o pipefail
+          python -B -m unittest discover -s tests -p test_long_soak.py -v 2>&1 | tee smoke.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m69-smoke
+          path: smoke.log
+  extended:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      INFRAOPS_DEPLOYMENT: test
+      INFRAOPS_SOAK_SECONDS: '3600'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - run: |
+          set -o pipefail
+          python -B -m unittest discover -s tests -p test_long_soak.py -v 2>&1 | tee extended.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m69-extended
+          path: extended.log
