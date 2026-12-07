@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "authority": "review_only",
+  "gates": {
+    "PA01": "Final SHA CI and dependency audit",
+    "PA02": "Actual installed version upgrade on isolated copy",
+    "PA03": "Verified backup inventory and offline restore",
+    "PA04": "Rollback rehearsal and external operation reconciliation",
+    "PA05": "Physical device adapter lab acceptance",
+    "PA06": "Independent DNS peer and recovery evidence",
+    "PA07": "Malachov live transport and identity",
+    "PA08": "Host lifecycle and quiescence",
+    "PA09": "Secrets and deployment trust root",
+    "PA10": "Authenticated API and monitoring readiness",
+    "PA11": "AI and Jira failure reconciliation",
+    "PA12": "72-hour isolated soak with worker and queue evidence",
+    "PA13": "Distributed fencing and disaster recovery",
+    "PA14": "Trusted installed deployer and explicit operator approval"
+  }
+}
