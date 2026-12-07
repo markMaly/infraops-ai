@@ -158,6 +158,10 @@ def diagnostic_workflow_collect(database, enrollment, incident, evidence, previo
         cols = {r[1] for r in db.execute("PRAGMA table_info(diagnostic_workflow_latest)")}
         if "generation" not in cols:
             db.execute("ALTER TABLE diagnostic_workflow_latest ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
+        if incident.get("live_case") is True:
+            current=db.execute("SELECT generation,phase FROM resolver_cases WHERE id=?",(incident_id,)).fetchone()
+            if not current or current[0]!=generation or current[1] in ("resolved","escalated","observing"):
+                return {"status":"superseded","authority":"none"}
         prior = db.execute(
             "SELECT observed,generation,result FROM diagnostic_workflow_latest WHERE scope=?", (scope,)
         ).fetchone()
@@ -219,6 +223,7 @@ def diagnostic_live_cases(database, enrollment, now=None):
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"resolver_cases", "incidents", "continuous_inspection_latest"} <= tables:
             return []
+        db.execute("BEGIN")  # bind incident generation and inspection data to one read snapshot
         cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_latest)")}
         if "site" not in cols:
             return []
@@ -246,11 +251,11 @@ def diagnostic_live_cases(database, enrollment, now=None):
                 observations = []
                 for f in json.loads(sample[0]).get("findings", []):
                     stamp = f.get("observation_time")
-                    if type(stamp) in (int, float) and type(started) in (int, float) and stamp >= started and -5 <= now - stamp <= 900 and f.get("evidence") is True:
+                    if type(stamp) in (int, float) and type(started) in (int, float) and stamp >= started and -5 <= now - stamp <= 900 and f.get("evidence") is True and f.get("fresh") is True:
                         observations.append({"check": f["check"], "status": f["status"], "observed": stamp})
                 if observations:
                     output.append(({"incident_id": ident, "generation": generation, "site_id": site,
-                                    "incident_type": itype, "device_type": dtype},
+                                    "incident_type": itype, "device_type": dtype, "live_case": True},
                                    {"observations": observations}))
             except (ValueError, TypeError, KeyError, AttributeError):
                 continue

@@ -427,7 +427,7 @@ def resolver_ingest():
 					report=existing[1] if existing and isinstance(existing[1],str) else ''
 					proposal=existing[2] if existing and isinstance(existing[2],str) else ''
 					db.execute('INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?)',
-							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, session, report, proposal))
+							   (ident, json.dumps(dict(event,id=ident)), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, session, report, proposal))
 					if event['status'] == 'firing':
 						db.execute('INSERT OR IGNORE INTO resolver_episodes VALUES (?,?,?,?,NULL,NULL)', (ident,generation,fingerprint,now))
 					index_concepts=globals().get('record_incident_concepts')
