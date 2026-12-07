@@ -30,8 +30,15 @@ def collect(path, now=None):
             db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
             db.execute("BEGIN")
+            # Bounded read-only structural check; never checkpoint or repair live SQLite.
+            if db.execute("PRAGMA quick_check(1)").fetchall()!=[("ok",)]:
+                return False,"infraops_soak_queue_up 0\ninfraops_soak_queue_database_integrity_ok 0\n"
+            if time.monotonic()>deadline:
+                raise ValueError("Database check deadline")
             def emit(name,value,label=""):
                 lines.append(f"infraops_soak_queue_{name}{label} {value}")
+            emit("database_integrity_ok",1)
+            emit("database_locked",0)
             for phase in PHASES:
                 label='{phase="'+phase+'"}'
                 count,oldest=db.execute("SELECT COUNT(*),MIN(started) FROM resolver_cases WHERE phase=?",(phase,)).fetchone()
@@ -83,7 +90,15 @@ def collect(path, now=None):
                     count=db.execute("SELECT COUNT(*) FROM jira_delivery WHERE state=?",(state,)).fetchone()[0]
                     emit("jira_delivery",count,'{state="'+state+'"}')
         return True,"infraops_soak_queue_up 1\n"+"\n".join(lines)+"\n"
-    except (OSError,ValueError,sqlite3.Error,OverflowError):
+    except sqlite3.Error as exc:
+        code=getattr(exc,"sqlite_errorcode",None)
+        primary=code & 255 if type(code) is int else None
+        if primary in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+            return False,"infraops_soak_queue_up 0\ninfraops_soak_queue_database_locked 1\n"
+        if primary in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB):
+            return False,"infraops_soak_queue_up 0\ninfraops_soak_queue_database_integrity_ok 0\n"
+        return False,"infraops_soak_queue_up 0\n"
+    except (OSError,ValueError,OverflowError):
         return False,"infraops_soak_queue_up 0\n"
 
 
