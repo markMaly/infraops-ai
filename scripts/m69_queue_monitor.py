@@ -62,7 +62,15 @@ def collect(path, now=None):
                     emit("heartbeat_fresh",0,label)
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             # Durable physical claims are not leases: age never grants release.
-            for kind,table in (("poe","poe_execution_claims"),("port","port_execution_claims")):
+            claim_sources=(
+                ("poe","poe_execution_claims","created","state IS NULL OR state NOT IN ('verified','blocked')"),
+                ("port","port_execution_claims","created","state IS NULL OR state NOT IN ('verified','blocked')"),
+                ("dns","dns_recovery_reservation","created","1=1"),
+                ("ordinary","recovery_reservations","created","1=1"),
+                ("multi","recovery_multi_gate","created","1=1"),
+                ("forward","recovery_sequences","updated","state IS NULL OR state NOT IN ('completed','blocked','degraded')"),
+            )
+            for kind,table,stamp_column,predicate in claim_sources:
                 label='{kind="'+kind+'"}'
                 emit("execution_claim_schema_available",int(table in tables),label)
                 if table not in tables:
@@ -70,7 +78,7 @@ def collect(path, now=None):
                 count=0
                 stale=0
                 oldest=0
-                for (created,) in db.execute("SELECT created FROM "+table+" WHERE state IS NULL OR state NOT IN ('verified','blocked')"):
+                for (created,) in db.execute("SELECT "+stamp_column+" FROM "+table+" WHERE "+predicate):
                     elapsed=age(now,created)
                     count+=1
                     stale+=int(elapsed>=300)
