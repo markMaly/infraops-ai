@@ -419,6 +419,29 @@ class DeploymentTests(unittest.TestCase):
 				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
 			lifecycle.assert_not_called()
 
+	def test_sandbox_command_isolated_and_fail_closed(self):
+		with mock.patch.object(DEPLOY.sys,'executable','/usr/bin/python3'),mock.patch.object(DEPLOY,'run',side_effect=FileNotFoundError) as run:
+			with self.assertRaises(FileNotFoundError):
+				DEPLOY.sandbox_candidate_run(self.base,self.base,['/usr/bin/python3','-m','unittest'])
+		argv=run.call_args.args[0]
+		self.assertEqual(argv[0],'/usr/bin/bwrap')
+		for flag in ('--unshare-all','--clearenv','--cap-drop','--die-with-parent'):
+			self.assertIn(flag,argv)
+		self.assertNotIn('/var/run/docker.sock',argv)
+		self.assertNotIn('/root',argv)
+		self.assertEqual(run.call_args.kwargs['timeout'],300)
+
+	def test_candidate_output_rejects_symlink_and_hardlink(self):
+		target=self.base/'target.py'
+		target.write_text('x=1')
+		link=self.base/'link.py'
+		link.symlink_to(target)
+		with self.assertRaises(ValueError):
+			DEPLOY.read_candidate_output(self.base,link)
+		DEPLOY.os.link(target,self.base/'hard.py')
+		with self.assertRaises(ValueError):
+			DEPLOY.read_candidate_output(self.base,target)
+
 
 if __name__ == '__main__':
 	unittest.main()

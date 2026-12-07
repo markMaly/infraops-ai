@@ -49,6 +49,66 @@ def candidate_environment(work):
 	return {'PATH':'/usr/bin:/bin','HOME':str(home),'LANG':'C.UTF-8','INFRAOPS_DEPLOYMENT_ENV':'test','INFRAOPS_ENV':'test'}
 
 
+def sandbox_candidate_run(work,cwd,argv,timeout=300):
+	"""No host-root mount, host network, inherited environment or host sockets."""
+	work=Path(work).resolve()
+	cwd=Path(cwd).resolve()
+	if not cwd.is_relative_to(work):
+		raise ValueError('Candidate working directory escapes workspace')
+	def inside(value):
+		p=Path(value)
+		if p.is_absolute() and p.is_relative_to(work):
+			return '/work/'+str(p.relative_to(work))
+		return value
+	python=Path(sys.executable)
+	if not python.is_absolute() or not python.is_relative_to('/usr'):
+		raise ValueError('Candidate Python must be installed under /usr')
+	env=candidate_environment(work)
+	env['HOME']='/work/candidate-home'
+	env['TMPDIR']='/tmp'
+	env['INFRAOPS_DEPLOYMENT']='test'
+	cmd=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session',
+	     '--uid','65534','--gid','65534','--cap-drop','ALL',
+	     '--clearenv','--ro-bind','/usr','/usr','--proc','/proc','--dev','/dev',
+	     '--tmpfs','/tmp','--dir','/etc','--dir','/run','--dir','/var','--dir','/home']
+	for name in ('bin','sbin','lib','lib64'):
+		path=Path('/')/name
+		if path.is_symlink():
+			target=os.readlink(path)
+			if target not in ('usr/'+name,'/usr/'+name):
+				raise ValueError('Unsupported system library layout')
+			cmd+=['--symlink',target,str(path)]
+		elif path.is_dir():
+			cmd+=['--ro-bind',str(path),str(path)]
+	cmd+=['--bind',str(work),'/work','--chdir',inside(str(cwd))]
+	for key,value in env.items():
+		cmd+=['--setenv',key,value]
+	cmd+=['--',*map(inside,argv)]
+	# Missing bwrap, namespace denial and test failures all abort preparation.
+	return run(cmd,env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},timeout=timeout)
+
+
+def read_candidate_output(work,path):
+	work=Path(work).resolve()
+	path=Path(path)
+	if not path.is_relative_to(work) or path.resolve()!=path:
+		raise ValueError('Candidate output escapes workspace or uses symlink')
+	for parent in path.parents:
+		if parent==work:
+			break
+		if not stat.S_ISDIR(parent.lstat().st_mode):
+			raise ValueError('Candidate output parent is not a directory')
+	fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+	with os.fdopen(fd,'rb') as stream:
+		info=os.fstat(stream.fileno())
+		if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>32*1024*1024:
+			raise ValueError('Invalid candidate output')
+		data=stream.read(32*1024*1024+1)
+		if len(data)>32*1024*1024:
+			raise ValueError('Candidate output too large')
+	return data
+
+
 def git(repo, *args):
 	return run(['git', '--no-replace-objects', '--no-pager', '-C', str(repo), *args])
 
@@ -312,23 +372,23 @@ def materialize(repo, commit, destination):
 
 
 def prepare(repo, config, plan, work):
+	work=Path(work).resolve()
 	snapshot = work / 'snapshot'
 	snapshot.mkdir(mode=0o700)
 	materialize(repo, plan['commit'], snapshot)
 	# Candidate code is executed only after the explicit commit confirmation.
-	env=candidate_environment(work)
-	run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=snapshot,env=env)
+	sandbox_candidate_run(work,snapshot,[sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'])
 	live = installed_sources(config)
 	agent, executor = work / 'app.py', work / 'executor.py'
 	agent.write_bytes(live['agent_path'])
 	executor.write_bytes(live['executor_path'])
 	for number, item in enumerate(plan['route']):
 		output = work / ('stage-' + str(number))
-		run([sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)], cwd=snapshot,env=env)
+		sandbox_candidate_run(work,snapshot,[sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)])
 		agent, executor = output / 'app.py', output / 'executor.py'
-		if application_version(agent.read_bytes()) != item['version']:
+		if application_version(read_candidate_output(work,agent)) != item['version']:
 			raise ValueError('Staged upgrade version differs from manifest')
-	sources = {'agent_path': agent.read_bytes(), 'executor_path': executor.read_bytes()}
+	sources = {'agent_path': read_candidate_output(work,agent), 'executor_path': read_candidate_output(work,executor)}
 	for key, source in sources.items():
 		compile(source, key, 'exec')
 	return sources
