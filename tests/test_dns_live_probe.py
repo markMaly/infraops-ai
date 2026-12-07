@@ -24,3 +24,28 @@ class LiveDnsTests(unittest.TestCase):
         result=dns_live_observations(self.rows,query=fail)
         self.assertIsNone(result["dns1"]["available"])
         self.assertFalse(result["dns1"]["independent_dns_health"])
+
+    def test_slow_query_cannot_be_healthy(self):
+        ticks=[100]
+        def query(target,transport):
+            ticks[0]+=6
+            return True
+        result=dns_live_observations(self.rows,query=query,clock=lambda:ticks[0])
+        for observation in result.values():
+            self.assertIsNone(observation["available"])
+            self.assertFalse(observation["independent_dns_health"])
+
+    def test_observed_is_oldest_transport_start(self):
+        ticks=[100]
+        def query(target,transport):
+            ticks[0]+=2
+            return True
+        result=dns_live_observations(self.rows,query=query,clock=lambda:ticks[0])
+        self.assertEqual(result["dns1"]["observed"],100)
+        self.assertEqual(result["dns1"]["transport_source_times"],{"udp":100,"tcp":102})
+        self.assertTrue(result["dns1"]["independent_dns_health"])
+
+    def test_unsupported_transport_rejected_before_io(self):
+        from resolver.dns_live_probe import dns_direct_query
+        with self.assertRaises(ValueError):
+            dns_direct_query(self.rows[0],"invalid")
