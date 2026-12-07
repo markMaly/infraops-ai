@@ -9,6 +9,7 @@ import sqlite3
 import time
 from contextlib import closing
 from .dns_peer_protection import reserve, mark_uncertain
+from .dns_recovery_fencing import issue, owns
 from .dns_failure_detection import classify
 from .dns_live_probe import dns_probe_enrollment
 
@@ -53,6 +54,15 @@ def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.t
             if type(started) not in (int,float) or not math.isfinite(started) or not eligible(second,started):
                 return "blocked_reserved"
             db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,?,'executing')",(dispatch,role,started))
+            token=issue(db,role,dispatch,started)
+        # Recheck persisted ownership and admission outside the write transaction.
+        with closing(sqlite3.connect(database,timeout=2)) as db:
+            db.execute("BEGIN")
+            if not owns(db,role,dispatch,token):
+                return "uncertain"
+        if admit(dict(target),dispatch) is not True:
+            mark_uncertain(database,role,dispatch)
+            return "uncertain"
         outcome="uncertain"
         if start(dict(target),dispatch) is True:
             after=evidence()
@@ -67,6 +77,8 @@ def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.t
                 outcome="verified_reserved"
         with closing(sqlite3.connect(database,timeout=2)) as db,db:
             db.execute("BEGIN IMMEDIATE")
+            if not owns(db,role,dispatch,token):
+                raise ValueError("Fence ownership lost")
             if db.execute("UPDATE dns_recovery_attempts SET state=? WHERE dispatch=? AND role=? AND state='executing'",(outcome,dispatch,role)).rowcount!=1:
                 raise ValueError("Attempt changed")
         if outcome=="uncertain":
