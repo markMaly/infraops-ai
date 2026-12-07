@@ -5,6 +5,9 @@ on:
     branches: [feature/autoresolver-local-first]
 permissions:
   contents: read
+env:
+  INFRAOPS_DEPLOYMENT: test
+
 jobs:
   tests:
     runs-on: ubuntu-latest

@@ -53,7 +53,7 @@ def cross_site_dr_enrollment(entries):
     }]
 
 
-def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None):
+def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None, *, artifact_verifier=None):
     now = time.time() if now is None else now
     """Plan restoration and isolated tests; never enable failover without verified capacity."""
     if not isinstance(capacity_evidence, dict):
@@ -72,7 +72,7 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None):
     verified_tests = []
     seen = set()
     for test in tests:
-        if not isinstance(test, dict) or not {"name", "isolated", "passed"} <= set(test) or set(test) - {"name", "isolated", "passed", "observed", "site_id"}:
+        if not isinstance(test, dict) or not {"name", "isolated", "passed"} <= set(test) or set(test) - {"name", "isolated", "passed", "observed", "site_id", "artifact_id", "sha256", "run_id"}:
             raise ValueError("Invalid DR test record")
         name, isolated, passed = test["name"], test["isolated"], test["passed"]
         if not isinstance(name, str) or not _ID.fullmatch(name):
@@ -86,7 +86,9 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None):
         seen.add(name)
         stamp = test.get("observed")
         fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= now - stamp <= 30 * 86400
-        verified_tests.append({"name": name, "isolated": True, "passed": passed, "observed": stamp, "verified": fresh and test.get("site_id") == plan["secondary_site"]})
+        artifact_ok = all(isinstance(test.get(k),str) and _ID.fullmatch(test[k]) for k in ("artifact_id","run_id")) and isinstance(test.get("sha256"),str) and re.fullmatch(r"[a-f0-9]{64}",test["sha256"]) is not None
+        independent = artifact_ok and callable(artifact_verifier) and artifact_verifier(plan,test) is True
+        verified_tests.append({"name": name, "isolated": True, "passed": passed, "observed": stamp, "verified": bool(fresh and test.get("site_id") == plan["secondary_site"] and independent), "artifact_id":test.get("artifact_id"), "sha256":test.get("sha256"), "run_id":test.get("run_id")})
     required_tests = {"config_restore", "database_restore", "manifest_restore", "remote_monitoring", "management_path", "dns_recovery", "control_plane_restore"}
     all_passed = required_tests <= seen and all(t["passed"] and t["verified"] for t in verified_tests)
     present = [k for k, v in plan["capabilities"].items() if v]
@@ -110,13 +112,13 @@ def evaluate_dr_readiness(plan, capacity_evidence, tests, now=None):
     }
 
 
-def cross_site_dr_collect(database, enrollment, capacity_evidence, tests, now=None):
+def cross_site_dr_collect(database, enrollment, capacity_evidence, tests, now=None, *, artifact_verifier=None):
     now = time.time() if now is None else now
     plans = cross_site_dr_enrollment(enrollment)
     if capacity_evidence is None or tests is None:
         result = {"plan_id": plans[0]["plan_id"], "primary_site": plans[0]["primary_site"], "secondary_site": plans[0]["secondary_site"], "status": "unavailable", "ready_for_failover": False, "authority": "none", "failover_enabled": False}
     else:
-        result = evaluate_dr_readiness(plans[0], capacity_evidence, tests, now)
+        result = evaluate_dr_readiness(plans[0], capacity_evidence, tests, now, artifact_verifier=artifact_verifier)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS cross_site_dr_latest (plan_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")

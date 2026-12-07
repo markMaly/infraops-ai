@@ -62,8 +62,9 @@ def test_inject_enabled(*flag_names):
         if os.environ.get(name) == "1":
             enabled = True
             break
-    if enabled and deployment_is_production():
-        raise RuntimeError("TEST_INJECT is forbidden when INFRAOPS_DEPLOYMENT/ENV is production")
+    markers = {(os.environ.get(k) or "").strip().lower() for k in ("INFRAOPS_DEPLOYMENT","INFRAOPS_ENV")} - {""}
+    if enabled and (not markers or not markers <= {"test","testing","lab"}):
+        raise RuntimeError("TEST_INJECT requires explicit test deployment; conflicting markers forbidden")
     return enabled
 
 

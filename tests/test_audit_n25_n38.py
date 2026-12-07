@@ -46,7 +46,10 @@ class DurableAuditTests(unittest.TestCase):
         self.assertTrue(cross_site_coordination_finish(self.db, "shared-dns", "bernolakovo", 1, token, now=101))
         self.assertEqual(cross_site_coordination_snapshot(self.db)[0]["state"], "quarantined")
         self.assertFalse(cross_site_coordination_finish(self.db, "shared-dns", "malachov", 1, token, verified_complete=True, now=102))
-        self.assertTrue(cross_site_coordination_finish(self.db, "shared-dns", "bernolakovo", 1, token, verified_complete=True, now=103))
+        self.assertFalse(cross_site_coordination_finish(self.db, "shared-dns", "bernolakovo", 1, token, verified_complete=True, now=103))
+        def proof(dep,owner,gen,tok):
+            return dict(dependency=dep,owner=owner,generation=gen,token=tok,quiescent=True,terminal=True,executor_id="local",evidence_id="result1",observed=103)
+        self.assertTrue(cross_site_coordination_finish(self.db, "shared-dns", "bernolakovo", 1, token, verified_complete=True, proof_reader=proof, now=103))
         self.assertTrue(cross_site_coordination_claim(self.db, "shared-dns", "malachov", 2, now=104))
 
     def test_signed_dr_source_pinned_and_fresh(self):
