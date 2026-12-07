@@ -2083,7 +2083,15 @@ def resolver_cloudflare_auto_tick(c,target,settings):
 		policy=resolver_settings()
 		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(current['event'])['labels'])!=target:
 			raise ValueError('Connector policy changed')
-		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch,'expected_id':observation['id']})
+		# Reservation or a slow database transaction may have invalidated preflight.
+		fresh=cloudflare_auto_observe(target,device_rpc,application_health,c['started'])
+		if fresh.get('status')!='repair_candidate' or fresh.get('id')!=observation.get('id'):
+			raise ValueError('Connector preflight no longer confirmed')
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or current['attempts']!=1 or current['operation'] is not None or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(current['event'])['labels'])!=target:
+			raise ValueError('Connector policy changed during preflight')
+		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch,'expected_id':fresh['id']})
 		if result.get('id')!=dispatch or result.get('status')!='executed':
 			raise ValueError('Connector start not confirmed')
 	except Exception:
