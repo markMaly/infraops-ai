@@ -97,6 +97,22 @@ class V235StagingTests(unittest.TestCase):
                     self.assertEqual(ns["check_rpc"]({"_ui":"propose_routeros_command"})["status"],"blocked")
                 with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0","INFRAOPS_ALLOW_UNFENCED_WRITES":"1"},clear=False):
                     self.assertEqual(ns["check_rpc"]({"_ui":"incident_runbook"}),"continue")
+            stop_gate=dispatch.body[dispatch.body.index(first)+1]
+            self.assertIn("executor_rpc_stop_admitted",ast.unparse(stop_gate))
+            wrapper=ast.parse("def check_stop(q):\n    pass")
+            wrapper.body[0].body=[stop_gate,ast.Return(value=ast.Constant("continue"))]
+            ns={"executor_rpc_stop_admitted":executor_guard.executor_rpc_stop_admitted}
+            exec(compile(ast.fix_missing_locations(wrapper),"rpc_stop_guard","exec"),ns)
+            for stop_value in (True,None):
+                with mock.patch.object(executor_guard,"unified_executor_stop_active",return_value=stop_value):
+                    for op in ("full_auto_service_start","full_auto_docker_start","full_auto_poe_cycle","full_auto_port_bounce","multi_repair","forward_recovery_step","propose_bound_ssh_service_restart","incident_runbook","unknown"):
+                        self.assertEqual(ns["check_stop"]({"_ui":op})["status"],"blocked",op)
+                    for op in ("list","routeros_topology_read","multi_repair_audit"):
+                        self.assertEqual(ns["check_stop"]({"_ui":op}),"continue",op)
+            with mock.patch.object(executor_guard,"unified_executor_stop_active",side_effect=OSError):
+                self.assertEqual(ns["check_stop"]({"_ui":"forward_recovery_step"})["status"],"blocked")
+            with mock.patch.object(executor_guard,"unified_executor_stop_active",return_value=False):
+                self.assertEqual(ns["check_stop"]({"_ui":"full_auto_service_start"}),"continue")
             manual=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Multi-step write quarantine active" in ast.unparse(n))
             wrapper=ast.parse("def check_manual(action):\n    pass")
             wrapper.body[0].body=[manual,ast.Return(value=ast.Constant("continue"))]

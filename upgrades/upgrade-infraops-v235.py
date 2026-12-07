@@ -231,7 +231,7 @@ def patch_executor(source):
     if isinstance(first,ast.Expr) and isinstance(first.value,ast.Constant) and isinstance(first.value.value,str):
         first=node.body[1]
     indent=' '*first.col_offset
-    lines.insert(first.lineno-1,indent+"if not isinstance(q,dict) or not executor_rpc_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'RPC admission policy denied operation'}\n")
+    lines.insert(first.lineno-1,indent+"if not isinstance(q,dict) or not executor_rpc_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'RPC admission policy denied operation'}\n"+indent+"if not executor_rpc_stop_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'Executor emergency stop active or unavailable'}\n")
     source=''.join(lines)
     compile(source,'executor.py','exec')
     return source

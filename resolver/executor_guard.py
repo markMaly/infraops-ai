@@ -294,3 +294,17 @@ def executor_rpc_admitted(op):
     if op in EXECUTOR_LEGACY_WRITE_RPC or op.startswith("propose_") or op.startswith("full_auto_"):
         return os.environ.get("INFRAOPS_ALLOW_UNFENCED_WRITES")=="1"
     return True
+
+
+# Emergency stop is independent of the compatibility and quarantine admission
+# gates. Only explicitly typed observations and reconciliation acknowledgments
+# may proceed while physical writes are stopped.
+def executor_rpc_stop_admitted(op):
+    if not isinstance(op,str):
+        return False
+    if op in EXECUTOR_RESTRICTED_READ_RPC:
+        return True
+    try:
+        return unified_executor_stop_active() is False
+    except Exception:
+        return False
