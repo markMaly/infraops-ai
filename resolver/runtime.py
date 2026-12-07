@@ -1453,17 +1453,21 @@ def resolver_forward_training_rows():
 			return
 		rows=db.execute("""SELECT m.fingerprint,m.sequence_id,m.evidence,e.outcome,e.started,e.ended,s.state
 			FROM resolver_forward_memory m
-			JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation
+			JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation AND e.fingerprint=m.fingerprint
 			JOIN recovery_sequences s ON s.id=m.sequence_id
 			WHERE e.ended IS NOT NULL AND e.outcome IN ('resolved','escalated','superseded')
 			ORDER BY e.ended,m.created LIMIT 10001""").fetchall()
 		recon=[]
 		if 'forward_reconciliation' in tables:
 			recon=db.execute("""SELECT r.sequence_id,r.disposition,r.previous_state FROM forward_reconciliation r
-				ORDER BY r.observed DESC LIMIT 10001""").fetchall()
+				ORDER BY r.observed DESC,r.rowid DESC LIMIT 10001""").fetchall()
 	if len(rows)>10000:
 		raise ValueError('Forward training export exceeds review bound')
-	dispositions={sequence:disposition for sequence,disposition,_ in recon}
+	if len(recon)>10000:
+		raise ValueError('Forward reconciliation export exceeds review bound')
+	dispositions={}
+	for sequence,disposition,_ in recon:
+		dispositions.setdefault(sequence,disposition)
 	for fingerprint,sequence,raw,outcome,started,ended,state in rows:
 		try:
 			proof=json.loads(raw)
