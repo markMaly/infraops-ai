@@ -79,9 +79,10 @@ def run(args, collect=monitor.collect, clock=time.monotonic, sleep=time.sleep):
                 log.write(json.dumps(sample,allow_nan=False)+"\n")
                 log.flush()
                 os.fsync(log.fileno())
-                if sample["elapsed"]>=args.duration:
+                observed_span=sample["elapsed"]-samples[0]["elapsed"]
+                if observed_span>=args.duration:
                     break
-                sleep(min(args.interval,max(0,args.duration-sample["elapsed"])))
+                sleep(min(args.interval,max(0,args.duration-observed_span)))
         finally:
             report=evaluate(samples,args.container,args.database,args.duration,args.interval)
             with (args.output/"report.json").open("x",encoding="utf-8") as file:
