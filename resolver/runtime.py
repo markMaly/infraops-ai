@@ -214,10 +214,22 @@ def resolver_worker_health():
 	return result
 
 
+def resolver_offline_recovery_pending(db=None):
+	if db is None:
+		with resolver_database.connect(DB) as connection:
+			return resolver_offline_recovery_pending(connection)
+	if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offline_recovery_manifest'").fetchone():
+		return False
+	return db.execute('SELECT 1 FROM offline_recovery_manifest WHERE requires_operator_review IS NOT 0 LIMIT 1').fetchone() is not None
+
+
 def resolver_settings():
 	with resolver_database.connect(DB) as db:
 		row = db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
-	return {**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
+		settings={**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
+		if resolver_offline_recovery_pending(db):
+			settings.update(emergency_stop=True,auto_mode='safe')
+	return settings
 
 
 def resolver_local_backend_status():
@@ -268,6 +280,9 @@ def resolver_config(body=None):
 			for key in RESOLVER_DEFAULTS:
 				if key not in provided:
 					body[key]=current_settings[key]
+			if resolver_offline_recovery_pending(db):
+				if body['emergency_stop'] is not True or body['auto_mode']!='safe':
+					raise ValueError('Offline recovery review required before enabling repair')
 			current_domains=current_settings['recovery_failure_domains']
 			if 'recovery_failure_domains' not in provided:
 				body['recovery_failure_domains']=current_domains
@@ -658,6 +673,8 @@ def resolver_jira_client():
 
 
 def resolver_jira_open():
+	if resolver_offline_recovery_pending():
+		return
 	# Optional early ticket creation. A separate durable claim protects ambiguous writes.
 	import os
 	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
@@ -718,6 +735,8 @@ def resolver_jira_outbox_schema(db):
 
 
 def resolver_jira_publish():
+	if resolver_offline_recovery_pending():
+		return
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
 	import os
 	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED') != '1':
@@ -774,6 +793,8 @@ def resolver_jira_publish():
 
 
 def resolver_jira_reopen_pending():
+	if resolver_offline_recovery_pending():
+		return
 	"""Reopen a previously confirmed closed ticket once per firing episode."""
 	import os
 	flags=('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_REOPEN')
@@ -818,6 +839,8 @@ def resolver_jira_reopen_pending():
 
 
 def resolver_jira_close_pending():
+	if resolver_offline_recovery_pending():
+		return
 	"""Independent durable closure claim; never replay an ambiguous transition."""
 	import os
 	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
@@ -867,6 +890,8 @@ def resolver_jira_close_pending():
 
 
 def resolver_jira_problems():
+	if resolver_offline_recovery_pending():
+		return
 	import os
 	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_PROBLEM_ENABLED','INFRAOPS_MAINTENANCE_ENABLED')):
 		return
@@ -1192,6 +1217,8 @@ def resolver_forward_history(fingerprint):
 
 
 def resolver_jira_forward_publish():
+	if resolver_offline_recovery_pending():
+		return
 	"""Publish observational forward evidence once, with durable delivery claim."""
 	import os
 	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
@@ -1226,6 +1253,8 @@ def resolver_jira_forward_publish():
 
 
 def resolver_jira_multi_publish():
+	if resolver_offline_recovery_pending():
+		return
 	import os
 	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
 		return
