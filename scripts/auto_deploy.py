@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 
 import deploy
@@ -74,4 +75,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as error:
+        print('ERROR: signed deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
+        raise SystemExit(1) from None

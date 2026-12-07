@@ -356,6 +356,23 @@ class DeploymentTests(unittest.TestCase):
 				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
 			lifecycle.assert_not_called()
 
+	def test_candidate_environment_excludes_inherited_secrets(self):
+		with mock.patch.dict(DEPLOY.os.environ,{'OPENAI_API_KEY':'secret','SSH_AUTH_SOCK':'/secret','PYTHONPATH':'/untrusted','INFRAOPS_JIRA_TOKEN':'secret'}):
+			env=DEPLOY.candidate_environment(self.base)
+		self.assertNotIn('secret',str(env))
+		self.assertNotIn('PYTHONPATH',env)
+		self.assertEqual(env['INFRAOPS_ENV'],'test')
+		self.assertEqual(Path(env['HOME']).stat().st_mode&0o777,0o700)
+
+	def test_subprocess_failure_does_not_expose_argv_or_stderr(self):
+		plan=self.plan()
+		error=subprocess.CalledProcessError(1,['command','private-token'],stderr=b'private-token')
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=error):
+			with self.assertRaises(RuntimeError) as caught:
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		self.assertNotIn('private-token',str(caught.exception))
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
 
 if __name__ == '__main__':
 	unittest.main()

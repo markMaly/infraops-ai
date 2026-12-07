@@ -35,8 +35,15 @@ EXAMPLE = {
 }
 
 
-def run(argv, cwd=None):
-	return subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+def run(argv, cwd=None, *, env=None):
+	return subprocess.run(argv, cwd=cwd, env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+
+def candidate_environment(work):
+	# Do not inherit API keys, SSH agents, Python hooks or production settings.
+	home=work/'candidate-home'
+	home.mkdir(mode=0o700,exist_ok=True)
+	return {'PATH':'/usr/bin:/bin','HOME':str(home),'LANG':'C.UTF-8','INFRAOPS_DEPLOYMENT_ENV':'test','INFRAOPS_ENV':'test'}
 
 
 def git(repo, *args):
@@ -240,14 +247,15 @@ def prepare(repo, config, plan, work):
 	snapshot.mkdir(mode=0o700)
 	materialize(repo, plan['commit'], snapshot)
 	# Candidate code is executed only after the explicit commit confirmation.
-	run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=snapshot)
+	env=candidate_environment(work)
+	run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=snapshot,env=env)
 	live = installed_sources(config)
 	agent, executor = work / 'app.py', work / 'executor.py'
 	agent.write_bytes(live['agent_path'])
 	executor.write_bytes(live['executor_path'])
 	for number, item in enumerate(plan['route']):
 		output = work / ('stage-' + str(number))
-		run([sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)], cwd=snapshot)
+		run([sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)], cwd=snapshot,env=env)
 		agent, executor = output / 'app.py', output / 'executor.py'
 		if application_version(agent.read_bytes()) != item['version']:
 			raise ValueError('Staged upgrade version differs from manifest')
@@ -410,7 +418,7 @@ def install(config, plan, sources):
 			try:
 				lifecycle(config, 'stop_commands')
 			except Exception as failure:
-				failures.append('stop: ' + str(failure))
+				failures.append('stop: ' + type(failure).__name__)
 			if candidate_start_attempted:
 				# No proven backwards-compatible DB migration or external ledger
 				# reconciliation exists. Preserve candidate sources and evidence;
@@ -421,13 +429,13 @@ def install(config, plan, sources):
 					try:
 						atomic_write(Path(config[key]), data, metadata[key])
 					except Exception as failure:
-						failures.append(key + ': ' + str(failure))
+						failures.append(key + ': ' + type(failure).__name__)
 		try:
 			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
 				check_health(config, plan['current'])
 		except Exception as failure:
-			failures.append('restart/health: ' + str(failure))
+			failures.append('restart/health: ' + type(failure).__name__)
 		try:
 			if previous_state is not None:
 				atomic_write(state_path, previous_state)
@@ -435,14 +443,15 @@ def install(config, plan, sources):
 				state_path.unlink()
 				sync_directory(state_path.parent)
 		except Exception as failure:
-			failures.append('state: ' + str(failure))
+			failures.append('state: ' + type(failure).__name__)
 		if not failures:
 			try:
 				clear_pending(config)
 			except Exception as failure:
-				failures.append('pending marker: ' + str(failure))
+				failures.append('pending marker: ' + type(failure).__name__)
 		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else ('; original sources restored/restarted' if lifecycle_attempted else '; services untouched')
-		raise RuntimeError(f'Deployment failed: {error}{detail}. Backup: {backup}') from error
+		reason=type(error).__name__ if isinstance(error,subprocess.SubprocessError) else str(error)
+		raise RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}') from None
 	clear_pending(config)
 	return backup
 
@@ -463,7 +472,7 @@ def main():
 	config = load_config(args.config)
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
-	print('Lifecycle commands:', json.dumps({key: config[key] for key in ('stop_commands', 'start_commands')}))
+	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
 	if not plan['pending']:
 		print('Already deployed; no changes.')
 		return
@@ -493,7 +502,6 @@ if __name__ == '__main__':
 	try:
 		main()
 	except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
-		print('ERROR:', error, file=sys.stderr)
-		if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-			print(error.stderr.decode(errors='replace')[-6000:], file=sys.stderr)
+		# Child stderr and argv can contain credentials. Never forward them to journald.
+		print('ERROR: deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
 		raise SystemExit(1)
