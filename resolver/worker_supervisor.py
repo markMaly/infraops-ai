@@ -56,7 +56,10 @@ class WorkerSupervisor:
                                 if name not in self.notified:
                                     self.on_stale(name)
                                     self.notified.add(name)
-                            elif not stale:
+                            elif stale:
+                                # Do not publish a previous responsive state during grace.
+                                self.health[name]={'status':'starting','replacement_started':False,'heartbeat_age_seconds':age}
+                            else:
                                 self.notified.discard(name)
                                 self.health[name]={'status':'responsive','replacement_started':False,'heartbeat_age_seconds':age}
                         else:
