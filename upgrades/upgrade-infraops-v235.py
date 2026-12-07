@@ -161,6 +161,20 @@ def patch_agent(source):
     head,tail=source[:start],source[start:]
     tail=tail.replace("str(exc).replace(KEY,'[redacted]')","'Request unavailable'").replace("str(e).replace(KEY,'[redacted]')","'Invalid request'")
     source=head+tail
+    # Default-deny application API; only static shell and minimal probes are public.
+    source=once(source,'    def do_GET(self):',"""    def application_admin_authorized(self):
+        import hmac
+        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
+        supplied=self.headers.get_all('Authorization') or []
+        return self.valid() and len(admin)>=32 and len(supplied)==1 and hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())
+
+    def do_GET(self):
+        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg') or self.path.split('?',1)[0]=='/'
+        if not public and not self.application_admin_authorized():
+            return self.respond(403,'{"error":"Administrator authorization required"}')""")
+    source=once(source,"            return self.remote_observation_post()", """            return self.remote_observation_post()
+        if not self.application_admin_authorized():
+            return self.respond(403,'{"error":"Administrator authorization required"}')""")
     result=source
     compile(result,'app.py','exec')
     return result

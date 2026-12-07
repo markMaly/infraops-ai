@@ -107,6 +107,25 @@ class V235StagingTests(unittest.TestCase):
             # BUG-227: staged app must keep unique top-level defs (legacy
             # allowlisted overlaps only) and retain critical symbols (prefer AST).
             staged_tree=ast.parse(staged)
+            handler=next(n for n in staged_tree.body if isinstance(n,ast.ClassDef) and n.name=="Handler")
+            auth=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="application_admin_authorized")
+            ns={"os":__import__("os")}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[auth],type_ignores=[])),"api_guard","exec"),ns)
+            from email.message import Message
+            h=mock.Mock()
+            h.valid.return_value=True
+            h.headers=Message()
+            with mock.patch.dict("os.environ",{"INFRAOPS_INTEGRATION_ADMIN_TOKEN":"x"*32}):
+                self.assertFalse(ns["application_admin_authorized"](h))
+                h.headers["Authorization"]="Bearer "+"x"*32
+                self.assertTrue(ns["application_admin_authorized"](h))
+                h.headers["Authorization"]="Bearer "+"x"*32
+                self.assertFalse(ns["application_admin_authorized"](h))
+            get=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="do_GET")
+            post=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="do_POST")
+            self.assertIn("application_admin_authorized",ast.unparse(get.body[1]))
+            self.assertIn("application_admin_authorized",ast.unparse(post.body[1]))
+
             top_names=[]
             for node in staged_tree.body:
                 if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
