@@ -304,7 +304,7 @@ RESOLVER_PHASE_EDGES = {
     'review_running': frozenset(('resolved','escalated')),
 }
 
-def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **values):
+def resolver_move(ident, generation, phase, detail, *, expected_phase=None, verification_writer=None, **values):
 	allowed = {'operation', 'attempts', 'attempt_at', 'next_at'}
 	if set(values) - allowed:
 		raise ValueError('Invalid transition field')
@@ -333,6 +333,10 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **va
 		changed = db.execute('UPDATE resolver_cases SET phase=?,detail=?' + ''.join(',' + key + '=?' for key in values) + ' WHERE id=? AND generation=?',
 							 (phase, str(detail)[:1000], *values.values(), ident, generation)).rowcount
 		if changed:
+			if verification_writer is not None and not plan_denied:
+				if phase!='verification_review' or not callable(verification_writer) or verification_writer(db) is not True:
+					db.rollback()
+					return False
 			resolver_log(db, ident, phase, {'detail': str(detail)[:1000], **values})
 			if phase in ('resolved','escalated'):
 				db.execute('UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,?) WHERE incident=? AND generation=?', (time.time(),phase,ident,generation))
@@ -1638,11 +1642,8 @@ def resolver_alloy_operation_matches(c,state,operation):
 
 def resolver_service_verified(c,target,observation,*,service_action=None):
 	ident,generation=c['id'],c['generation']
-	# Advance phase first; only then commit durable verified_repair proof.
-	if not resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],next_at=time.time()):
-		return False
-	with resolver_database.connect(DB) as db:
-		db.execute('BEGIN IMMEDIATE')
+	# Commit the proof and phase atomically; a crash cannot leave review without evidence.
+	def write_proof(db):
 		current=db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
 		if not current or current[0]!=generation or current[1]!=c['operation'] or current[2]!='verification_review':
 			return False
@@ -1659,11 +1660,10 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],runbook,json.dumps(proof),time.time()))
 		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
 		resolver_log(db,ident,'independent_service_health_verified',proof)
-		if 'settle_recovery_reservation' in globals():
-			settle_recovery_reservation(db,ident,generation,'verification_review',time.time())
 		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
-	return True
+		return True
+	return resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],verification_writer=write_proof,next_at=time.time())
 
 
 def resolver_has_bound_repair_plan(ident,generation):
@@ -3146,10 +3146,7 @@ def resolver_tick():
 			if not resolver_alloy_operation_matches(c,state,operation) or operation.get('status') != 'executed':
 				resolver_move(ident, generation, 'escalated', 'Health recovered but operation execution is unverified; inspect audit.')
 				return
-		if not resolver_move(ident, generation, 'verification_review', 'Independent container and fresh Prometheus checks passed; awaiting Grafana separately.', expected_phase=phase,next_at=time.time()):
-			return
-		with resolver_database.connect(DB) as db:
-			db.execute('BEGIN IMMEDIATE')
+		def write_alloy_proof(db):
 			current = db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?', (ident,)).fetchone()
 			if not current or current[0]!=generation or current[1]!=c['operation'] or current[2]!='verification_review':
 				return
@@ -3159,8 +3156,8 @@ def resolver_tick():
 			resolver_log(db, ident, 'independent_health_verified', proof)
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 				(ident, generation, c['fingerprint'], 'verified_repair' if operation else 'observed_recovery', c['attempts'], c['operation'], 'Independent health checks passed', time.time()))
-			if 'settle_recovery_reservation' in globals():
-				settle_recovery_reservation(db,ident,generation,'verification_review',time.time())
+			return True
+		resolver_move(ident,generation,'verification_review','Independent container and fresh Prometheus checks passed; awaiting Grafana separately.',expected_phase=phase,verification_writer=write_alloy_proof,next_at=time.time())
 		return
 	# A recovered Grafana alert is not permission to repair a possibly unrelated target.
 	current = resolver_case(ident)

@@ -69,6 +69,20 @@ class RuntimeLifecycleTests(unittest.TestCase):
             self.env["resolver_multi_dispatch_tick"](case,binding)
         rpc.assert_called_once_with({"_ui":"multi_repair_readiness","plan":"test","contract_sha256":"a"*64})
 
+    def test_verification_proof_failure_rolls_back_phase(self):
+        self.f.event()
+        self.f.phase("verifying")
+        move=self.env["resolver_move"]
+        def fail(db):
+            db.execute("INSERT INTO resolver_journal(incident,ts,phase,data) VALUES ('alert-1',1,'proof_test','{}')")
+            raise sqlite3.OperationalError("simulated proof failure")
+        with self.assertRaises(sqlite3.OperationalError):
+            move("alert-1",1,"verification_review","proof",expected_phase="verifying",verification_writer=fail)
+        self.assertEqual(self.f.case()["phase"],"verifying")
+        self.assertFalse(any(row[3]=="proof_test" for row in self.f.rows("resolver_journal")))
+        self.assertFalse(move("alert-1",1,"verification_review","proof",expected_phase="verifying",verification_writer=lambda db:False))
+        self.assertEqual(self.f.case()["phase"],"verifying")
+
     def test_out_of_order_plan_transition_never_dispatches(self):
         self.f.event()
         self.f.phase("resolving")
