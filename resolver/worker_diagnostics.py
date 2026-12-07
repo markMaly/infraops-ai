@@ -50,3 +50,21 @@ def log_worker_failure(worker, exc, **fields):
 def worker_failure_snapshot():
     with _WORKER_FAILURE_LOCK:
         return {name: dict(value) for name, value in _WORKER_FAILURES.items()}
+
+
+def worker_monitoring_metrics(health, failures):
+    """Fixed-cardinality metrics: no exception strings, secrets or device labels."""
+    import re
+    import math
+    lines=["# TYPE infraops_worker_responsive gauge","# TYPE infraops_worker_failures_total counter"]
+    for name in sorted(set(health)|set(failures)):
+        if not isinstance(name,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}",name):
+            continue
+        row=health.get(name,{})
+        supervision=row.get("supervision",{})
+        healthy=row.get("status") in ("ok","running") and supervision.get("status")=="responsive"
+        lines.append('infraops_worker_responsive{worker="'+name+'"} '+str(int(healthy)))
+        count=failures.get(name,{}).get("count",0)
+        if type(count) is int and count>=0:
+            lines.append('infraops_worker_failures_total{worker="'+name+'"} '+str(count))
+    return "\n".join(lines)+"\n"

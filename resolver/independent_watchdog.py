@@ -111,7 +111,7 @@ def watchdog_tick(database,config,inspect=watchdog_inspect,probe=watchdog_probe,
                     result["status"]="healthy" if running else "identity_or_endpoint_conflict"
                 elif not failed:
                     result["status"]="unverified_failure"
-                elif config["mode"]!="full" or stop():
+                elif config["mode"]!="full" or stop() is not False:
                     result["status"]="observe_only"
                 elif consecutive<2:
                     result["status"]="awaiting_confirmation"
@@ -124,13 +124,13 @@ def watchdog_tick(database,config,inspect=watchdog_inspect,probe=watchdog_probe,
                             results.append(result)
                             continue
                         claim=db.execute("INSERT INTO watchdog_attempts(service,container,created,status) VALUES (?,?,?,'claimed')",(service,ident,now)).lastrowid
-                    if stop() or inspect(service)!=before or probe(service,url)!="down":
+                    if stop() is not False or inspect(service)!=before or probe(service,url)!="down":
                         outcome="blocked"
                     else:
                         with db:
                             db.execute("UPDATE watchdog_attempts SET status='executing' WHERE id=?",(claim,))
                         try:
-                            if stop():
+                            if stop() is not False:
                                 outcome="blocked"
                             else:
                                 start(ident)
