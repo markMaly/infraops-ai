@@ -28,7 +28,10 @@ class QueueMonitorTests(unittest.TestCase):
                          'infraops_soak_queue_heartbeat_observed{worker="jira"} 0',
                          'infraops_soak_queue_jira_pending 2',
                          'infraops_soak_queue_jira_delivery{state="uncertain"} 1'):
-                self.assertIn(line,metrics.splitlines())
+                key, expected = line.rsplit(" ", 1)
+                parsed = dict(row.rsplit(" ", 1) for row in metrics.splitlines())
+                self.assertIn(key, parsed)
+                self.assertEqual(float(parsed[key]), float(expected))
     def test_missing_database_and_schema(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/"test.db"
