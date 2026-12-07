@@ -45,8 +45,10 @@ class CredentialStore:
         if row is None:
             raise KeyError("Credential profile not configured")
         data = json.loads(self.cipher.decrypt(row[0]))
-        if tuple(data["identity"]) != identity:
-            raise ValueError("Credential profile identity mismatch")
+        if (not isinstance(data, dict) or set(data) != {"identity", "credentials"}
+                or not isinstance(data["identity"], list) or tuple(data["identity"]) != identity
+                or not isinstance(data["credentials"], dict) or not data["credentials"]):
+            raise ValueError("Invalid credential profile identity or payload")
         return data["credentials"]
 
     def list_profiles(self):
@@ -76,7 +78,9 @@ class CredentialStore:
                 identity = self._identity(integration, device)
                 raw = self.cipher.decrypt(ciphertext)
                 payload = json.loads(raw)
-                if tuple(payload["identity"]) != identity or not isinstance(payload["credentials"], dict) or not payload["credentials"]:
+                if (not isinstance(payload, dict) or set(payload) != {"identity", "credentials"}
+                        or not isinstance(payload["identity"], list) or tuple(payload["identity"]) != identity
+                        or not isinstance(payload["credentials"], dict) or not payload["credentials"]):
                     raise ValueError("Invalid credential profile identity or payload")
                 encrypted = replacement.encrypt(raw)
                 if db.execute("UPDATE integration_credentials SET ciphertext=? WHERE integration=? AND device=? AND ciphertext=?",
