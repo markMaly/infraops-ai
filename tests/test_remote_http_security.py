@@ -30,7 +30,7 @@ class RemoteHttpSecurityTests(unittest.TestCase):
         handler=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Handler')
         method=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=='remote_observation_post')
         module=ast.Module(body=[method],type_ignores=[])
-        ingest=Mock(return_value={'agent_id':'remote'})
+        ingest=Mock(return_value={'agent_id':'remote','applied':True,'status':'accepted'})
         import os
         ns={'json':json,'os':os,'DB':'unused','env_flag':lambda _:True,'env_json':lambda *_:[], 'remote_site_ingest_request':ingest}
         exec(compile(ast.fix_missing_locations(module),'http_guard','exec'),ns)
