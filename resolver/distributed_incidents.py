@@ -124,7 +124,7 @@ def cross_site_coordination_schema(db):
 def cross_site_coordination_claim(database, dependency, owner, generation, now=None):
     """Central, durable coordination claim. No TTL-based automatic ownership transfer."""
     now = time.time() if now is None else now
-    if not all(isinstance(x,str) and _ID.fullmatch(x) for x in (dependency,owner)) or type(generation) is not int or generation < 1 or type(now) not in (int,float) or not math.isfinite(now):
+    if not all(isinstance(x,str) and _ID.fullmatch(x) for x in (dependency,owner)) or type(generation) is not int or generation < 1 or type(now) not in (int,float) or not math.isfinite(now) or now<0:
         raise ValueError("Invalid coordination claim")
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -140,19 +140,25 @@ def cross_site_coordination_claim(database, dependency, owner, generation, now=N
 def cross_site_coordination_finish(database, dependency, owner, generation, token, *, verified_complete=False, proof_reader=None, now=None):
     """Release only on trusted completion, otherwise retain quarantine for reconciliation."""
     now = time.time() if now is None else now
-    proof = proof_reader(dependency,owner,generation,token) if verified_complete is True and callable(proof_reader) else None
+    # Validate identity before invoking any external evidence reader.
+    if not all(isinstance(x,str) and _ID.fullmatch(x) for x in (dependency,owner)) or type(generation) is not int or generation<1 or not isinstance(token,str) or not re.fullmatch(r"[a-f0-9]{32}",token) or type(now) not in (int,float) or not math.isfinite(now) or now<0 or type(verified_complete) is not bool:
+        return False
+    try:
+        proof = proof_reader(dependency,owner,generation,token) if verified_complete is True and callable(proof_reader) else None
+    except Exception:
+        return False
     if verified_complete is True:
-        if not isinstance(proof,dict) or any(proof.get(k)!=v for k,v in zip(("dependency","owner","generation","token"),(dependency,owner,generation,token))) or proof.get("quiescent") is not True or proof.get("terminal") is not True or not isinstance(proof.get("executor_id"),str) or not proof["executor_id"] or not isinstance(proof.get("evidence_id"),str) or not proof["evidence_id"]:
+        if not isinstance(proof,dict) or any(proof.get(k)!=v for k,v in zip(("dependency","owner","generation","token"),(dependency,owner,generation,token))) or type(proof.get("generation")) is not int or proof.get("quiescent") is not True or proof.get("terminal") is not True or not isinstance(proof.get("executor_id"),str) or not proof["executor_id"] or not isinstance(proof.get("evidence_id"),str) or not proof["evidence_id"]:
             return False
         stamp = proof.get("observed")
-        if type(stamp) not in (int,float) or not math.isfinite(stamp) or not -5 <= now-stamp <= 60:
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp<0 or not -5 <= now-stamp <= 60:
             return False
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         cross_site_coordination_schema(db)
         key = (dependency,owner,generation,token)
         row = db.execute("SELECT claimed FROM cross_site_coordination_claims WHERE dependency=? AND owner=? AND generation=? AND token=?",key).fetchone()
-        if not row or (verified_complete is True and stamp < row[0]):
+        if not row or type(row[0]) not in (int,float) or not math.isfinite(row[0]) or not 0<=row[0]<=now or (verified_complete is True and stamp < row[0]):
             return False
         state = "released" if verified_complete is True else "quarantined"
         if verified_complete is True:
