@@ -164,6 +164,16 @@ def ai_scheduler_claim(database, control_plane, job_id, *, readiness, now=None, 
         return token
 
 
+def ai_scheduler_renew(database, control_plane, job_id, token, *, now=None, lease_seconds=300):
+    now = time.time() if now is None else now
+    if type(now) not in (int,float) or not math.isfinite(now) or type(lease_seconds) is not int or not 1 <= lease_seconds <= 1800:
+        raise ValueError("Invalid lease")
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        ai_scheduler_job_schema(db)
+        return db.execute("UPDATE ai_compute_scheduler_jobs SET lease_until=MAX(lease_until,?),updated=? WHERE control_plane=? AND job_id=? AND token=? AND state='claimed' AND lease_until>? AND updated<=?", (now+lease_seconds,now,control_plane,job_id,token,now,now)).rowcount == 1
+
+
 def ai_scheduler_finish(database, control_plane, job_id, token, outcome, *, now=None):
     """Only the current owner can finish. Retry requires confirmed no execution."""
     now = time.time() if now is None else now
@@ -210,6 +220,10 @@ def ai_compute_scheduler_collect(database, enrollment, jobs, readiness=None, now
         if prior and prior[0] >= now:
             return
         ai_scheduler_job_schema(db)
+        active_ids = {job["job_id"] for group in ("queued","deferred") for job in result[group]}
+        for (jid,) in db.execute("SELECT job_id FROM ai_compute_scheduler_jobs WHERE control_plane=? AND state IN ('queued','deferred')",(result["control_plane"],)).fetchall():
+            if jid not in active_ids:
+                db.execute("UPDATE ai_compute_scheduler_jobs SET state='withdrawn',updated=? WHERE control_plane=? AND job_id=? AND state IN ('queued','deferred')",(now,result["control_plane"],jid))
         for group in ("queued","deferred"):
             for job in result[group]:
                 key = (result["control_plane"],job["job_id"])
@@ -245,6 +259,10 @@ def ai_compute_scheduler_snapshot(database, now=None):
     value["idle_shutdown_protected"] = True
     value["observed"] = stamp
     value["ledger"] = ai_scheduler_ledger(database)
+    states = {(j["control_plane"],j["job_id"]):j for j in value["ledger"]}
+    for group in ("queued","deferred"):
+        value[group] = [{**job,"state":group,"attempts":states[(value["control_plane"],job["job_id"])]["attempts"]}
+                        for job in value.get(group,[]) if (value["control_plane"],job["job_id"]) in states and states[(value["control_plane"],job["job_id"])]["state"] == group]
     return value
 
 

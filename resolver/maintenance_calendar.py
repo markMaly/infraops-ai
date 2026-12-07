@@ -68,60 +68,73 @@ def plan_maintenance_calendar(enrollment, scheduled_windows=None):
     """Block simultaneous DNS1/DNS2 maintenance; optional Jira proposals only."""
     items = maintenance_calendar_enrollment(enrollment)
     scheduled_windows = scheduled_windows if isinstance(scheduled_windows, dict) else {}
-    by_window = {}
+    by_id = {i["item_id"]: i for i in items}
     def interval(name):
         value = scheduled_windows.get(name)
         if not isinstance(value, dict):
             return None
         start, end = value.get("start"), value.get("end")
-        if any(type(x) not in (int, float) or not math.isfinite(x) for x in (start, end)) or start >= end:
+        if any(type(x) not in (int,float) or not math.isfinite(x) for x in (start,end)) or start >= end:
             return None
-        return start, end
-    def overlaps(a, b):
+        return start,end
+    def overlaps(a,b):
         if a == b:
             return True
-        left, right = interval(a), interval(b)
-        return left is None or right is None or max(left[0], right[0]) < min(left[1], right[1])
-    by_id = {i["item_id"]: i for i in items}
-    def dependency_conflict(item, stack=()):
-        if item["item_id"] in stack:
-            return "dependency_cycle"
-        for dep in item["depends_on"]:
-            parent = by_id.get(dep)
-            if parent is None:
-                return "unknown_dependency"
-            problem = dependency_conflict(parent, (*stack, item["item_id"]))
-            if problem:
-                return problem
-            a, b = interval(parent["window"]), interval(item["window"])
-            if a is None or b is None or a[1] > b[0]:
-                return "dependency_order_unverified"
-        return None
-    blocked = []
-    planned = []
-    jira_proposals = []
+        left,right = interval(a),interval(b)
+        return left is None or right is None or max(left[0],right[0]) < min(left[1],right[1])
+    conflicts = {}
+    external_dns = []
+    for name,value in scheduled_windows.items():
+        booked = value if isinstance(value,list) else value.get("booked",[]) if isinstance(value,dict) else []
+        if not isinstance(booked,list):
+            raise ValueError("Invalid booked maintenance")
+        if any(isinstance(x,dict) and x.get("dns_role") in ("dns1","dns2") for x in booked):
+            external_dns.append(name)
     for item in items:
-        window_busy = scheduled_windows.get(item["window"]) if isinstance(scheduled_windows.get(item["window"]), list) else []
-        conflict = dependency_conflict(item)
-        if item["dns_role"] in ("dns1", "dns2"):
-            peers = [x for x in items if x["dns_role"] in ("dns1", "dns2") and x["item_id"] != item["item_id"] and overlaps(x["window"], item["window"])]
-            if peers or any(isinstance(x, dict) and x.get("dns_role") in ("dns1", "dns2") for x in window_busy):
-                conflict = "simultaneous_dns_maintenance"
-        if item["dns_role"] and interval(item["window"]) is None and not conflict:
-            conflict = "dns_window_time_unverified"
-        entry = {**item, "conflict": conflict, "automatic_apply": False, "authority": "none"}
+        iid = item["item_id"]
+        if item["dns_role"]:
+            if any(x["dns_role"] and x["item_id"] != iid and overlaps(x["window"],item["window"]) for x in items) or any(overlaps(name,item["window"]) for name in external_dns):
+                conflicts[iid] = "simultaneous_dns_maintenance"
+            elif interval(item["window"]) is None:
+                conflicts[iid] = "dns_window_time_unverified"
+    visiting = set()
+    memo = {}
+    def dependency_conflict(iid):
+        if iid in memo:
+            return memo[iid]
+        if iid in visiting:
+            return "dependency_cycle"
+        if iid in conflicts:
+            memo[iid] = conflicts[iid]
+            return memo[iid]
+        visiting.add(iid)
+        item = by_id[iid]
+        problem = None
+        for dep in item["depends_on"]:
+            if dep not in by_id:
+                problem = "unknown_dependency"
+                break
+            parent_problem = dependency_conflict(dep)
+            if parent_problem:
+                problem = "dependency_cycle" if parent_problem == "dependency_cycle" else "dependency_blocked"
+                break
+            a,b = interval(by_id[dep]["window"]),interval(item["window"])
+            if a is None or b is None or a[1] > b[0]:
+                problem = "dependency_order_unverified"
+                break
+        visiting.remove(iid)
+        memo[iid] = problem
+        return problem
+    planned,blocked,jira_proposals = [],[],[]
+    for item in items:
+        conflict = dependency_conflict(item["item_id"])
+        entry = {**item,"conflict":conflict,"automatic_apply":False,"authority":"none"}
         if conflict:
             blocked.append(entry)
         else:
             planned.append(entry)
-            by_window.setdefault(item["window"], []).append(item["item_id"])
             if item["jira_enabled"]:
-                jira_proposals.append({
-                    "item_id": item["item_id"],
-                    "kind": item["kind"],
-                    "target": item["target"],
-                    "proposal_only": True,
-                })
+                jira_proposals.append({"item_id":item["item_id"],"kind":item["kind"],"target":item["target"],"proposal_only":True})
     return {
         "planned": planned,
         "blocked": blocked,
