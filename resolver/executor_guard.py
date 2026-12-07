@@ -148,6 +148,14 @@ def executor_dispatch_fence(target,dispatch,database=None):
                 return False
             if db.execute("SELECT 1 FROM recovery_reservations WHERE target=? AND dispatch<>? LIMIT 1",(target,dispatch)).fetchone():
                 return False
+            # Independently reject multiple claims for the same incident generation.
+            # Older or inconsistent agent state must not bypass single-dispatch ownership.
+            if db.execute("""SELECT 1 FROM recovery_reservations other
+                JOIN recovery_reservations owned ON other.incident=owned.incident
+                  AND other.generation=owned.generation
+                WHERE owned.target=? AND owned.dispatch=? AND other.dispatch<>owned.dispatch
+                LIMIT 1""",(target,dispatch)).fetchone():
+                return False
             # Recheck the global network exclusion at executor admission too,
             # including claims created by older agent versions.
             if target.startswith("network:"):
