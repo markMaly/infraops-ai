@@ -142,6 +142,24 @@ def compare(before,after,*,repeat=False):
                                          "missing_or_changed":missing,"added_or_changed":added}
                 if missing or (repeat and added):
                     report["errors"].append(table+":data_changed")
+            # AUTOINCREMENT high-water marks must never regress: deleted IDs
+            # may still be referenced by durable external evidence.
+            if "sqlite_sequence" in ai:
+                if "sqlite_sequence" not in bi:
+                    report["errors"].append("sqlite_sequence:removed")
+                else:
+                    def sequences(db):
+                        result={}
+                        for name,seq in db.execute("SELECT name,seq FROM sqlite_sequence"):
+                            if not isinstance(name,str) or not name or name in result or type(seq) is not int or seq<0:
+                                raise ValueError("Invalid SQLite sequence")
+                            result[name]=seq
+                        return result
+                    old_seq,new_seq=sequences(a),sequences(b)
+                    if any(name not in new_seq or new_seq[name]<seq for name,seq in old_seq.items()):
+                        report["errors"].append("sqlite_sequence:regressed")
+                    if repeat and old_seq!=new_seq:
+                        report["errors"].append("sqlite_sequence:repeat_changed")
             if repeat and (ai!=bi or a.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=b.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()):
                 report["errors"].append("repeat:schema_changed")
         if verify_snapshot(before)!=original or verify_snapshot(after)!=migrated:
