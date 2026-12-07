@@ -1,5 +1,6 @@
 """Read-only direct DNS probes. No recovery or configuration write authority."""
 import ipaddress
+import math
 import re
 import time
 
@@ -32,6 +33,8 @@ def dns_probe_enrollment(entries):
     return result
 
 def dns_direct_query(target,transport):
+    if transport not in ("udp","tcp"):
+        raise ValueError("Unsupported DNS transport")
     # Lazy dependency: missing package is unavailable, never healthy.
     import dns.message
     import dns.query
@@ -54,15 +57,25 @@ def dns_live_observations(enrollment,query=dns_direct_query,clock=time.time):
     result={}
     for target in rows:
         outcomes={}
+        source_times={}
         for transport in ("udp","tcp"):
             started=clock()
             try:
                 value=query(dict(target),transport)
-                outcomes[transport]=value if type(value) is bool else None
+                ended=clock()
+                if type(started) in (int,float) and type(ended) in (int,float) and math.isfinite(started) and math.isfinite(ended) and 0<=ended-started<=5:
+                    outcomes[transport]=value if type(value) is bool else None
+                    source_times[transport]=started
+                else:
+                    outcomes[transport]=None
             except Exception:
                 outcomes[transport]=None
-        result[target["role"]]={"device":target["device"],"address":target["address"],"observed":clock(),
+        finished=clock()
+        for transport in ("udp","tcp"):
+            if transport not in source_times or not 0<=finished-source_times[transport]<=15:
+                outcomes[transport]=None
+        result[target["role"]]={"device":target["device"],"address":target["address"],"observed":min(source_times.values()) if source_times else None,
             "available":True if all(v is True for v in outcomes.values()) else False if any(v is False for v in outcomes.values()) else None,
-            "independent_dns_health":all(v is True for v in outcomes.values()),"dns_transports":outcomes,"doh":None,"dot":None,
+            "independent_dns_health":all(v is True for v in outcomes.values()),"dns_transports":outcomes,"transport_source_times":source_times,"doh":None,"dot":None,
             "authority":"none"}
     return result
