@@ -776,11 +776,11 @@ class AudE2EScenarios(unittest.TestCase):
         obs = [
             {
                 "switch": "crs1", "port": "ether3", "endpoint": "ap1",
-                "endpoint_mapped": True, "endpoint_unreachable": True, "independent_app_ok": False,
+                "endpoint_mapped": True, "endpoint_unreachable": True, "independent_app_ok": False, "observed": 99,
             },
             {
                 "switch": "crs1", "port": "ether4", "endpoint": "ap2",
-                "endpoint_mapped": True, "endpoint_unreachable": True, "independent_app_ok": False,
+                "endpoint_mapped": True, "endpoint_unreachable": True, "independent_app_ok": False, "observed": 99,
             },
         ]
         mikrotik_poe_collect(db_path, enr, obs, now=100.0)

@@ -202,6 +202,52 @@ def diagnostic_workflow_snapshot(database, now=None, incident_id=None, generatio
     return {"latest": latest, "workflows": workflows, "authority": "none", "bounded": True}
 
 
+def diagnostic_live_cases(database, enrollment, now=None):
+    """Read enrolled active cases and persisted, fresh inspection evidence only."""
+    now = time.time() if now is None else now
+    workflows = diagnostic_workflow_enrollment(enrollment)
+    with closing(sqlite3.connect(database)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"resolver_cases", "incidents", "continuous_inspection_latest"} <= tables:
+            return []
+        cols = {r[1] for r in db.execute("PRAGMA table_info(continuous_inspection_latest)")}
+        if "site" not in cols:
+            return []
+        rows = db.execute("""SELECT c.id,c.generation,i.event FROM resolver_cases c
+            JOIN incidents i ON i.id=c.id WHERE c.phase NOT IN ('resolved','escalated','observing')
+            ORDER BY c.last_received DESC LIMIT 64""").fetchall()
+        output = []
+        for ident, generation, raw in rows:
+            try:
+                labels = json.loads(raw).get("labels", {})
+                site, target = labels.get("site"), labels.get("target")
+                itype = labels.get("incident_type") or labels.get("check")
+                dtype = labels.get("device_type")
+                if site not in ("bernolakovo", "malachov", "shared") or not isinstance(target, str):
+                    continue
+                matches = [w for w in workflows if w["incident_type"] == itype and w["site_id"] in (None, site)]
+                if dtype is None and len({w["device_type"] for w in matches}) == 1:
+                    dtype = matches[0]["device_type"]
+                if not any(w["device_type"] == dtype for w in matches):
+                    continue
+                sample = db.execute("SELECT result FROM continuous_inspection_latest WHERE site=? AND target=?",
+                                    (site, target)).fetchone()
+                if not sample:
+                    continue
+                observations = []
+                for f in json.loads(sample[0]).get("findings", []):
+                    stamp = f.get("observation_time")
+                    if type(stamp) in (int, float) and -5 <= now - stamp <= 900 and f.get("evidence") is True:
+                        observations.append({"check": f["check"], "status": f["status"], "observed": stamp})
+                if observations:
+                    output.append(({"incident_id": ident, "generation": generation, "site_id": site,
+                                    "incident_type": itype, "device_type": dtype},
+                                   {"observations": observations}))
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+        return output
+
+
 def diagnostic_workflow_selection_worker():
     import os
     while True:
@@ -209,7 +255,11 @@ def diagnostic_workflow_selection_worker():
             if os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_ENABLED") == "1":
                 incident = live_payload_or_skip("INFRAOPS_DIAGNOSTIC_WORKFLOW_TEST_INJECT", "INFRAOPS_DIAGNOSTIC_WORKFLOW_INCIDENT", "{}")
                 evidence = live_payload_or_skip("INFRAOPS_DIAGNOSTIC_WORKFLOW_TEST_INJECT", "INFRAOPS_DIAGNOSTIC_WORKFLOW_EVIDENCE", "{}")
-                if substantive_payload(incident) and substantive_payload(evidence):
+                if incident is None and evidence is None:
+                    enrollment = env_json("INFRAOPS_DIAGNOSTIC_WORKFLOW_ENROLLMENT", "[]")
+                    for live_incident, live_evidence in diagnostic_live_cases(DB, enrollment):
+                        diagnostic_workflow_collect(DB, enrollment, live_incident, live_evidence)
+                elif substantive_payload(incident) and substantive_payload(evidence):
                     diagnostic_workflow_collect(
                         DB,
                         json.loads(os.environ.get("INFRAOPS_DIAGNOSTIC_WORKFLOW_ENROLLMENT", "[]")),

@@ -204,6 +204,21 @@ def remote_site_agent_snapshot(database, now=None):
     return {"agents": agents, "authority": "none", "automatic_write_replay": False}
 
 
+def remote_site_ingest_request(database, payload, mac, enrollment, keys, now=None):
+    """Production ingress: per-agent credentials, no write authority."""
+    if not isinstance(payload, dict) or set(payload) != {"agent_id", "events", "connectivity_up", "observed", "nonce"}:
+        raise ValueError("Invalid signed observation")
+    agent = payload["agent_id"]
+    if not isinstance(agent, str) or not isinstance(keys, dict):
+        raise ValueError("Invalid agent")
+    secret = keys.get(agent)
+    if not isinstance(secret, str) or len(secret.encode("utf-8")) < 32 or list(keys.values()).count(secret) != 1:
+        raise ValueError("Agent key unavailable")
+    return ingest_signed_observations(database, enrollment, agent, payload["events"],
+        payload["connectivity_up"], secret=secret, mac=mac, now=now,
+        observed=payload["observed"], nonce=payload["nonce"])
+
+
 def remote_site_agent_worker():
     import os
     while True:

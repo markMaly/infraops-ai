@@ -56,21 +56,21 @@ class PoeRecoveryTests(unittest.TestCase):
             "max_attempts": 2, "cooldown_seconds": 120, "redundant_group": "wifi",
         }])[0]
         denied = evaluate_poe_recovery(spec, {
-            "endpoint_unreachable": True, "endpoint_mapped": False, "independent_app_ok": False, "now": 1000,
+            "endpoint_unreachable": True, "endpoint_mapped": False, "independent_app_ok": False, "now": 1000, "observed": 999,
         })
         self.assertFalse(denied["recovery_candidate"])
         self.assertFalse(denied["automatic_recover"])
         self.assertFalse(denied["power_cycle_unknown"])
         allowed = evaluate_poe_recovery(spec, {
             "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-            "independent_app_ok": False, "now": 1000, "unknown_device": False,
+            "independent_app_ok": False, "now": 1000, "observed": 999, "unknown_device": False,
         }, attempt_history=[], active_group_recoveries=[])
         self.assertTrue(allowed["recovery_candidate"])
         self.assertFalse(allowed["automatic_recover"])
         self.assertFalse(allowed["automatic_write"])
         blocked_group = evaluate_poe_recovery(spec, {
             "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-            "independent_app_ok": False, "now": 1000,
+            "independent_app_ok": False, "now": 1000, "observed": 999,
         }, active_group_recoveries=["wifi"])
         self.assertFalse(blocked_group["recovery_candidate"])
         self.assertFalse(blocked_group["automatic_recover"])
