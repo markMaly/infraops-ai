@@ -211,7 +211,8 @@ class SmartHomeHealthTests(unittest.TestCase):
     def test_distinguishes_integration_vs_device_failure(self):
         self.assertEqual(classify_integration_health({"authentication": False, "api_connectivity": True})["failure_kind"], "expired_or_invalid_credentials")
         self.assertEqual(classify_integration_health({
-            "authentication": True, "api_connectivity": True, "devices": [{"reachable": False}, {"reachable": False}],
+            "authentication": True, "api_connectivity": True, "data_freshness_seconds": 10,
+            "devices": [{"reachable": False}, {"reachable": False}],
         })["status"], "device_failures")
         enrollment = smarthome_health_enrollment([{"integration": "netatmo", "device": "heating", "dependency": "cloud"}])
         with tempfile.TemporaryDirectory() as d:
