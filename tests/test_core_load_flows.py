@@ -60,3 +60,25 @@ class CoreLoadFlows(unittest.TestCase):
         self.assertEqual(len(self.f.rows("resolver_journal")),initial)
         self.assertEqual(len(self.f.rows("resolver_episodes")),100)
         self.f.rpc.assert_not_called()
+
+    def test_hot_lookup_indexes_and_bounded_training_export(self):
+        self.batch(1000)
+        with sqlite3.connect(self.f.db) as db:
+            plan=db.execute("EXPLAIN QUERY PLAN SELECT id FROM resolver_cases WHERE fingerprint=? ORDER BY last_received DESC LIMIT 1",("fp-999",)).fetchall()
+            self.assertTrue(any("resolver_cases_fingerprint_received" in row[3] for row in plan),plan)
+            db.executemany("INSERT INTO resolver_outcomes VALUES (?,1,'fp','escalated',0,NULL,'test',?)",((str(i),i) for i in range(10001)))
+        with self.assertRaisesRegex(ValueError,"bounded record limit"):
+            next(self.f.env["resolver_training_rows_internal"]())
+
+    def test_database_failure_retains_pending_batch(self):
+        from unittest.mock import patch
+        path=self.f.inbox/"pending.json"
+        path.write_text(json.dumps([{"id":"pending","fingerprint":"fp-pending","received":time.time()-1,"status":"firing","labels":{}}]))
+        with patch.object(self.f.env["resolver_database"],"connect",side_effect=sqlite3.DatabaseError("corrupt database")):
+            self.f.env["resolver_ingest"]()
+        self.assertTrue(path.exists())
+        self.assertFalse(path.with_suffix(".bad").exists())
+        self.f.env["resolver_ingest"]()
+        self.assertFalse(path.exists())
+        self.assertEqual(len(self.f.rows("resolver_cases")),1)
+        self.f.rpc.assert_not_called()

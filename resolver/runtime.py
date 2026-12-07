@@ -31,6 +31,13 @@ def resolver_init():
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_episodes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, started REAL NOT NULL, ended REAL, outcome TEXT, PRIMARY KEY(incident,generation))')
 		db.execute("INSERT OR IGNORE INTO resolver_episodes SELECT id,generation,fingerprint,started,NULL,NULL FROM resolver_cases")
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
+		# Keep hot queries indexed as historical incident volume grows.
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_cases_fingerprint_received ON resolver_cases(fingerprint,last_received DESC)')
+		db.execute("CREATE INDEX IF NOT EXISTS resolver_cases_active_due ON resolver_cases(next_at,id) WHERE phase NOT IN ('resolved','escalated','observing')")
+		db.execute("CREATE INDEX IF NOT EXISTS resolver_cases_firing_started ON resolver_cases(started DESC) WHERE grafana='firing'")
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_journal_incident_phase ON resolver_journal(incident,phase,seq)')
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_outcomes_fingerprint_created ON resolver_outcomes(fingerprint,created DESC)')
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_memory_fingerprint_created ON resolver_memory(fingerprint,created DESC)')
 		# Terminal episode events are enqueued by SQLite in the same transaction,
 		# including startup recovery, supersession and watchdog transitions.
 		resolver_jira_outbox_schema(db)
@@ -453,8 +460,9 @@ def resolver_ingest():
 					if index_concepts: index_concepts(db,ident,generation,event['labels'])
 					resolver_log(db, ident, phase, {'received': received, 'generation': generation})
 			path.unlink()
-		except (sqlite3.OperationalError,OSError):
-			# Retain a committed but not yet removed batch for idempotent retry.
+		except (sqlite3.Error,OSError):
+			# Database corruption, full disk or lock failure is not malformed input.
+			# Retain the batch for reconciliation, including committed but not removed batches.
 			continue
 		except Exception:
 			try:
@@ -1454,7 +1462,11 @@ def resolver_training_rows_internal():
 			AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
 				AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
 			AND """+ack_sql+""") AS eligible
-			FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation ORDER BY o.created""",params).fetchall()
+			FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation
+			WHERE o.outcome IN ('verified_repair','observed_recovery','escalated')
+			ORDER BY o.created,o.incident,o.generation,o.outcome LIMIT 10001""",params).fetchall()
+	if len(rows)>10000:
+		raise ValueError('Training export exceeds bounded record limit; offline partitioning required')
 	for fingerprint, outcome, attempts, created, started, ended, eligible in rows:
 		if outcome not in ('verified_repair', 'observed_recovery', 'escalated'):
 			continue
