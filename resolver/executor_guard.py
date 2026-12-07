@@ -236,7 +236,18 @@ def forward_recovery_quarantine(db,exclude_sequence=None):
     blocked-after-physical-claim stays quarantined until verified operator release.
     Never force-unlocks; malformed ledgers fail closed at callers.
     """
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone():
+    # Orphaned physical tokens are evidence of an inconsistent recovery ledger,
+    # not evidence that the write domain is safe. Check even if the sequence
+    # table itself was lost during an interrupted migration or restore.
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "forward_step_tokens" in tables:
+        if "recovery_sequences" not in tables:
+            return db.execute("SELECT 1 FROM forward_step_tokens LIMIT 1").fetchone() is not None
+        if db.execute("""SELECT 1 FROM forward_step_tokens f
+            LEFT JOIN recovery_sequences s ON s.id=f.sequence_id
+            WHERE s.id IS NULL LIMIT 1""").fetchone():
+            return True
+    if "recovery_sequences" not in tables:
         return False
     rows=db.execute("SELECT id,state FROM recovery_sequences").fetchall()
     for sequence_id,state in rows:
