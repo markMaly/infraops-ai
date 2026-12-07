@@ -31,9 +31,9 @@ def distributed_incident_enrollment(entries):
             not isinstance(d, str) or not _ID.fullmatch(d) for d in depends
         ):
             raise ValueError("Invalid depends_on")
-        if iid in seen:
+        if (site, iid) in seen:
             raise ValueError("Duplicate incident_id")
-        seen.add(iid)
+        seen.add((site, iid))
         result.append({
             "incident_id": iid,
             "site_id": site,
@@ -69,7 +69,8 @@ def coordinate_incidents(enrollment, evidence):
         item = {
             **spec,
             "shared_cause": matched,
-            "recovery_lock": f"lock:{matched['dependency']}" if matched else None,
+            "recovery_lock": None,
+            "proposed_lock_domain": matched["dependency"] if matched else None,
             "authority": "none",
         }
         if matched:
@@ -80,7 +81,8 @@ def coordinate_incidents(enrollment, evidence):
                     "dependency": key,
                     "cause": matched,
                     "incidents": [item],
-                    "conflicting_recovery_prevented": True,
+                    "conflicting_recovery_prevented": False,
+                    "coordination_enforced": False,
                     "authority": "none",
                 })
             else:

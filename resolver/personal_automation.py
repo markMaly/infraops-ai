@@ -126,7 +126,9 @@ def evaluate_automation_rule(rule, event, now=None, last_fired=None):
         raise ValueError("Invalid cooldown")
     if event.get("type") != rule["trigger"]:
         return {"matched": False, "fired": False, "authority": "none", "execution_authorization": False}
-    conditions = rule["conditions"] if isinstance(rule["conditions"], dict) else {}
+    conditions = rule["conditions"]
+    if not isinstance(conditions, dict):
+        raise ValueError("Invalid automation conditions")
     for key, expected in conditions.items():
         if event.get(key) != expected:
             return {"matched": False, "fired": False, "authority": "none", "execution_authorization": False}
@@ -210,7 +212,9 @@ def classify_notification(event, quiet_hours=False, escalation_rules=None):
         raise ValueError("Invalid event")
     escalation_rules = escalation_rules if isinstance(escalation_rules, dict) else {}
     kind = event.get("class")
-    if kind not in NOTIFICATION_CLASSES:
+    if event.get("safety_critical") is True or event.get("immediate") is True:
+        kind = "immediate_action"
+    elif kind not in NOTIFICATION_CLASSES:
         # Derive
         if event.get("safety_critical") is True or event.get("immediate") is True:
             kind = "immediate_action"
@@ -253,9 +257,9 @@ def prepare_maintenance(prerequisites):
     missing = [k for k in required_flags if prerequisites.get(k) is not True]
     active_plex = prerequisites.get("active_plex_sessions")
     active_incidents = prerequisites.get("active_incidents")
-    if type(active_plex) is int and active_plex > 0:
+    if type(active_plex) is not int or active_plex != 0:
         missing.append("active_plex_sessions")
-    if type(active_incidents) is int and active_incidents > 0:
+    if type(active_incidents) is not int or active_incidents != 0:
         missing.append("active_incidents")
     return {
         "ready": not missing,

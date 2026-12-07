@@ -114,7 +114,7 @@ def evaluate_evidence_gate(enrollment, action, observations, now=None, *, requir
     if required_target is not None:
         if not isinstance(required_target, str) or not _ID.fullmatch(required_target):
             raise ValueError("Invalid required_target")
-        if any(c.get("target") not in (None, required_target) for c in classified):
+        if any(c.get("target") != required_target for c in classified):
             return {
                 "action": action,
                 "required": sorted(required),
@@ -181,8 +181,13 @@ def incident_evidence_snapshot(database, now=None):
     actions = []
     for action, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 3600:
+        if not -5 <= now - stamp <= 300 or any(
+            type(o.get("freshness")) not in (int, float) or not -5 <= now - o["freshness"] <= 300
+            for o in value.get("observations", [])
+        ):
             value["status"] = "stale"
+            value["allowed"] = False
+            value["reason"] = "expired_evidence"
         value["authority"] = "none"
         value["ai_confidence_accepted_as_physical"] = False
         actions.append({"action": action, "observed": stamp, **value})

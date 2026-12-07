@@ -99,11 +99,14 @@ def schedule_jobs(enrollment, jobs, compute_ready=False, model_ready=False, prot
         if classified["route"] in ("small_local", "dedicated_gpu") and not model_ready and classified["kind"] != "deterministic_logic":
             deferred.append({**classified, "reason": "model_not_ready"})
             continue
+        if classified["route"] == "deferred":
+            deferred.append({**classified, "reason": "batch_deferred"})
+            continue
         if classified["route"] not in ROUTES:
             rejected.append(classified)
             continue
         # Snapshot label only — durable lease/claim lives in ai_compute_scheduler_jobs.
-        queued.append({**classified, "state": "queued", "persistent": True})
+        queued.append({**classified, "state": "queued", "persistent": False})
     return {
         "control_plane": profile["control_plane"],
         "queued": queued,
@@ -131,7 +134,7 @@ def ai_compute_scheduler_collect(database, enrollment, jobs, readiness=None, now
         jobs,
         compute_ready=_strict_bool(readiness.get("compute_ready", False), "compute_ready"),
         model_ready=_strict_bool(readiness.get("model_ready", False), "model_ready"),
-        protected_active=_strict_bool(readiness.get("protected_active", False), "protected_active"),
+        protected_active=_strict_bool(readiness.get("protected_active", True), "protected_active"),
     )
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS ai_compute_scheduler_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")

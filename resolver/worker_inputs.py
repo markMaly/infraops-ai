@@ -15,35 +15,32 @@ def _overlay_raw(name):
     """Prefer UI operator-config overlay when present (flattened or package mode)."""
     getter = globals().get("operator_config_overlay_get")
     if callable(getter):
-        try:
-            return getter(name)
-        except Exception:
-            return None
+        return getter(name)
     try:
         from .operator_config import operator_config_overlay_get
-        return operator_config_overlay_get(name)
-    except Exception:
+    except ImportError:
         return None
+    return operator_config_overlay_get(name)
 
 
 def env_flag(name):
     """Effective feature flag: overlay then process env."""
     raw = _overlay_raw(name)
-    if raw is None or raw == "":
+    if raw is None:
         raw = os.environ.get(name)
     return raw == "1"
 
 
 def env_raw(name, default=None):
     raw = _overlay_raw(name)
-    if raw is None or raw == "":
+    if raw is None:
         raw = os.environ.get(name)
     return default if raw is None or raw == "" else raw
 
 
 def env_json(name, default):
     raw = _overlay_raw(name)
-    if raw is None or raw == "":
+    if raw is None:
         raw = os.environ.get(name)
     if raw is None or raw == "":
         return json.loads(default) if isinstance(default, str) else default

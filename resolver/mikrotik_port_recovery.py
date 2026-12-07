@@ -1,6 +1,7 @@
 """F148: CRS328/CRS310 port recovery — extends network_recovery; never bounce core uplinks/management."""
 from .worker_diagnostics import log_worker_failure
 import json
+import math
 import re
 import sqlite3
 import time
@@ -88,8 +89,16 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
         blocked_reason = "historical_counters_only"
 
     candidate = auto and role not in PROTECTED_ROLES and blocked_reason is None
+    current = time.time() if now is None else now
+    stamp = obs.get("observed")
+    fresh = type(stamp) in (int, float) and math.isfinite(stamp) and -5 <= current - stamp <= 300
+    sustained = obs.get("link_down_sustained") is True or obs.get("flapping_sustained") is True or ("crc_errors" in detections)
     accepted = (
         candidate
+        and fresh
+        and sustained
+        and obs.get("device") == target["device"]
+        and obs.get("interface") == target["interface"]
         and target.get("physical_acceptance") is True
         and port_write_accepted(target["device"], target["interface"], path=acceptance_path, now=now)
     )
@@ -100,6 +109,9 @@ def evaluate_port_recovery(target, observation, impact=None, independent_path=Fa
         "detections": detections,
         "diagnosed": diagnosed,
         "recovery_candidate": candidate,
+        "evidence_fresh": fresh,
+        "sustained_fault": sustained,
+        "write_blocked_reason": None if accepted else "write_evidence_or_attestation_missing",
         "automatic_recover": accepted,
         "blocked_reason": blocked_reason,
         "bounce_core_uplink": False,
@@ -137,7 +149,7 @@ def mikrotik_port_recovery_collect(database, enrollment, observations, now=None)
             path = obs.get("independent_path")
             if path is not True and path is not False:
                 path = False
-            result = evaluate_port_recovery(spec, obs, independent_path=path)
+            result = evaluate_port_recovery(spec, obs, independent_path=path, now=now)
             db.execute("INSERT OR REPLACE INTO mikrotik_port_recovery_latest VALUES (?,?,?)", (key, now, json.dumps(result)))
 
 
@@ -150,8 +162,11 @@ def mikrotik_port_recovery_snapshot(database, now=None):
     ports = []
     for key, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 1800:
+        if not -5 <= now - stamp <= 300:
             value["status"] = "stale"
+            value["automatic_write"] = False
+            value["automatic_recover"] = False
+            value["recovery_candidate"] = False
         value["authority"] = "none"
         value["bounce_core_uplink"] = False
         value["bounce_management"] = False

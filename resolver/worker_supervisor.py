@@ -49,6 +49,8 @@ class WorkerSupervisor:
                             elif not stale:
                                 self.notified.discard(name)
                                 self.health[name]={'status':'responsive','replacement_started':False,'heartbeat_age_seconds':age}
+                        else:
+                            self.health[name]={'status':'alive_unverified','replacement_started':False}
                         continue
                     if previous is not None and now-self.last_start[name]<60:
                         self.health[name]={'status':'terminated_restart_cooldown','replacement_started':False}

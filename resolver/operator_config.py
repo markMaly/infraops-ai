@@ -48,7 +48,7 @@ _PRESETS = {
     "poe": {"max_attempts": 2, "cooldown_seconds": 300, "physical_acceptance": False},
     "port": {"expected_enabled": True, "role": "access", "physical_acceptance": False},
     "remote": {"write_authority_enrolled": False},
-    "inspection": {"criticality": "medium", "interval_seconds": 300, "site": "bernolakovo"},
+    "inspection": {"criticality": "normal", "interval_seconds": 300, "site": "bernolakovo"},
 }
 
 
@@ -87,13 +87,13 @@ def operator_config_overlay_get(name, database=None):
             _ensure(db)
             row = db.execute("SELECT value FROM operator_config WHERE key=?", (name,)).fetchone()
         return row[0] if row else None
-    except Exception:
-        return None
+    except sqlite3.Error as exc:
+        raise RuntimeError("Operator configuration unavailable") from exc
 
 
 def operator_config_effective_raw(name, database=None):
     overlay = operator_config_overlay_get(name, database=database)
-    if overlay is not None and overlay != "":
+    if overlay is not None:
         return overlay
     return os.environ.get(name)
 
