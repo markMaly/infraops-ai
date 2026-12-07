@@ -43,3 +43,16 @@ class PortCandidateTests(unittest.TestCase):
             db.execute("INSERT INTO poe_execution_claims VALUES (?,?,?,?,?)",("b"*64,"CRS328","ether10",1,"uncertain"))
         self.assertEqual(self.run_candidate(),"blocked")
         self.apply.assert_not_called()
+
+    def test_candidate_claim_quarantines_production_guard(self):
+        from resolver.executor_guard import distributed_coordination_quarantine
+        self.apply.side_effect=TimeoutError
+        self.assertEqual(self.run_candidate(),"uncertain")
+        with sqlite3.connect(self.db) as db:
+            self.assertTrue(distributed_coordination_quarantine(db))
+
+    def test_verified_claim_does_not_quarantine_guard(self):
+        from resolver.executor_guard import distributed_coordination_quarantine
+        self.assertEqual(self.run_candidate(),"verified")
+        with sqlite3.connect(self.db) as db:
+            self.assertFalse(distributed_coordination_quarantine(db))

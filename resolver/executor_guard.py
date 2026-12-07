@@ -81,12 +81,23 @@ def unified_executor_stop_active():
     return executor_stop_active() or unified_agent_stop_active()
 
 
+def physical_candidate_quarantine(db):
+    """Conservative shared guard for unresolved physical claims in this database."""
+    for table in ("poe_execution_claims","port_execution_claims"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            if db.execute("SELECT 1 FROM "+table+" WHERE state IS NULL OR state NOT IN ('verified','blocked') LIMIT 1").fetchone():
+                return True
+    return False
+
+
 def distributed_coordination_quarantine(db):
     """Until resource-bound cross-site permits exist, any central claim blocks writes.
 
     A central claim is not a device-local fencing token. Never infer ownership
     from an incident name or let an expired/uncertain claim release the gate.
     """
+    if physical_candidate_quarantine(db):
+        return True
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_coordination_claims'").fetchone():
         return False
     return db.execute("SELECT 1 FROM cross_site_coordination_claims LIMIT 1").fetchone() is not None
