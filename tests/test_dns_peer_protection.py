@@ -1,0 +1,53 @@
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from resolver.dns_peer_protection import reserve, mark_uncertain, quarantine
+
+
+class DnsPeerProtectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/"claims.db"
+        self.rows=[dict(role=r,device=r,address=a,name="canary.example.test",expected_a="192.168.7.99")
+                   for r,a in (("dns1","192.168.7.36"),("dns2","192.168.7.23"))]
+
+    def attempt(self,role,dispatch,peer_healthy=True,stamp=99):
+        plain={}
+        services={}
+        for row in self.rows:
+            name=row["role"]
+            ident=dict(device=name,address=row["address"])
+            healthy=name!=role and peer_healthy
+            plain[name]=dict(ident,dns_transports={"udp":healthy,"tcp":healthy},
+                             transport_source_times={"udp":stamp,"tcp":stamp})
+            services[name]=dict(ident,process="running" if healthy else "stopped",observed=stamp)
+        return reserve(self.path,role,dispatch,self.rows,plain,{},services,now=100)
+
+    def test_healthy_peer_required(self):
+        self.assertFalse(self.attempt("dns1","a"*64,peer_healthy=False))
+        self.assertFalse(self.attempt("dns1","a"*64,stamp=60))
+        self.assertTrue(self.attempt("dns1","a"*64))
+
+    def test_concurrent_claims(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs=[pool.submit(self.attempt,role,dispatch) for role,dispatch in
+                  (("dns1","a"*64),("dns2","b"*64))]
+            self.assertEqual(sum(j.result() for j in jobs),1)
+
+    def test_uncertain_persists(self):
+        self.assertTrue(self.attempt("dns1","a"*64))
+        self.assertFalse(mark_uncertain(self.path,"dns2","a"*64))
+        self.assertTrue(mark_uncertain(self.path,"dns1","a"*64))
+        self.assertFalse(self.attempt("dns2","b"*64))
+        with sqlite3.connect(self.path) as db:
+            self.assertTrue(quarantine(db))
+            self.assertEqual(db.execute("SELECT state FROM dns_recovery_reservation").fetchone()[0],"uncertain")
+
+    def test_empty_and_malformed_ledger(self):
+        with sqlite3.connect(self.path) as db:
+            self.assertFalse(quarantine(db))
+            db.execute("CREATE VIEW dns_recovery_reservation AS SELECT * FROM absent_table")
+            self.assertTrue(quarantine(db))
