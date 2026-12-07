@@ -747,6 +747,14 @@ def resolver_jira_publish():
 		if not prior and len(matches)>1:
 			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
 		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		# Persist the known ticket before attempting the comment. A crash must not
+		# erase the ticket identity needed for read-only reconciliation.
+		with resolver_database.connect(DB) as db:
+			db.execute('BEGIN IMMEDIATE')
+			if db.execute("UPDATE jira_delivery SET issue_key=?,updated=? WHERE incident=? AND generation=? AND state='claimed'",(key,time.time(),ident,generation)).rowcount!=1:
+				return
+		if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1':
+			raise RuntimeError('Jira write authorization revoked')
 		client.append_episode(key,marker,outcome,attempts)
 		state='sent'
 
@@ -755,7 +763,7 @@ def resolver_jira_publish():
 			resolver_log(db,ident,'jira_delivery_uncertain',{'generation':generation,'error_type':type(exc).__name__})
 	finally:
 		with resolver_database.connect(DB) as db:
-			db.execute('UPDATE jira_delivery SET state=?,issue_key=?,updated=? WHERE incident=? AND generation=?',(state,key,time.time(),ident,generation))
+			db.execute("UPDATE jira_delivery SET state=?,issue_key=COALESCE(?,issue_key),updated=? WHERE incident=? AND generation=? AND state='claimed'",(state,key,time.time(),ident,generation))
 			resolver_log(db,ident,'jira_delivery',{'generation':generation,'state':state,'issue_key':key})
 
 
@@ -1257,12 +1265,43 @@ def resolver_jira_multi_reconcile():
 			continue
 
 
+def resolver_jira_delivery_reconcile():
+	"""Positive proof only: never repeat an ambiguous create or comment."""
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED'):
+		return
+	with resolver_database.connect(DB) as db:
+		if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_delivery'").fetchone():
+			return
+		rows=db.execute("""SELECT d.incident,d.generation,d.state,d.issue_key,d.updated,e.fingerprint,e.outcome,
+			COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0)
+			FROM jira_delivery d JOIN resolver_jira_outbox e ON e.incident=d.incident AND e.generation=d.generation
+			WHERE d.state IN ('claimed','uncertain') AND d.updated<=? ORDER BY d.updated LIMIT 3""",(time.time()-60,)).fetchall()
+	for ident,generation,state,key,updated,fingerprint,outcome,attempts in rows:
+		try:
+			client=resolver_jira_client()
+			if not key:
+				matches=client.search(fingerprint)
+				if len(matches)!=1:
+					continue
+				key=client._validate_key(matches[0]['key'])
+			marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
+			if client.find_episode(key,marker,outcome,attempts) is not True:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if db.execute("UPDATE jira_delivery SET state='sent',issue_key=?,updated=? WHERE incident=? AND generation=? AND state=? AND updated=?",(key,time.time(),ident,generation,state,updated)).rowcount==1:
+					resolver_log(db,ident,'jira_delivery_reconciled',{'generation':generation,'issue_key':key})
+		except Exception:
+			continue
+
+
 def resolver_jira_worker():
 	while True:
 		try:
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
 			resolver_jira_open_reconcile()
+			resolver_jira_delivery_reconcile()
 			resolver_jira_publish()
 			resolver_jira_multi_reconcile()
 			resolver_jira_multi_publish()

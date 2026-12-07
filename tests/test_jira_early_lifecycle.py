@@ -240,3 +240,32 @@ class EarlyJiraTests(unittest.TestCase):
         self.assertTrue(all(c.args[0]=="OPS-1" for c in self.client.append_episode.call_args_list))
         self.client.close_verified_incident.assert_called_once()
         self.assertEqual(len(self.fixture.rows("resolver_episodes")),2)
+
+    def test_lost_comment_response_reconciles_without_replay(self):
+        import sqlite3,time
+        self.fixture.event()
+        self.fixture.phase("escalated")
+        self.client.append_episode.side_effect=TimeoutError
+        self.env["resolver_jira_publish"]()
+        row=self.fixture.rows("jira_delivery")[0]
+        self.assertEqual(row[2:4],("uncertain","OPS-1"))
+        with sqlite3.connect(self.fixture.db) as db:
+            db.execute("UPDATE jira_delivery SET updated=?",(time.time()-120,))
+        self.client.find_episode.return_value=True
+        self.env["resolver_jira_delivery_reconcile"]()
+        self.assertEqual(self.fixture.rows("jira_delivery")[0][2],"sent")
+        self.env["resolver_jira_publish"]()
+        self.client.append_episode.assert_called_once()
+        self.client.create_incident.assert_called_once()
+
+    def test_ambiguous_comment_proof_never_marks_sent(self):
+        from resolver.jira_sync import JiraHistory
+        client=JiraHistory.__new__(JiraHistory)
+        client.project="OPS"
+        marker="episode-"+"a"*32
+        body=client.document(f"InfraOps episode {marker}: resolved; repair attempts: 1.")
+        comment={"id":"1","author":{"accountId":"bot"},"updateAuthor":{"accountId":"bot"},"body":body}
+        client._read=Mock(side_effect=[{"accountId":"bot"},{"startAt":0,"total":2,"comments":[comment,dict(comment,id="2")]}])
+        self.assertFalse(client.find_episode("OPS-1",marker,"resolved",1))
+        client._read=Mock(side_effect=[{"accountId":"bot"},{"startAt":0,"total":1,"comments":[comment]}])
+        self.assertTrue(client.find_episode("OPS-1",marker,"resolved",1))
