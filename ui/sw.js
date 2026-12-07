@@ -1,6 +1,6 @@
 /* JARVIS offline application shell only. Never cache credentials or API data. */
 const SHELL_PREFIX = 'jarvis-shell-';
-const SHELL = 'jarvis-shell-v3';
+const SHELL = 'jarvis-shell-v4';
 const PUBLIC_SHELL = [
   '/offline.html',
   '/manifest.webmanifest',
@@ -89,8 +89,21 @@ self.addEventListener('fetch', (event) => {
   // Never cache API, authenticated dashboard HTML, or query-sensitive responses.
   if (url.search || url.hash) return;
   if (url.pathname.startsWith('/api') || url.pathname.includes('/.')) return;
-  // Root HTML is authenticated dashboard — never cache.
-  if (url.pathname === '/' || url.pathname === '/index.html') return;
+  // Root navigation is network-only, with a strictly public offline fallback.
+  // Never substitute cached HTML for an HTTP denial or login redirect.
+  if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (req.mode !== 'navigate') return;
+    event.respondWith((async () => {
+      try { return await fetch(req, { cache: 'no-store' }); }
+      catch (err) {
+        const cache = await caches.open(SHELL);
+        const offline = await cache.match('/offline.html');
+        if (offline && isPublicShellResponse(new URL('/offline.html', self.location.origin), offline)) return offline;
+        return new Response('JARVIS offline. Live status unavailable.', {status:503,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'}});
+      }
+    })());
+    return;
+  }
   if (!ALLOW_EXACT.has(url.pathname)) return;
   event.respondWith((async () => {
     try {
