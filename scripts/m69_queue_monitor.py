@@ -54,6 +54,25 @@ def collect(path, now=None):
                 else:
                     emit("heartbeat_fresh",0,label)
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # Durable physical claims are not leases: age never grants release.
+            for kind,table in (("poe","poe_execution_claims"),("port","port_execution_claims")):
+                label='{kind="'+kind+'"}'
+                emit("execution_claim_schema_available",int(table in tables),label)
+                if table not in tables:
+                    continue
+                count=0
+                stale=0
+                oldest=0
+                for (created,) in db.execute("SELECT created FROM "+table+" WHERE state IS NULL OR state NOT IN ('verified','blocked')"):
+                    elapsed=age(now,created)
+                    count+=1
+                    stale+=int(elapsed>=300)
+                    oldest=max(oldest,elapsed)
+                    if time.monotonic()>deadline:
+                        raise ValueError("Claim scan deadline")
+                emit("execution_claims_unresolved",count,label)
+                emit("execution_claims_stale",stale,label)
+                emit("execution_claim_oldest_age_seconds",oldest,label)
             jira_ready={"resolver_jira_outbox","jira_delivery"}<=tables
             emit("jira_schema_available",int(jira_ready))
             if jira_ready:
