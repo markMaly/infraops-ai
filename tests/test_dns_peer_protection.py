@@ -77,3 +77,29 @@ class DnsPeerProtectionTests(unittest.TestCase):
             db.execute("CREATE TABLE dns_recovery_attempts(dispatch TEXT PRIMARY KEY,role TEXT,started REAL,state TEXT)")
             db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,90,'verified_reserved')",("a"*64,"dns1"))
         self.assertFalse(self.attempt("dns1","a"*64"))
+
+    def test_retained_history_blocks_global_quarantine_without_reservation(self):
+        from resolver.executor_guard import distributed_coordination_quarantine
+        for table in ("dns_recovery_attempts","dns_recovery_fences",
+                      "dns_recovery_verification"):
+            with self.subTest(table=table):
+                self.path.unlink(missing_ok=True)
+                with sqlite3.connect(self.path) as db:
+                    db.execute("CREATE TABLE "+table+"(evidence TEXT)")
+                    self.assertFalse(quarantine(db))
+                    db.execute("INSERT INTO "+table+" VALUES ('retained')")
+                    self.assertTrue(quarantine(db))
+                    self.assertTrue(distributed_coordination_quarantine(db))
+                self.assertFalse(self.attempt("dns2","b"*64))
+
+    def test_verified_attempt_without_release_still_blocks_new_dispatch(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE dns_recovery_attempts(dispatch TEXT PRIMARY KEY,role TEXT,started REAL,state TEXT)")
+            db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,90,'verified_reserved')",("a"*64,"dns1"))
+            self.assertTrue(quarantine(db))
+        self.assertFalse(self.attempt("dns2","b"*64))
+
+    def test_empty_history_view_fails_closed(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE VIEW dns_recovery_fences AS SELECT 1 WHERE 0")
+            self.assertTrue(quarantine(db))
