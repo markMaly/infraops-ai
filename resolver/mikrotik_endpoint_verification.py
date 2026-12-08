@@ -30,7 +30,7 @@ def review_endpoint(policy, samples, *, started, now):
             return result
         if len(set(checks))!=len(checks) or not set(checks)&{"http","https","dns"} or not {"fdb","link"}<=set(checks):
             return result
-        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (started,now)) or started>=now:
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (started,now)) or started<0 or started>=now:
             return result
         if not isinstance(samples,list) or not 3<=len(samples)<=12:
             return result
@@ -46,6 +46,10 @@ def review_endpoint(policy, samples, *, started, now):
             if type(stamp) not in (int,float) or not math.isfinite(stamp) or not previous<stamp<=now:
                 return result
             if first is None:
+                # Bind the stabilization window to the actual repair, not an
+                # unrelated healthy observation arbitrarily far in the future.
+                if stamp-started>30:
+                    return result
                 first=stamp
             elif not 5<=stamp-previous<=30:
                 return result
