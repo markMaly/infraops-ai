@@ -184,9 +184,13 @@ def sample_container(name, run=command, proc=Path("/proc")):
 
 
 
-def sample_filesystem(path, statvfs=os.statvfs):
+def sample_filesystem(path, statvfs=None):
     """Report unprivileged capacity and inode availability without deleting data."""
     try:
+        if statvfs is None:
+            statvfs=getattr(os,"statvfs",None)
+        if statvfs is None:
+            raise OSError("statvfs unavailable")
         info=statvfs(path)
         fields=(info.f_blocks,info.f_bfree,info.f_bavail,info.f_frsize,
                 info.f_files,info.f_ffree,info.f_favail)

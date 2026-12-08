@@ -47,3 +47,26 @@ class CollectorTests(unittest.TestCase):
             self.assertIn("infraops_soak_collector_success 0\n",content)
             self.assertIn("infraops_soak_collector_queue_partial 1\n",content)
             self.assertNotIn("infraops_soak_containers_up",content)
+
+    def test_protected_collect_publishes_config_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path=Path(root).resolve()
+            output=root_path
+            missing=root_path/"missing.json"
+            self.assertEqual(collector.protected_collect(missing,output),1)
+            content=(output/"infraops-soak.prom").read_text()
+            self.assertIn("infraops_soak_collector_success 0\n",content)
+            self.assertIn("infraops_soak_collector_config_error 1\n",content)
+
+            bad=root_path/"bad.json"
+            bad.write_text("{not-json",encoding="utf-8")
+            self.assertEqual(collector.protected_collect(bad,output),1)
+            self.assertIn("infraops_soak_collector_config_error 1\n",(output/"infraops-soak.prom").read_text())
+
+            huge=root_path/"huge.json"
+            huge.write_bytes(b"{" + b"a"*70000)
+            self.assertEqual(collector.protected_collect(huge,output),1)
+
+            schema=root_path/"schema.json"
+            schema.write_text('{"containers":[],"databases":["/tmp/a"],"queue_database":"/tmp/a"}',encoding="utf-8")
+            self.assertEqual(collector.protected_collect(schema,output),1)
