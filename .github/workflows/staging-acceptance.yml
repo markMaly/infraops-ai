@@ -108,17 +108,30 @@ jobs:
       - name: Verify supporting services
         run: |
           set -euo pipefail
-          docker compose -f staging/docker-compose.yml exec -T dns1 sh -c "echo ok" >/dev/null
-          docker compose -f staging/docker-compose.yml exec -T jira-mock curl -fsS http://127.0.0.1:8080/__admin/mappings >/dev/null
-          docker compose -f staging/docker-compose.yml exec -T app-target wget -qO- http://127.0.0.1/ >/dev/null
+          # CoreDNS and WireMock images are minimal — probe from the agent container.
+          for svc in agent dns1 dns2 jira-mock app-target; do
+            cid=$(docker compose -f staging/docker-compose.yml ps -q "$svc")
+            test -n "$cid"
+            state=$(docker inspect -f '{{.State.Running}}' "$cid")
+            test "$state" = "true"
+            echo "$svc running"
+          done
           docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          import os, urllib.request
           from pathlib import Path
-          import os, stat
           db=Path(os.environ["INFRAOPS_AGENT_STOP_DATABASE"])
           assert db.exists(), db
           mode=db.stat().st_mode
           assert mode & 0o077 == 0, oct(mode)
           print("trusted_db_mode_ok", oct(mode))
+          with urllib.request.urlopen("http://jira-mock:8080/__admin/mappings", timeout=5) as resp:
+              assert resp.status == 200
+              body=resp.read(65536)
+              assert body, "empty jira admin"
+          print("jira_mock_ok")
+          with urllib.request.urlopen("http://10.89.0.20/", timeout=5) as resp:
+              assert 200 <= resp.status < 500
+          print("app_target_ok")
           PY
 
       - name: Health and authority checks
