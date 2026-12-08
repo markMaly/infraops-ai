@@ -1,0 +1,71 @@
+# Isolated InfraOps staging stack. Does not target production DNS/MikroTik/WAN.
+# Start: docker compose -f staging/docker-compose.yml up --build
+services:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - staging-prometheus:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: staging-only
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - staging-grafana:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+  mock-dns1:
+    image: coredns/coredns:1.11.3
+    command: ["-dns.port", "53"]
+    profiles: ["dns"]
+    ports:
+      - "5301:53/udp"
+
+  mock-dns2:
+    image: coredns/coredns:1.11.3
+    command: ["-dns.port", "53"]
+    profiles: ["dns"]
+    ports:
+      - "5302:53/udp"
+
+  jira-mock:
+    image: wiremock/wiremock:3.9.1
+    ports:
+      - "8089:8080"
+    volumes:
+      - ./wiremock:/home/wiremock:ro
+
+  agent:
+    build:
+      context: ..
+      dockerfile: staging/Dockerfile.agent
+    environment:
+      INFRAOPS_STAGING: "1"
+      INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
+      INFRAOPS_CROSS_SITE_DR_ENABLED: "0"
+      INFRAOPS_AI_BACKEND_HEALTH_ENABLED: "0"
+    volumes:
+      - staging-agent:/var/lib/infraops
+      - staging-run:/run/infraops-executor
+    depends_on:
+      - prometheus
+      - jira-mock
+    profiles: ["agent"]
+
+volumes:
+  staging-prometheus:
+  staging-grafana:
+  staging-agent:
+  staging-run:
