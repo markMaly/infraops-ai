@@ -45,13 +45,13 @@
 | Item | Value |
 |------|-------|
 | Initial audited SHA | `981b6152df2939db682ebd1d64f1bc7519a3b696` |
-| Final candidate SHA | `b412354191c85bf2e777cf475766a5821a3fad99` |
-| New commits | `0de65d2`, `10d52b2`, `5c677ae`, `b412354` |
-| Local Phase VI safety tests | 28 passed (admission/target/lab/phase6/backup) |
-| Resolver tests CI | PASS run `48185518973` |
-| Release security audit CI | PASS run `48185519322` |
-| Staging acceptance CI | PASS runs `48185519039`, `48185510886` (internal network) |
-| M6.9 Stability | PASS run `48185518978` |
+| Final candidate SHA | `a62e3339222ee105ff7997479ac2669efc526404` |
+| New commits (post-981b615) | `0de65d2`…`a62e333` |
+| Local Phase VI safety tests | 20 passed in latest targeted suite |
+| Resolver tests CI | PASS run `48188963855` |
+| Release security audit CI | PASS run `48188963757` |
+| Staging acceptance CI | PASS run `48188963746` (internal network) |
+| M6.9 Stability | PASS run `48188963682` |
 | Extended 72h stability | NOT STARTED (command pending after A–J external matrix) |
 | Statement/branch coverage | Not re-measured this session (prior baseline ~73.7% / ~70%) |
 | Production automatic recovery | NO-GO |

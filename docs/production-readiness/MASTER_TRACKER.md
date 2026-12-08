@@ -10,7 +10,10 @@ Updated: 2026-12-08 (Phase VI continuation)
 | GP1.0 | PR6-AUD-001 | P0 | Current incident generation at claim | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR6-AUD-002 | P0 | Trust DB before schema mutation | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR6-AUD-003 | P0 | Ambiguous external mutation class | Implemented | Done | Pending CI | `lab_multi_step.py` | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PR6-AUD-004 | P0 | Real crash reconciliation | Implemented | Done | Partial | lab + agent startup | pending | Pending | — | Process kill | Scenario H |
+| GP1.0 | PR6-AUD-004 | P0 | Real crash reconciliation | Implemented | Done | Staging PASS `48188963746` | lab + agent + child process | `a62e333` | PASS | — | Container kill matrix | Keep |
+| GP1.0 | PR6-AUD-009 | P1 | Real backup/restore + ledger | Implemented | Done | Staging PASS | backup_restore + target ledger | `a62e333` | PASS | — | Soak | Keep |
+| GP1.0 | PR6-AUD-010 | P1 | Real process crash reconcile | Implemented | Done | Staging PASS | child process claim exit | `a62e333` | PASS | — | Container kill | Keep |
+| GP1.0 | PR6-AUD-011 | P1 | Jira recurrence search/reuse | Implemented | Done | Staging PASS | search_or_create + WireMock | `a62e333` | PASS | — | Request counts | Keep |
 | GP1.0 | PR6-AUD-005 | P0 | Permanent replay ledger | Implemented | Done | Pending CI | `recovery_target.py` | pending | Pending | — | — | Staging CI |
 | GP1.0 | PR6-AUD-006 | P0 | Identity mismatch fail-closed | Implemented | Done | Pending CI | `recovery_target.py` | pending | Pending | — | — | Staging CI |
 | GP1.0 | PR6-AUD-007 | P1 | Crash-safe target storage | Implemented | Done | Pending CI | SQLite target | pending | Pending | — | Kill soak | Staging CI |
