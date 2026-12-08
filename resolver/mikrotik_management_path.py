@@ -65,10 +65,10 @@ def gate_network_modification(enrollment, proposed_change, path_status=None):
     oob_ok = spec["oob_path"] is True and path_status.get("oob_available") is True
     # Independent recovery must be an explicit boolean True from verified enrolled path.
     independent_flag = path_status.get("independent_recovery")
-    independent = independent_flag is True or oob_ok
+    independent = (independent_flag is True and path_status.get("independent_path_verified") is True) or oob_ok
     if not has_deps or not graph_complete or not graph_fresh:
         blocked, reason = True, "management_graph_incomplete_or_stale"
-    elif independent_flag not in (True, False, None):
+    elif independent_flag is not None and type(independent_flag) is not bool:
         blocked, reason = True, "independent_recovery_unverified"
     elif independent_flag is True and path_status.get("independent_path_verified") is not True and not oob_ok:
         # Asserted independent_recovery without verified enrolled path evidence.
