@@ -3,8 +3,9 @@
 **Release candidate status: NO-GO for production physical writes**  
 **Software RC status: CONTINUING on PR #3 (Phase VI feature freeze)**  
 **Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`**  
+**Phase VI candidate SHA: `b412354191c85bf2e777cf475766a5821a3fad99`**  
 **Phase VI status: see `PHASE6_STATUS.md`**  
-**Prior Phase V tip:** `981b6152df2939db682ebd1d64f1bc7519a3b696`  
+**CI on candidate: Resolver PASS `48185518973`; Security PASS `48185519322`; Staging PASS `48185519039`; M6.9 PASS `48185518978`**  
 **Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 

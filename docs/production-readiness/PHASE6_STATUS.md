@@ -26,7 +26,7 @@
 | PR6-AUD-014 | P0 | finalize_execution result ignored | Implemented | `staging/agent_entrypoint.py` | finalize executor mismatch | Lock contention soak |
 | PR6-AUD-015 | P0 | Learning/Jira before finalize | Implemented | agent execute path | — | Single TX outbox merge |
 | PR6-AUD-016 | P1 | Jira bound to MAX(generation) | Implemented | `enqueue_jira`/`jira_tick` | — | Orphan reclaim job |
-| PR6-AUD-017 | P1 | Staging bridge not internal | Implemented | `staging/docker-compose.yml` `internal: true` | — | Isolation acceptance probe |
+| PR6-AUD-017 | P1 | Staging bridge not internal | Implemented + CI | compose `internal: true` + in-network readiness | staging acceptance PASS `48185519039` | Keep host ports localhost-only |
 
 ## Classification legend
 
@@ -45,19 +45,20 @@
 | Item | Value |
 |------|-------|
 | Initial audited SHA | `981b6152df2939db682ebd1d64f1bc7519a3b696` |
-| Candidate SHA (docs commit may follow) | `10d52b24…` on branch |
+| Final candidate SHA | `b412354191c85bf2e777cf475766a5821a3fad99` |
+| New commits | `0de65d2`, `10d52b2`, `5c677ae`, `b412354` |
 | Local Phase VI safety tests | 28 passed (admission/target/lab/phase6/backup) |
-| Resolver tests CI | PASS run `48183954437` on `10d52b2` |
-| Release security audit CI | PASS run `48183954195` on `10d52b2` |
-| Staging acceptance CI | PASS runs `48183954200`, `48183944875` on `10d52b2` |
-| M6.9 Stability | in progress / see Actions |
-| Extended 72h stability | NOT STARTED |
+| Resolver tests CI | PASS run `48185518973` |
+| Release security audit CI | PASS run `48185519322` |
+| Staging acceptance CI | PASS runs `48185519039`, `48185510886` (internal network) |
+| M6.9 Stability | PASS run `48185518978` |
+| Extended 72h stability | NOT STARTED (command pending after A–J external matrix) |
+| Statement/branch coverage | Not re-measured this session (prior baseline ~73.7% / ~70%) |
 | Production automatic recovery | NO-GO |
 | Production observe-only | NO-GO |
 
 ## Decision
 
-Software blockers for AUD-001–008 and 013–016 addressed in code and covered by green resolver + staging acceptance on `10d52b2`.  
-AUD-009/010 remaining: fuller kill-based Scenario H and external restore vs live target ledger soak.  
-AUD-017: re-enable `internal: true` after transitional green CI.  
-Production writes remain **NO-GO**.
+P0 software items AUD-001–008 and 013–016 are implemented and covered by green CI on `b412354`, including staging under `internal: true`.  
+Remaining software gaps: AUD-009 fuller restore-vs-live-ledger soak, AUD-010 real process/container kill matrix, AUD-011 full Jira recurrence E2E assertions, coverage climb to 85%.  
+Production physical writes remain **NO-GO**.
