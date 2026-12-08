@@ -1,11 +1,11 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase IV feature freeze)**  
-**Audited baseline: `88c1e7638849801fa4ebfa2e1950d7fb30bf1c4b`**  
-**Phase IV status: see `PHASE4_STATUS.md`**  
-**Verified green CI SHA: `6e058396418388d0d409fdef7df6eff7aa427142`**  
-**Extended stability: SKIPPED**  
+**Software RC status: CONTINUING on PR #3 (Phase VI feature freeze)**  
+**Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`**  
+**Phase VI status: see `PHASE6_STATUS.md`**  
+**Prior Phase V tip:** `981b6152df2939db682ebd1d64f1bc7519a3b696`  
+**Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 
 | Capability | Implementation | Unit | Integration | Live | Accepted |
@@ -24,6 +24,28 @@
 | Malachov remote writes | BLOCKED | Observation YES | — | NO | NO |
 | `PRODUCTION_ROLLBACK_ADAPTERS` | EMPTY BY POLICY | YES | — | NO | NO |
 | 72h soak | HARNESS READY | YES | — | NOT RUN HERE | NO |
+
+## Phase VI audit tasks (PR6-AUD-001–017)
+
+| Task | Status | Notes |
+|------|--------|-------|
+| PR6-AUD-001 Current generation | Implemented | Reject superseded generation in claim TX |
+| PR6-AUD-002 Trust DB before schema | Implemented | Absolute trusted existing file only |
+| PR6-AUD-003 Ambiguous mutation | Implemented | UNCERTAIN; never infer writes=0 from timeout |
+| PR6-AUD-004 Crash reconciliation | Implemented | Startup orphan claims + running plans |
+| PR6-AUD-005 Permanent replay | Implemented | SQLite dispatch_ledger vs display prune |
+| PR6-AUD-006 Identity / corruption | Implemented | Fail-closed; no history reset |
+| PR6-AUD-007 Crash-safe target | Implemented | SQLite WAL + FULL sync |
+| PR6-AUD-008 Final DNS recheck | Implemented | After marker, before mutation |
+| PR6-AUD-009 Real backup/restore | Partial | Software pending isolated restore harness |
+| PR6-AUD-010 Real process crash | Partial | Unit crash shapes; container kill pending |
+| PR6-AUD-011 Jira recurrence | Partial | Generation binding done; E2E pending |
+| PR6-AUD-012 Docs | Updated | This file + PHASE6_STATUS |
+| PR6-AUD-013 No executor fail inject | Implemented | Harness induces failure |
+| PR6-AUD-014 Finalize checked | Implemented | Reconciliation if persist fails |
+| PR6-AUD-015 Transactional outcome | Implemented | Learning/Jira after finalize ok |
+| PR6-AUD-016 Jira generation binding | Implemented | Outbox carries generation |
+| PR6-AUD-017 Staging isolation | Implemented | Compose `internal: true` |
 
 ## Phase IV audit tasks
 

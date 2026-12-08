@@ -38,7 +38,7 @@ JIRA_BASE = os.environ.get("INFRAOPS_JIRA_BASE", "http://jira-mock:8080").rstrip
 APP_PROBE = os.environ.get("INFRAOPS_STAGING_APP_PROBE", "http://10.89.0.20/")
 VERIFY_STABILIZE_SECONDS = float(os.environ.get("INFRAOPS_VERIFY_STABILIZE_SECONDS", "1"))
 STARTED = time.time()
-READY = {"database": False, "workers": False, "migrations": False}
+READY = {"database": False, "workers": False, "migrations": False, "reconciliation": False}
 WORKER_STATE = {}
 LOCK = threading.RLock()
 SHA256 = __import__("re").compile(r"[a-f0-9]{64}")
@@ -144,10 +144,18 @@ def init_database():
         db.execute(
             """CREATE TABLE IF NOT EXISTS jira_outbox(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, incident TEXT NOT NULL,
-                action TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
-                ticket TEXT, observed REAL NOT NULL, last_error TEXT
+                generation INTEGER, action TEXT NOT NULL, payload TEXT NOT NULL,
+                status TEXT NOT NULL, ticket TEXT, observed REAL NOT NULL, last_error TEXT,
+                operation_id TEXT, correlation_id TEXT
             )"""
         )
+        cols = {row[1] for row in db.execute("PRAGMA table_info(jira_outbox)")}
+        if "generation" not in cols:
+            db.execute("ALTER TABLE jira_outbox ADD COLUMN generation INTEGER")
+        if "operation_id" not in cols:
+            db.execute("ALTER TABLE jira_outbox ADD COLUMN operation_id TEXT")
+        if "correlation_id" not in cols:
+            db.execute("ALTER TABLE jira_outbox ADD COLUMN correlation_id TEXT")
         db.execute(
             """CREATE TABLE IF NOT EXISTS staging_learning(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, incident TEXT NOT NULL,
@@ -290,24 +298,27 @@ def jira_tick():
     with closing(sqlite3.connect(DB, timeout=5)) as db:
         db.execute("BEGIN IMMEDIATE")
         rows = db.execute(
-            "SELECT seq,incident,action,payload FROM jira_outbox WHERE status='pending' ORDER BY seq LIMIT 5"
+            """SELECT seq,incident,generation,action,payload
+               FROM jira_outbox WHERE status='pending' ORDER BY seq LIMIT 5"""
         ).fetchall()
-        for seq, incident, action, payload in rows:
+        for seq, incident, generation, action, payload in rows:
             changed = db.execute(
                 "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
                 ("claimed", seq, "pending"),
             ).rowcount
             if changed == 1:
-                claimed.append((seq, incident, action, payload))
+                claimed.append((seq, incident, generation, action, payload))
         db.commit()
 
-    for seq, incident, action, payload in claimed:
+    for seq, incident, generation, action, payload in claimed:
         _touch_heartbeat("jira", current_task=f"outbox:{action}", last_op=action)
         with closing(sqlite3.connect(DB)) as db, db:
-            db.execute(
+            moved = db.execute(
                 "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
                 ("dispatching", seq, "claimed"),
-            )
+            ).rowcount
+        if moved != 1:
+            continue
         try:
             ticket = _jira_dispatch(action, json.loads(payload), incident=incident)
             with closing(sqlite3.connect(DB)) as db, db:
@@ -315,18 +326,18 @@ def jira_tick():
                     "UPDATE jira_outbox SET status=?, ticket=?, last_error=NULL WHERE seq=?",
                     ("confirmed", ticket, seq),
                 )
-                if ticket:
+                if ticket and type(generation) is int:
+                    # Bind to the generation that enqueued the operation — never MAX().
                     db.execute(
-                        "UPDATE resolver_cases SET jira=? WHERE id=? AND generation=("
-                        "SELECT MAX(generation) FROM resolver_cases WHERE id=?)",
-                        (ticket, incident, incident),
+                        "UPDATE resolver_cases SET jira=? WHERE id=? AND generation=?",
+                        (ticket, incident, generation),
                     )
-        except TimeoutError as exc:
-            # Ambiguous: server may have applied the write; do not blind-retry create.
+        except (TimeoutError, URLError) as exc:
+            # Ambiguous after possible server-side apply; never blind-retry create.
             with closing(sqlite3.connect(DB)) as db, db:
                 db.execute(
                     "UPDATE jira_outbox SET status=?, last_error=? WHERE seq=?",
-                    ("ambiguous", f"timeout:{exc}"[:200], seq),
+                    ("ambiguous", f"transport:{type(exc).__name__}:{exc}"[:200], seq),
                 )
         except Exception as exc:
             status = "permanent_failure" if "unsupported_jira_action" in str(exc) else "retryable_failure"
@@ -335,15 +346,12 @@ def jira_tick():
                     "UPDATE jira_outbox SET status=?, last_error=? WHERE seq=?",
                     (status, str(exc)[:200], seq),
                 )
-            if status == "retryable_failure":
-                # Return to pending only for clearly retryable non-create ambiguity.
+            if status == "retryable_failure" and action not in ("create", "transition", "comment", "reopen"):
                 with closing(sqlite3.connect(DB)) as db, db:
-                    row = db.execute("SELECT action FROM jira_outbox WHERE seq=?", (seq,)).fetchone()
-                    if row and row[0] != "create":
-                        db.execute(
-                            "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
-                            ("pending", seq, "retryable_failure"),
-                        )
+                    db.execute(
+                        "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
+                        ("pending", seq, "retryable_failure"),
+                    )
             raise
     _touch_heartbeat("jira", current_task="idle", last_op="outbox_drain", queue_progress=len(claimed))
 
@@ -427,11 +435,26 @@ def urllib_quote(value):
     return quote(str(value), safe="")
 
 
-def enqueue_jira(incident, action, payload):
+def enqueue_jira(incident, action, payload, *, generation=None):
+    import uuid
+
+    operation_id = str(uuid.uuid4())
+    correlation_id = f"{incident}:{generation}:{action}:{operation_id}"
     with closing(sqlite3.connect(DB)) as db, db:
         db.execute(
-            "INSERT INTO jira_outbox(incident,action,payload,status,observed) VALUES (?,?,?,?,?)",
-            (incident, action, json.dumps(payload, sort_keys=True), "pending", time.time()),
+            """INSERT INTO jira_outbox
+               (incident,generation,action,payload,status,observed,operation_id,correlation_id)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                incident,
+                generation,
+                action,
+                json.dumps(payload, sort_keys=True),
+                "pending",
+                time.time(),
+                operation_id,
+                correlation_id,
+            ),
         )
 
 
@@ -508,7 +531,7 @@ def ingest_incident(payload):
                 },
             )
     if jira_action is not None:
-        enqueue_jira(incident, jira_action[0], jira_action[1])
+        enqueue_jira(incident, jira_action[0], jira_action[1], generation=generation)
     _touch_heartbeat("incident", last_op="ingest", current_task=incident)
     return {
         "incident": incident,
@@ -742,7 +765,6 @@ def staging_dns_peers_healthy():
 def execute_recovery(payload):
     from resolver.execution_admission import claim_execution, finalize_execution
     from resolver.lab_multi_step import execute_lab_dns_then_app
-    from resolver.lab_rollback_adapters import LabSystemdTransport
     from resolver.recovery_authority import require_write_authority
 
     dispatch = payload.get("dispatch")
@@ -816,6 +838,11 @@ def execute_recovery(payload):
     if claim.get("status") != "claimed":
         return {**claim, "writes": 0}
 
+    from staging.crash_checkpoints import hit as crash_hit
+
+    if crash_hit("after_execution_claim"):
+        raise SystemExit("staging_crash_checkpoint:after_execution_claim")
+
     # Re-check stop after durable marker commit, before external mutation.
     if STOP.exists():
         finalize_execution(
@@ -829,14 +856,44 @@ def execute_recovery(payload):
 
     from staging.recovery_target_transport import RecoveryTargetTransport
 
-    if os.environ.get("INFRAOPS_RECOVERY_TARGET_URL"):
-        transport = RecoveryTargetTransport(unit=payload.get("unit") or "recovery-target")
-    else:
-        transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
-    # Ensure the target is unhealthy before repair so success proves a real change.
-    if isinstance(transport, RecoveryTargetTransport) and payload.get("induce_failure") is not False:
-        induce = "0" + dispatch[1:] if dispatch[0] != "0" else "1" + dispatch[1:]
-        transport.fail(induce)
+    # PR6-AUD-013: never inject failure inside the recovery executor.
+    # Missing external transport fails the applicable staging acceptance path.
+    if not os.environ.get("INFRAOPS_RECOVERY_TARGET_URL"):
+        finalize_execution(
+            DB,
+            dispatch=dispatch,
+            terminal_state="failed",
+            reservation_state="failed",
+            case_phase="failed",
+            executor_id=claim["executor_id"],
+        )
+        return {
+            "status": "rejected",
+            "reason": "external_transport_required",
+            "writes": 0,
+            "claim": claim,
+        }
+    transport = RecoveryTargetTransport(unit=payload.get("unit") or "recovery-target")
+    # Already-healthy target is observed recovery / no-op — not verified automatic repair.
+    before_obs = transport.read()
+    if before_obs.get("ActiveState") == "active":
+        finalize_execution(
+            DB,
+            dispatch=dispatch,
+            terminal_state="failed",
+            reservation_state="observed_healthy",
+            case_phase="observed_healthy",
+            executor_id=claim["executor_id"],
+            detail={"reason": "already_healthy_before_execution"},
+        )
+        return {
+            "status": "blocked",
+            "reason": "already_healthy",
+            "writes": 0,
+            "claim": claim,
+            "classification": "observed_recovery_not_automatic_repair",
+        }
+
     result = execute_lab_dns_then_app(
         database=DB,
         dispatch=dispatch,
@@ -848,7 +905,10 @@ def execute_recovery(payload):
 
     verify = None
     final_phase = result.get("status")
-    if result.get("status") == "completed":
+    if result.get("mutation_outcome") == "UNCERTAIN":
+        final_phase = "quarantined"
+        result = {**result, "status": "quarantined"}
+    elif result.get("status") == "completed":
         verify = _independent_verify(
             resource=target,
             dispatch=dispatch,
@@ -861,39 +921,81 @@ def execute_recovery(payload):
         else:
             final_phase = "resolved"
             result = {**result, "verification": verify}
-            with closing(sqlite3.connect(DB)) as db, db:
-                db.execute(
-                    "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
-                    (reserved_incident, json.dumps(verify, sort_keys=True), time.time()),
-                )
-                jira = db.execute(
-                    "SELECT jira FROM resolver_cases WHERE id=? AND generation=?",
-                    (reserved_incident, generation),
-                ).fetchone()
-            if jira and jira[0]:
-                enqueue_jira(
-                    reserved_incident,
-                    "comment",
-                    {"key": jira[0], "body": f"recovery verified for {dispatch}"},
-                )
-                enqueue_jira(
-                    reserved_incident,
-                    "transition",
-                    {"key": jira[0], "transition_id": "31"},
-                )
+
+    # Map non-terminal statuses into finalize allow-list.
+    if final_phase not in (
+        "resolved",
+        "failed",
+        "verification_failed",
+        "blocked_stop",
+        "interrupted",
+        "quarantined",
+        "uncertain",
+        "reconciliation_required",
+        "replay_blocked",
+    ):
+        final_phase = "reconciliation_required" if result.get("writes") is None else "failed"
 
     reservation_state = "completed" if final_phase == "resolved" else final_phase
     case_phase = "resolved" if final_phase == "resolved" else final_phase
-    finalize_execution(
+    finalized = finalize_execution(
         DB,
         dispatch=dispatch,
         terminal_state=final_phase,
         reservation_state=reservation_state,
         case_phase=case_phase,
         release_fence=final_phase == "resolved",
-        detail={"writes": result.get("writes"), "verification": verify},
+        executor_id=claim["executor_id"],
+        detail={
+            "writes": result.get("writes"),
+            "verification": verify,
+            "mutation_outcome": result.get("mutation_outcome"),
+        },
     )
-    result = {**result, "claim": {"executor_id": claim["executor_id"], "dispatch": dispatch}}
+    # PR6-AUD-014/015: never report verified success if terminal persistence failed.
+    if finalized.get("status") != "ok":
+        return {
+            "status": "reconciliation_required",
+            "reason": "finalize_failed",
+            "finalize": finalized,
+            "writes": result.get("writes"),
+            "mutation_outcome": result.get("mutation_outcome"),
+            "claim": {"executor_id": claim["executor_id"], "dispatch": dispatch},
+            "verification": verify,
+        }
+
+    if crash_hit("after_finalization"):
+        raise SystemExit("staging_crash_checkpoint:after_finalization")
+
+    if final_phase == "resolved" and verify and verify.get("outcome") == "passed":
+        with closing(sqlite3.connect(DB)) as db, db:
+            db.execute(
+                "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
+                (reserved_incident, json.dumps(verify, sort_keys=True), time.time()),
+            )
+            jira = db.execute(
+                "SELECT jira FROM resolver_cases WHERE id=? AND generation=?",
+                (reserved_incident, generation),
+            ).fetchone()
+        if jira and jira[0]:
+            enqueue_jira(
+                reserved_incident,
+                "comment",
+                {"key": jira[0], "body": f"recovery verified for {dispatch}"},
+                generation=generation,
+            )
+            enqueue_jira(
+                reserved_incident,
+                "transition",
+                {"key": jira[0], "transition_id": "31"},
+                generation=generation,
+            )
+
+    result = {
+        **result,
+        "claim": {"executor_id": claim["executor_id"], "dispatch": dispatch},
+        "finalize": finalized,
+    }
     _touch_heartbeat("recovery", last_op="execute", current_task=dispatch)
     return result
 
@@ -986,6 +1088,7 @@ class Handler(BaseHTTPRequestHandler):
             ready = (
                 READY["database"] is True
                 and READY["migrations"] is True
+                and READY.get("reconciliation") is True
                 and workers_ok is True
                 and stop_active is False
                 and trusted is True
@@ -1011,6 +1114,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ready": ready,
                     "database": READY["database"],
                     "migrations": READY["migrations"],
+                    "reconciliation": READY.get("reconciliation"),
                     "workers": workers_ok,
                     "emergency_stop": stop_active,
                     "trusted_database": trusted,
@@ -1171,12 +1275,25 @@ def _assert_no_runtime_mocks():
             raise RuntimeError(f"runtime_safety_mock_detected:{name}")
 
 
+def _startup_reconciliation():
+    """Reconcile orphaned claims and multi-step markers before enabling recovery."""
+    from resolver.execution_admission import reconcile_orphaned_claims
+    from resolver.lab_multi_step import reconcile_all_lab_multi_step
+
+    claims = reconcile_orphaned_claims(DB)
+    plans = reconcile_all_lab_multi_step(DB)
+    READY["reconciliation"] = True
+    return {"claims": claims, "plans": plans}
+
+
 def main():
     _assert_no_runtime_mocks()
     os.umask(0o077)
     ensure_layout()
     init_database()
     _harden_database_permissions()
+    # PR6-AUD-004: examine persisted claims before enabling new recovery execution.
+    _startup_reconciliation()
     stop_event = threading.Event()
     workers = (
         ("ingestion", ingestion_tick),

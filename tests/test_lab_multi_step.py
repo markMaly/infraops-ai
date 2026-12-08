@@ -30,6 +30,7 @@ class LabMultiStepTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["writes"], 1)
+        self.assertEqual(result["mutation_outcome"], "VERIFIED")
         self.assertEqual(app.read()["ActiveState"], "active")
 
     def test_dns_peer_loss_blocks_write(self):

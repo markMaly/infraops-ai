@@ -101,11 +101,16 @@ def run_scenarios():
                 """
                 CREATE TABLE recovery_reservations(target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT);
                 CREATE TABLE recovery_reservation_history(seq INTEGER PRIMARY KEY, target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT, observed REAL);
+                CREATE TABLE platform_fences(token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT, state TEXT, incident TEXT, generation INTEGER);
                 CREATE TABLE resolver_cases(id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER);
                 CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT);
+                CREATE TABLE recovery_execution_claims(dispatch TEXT PRIMARY KEY, incident TEXT, generation INTEGER, target TEXT, fence_token INTEGER, executor_id TEXT, operation TEXT, before_state TEXT, policy_version TEXT, state TEXT, observed REAL);
+                CREATE TABLE recovery_execution_journal(seq INTEGER PRIMARY KEY, dispatch TEXT, state TEXT, observed REAL, detail TEXT);
+                CREATE TABLE jira_outbox(seq INTEGER PRIMARY KEY, incident TEXT, generation INTEGER, action TEXT, payload TEXT, status TEXT, ticket TEXT, observed REAL, last_error TEXT);
                 INSERT INTO recovery_reservations VALUES ('service:staging-app','INC-A',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','claimed');
                 INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed)
                     VALUES ('service:staging-app','INC-A',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','claimed',1000);
+                INSERT INTO platform_fences VALUES (1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','service:staging-app','test','single_target','active','INC-A',1);
                 INSERT INTO resolver_cases VALUES ('INC-A',1,'dispatching','firing',1);
                 INSERT INTO resolver_settings VALUES (1,'{"emergency_stop":false}');
                 """
@@ -162,14 +167,21 @@ def run_scenarios():
         if failed.get("status") != "failed" or failed.get("writes") != 0:
             failures.append("B_failed_recovery")
 
-        # Scenario C – ambiguous after marker: quarantine, no replay.
+        # Scenario C – ambiguous transport exception: quarantine, no replay.
         mid = "6" * 64
+
+        class AmbiguousTransport:
+            def start(self, dispatch):
+                raise TimeoutError("response_lost_after_possible_apply")
+
+            def read(self):
+                return {"ActiveState": "unknown"}
+
         ambiguous = execute_lab_dns_then_app(
             database=db,
             dispatch=mid,
             dns_peer_healthy=lambda: True,
-            app_transport=LabSystemdTransport(),
-            interrupt_after="app_start_marker",
+            app_transport=AmbiguousTransport(),
             stop=lambda: False,
         )
         recon = reconcile_lab_multi_step(db, mid)
@@ -180,7 +192,14 @@ def run_scenarios():
             app_transport=LabSystemdTransport(),
             stop=lambda: False,
         )
-        if ambiguous.get("status") != "interrupted" or recon.get("status") != "quarantined" or replay.get("status") != "replay_blocked":
+        if (
+            ambiguous.get("status") != "quarantined"
+            or ambiguous.get("mutation_outcome") != "UNCERTAIN"
+            or ambiguous.get("writes") is not None
+            or recon.get("status") != "quarantined"
+            or recon.get("replay") is not False
+            or replay.get("status") != "replay_blocked"
+        ):
             failures.append("C_ambiguous")
 
         # Scenario D – DNS peer loss: zero writes.
@@ -266,12 +285,40 @@ def run_scenarios():
             except Exception as exc:
                 failures.append(f"I_unverified_closure:{type(exc).__name__}:{exc}")
 
-        # Scenario J – database restore continuity: re-open DB and ensure history markers survive.
+        # Scenario J – verified backup + isolated restore (not reconnect-only).
+        from staging.backup_restore import create_verified_backup, restore_backup, validate_backup
+
         with sqlite3.connect(db) as conn:
             markers = conn.execute("SELECT COUNT(*) FROM lab_multi_step_markers").fetchone()[0]
             plans = conn.execute("SELECT COUNT(*) FROM lab_multi_step_plans").fetchone()[0]
         if markers < 1 or plans < 1:
             failures.append("J_db_history")
+        else:
+            backup_root = Path(root) / "backups"
+            try:
+                backup = create_verified_backup(db, backup_root)
+                # Advance post-backup history / fencing so restore is meaningfully earlier.
+                with sqlite3.connect(db) as conn:
+                    conn.execute(
+                        "INSERT INTO lab_multi_step_plans VALUES (?,?,?,?)",
+                        ("1" * 64, "lab-dns-then-app-v1", "completed", time.time()),
+                    )
+                restored = Path(root) / "restored" / "agent.sqlite"
+                result = restore_backup(backup=backup, destination=restored)
+                check = validate_backup(restored)
+                with sqlite3.connect(restored) as conn:
+                    restored_plans = conn.execute(
+                        "SELECT COUNT(*) FROM lab_multi_step_plans WHERE dispatch=?",
+                        ("1" * 64,),
+                    ).fetchone()[0]
+                if (
+                    result.get("status") != "ok"
+                    or check.get("ok") is not True
+                    or restored_plans != 0
+                ):
+                    failures.append("J_backup_restore")
+            except Exception as exc:
+                failures.append(f"J_backup_restore:{type(exc).__name__}:{exc}")
 
         # Ubuntu self-heal admission binding (no unauthorized restart).
         with patch.dict(os.environ, {"INFRAOPS_UBUNTU_SELF_HEAL": "0"}):
@@ -289,6 +336,19 @@ def run_scenarios():
             if code != 200 or not inv.get("inventory"):
                 failures.append("agent_authority")
             # Scenario A via HTTP.
+            # PR6-AUD-013: harness induces target failure — never the recovery executor.
+            target_url = os.environ.get("INFRAOPS_RECOVERY_TARGET_URL", "http://10.89.0.21:8092").rstrip("/")
+            fail_code, fail_body = _http_json(
+                "POST",
+                target_url + "/fail",
+                {"dispatch": "0" * 64},
+            )
+            if fail_code != 200 or fail_body.get("status") not in ("applied", "replay_blocked"):
+                # Already-failed from a prior run is acceptable; applied is preferred.
+                if fail_body.get("status") != "already_failed" and fail_body.get("healthy") is not False:
+                    observe_code, observe = _http_json("GET", target_url + "/observe")
+                    if observe_code == 200 and observe.get("healthy") is True:
+                        failures.append("http_harness_induce_failure:" + json.dumps(fail_body, sort_keys=True)[:200])
             _, ingested = _http_json(
                 "POST",
                 agent + "/v1/incidents/ingest",

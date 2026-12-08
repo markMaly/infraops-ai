@@ -1,12 +1,25 @@
 # Production readiness master tracker
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Audited baseline: `88c1e7638849801fa4ebfa2e1950d7fb30bf1c4b`  
+Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-08 (Phase V continuation)
+Updated: 2026-12-08 (Phase VI continuation)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PR6-AUD-001 | P0 | Current incident generation at claim | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR6-AUD-002 | P0 | Trust DB before schema mutation | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR6-AUD-003 | P0 | Ambiguous external mutation class | Implemented | Done | Pending CI | `lab_multi_step.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR6-AUD-004 | P0 | Real crash reconciliation | Implemented | Done | Partial | lab + agent startup | pending | Pending | — | Process kill | Scenario H |
+| GP1.0 | PR6-AUD-005 | P0 | Permanent replay ledger | Implemented | Done | Pending CI | `recovery_target.py` | pending | Pending | — | — | Staging CI |
+| GP1.0 | PR6-AUD-006 | P0 | Identity mismatch fail-closed | Implemented | Done | Pending CI | `recovery_target.py` | pending | Pending | — | — | Staging CI |
+| GP1.0 | PR6-AUD-007 | P1 | Crash-safe target storage | Implemented | Done | Pending CI | SQLite target | pending | Pending | — | Kill soak | Staging CI |
+| GP1.0 | PR6-AUD-008 | P0 | Final DNS peer recheck | Implemented | Done | Pending CI | `lab_multi_step.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR6-AUD-013 | P0 | Remove failure inject from executor | Implemented | Done | Pending staging | agent + acceptance | pending | Pending | Target URL | — | Staging A |
+| GP1.0 | PR6-AUD-014 | P0 | Check finalize_execution | Implemented | Done | Pending CI | `agent_entrypoint.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR6-AUD-015 | P0 | Transactional incident outcome | Implemented | Done | Pending CI | learning/Jira order | pending | Pending | — | Single TX | CI |
+| GP1.0 | PR6-AUD-016 | P1 | Jira generation binding | Implemented | Partial | Pending staging | jira_outbox | pending | Pending | WireMock | Recurrence E2E | Scenario I |
+| GP1.0 | PR6-AUD-017 | P1 | Staging network isolation | Implemented | Partial | Pending staging | compose internal | pending | Pending | Docker | Isolation probe | Staging CI |
 | GP1.0 | PR5-AUD-001 | P0 | DNS fail-open / exact transport evidence | Implemented | Done | Staging CI green at `03116e3` | dns live probe + staging | `d195a4a`…`8c0ebe9` | PASS | — | Live DNS writes | Keep write-blocked |
 | GP1.0 | PR5-AUD-002 | P0 | False-positive HTTP recovery evidence | Implemented | Done | Staging CI green at `03116e3` | acceptance_scenarios | `9db9816`…`03116e3` | PASS | — | External target | Continue PR5-AUD-005 |
 | GP1.0 | PR5-AUD-003 | P0 | Unverified incident closure | Implemented | Done | Staging CI green at `b79cb1d` | staging close endpoint | `ebaa95e`…`b79cb1d` | PASS | — | Broader lifecycle | Expand closure matrix |

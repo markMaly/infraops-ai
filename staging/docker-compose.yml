@@ -6,8 +6,11 @@
 name: infraops-staging
 
 networks:
+  # Runtime-isolated staging fabric: no egress to production or public Internet.
+  # Image pulls happen at compose pull/build time, not through this network.
   staging:
     driver: bridge
+    internal: true
     ipam:
       config:
         - subnet: 10.89.0.0/24
