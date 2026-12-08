@@ -33,6 +33,28 @@ def reserve(database, role, dispatch, enrollment, plain, encrypted, services, *,
             )""")
             if db.execute("SELECT 1 FROM dns_recovery_reservation LIMIT 1").fetchone():
                 return False
+            # Losing the singleton reservation must not erase a consumed
+            # dispatch or authorize recovery while an attempt is unresolved.
+            tables={name.lower():kind for name,kind in db.execute("SELECT name,type FROM sqlite_master")}
+            for name in ("dns_recovery_attempts","dns_recovery_fences"):
+                if name in tables:
+                    if tables[name]!="table":
+                        return False
+                    if db.execute("SELECT 1 FROM "+name+" WHERE dispatch=? LIMIT 1",(dispatch,)).fetchone():
+                        return False
+            if "dns_recovery_attempts" in tables and db.execute(
+                "SELECT 1 FROM dns_recovery_attempts WHERE state IS NULL OR state NOT IN ('verified_reserved') LIMIT 1"
+            ).fetchone():
+                return False
+            # A fence without the corresponding verified attempt is ambiguous.
+            if "dns_recovery_fences" in tables:
+                if "dns_recovery_attempts" not in tables:
+                    if db.execute("SELECT 1 FROM dns_recovery_fences LIMIT 1").fetchone():
+                        return False
+                elif db.execute("""SELECT 1 FROM dns_recovery_fences f
+                    LEFT JOIN dns_recovery_attempts a ON a.dispatch=f.dispatch AND a.role=f.role
+                    WHERE a.dispatch IS NULL LIMIT 1""").fetchone():
+                    return False
             db.execute("INSERT INTO dns_recovery_reservation VALUES (1,?,?,?,'claimed')",(role,dispatch,now))
         return True
     except Exception:
