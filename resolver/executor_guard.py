@@ -69,10 +69,11 @@ def unified_agent_stop_active(database=None):
         if not trusted_agent_database(path):
             return True
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
-            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
-        if not row:
+            rows=db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+        # Ambiguous settings must never be interpreted as permission to write.
+        if len(rows)!=1:
             return True
-        settings=json.loads(row[0])
+        settings=json.loads(rows[0][0])
         return not isinstance(settings,dict) or settings.get("emergency_stop") is not False
     except Exception:
         return True
