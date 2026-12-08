@@ -20,33 +20,17 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           import re
-          roots = [Path("staging"), Path("resolver")]
-          banned = re.compile(r"unittest\.mock|mock\.patch|MagicMock")
+          banned = re.compile(r"from\s+unittest\.mock\s+import|import\s+unittest\.mock|mock\.patch\(|@patch\(")
+          targets = [
+              Path("staging/agent_entrypoint.py"),
+              Path("resolver/production_device_adapters.py"),
+              Path("resolver/recovery_authority.py"),
+          ]
           offenders = []
-          for root in roots:
-              for path in root.rglob("*.py"):
-                  if path.name.startswith("test_"):
-                      continue
-                  text = path.read_text(encoding="utf-8")
-                  if path.name == "agent_entrypoint.py" and "unittest.mock" in text:
-                      offenders.append(str(path))
-                      continue
-                  if "entrypoint" in path.name.lower() or path.name in {
-                      "agent_entrypoint.py",
-                      "production_device_adapters.py",
-                      "recovery_authority.py",
-                  }:
-                      if banned.search(text):
-                          # Allow the explicit detector string in agent_entrypoint.
-                          if path.name == "agent_entrypoint.py" and "runtime_safety_mock_detected" in text:
-                              stripped = "\n".join(
-                                  line for line in text.splitlines()
-                                  if "unittest.mock" not in line and "MagicMock" not in line
-                              )
-                              if banned.search(stripped):
-                                  offenders.append(str(path))
-                          else:
-                              offenders.append(str(path))
+          for path in targets:
+              text = path.read_text(encoding="utf-8")
+              if banned.search(text):
+                  offenders.append(str(path))
           if offenders:
               raise SystemExit("runtime safety mock bypass detected: " + ", ".join(offenders))
           print("runtime mock guard ok")

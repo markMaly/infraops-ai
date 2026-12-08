@@ -1028,8 +1028,10 @@ def _assert_no_runtime_mocks():
         "forward_recovery_quarantine",
     ):
         obj = getattr(authority, name)
-        module = getattr(obj, "__module__", "")
-        if "unittest.mock" in module or type(obj).__name__ in ("MagicMock", "AsyncMock", "NonCallableMagicMock"):
+        module = getattr(obj, "__module__", "") or ""
+        qual = type(obj).__name__
+        # Detect patched callables without importing the mock library.
+        if module.endswith(".mock") or qual.endswith("Mock") or getattr(obj, "_mock_name", None) is not None:
             raise RuntimeError(f"runtime_safety_mock_detected:{name}")
 
 
