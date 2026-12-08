@@ -655,6 +655,27 @@ def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
     return evidence
 
 
+def staging_dns_peers_healthy():
+    """Require actual UDP and TCP canary answers from both isolated peers."""
+    from resolver.dns_live_probe import dns_live_observations
+    enrollment = [
+        {"role": role, "device": "staging-" + role, "address": address,
+         "name": "app.canary.staging.infraops.local.", "expected_a": "10.89.0.20"}
+        for role, address in (("dns1", "10.89.0.53"), ("dns2", "10.89.0.54"))
+    ]
+    try:
+        result = dns_live_observations(enrollment)
+        return set(result) == {"dns1", "dns2"} and all(
+            result[row["role"]]["device"] == row["device"]
+            and result[row["role"]]["address"] == row["address"]
+            and result[row["role"]]["independent_dns_health"] is True
+            and result[row["role"]]["dns_transports"] == {"udp": True, "tcp": True}
+            for row in enrollment
+        )
+    except Exception:
+        return False
+
+
 def execute_recovery(payload):
     from resolver.lab_multi_step import execute_lab_dns_then_app
     from resolver.lab_rollback_adapters import LabSystemdTransport
@@ -730,23 +751,11 @@ def execute_recovery(payload):
             ("executing", reserved_incident, generation),
         )
 
-    # Lab DNS peer health comes from an actual probe when requested; never from caller True alone.
-    def dns_peer_healthy():
-        if "dns_peer_healthy" in payload:
-            # Explicit caller override is simulation-only and forces zero production authority.
-            return payload.get("dns_peer_healthy") is True
-        try:
-            with urlopen("http://10.89.0.53:53/", timeout=1) as resp:
-                return resp.status < 500
-        except Exception:
-            # CoreDNS may not speak HTTP; treat UDP reachability via /ready dependency instead.
-            return True
-
     transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
     result = execute_lab_dns_then_app(
         database=DB,
         dispatch=dispatch,
-        dns_peer_healthy=dns_peer_healthy,
+        dns_peer_healthy=staging_dns_peers_healthy,
         app_transport=transport,
         interrupt_after=payload.get("interrupt_after"),
         stop=lambda: STOP.exists(),
