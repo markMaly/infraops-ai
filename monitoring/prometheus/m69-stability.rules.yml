@@ -266,3 +266,86 @@ groups:
           remediation: manual_review
         annotations:
           summary: "Forward quarantine evidence unavailable; do not infer write authority"
+      - alert: InfraOpsHostEvidenceMissing
+        expr: 'infraops_soak_collector_success{job="infraops-soak"} == 1 unless on(job,instance) infraops_soak_host_up{job="infraops-soak"}'
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector success without host evidence group"
+      - alert: InfraOpsHostMemoryLow
+        expr: 'infraops_soak_host_memory_available_bytes{job="infraops-soak"} / infraops_soak_host_memory_total_bytes{job="infraops-soak"} < 0.1'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host available memory below 10%"
+      - alert: InfraOpsHostSwapPressure
+        expr: 'infraops_soak_host_swap_total_bytes{job="infraops-soak"} > 0 and (infraops_soak_host_swap_free_bytes{job="infraops-soak"} / infraops_soak_host_swap_total_bytes{job="infraops-soak"}) < 0.2'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host swap free below 20%"
+      - alert: InfraOpsHostMemoryPressure
+        expr: 'infraops_soak_host_memory_pressure_some_avg10_percent{job="infraops-soak"} > 20 or infraops_soak_host_memory_pressure_full_avg10_percent{job="infraops-soak"} > 5'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host PSI memory pressure elevated"
+      - alert: InfraOpsHostOOMKillIncrease
+        expr: 'increase(infraops_soak_host_oom_kills_total{job="infraops-soak"}[15m]) > 0'
+        for: 0m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Host OOM kill counter increased"
+      - alert: InfraOpsHostDiskLow
+        expr: 'infraops_soak_host_filesystem_available_bytes{job="infraops-soak"} / infraops_soak_host_filesystem_total_bytes{job="infraops-soak"} < 0.1'
+        for: 5m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Host filesystem free below 10%"
+      - alert: InfraOpsHostInodesLow
+        expr: 'infraops_soak_host_inode_up{job="infraops-soak"} == 1 and (infraops_soak_host_inodes_available{job="infraops-soak"} / infraops_soak_host_inodes_total{job="infraops-soak"}) < 0.1'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host inode availability below 10%"
+      - alert: InfraOpsHostFilesystemReadOnly
+        expr: 'infraops_soak_host_filesystem_read_only{job="infraops-soak"} == 1'
+        for: 0m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Host filesystem reported read-only"
+      - alert: InfraOpsHostLoadHigh
+        expr: 'infraops_soak_host_load1{job="infraops-soak"} > 8'
+        for: 10m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host load average elevated"
+      - alert: InfraOpsHostFileHandlesPressure
+        expr: 'infraops_soak_host_file_handles_up{job="infraops-soak"} == 1 and (infraops_soak_host_file_handles_allocated{job="infraops-soak"} / infraops_soak_host_file_handles_maximum{job="infraops-soak"}) > 0.9'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host file handle allocation above 90%"

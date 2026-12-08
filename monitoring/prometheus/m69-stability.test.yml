@@ -205,3 +205,35 @@ tests:
       - eval_time: 120s
         alertname: InfraOpsAIBackendCircuitObserved
         exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'infraops_soak_host_oom_kills_total{job="infraops-soak",instance="test"}'
+        values: '1 1 2 2 2'
+      - series: 'infraops_soak_host_filesystem_read_only{job="infraops-soak",instance="test"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: InfraOpsHostOOMKillIncrease
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: InfraOpsHostOOMKillIncrease
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              severity: critical
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Host OOM kill counter increased"
+      - eval_time: 1m
+        alertname: InfraOpsHostFilesystemReadOnly
+        exp_alerts:
+          - exp_labels:
+              job: infraops-soak
+              instance: test
+              severity: critical
+              component: infraops-soak
+              remediation: manual_review
+            exp_annotations:
+              summary: "Host filesystem reported read-only"

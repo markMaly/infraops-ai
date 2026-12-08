@@ -155,7 +155,45 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
                 })
         except Exception:
             limitations.append("ap-clients_unavailable")
-    detections = _detect_wifi_issues(access_points, clients)
+    site_clients = []
+    if "site-clients" in spec["reads"]:
+        try:
+            payload = reader(
+                spec, profile, f"/v1/nebula/{spec['site_id']}/site-clients",
+                body=["mac_address", "ipv4", "last_seen", "connected_device_id", "ssid"],
+                method="POST",
+            )
+            rows = payload if isinstance(payload, list) else []
+            for item in rows[:256]:
+                if not isinstance(item, dict):
+                    continue
+                site_clients.append({
+                    "mac": item.get("macAddress") if isinstance(item.get("macAddress"), str) else None,
+                    "ip": item.get("ipv4Address") if isinstance(item.get("ipv4Address"), str) else None,
+                    "ap_id": item.get("connectedTo") if isinstance(item.get("connectedTo"), str) else None,
+                    "ssid": (item.get("ssid") or {}).get("name") if isinstance(item.get("ssid"), dict) else None,
+                    "last_seen": item.get("lastSeen") if type(item.get("lastSeen")) in (int, float) else None,
+                })
+        except Exception:
+            limitations.append("site-clients_unavailable")
+    wlan_settings = []
+    if "wlan-settings" in spec["reads"]:
+        try:
+            payload = reader(spec, profile, f"/v1/nebula/{spec['site_id']}/wlan-settings")
+            rows = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) else [])
+            for item in rows[:64]:
+                if not isinstance(item, dict):
+                    continue
+                ssid = item.get("ssid") or item.get("name")
+                wlan_settings.append({
+                    "ssid": ssid if isinstance(ssid, str) else None,
+                    "enabled": item.get("enabled") if item.get("enabled") in (True, False) else None,
+                    "band": item.get("band") if isinstance(item.get("band"), str) else None,
+                    "vlan": item.get("vlan") if type(item.get("vlan")) is int else None,
+                })
+        except Exception:
+            limitations.append("wlan-settings_unavailable")
+    detections = _detect_wifi_issues(access_points, clients or site_clients)
     bindings = []
     for ap in access_points:
         ap_id = ap.get("dev_id")
@@ -166,7 +204,9 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
     # AUD-018: collection success and verified AP identity — freshness alone is insufficient.
     status_read_ok = "online-status" not in spec["reads"] or "online-status_unavailable" not in limitations
     clients_read_ok = "ap-clients" not in spec["reads"] or "ap-clients_unavailable" not in limitations
-    collection_ok = status_read_ok and clients_read_ok and "api_unavailable" not in limitations
+    site_clients_ok = "site-clients" not in spec["reads"] or "site-clients_unavailable" not in limitations
+    wlan_ok = "wlan-settings" not in spec["reads"] or "wlan-settings_unavailable" not in limitations
+    collection_ok = status_read_ok and clients_read_ok and site_clients_ok and wlan_ok and "api_unavailable" not in limitations
     ap_identity_verified = bool(access_points) and all(
         isinstance(ap.get("dev_id"), str) and ap["dev_id"] for ap in access_points
     )
@@ -180,6 +220,8 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
         "capabilities": caps,
         "access_points": access_points,
         "clients": clients,
+        "site_clients": site_clients,
+        "wlan_settings": wlan_settings,
         "detections": detections,
         "switch_port_bindings": bindings,
         "limitations": limitations,
