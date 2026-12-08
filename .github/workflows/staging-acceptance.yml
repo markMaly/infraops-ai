@@ -114,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           # CoreDNS and WireMock images are minimal — probe from the agent container.
-          for svc in agent dns1 dns2 jira-mock app-target; do
+          for svc in agent dns1 dns2 jira-mock app-target recovery-target; do
             cid=$(docker compose -f staging/docker-compose.yml ps -q "$svc")
             test -n "$cid"
             state=$(docker inspect -f '{{.State.Running}}' "$cid")
@@ -137,6 +137,12 @@ jobs:
           with urllib.request.urlopen("http://10.89.0.20/", timeout=5) as resp:
               assert 200 <= resp.status < 500
           print("app_target_ok")
+          with urllib.request.urlopen("http://10.89.0.21:8092/identity", timeout=5) as resp:
+              assert resp.status == 200
+          print("recovery_target_ok")
+          with urllib.request.urlopen("http://prometheus:9090/-/ready", timeout=5) as resp:
+              assert resp.status == 200
+          print("prometheus_ready_ok")
           PY
 
       - name: Health and authority checks

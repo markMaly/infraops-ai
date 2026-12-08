@@ -14,8 +14,8 @@ Feature freeze: ACTIVE · Production writes: NO-GO · 72h soak: SKIPPED
 | Durable multi-step markers | Implemented (pending CI) | Executing marker committed before external mutation |
 | PR5-AUD-005 External recovery target | Implemented (pending CI) | `staging/recovery_target.py` + HTTP transport; agent mutates observed resource |
 | PR5-AUD-006 Staging network isolation | Open | Compose/egress audit |
-| PR5-AUD-007 Monitoring connectivity | Open | Prometheus/Grafana bind addresses |
-| PR5-AUD-008 Jira outbox correctness | Open | Ambiguous create reconciliation |
+| PR5-AUD-007 Monitoring connectivity | Implemented (pending CI) | Prometheus/Grafana/exporter listen on container network |
+| PR5-AUD-008 Jira outbox correctness | Implemented (pending CI) | pending→claimed→dispatching→confirmed/ambiguous/retryable |
 | PR5-AUD-009 Real DB restore | Open | Actual backup/restore scenario J |
 | PR5-AUD-010 Real process crash | Open | Terminate after durable marker |
 

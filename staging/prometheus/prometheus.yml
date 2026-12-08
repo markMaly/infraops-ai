@@ -4,7 +4,7 @@ global:
 
 scrape_configs:
   - job_name: staging-agent
-    metrics_path: /health
+    metrics_path: /metrics
     scheme: http
     static_configs:
       - targets: ["agent:8090"]
@@ -13,7 +13,7 @@ scrape_configs:
           service: infraops-agent
 
   - job_name: staging-executor
-    metrics_path: /health
+    metrics_path: /metrics
     scheme: http
     static_configs:
       - targets: ["executor:8091"]
@@ -38,9 +38,9 @@ scrape_configs:
           service: app-target
 
   - job_name: recovery-target
-    metrics_path: /
+    metrics_path: /identity
     static_configs:
-      - targets: ["recovery-target:80"]
+      - targets: ["recovery-target:8092"]
         labels:
           env: staging
           service: recovery-target

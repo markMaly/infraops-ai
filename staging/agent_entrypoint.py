@@ -285,18 +285,35 @@ def incident_tick():
 
 
 def jira_tick():
-    with closing(sqlite3.connect(DB)) as db:
-        pending = db.execute(
+    """Durable outbox: pending → claimed → dispatching → confirmed|retryable|ambiguous."""
+    claimed = []
+    with closing(sqlite3.connect(DB, timeout=5)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(
             "SELECT seq,incident,action,payload FROM jira_outbox WHERE status='pending' ORDER BY seq LIMIT 5"
         ).fetchall()
-    for seq, incident, action, payload in pending:
+        for seq, incident, action, payload in rows:
+            changed = db.execute(
+                "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
+                ("claimed", seq, "pending"),
+            ).rowcount
+            if changed == 1:
+                claimed.append((seq, incident, action, payload))
+        db.commit()
+
+    for seq, incident, action, payload in claimed:
         _touch_heartbeat("jira", current_task=f"outbox:{action}", last_op=action)
+        with closing(sqlite3.connect(DB)) as db, db:
+            db.execute(
+                "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
+                ("dispatching", seq, "claimed"),
+            )
         try:
             ticket = _jira_dispatch(action, json.loads(payload), incident=incident)
             with closing(sqlite3.connect(DB)) as db, db:
                 db.execute(
                     "UPDATE jira_outbox SET status=?, ticket=?, last_error=NULL WHERE seq=?",
-                    ("sent", ticket, seq),
+                    ("confirmed", ticket, seq),
                 )
                 if ticket:
                     db.execute(
@@ -304,14 +321,31 @@ def jira_tick():
                         "SELECT MAX(generation) FROM resolver_cases WHERE id=?)",
                         (ticket, incident, incident),
                     )
-        except Exception as exc:
+        except TimeoutError as exc:
+            # Ambiguous: server may have applied the write; do not blind-retry create.
             with closing(sqlite3.connect(DB)) as db, db:
                 db.execute(
-                    "UPDATE jira_outbox SET last_error=? WHERE seq=?",
-                    (str(exc)[:200], seq),
+                    "UPDATE jira_outbox SET status=?, last_error=? WHERE seq=?",
+                    ("ambiguous", f"timeout:{exc}"[:200], seq),
                 )
+        except Exception as exc:
+            status = "permanent_failure" if "unsupported_jira_action" in str(exc) else "retryable_failure"
+            with closing(sqlite3.connect(DB)) as db, db:
+                db.execute(
+                    "UPDATE jira_outbox SET status=?, last_error=? WHERE seq=?",
+                    (status, str(exc)[:200], seq),
+                )
+            if status == "retryable_failure":
+                # Return to pending only for clearly retryable non-create ambiguity.
+                with closing(sqlite3.connect(DB)) as db, db:
+                    row = db.execute("SELECT action FROM jira_outbox WHERE seq=?", (seq,)).fetchone()
+                    if row and row[0] != "create":
+                        db.execute(
+                            "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
+                            ("pending", seq, "retryable_failure"),
+                        )
             raise
-    _touch_heartbeat("jira", current_task="idle", last_op="outbox_drain", queue_progress=len(pending))
+    _touch_heartbeat("jira", current_task="idle", last_op="outbox_drain", queue_progress=len(claimed))
 
 
 def recovery_tick():
