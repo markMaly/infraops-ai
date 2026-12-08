@@ -91,6 +91,57 @@ def sample_memory_pressure(proc=Path("/proc")):
     return out
 
 
+
+def sample_process_resources(proc=Path("/proc")):
+    """Kernel aggregate counters only; no PID enumeration or process writes."""
+    out={"cpu_counters_up":0,"process_counters_up":0,"file_handles_up":0}
+    def counter(value):
+        if not re.fullmatch(r"[0-9]{1,20}",value):
+            raise ValueError("Invalid kernel counter")
+        return int(value)
+    try:
+        rows={}
+        for line in (proc/"stat").read_text().splitlines():
+            parts=line.split()
+            if parts and parts[0] in ("cpu","processes","procs_running","procs_blocked","ctxt"):
+                if parts[0] in rows:
+                    raise ValueError("Duplicate kernel counter")
+                rows[parts[0]]=parts[1:]
+        try:
+            # Linux guest and guest_nice are already included in user/nice.
+            cpu=[counter(v) for v in rows["cpu"]]
+            if not 8<=len(cpu)<=10 or sum(cpu[:8])<=0:
+                raise ValueError("Invalid CPU counters")
+            hz=os.sysconf("SC_CLK_TCK")
+            if type(hz) is not int or hz<=0:
+                raise ValueError("Invalid clock tick rate")
+            out.update(cpu_counters_up=1,cpu_total_seconds_total=sum(cpu[:8])/hz,
+                       cpu_idle_seconds_total=cpu[3]/hz,cpu_iowait_seconds_total=cpu[4]/hz)
+        except (ValueError,KeyError,OSError,OverflowError):
+            pass
+        try:
+            values={}
+            for key in ("processes","procs_running","procs_blocked","ctxt"):
+                value,=rows[key]
+                values[key]=counter(value)
+            out.update(process_counters_up=1,processes_created_total=values["processes"],
+                       processes_runnable=values["procs_running"],processes_blocked=values["procs_blocked"],
+                       context_switches_total=values["ctxt"])
+        except (ValueError,KeyError):
+            pass
+    except (OSError,ValueError):
+        pass
+    try:
+        allocated,unused,maximum=(counter(v) for v in (proc/"sys"/"fs"/"file-nr").read_text().split())
+        if not 0<=unused<=allocated<=maximum or maximum<=0:
+            raise ValueError("Invalid file handle counters")
+        out.update(file_handles_up=1,file_handles_allocated=allocated,
+                   file_handles_used=allocated-unused,file_handles_maximum=maximum)
+    except (OSError,ValueError):
+        pass
+    return out
+
+
 def command(args):
     result = subprocess.run(["/usr/bin/docker", *args], capture_output=True,
                             text=True, timeout=15, check=True)
@@ -183,7 +234,7 @@ def sample_database(path):
 
 
 def collect(containers, databases):
-    return {"timestamp":time.time(), "host":{**sample_host(),**sample_memory_pressure(),**sample_filesystem(Path("/"))},
+    return {"timestamp":time.time(), "host":{**sample_host(),**sample_memory_pressure(),**sample_process_resources(),**sample_filesystem(Path("/"))},
             "containers":{n:sample_container(n) for n in containers},
             "databases":{str(i):sample_database(p) for i,p in enumerate(databases)}}
 
