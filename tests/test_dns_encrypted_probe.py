@@ -46,3 +46,32 @@ class EncryptedDnsTests(unittest.TestCase):
         self.rows[1]["address"]=self.rows[0]["address"]
         with self.assertRaises(ValueError):
             encrypted_observations(self.rows)
+
+    def test_unknown_status_normalized(self):
+        result=encrypted_observations(self.rows,query=lambda *_:"unexpected_status",clock=lambda:100)
+        for peer in result.values():
+            for obs in peer["protocols"].values():
+                self.assertEqual(obs["status"],"unverified")
+                self.assertIsNone(obs["healthy"])
+
+    def test_timeout_classification_preserved(self):
+        def query(*args):
+            raise TimeoutError()
+        result=encrypted_observations(self.rows,query=query,clock=lambda:100)
+        self.assertEqual(result["dns1"]["protocols"]["doh"]["status"],"timeout")
+        self.assertIsNone(result["dns1"]["protocols"]["doh"]["healthy"])
+
+    def test_negative_clock_rejected(self):
+        result=encrypted_observations(self.rows,query=lambda *_:"healthy",clock=lambda:-1)
+        for peer in result.values():
+            for obs in peer["protocols"].values():
+                self.assertEqual(obs["status"],"unverified")
+                self.assertIsNone(obs["healthy"])
+
+    def test_cycle_completion_invalidates_old_observations(self):
+        ticks=iter([100,101,102,103,116,120,121,122,123,124])
+        result=encrypted_observations(self.rows,query=lambda *_:"healthy",clock=lambda:next(ticks))
+        self.assertEqual(result["dns1"]["protocols"]["doh"]["status"],"unverified")
+        self.assertIsNone(result["dns1"]["protocols"]["doh"]["healthy"])
+        self.assertTrue(result["dns1"]["protocols"]["dot"]["healthy"])
+        self.assertTrue(result["dns2"]["protocols"]["doh"]["healthy"])
