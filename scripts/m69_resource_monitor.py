@@ -132,6 +132,30 @@ def sample_container(name, run=command, proc=Path("/proc")):
     return out
 
 
+
+def sample_filesystem(path, statvfs=os.statvfs):
+    """Report unprivileged capacity and inode availability without deleting data."""
+    try:
+        info=statvfs(path)
+        fields=(info.f_blocks,info.f_bfree,info.f_bavail,info.f_frsize,
+                info.f_files,info.f_ffree,info.f_favail)
+        if any(type(v) is not int or v<0 for v in fields):
+            raise ValueError("Invalid filesystem counters")
+        blocks,free,available,unit,inodes,inode_free,inode_available=fields
+        if not (blocks>0 and unit>0 and available<=free<=blocks
+                and inode_available<=inode_free<=inodes):
+            raise ValueError("Inconsistent filesystem counters")
+        out=dict(filesystem_up=1,filesystem_total_bytes=blocks*unit,
+                 filesystem_available_bytes=available*unit,
+                 filesystem_reserved_free_bytes=(free-available)*unit,
+                 inode_up=int(inodes>0),filesystem_read_only=int(bool(info.f_flag & os.ST_RDONLY)))
+        if inodes>0:
+            out.update(inodes_total=inodes,inodes_available=inode_available)
+        return out
+    except (OSError,ValueError,TypeError,AttributeError,OverflowError):
+        return {"filesystem_up":0,"inode_up":0}
+
+
 def sample_database(path):
     path = Path(path)
     out = {"up":0}
@@ -152,13 +176,14 @@ def sample_database(path):
             out[key]=info.st_size
         disk=shutil.disk_usage(path.parent)
         out.update(up=1,disk_free_bytes=disk.free,disk_total_bytes=disk.total)
+        out.update(sample_filesystem(path.parent))
     except OSError:
         return {"up":0}
     return out
 
 
 def collect(containers, databases):
-    return {"timestamp":time.time(), "host":{**sample_host(),**sample_memory_pressure()},
+    return {"timestamp":time.time(), "host":{**sample_host(),**sample_memory_pressure(),**sample_filesystem(Path("/"))},
             "containers":{n:sample_container(n) for n in containers},
             "databases":{str(i):sample_database(p) for i,p in enumerate(databases)}}
 
