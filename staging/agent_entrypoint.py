@@ -818,24 +818,54 @@ def execute_recovery(payload):
 
 
 def close_incident(payload):
+    """Read back an already completed lab recovery; never manufacture closure."""
+    import math
     incident = payload.get("incident")
-    if not isinstance(incident, str):
+    requested_generation = payload.get("generation")
+    dispatch = payload.get("dispatch")
+    if not isinstance(incident, str) or not incident:
         raise ValueError("Invalid incident")
-    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+    if type(requested_generation) is not int or requested_generation < 1:
+        return {"status": "rejected", "reason": "generation_required"}
+    if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
+        return {"status": "rejected", "reason": "dispatch_required"}
+    with LOCK, closing(sqlite3.connect(DB)) as db:
+        db.execute("BEGIN")
         row = db.execute(
-            "SELECT generation,jira FROM resolver_cases WHERE id=? ORDER BY generation DESC LIMIT 1",
+            "SELECT generation,phase,jira FROM resolver_cases WHERE id=? ORDER BY generation DESC LIMIT 1",
             (incident,),
         ).fetchone()
-        if not row:
+        if row is None:
             raise ValueError("Unknown incident")
-        generation, jira = row
-        db.execute(
-            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
-            ("resolved", incident, generation),
-        )
-    if jira:
-        enqueue_jira(incident, "transition", {"key": jira, "transition_id": "31"})
-    return {"incident": incident, "generation": generation, "phase": "resolved", "jira": jira}
+        generation, phase, jira = row
+        if generation != requested_generation or phase != "resolved":
+            return {"status": "rejected", "reason": "not_verified_resolved"}
+        claims = db.execute(
+            "SELECT target,dispatch,state FROM recovery_reservations WHERE incident=? AND generation=?",
+            (incident, generation),
+        ).fetchall()
+        matches = [r for r in claims if r[1] == dispatch]
+        if len(matches) != 1 or matches[0][2] != "completed" or any(
+            r[2] not in ("completed", "denied") for r in claims
+        ):
+            return {"status": "rejected", "reason": "unresolved_reservation"}
+        target = matches[0][0]
+        evidence = db.execute(
+            """SELECT resource,generation,source,observed,observed_state,expected_state,outcome
+               FROM recovery_verification WHERE dispatch=?""", (dispatch,)
+        ).fetchall()
+        if len(evidence) != 1:
+            return {"status": "rejected", "reason": "missing_verification"}
+        resource, verified_generation, source, stamp, observed, expected, outcome = evidence[0]
+        if (resource != target or verified_generation != generation
+                or source != "staging_http_probe" or observed != "healthy"
+                or expected != "healthy" or outcome != "passed"
+                or type(stamp) not in (int, float) or not math.isfinite(stamp)
+                or not 0 <= stamp <= time.time() + 5):
+            return {"status": "rejected", "reason": "invalid_verification"}
+        # Idempotent acknowledgement only. No state transition, Jira write or learning.
+        return {"status": "already_resolved", "incident": incident,
+                "generation": generation, "phase": phase, "jira": jira}
 
 
 class Handler(BaseHTTPRequestHandler):
