@@ -58,6 +58,11 @@ def normalize(snapshot):
         owners.setdefault(owner,set()).add(kind)
     if any("CNAME" in kinds and len(kinds)>1 for kinds in owners.values()):
         raise ValueError("CNAME conflict")
+    # A CNAME owner must have exactly one canonical alias target.
+    # Agreement between two malformed snapshots is not a valid baseline.
+    if any(kind=="CNAME" and len(rrset["values"])!=1
+           for (_,kind),rrset in sets.items()):
+        raise ValueError("Multiple CNAME targets")
     return zone.to_text(),serial,sets
 
 
