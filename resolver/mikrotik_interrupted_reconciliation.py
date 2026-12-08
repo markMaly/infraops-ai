@@ -37,17 +37,18 @@ def assess(database, kind, dispatch, *, observe, clock=time.time):
             return result
         if not all(isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",v) for v in (device,port)):
             return result
-        if type(created) not in (int,float) or not math.isfinite(created):
+        if type(created) not in (int,float) or not math.isfinite(created) or created<0:
             return result
         now=clock()
-        if not math.isfinite(now) or created>now:
+        if type(now) not in (int,float) or not math.isfinite(now) or created>now:
             return result
+        probe_started=now
         observation=observe(kind,device,port)
         now=clock()
-        if not isinstance(observation,dict) or not math.isfinite(now):
+        if not isinstance(observation,dict) or type(now) not in (int,float) or not math.isfinite(now) or now<probe_started or now-probe_started>30:
             return result
         stamp=observation.get("observed")
-        if type(stamp) not in (int,float) or not math.isfinite(stamp) or not created<stamp<=now or now-stamp>30:
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or not created<stamp<=now or now-stamp>30 or stamp<probe_started-5:
             return result
         if observation.get("device")!=device or observation.get("port")!=port:
             return result
