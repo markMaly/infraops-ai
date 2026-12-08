@@ -44,6 +44,53 @@ def sample_host(proc=Path('/proc'), root=Path('/')):
         return {'up':0}
 
 
+
+def sample_memory_pressure(proc=Path("/proc")):
+    """Independent kernel PSI and OOM counters, with explicit availability."""
+    out={"memory_pressure_up":0,"oom_counter_up":0}
+    try:
+        rows={}
+        for line in (proc/"pressure"/"memory").read_text().splitlines():
+            kind,*fields=line.split()
+            if kind not in ("some","full") or kind in rows:
+                raise ValueError("Invalid PSI row")
+            values={}
+            for field in fields:
+                key,value=field.split("=",1)
+                if key in values or key not in ("avg10","avg60","avg300","total"):
+                    raise ValueError("Invalid PSI field")
+                if key=="total":
+                    if not re.fullmatch(r"[0-9]{1,20}",value):
+                        raise ValueError("Invalid PSI counter")
+                    values[key]=int(value)
+                else:
+                    n=float(value)
+                    if not math.isfinite(n) or not 0<=n<=100:
+                        raise ValueError("Invalid PSI percentage")
+                    values[key]=n
+            if set(values)!={"avg10","avg60","avg300","total"}:
+                raise ValueError("Incomplete PSI")
+            rows[kind]=values
+        if set(rows)!={"some","full"}:
+            raise ValueError("Incomplete PSI rows")
+        for kind,values in rows.items():
+            for key,value in values.items():
+                suffix="stall_microseconds_total" if key=="total" else key+"_percent"
+                out["memory_pressure_"+kind+"_"+suffix]=value
+        out["memory_pressure_up"]=1
+    except (OSError,ValueError,TypeError,OverflowError):
+        pass
+    try:
+        matches=[line.split() for line in (proc/"vmstat").read_text().splitlines()
+                 if line.split()[:1]==["oom_kill"]]
+        if len(matches)!=1 or len(matches[0])!=2 or not re.fullmatch(r"[0-9]{1,20}",matches[0][1]):
+            raise ValueError("Invalid OOM counter")
+        out.update(oom_counter_up=1,oom_kills_total=int(matches[0][1]))
+    except (OSError,ValueError,OverflowError):
+        pass
+    return out
+
+
 def command(args):
     result = subprocess.run(["/usr/bin/docker", *args], capture_output=True,
                             text=True, timeout=15, check=True)
@@ -111,7 +158,7 @@ def sample_database(path):
 
 
 def collect(containers, databases):
-    return {"timestamp":time.time(), "host":sample_host(),
+    return {"timestamp":time.time(), "host":{**sample_host(),**sample_memory_pressure()},
             "containers":{n:sample_container(n) for n in containers},
             "databases":{str(i):sample_database(p) for i,p in enumerate(databases)}}
 
