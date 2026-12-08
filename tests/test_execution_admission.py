@@ -133,7 +133,20 @@ class ExecutionAdmissionTests(unittest.TestCase):
         self.assertEqual(state, "executing")
 
     def test_finalize_releases_fence_on_resolved(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS recovery_reservation_history(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, incident TEXT,
+                    generation INTEGER, dispatch TEXT, state TEXT, observed REAL
+                )"""
+            )
         self.assertEqual(self._claim()["status"], "claimed")
+        with sqlite3.connect(self.db) as db:
+            hist = db.execute(
+                "SELECT state FROM recovery_reservation_history WHERE dispatch=? ORDER BY seq",
+                (self.dispatch,),
+            ).fetchall()
+        self.assertIn(("executing",), hist)
         done = finalize_execution(
             self.db,
             dispatch=self.dispatch,
@@ -152,8 +165,31 @@ class ExecutionAdmissionTests(unittest.TestCase):
                 "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
                 (self.dispatch,),
             ).fetchone()[0]
+            res_state = db.execute(
+                "SELECT state FROM recovery_reservations WHERE dispatch=?",
+                (self.dispatch,),
+            ).fetchone()[0]
         self.assertEqual(fence, "released")
         self.assertEqual(claim_state, "resolved")
+        self.assertEqual(res_state, "completed")
+
+    def test_finalize_requires_executing_reservation(self):
+        self.assertEqual(self._claim()["status"], "claimed")
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE recovery_reservations SET state='admitted' WHERE dispatch=?",
+                (self.dispatch,),
+            )
+        lost = finalize_execution(
+            self.db,
+            dispatch=self.dispatch,
+            terminal_state="resolved",
+            reservation_state="completed",
+            case_phase="resolved",
+            release_fence=True,
+        )
+        self.assertEqual(lost["status"], "rejected")
+        self.assertEqual(lost["reason"], "reservation_cas_lost")
 
 
 if __name__ == "__main__":

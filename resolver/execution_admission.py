@@ -224,6 +224,16 @@ def claim_execution(
                     json.dumps({"executor_id": executor, "fence_token": fence_token}, sort_keys=True),
                 ),
             )
+            # Durable reservation history for the executing transition (audit/replay).
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+            ).fetchone():
+                db.execute(
+                    """INSERT INTO recovery_reservation_history
+                       (target,incident,generation,dispatch,state,observed)
+                       VALUES (?,?,?,?,?,?)""",
+                    (target, incident, generation, dispatch, "executing", stamp),
+                )
             db.execute(
                 "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
                 ("executing", incident, generation),
@@ -303,20 +313,37 @@ def finalize_execution(
                 ),
             )
             if reservation_state is not None:
-                db.execute(
-                    "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
-                    (reservation_state, dispatch),
-                )
+                res_changed = db.execute(
+                    """UPDATE recovery_reservations SET state=?
+                       WHERE dispatch=? AND state='executing'
+                         AND incident=? AND generation=? AND target=?""",
+                    (reservation_state, dispatch, incident, generation, target),
+                ).rowcount
+                if res_changed != 1:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "reservation_cas_lost"}
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+                ).fetchone():
+                    db.execute(
+                        """INSERT INTO recovery_reservation_history
+                           (target,incident,generation,dispatch,state,observed)
+                           VALUES (?,?,?,?,?,?)""",
+                        (target, incident, generation, dispatch, reservation_state, stamp),
+                    )
             if case_phase is not None:
                 db.execute(
                     "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
                     (case_phase, incident, generation),
                 )
             if release_fence:
-                db.execute(
+                fence_changed = db.execute(
                     "UPDATE platform_fences SET state=? WHERE dispatch=? AND state='active'",
                     ("released", dispatch),
-                )
+                ).rowcount
+                if fence_changed != 1:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "fence_release_cas_lost"}
             db.commit()
         except Exception:
             try:
