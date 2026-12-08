@@ -11,12 +11,13 @@ def review(enrollment,baseline,samples,*,started,now):
             "provenance_verified":False}
     try:
         targets=dns_probe_enrollment(enrollment)
-        if any(type(t) not in (int,float) or not math.isfinite(t) for t in (started,now)) or started>=now:
+        if any(type(t) not in (int,float) or not math.isfinite(t) for t in (started,now)) or started<0 or started>=now:
             return report
         if not isinstance(samples,list) or not 3<=len(samples)<=12:
             return report
         previous_end=started
         first=None
+        external_contract=None
         for sample in samples:
             if not isinstance(sample,dict) or set(sample)!={"internal","external","configuration","observed"}:
                 return report
@@ -37,8 +38,15 @@ def review(enrollment,baseline,samples,*,started,now):
                     if sorted(canary,key=lambda r:r["role"])!=sorted(targets,key=lambda r:r["role"]):
                         return report
                     internal_name=canary[0]["name"]
-                elif canary[0]["name"]==internal_name:
-                    return report
+                else:
+                    if canary[0]["name"]==internal_name:
+                        return report
+                    # All cycles must verify the same external canary contract.
+                    current_contract=tuple((r["role"],r["device"],r["address"],r["name"],r["expected_a"]) for r in sorted(canary,key=lambda r:r["role"]))
+                    if external_contract is None:
+                        external_contract=current_contract
+                    elif current_contract!=external_contract:
+                        return report
                 diagnosis=classify(canary,evidence["plain"],evidence["encrypted"],evidence["services"],now=end)
                 for role in ("dns1","dns2"):
                     member=diagnosis["members"][role]
