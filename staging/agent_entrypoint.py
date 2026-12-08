@@ -705,21 +705,26 @@ def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
         except HTTPError as exc:
             code = exc.code
             raw = exc.read(65536)
-        payload = json.loads(raw.decode("utf-8")) if raw else {}
-        # Prefer structured recovery-target observation when present.
-        if isinstance(payload, dict) and "healthy" in payload:
-            healthy = payload.get("healthy") is True and code == 200
-            observed_state = "healthy" if healthy else "unhealthy"
-            if expected == "healthy":
-                outcome = "passed" if healthy else "failed"
-            else:
-                outcome = "passed" if not healthy else "failed"
-        elif 200 <= code < 400 and raw is not None:
-            observed_state = "healthy"
-            outcome = "passed" if expected == "healthy" else "failed"
-        else:
-            observed_state = f"http_{code}"
+        # Structured observation only — bare HTTP 200 / HTML is never recovery proof.
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+        if not isinstance(payload, dict) or "healthy" not in payload:
+            observed_state = "unstructured_probe"
             outcome = "failed"
+        else:
+            healthy = payload.get("healthy") is True and code == 200
+            # Reject non-boolean healthy (integer 1 / string "true" are not evidence).
+            if payload.get("healthy") is not True and payload.get("healthy") is not False:
+                observed_state = "malformed_healthy"
+                outcome = "failed"
+            else:
+                observed_state = "healthy" if healthy else "unhealthy"
+                if expected == "healthy":
+                    outcome = "passed" if healthy else "failed"
+                else:
+                    outcome = "passed" if not healthy else "failed"
     except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         observed_state = f"error:{type(exc).__name__}"
         outcome = "failed"
@@ -907,12 +912,12 @@ def execute_recovery(payload):
             "classification": "observed_recovery_not_automatic_repair",
         }
 
+    # Crash coverage uses staging crash_checkpoints only — never HTTP interrupt_after.
     result = execute_lab_dns_then_app(
         database=DB,
         dispatch=dispatch,
         dns_peer_healthy=staging_dns_peers_healthy,
         app_transport=transport,
-        interrupt_after=payload.get("interrupt_after"),
         stop=lambda: STOP.exists(),
     )
 
@@ -922,6 +927,8 @@ def execute_recovery(payload):
         final_phase = "quarantined"
         result = {**result, "status": "quarantined"}
     elif result.get("status") == "completed":
+        if crash_hit("before_verification"):
+            raise SystemExit("staging_crash_checkpoint:before_verification")
         verify = _independent_verify(
             resource=target,
             dispatch=dispatch,

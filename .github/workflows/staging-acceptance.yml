@@ -186,6 +186,8 @@ jobs:
             tests.test_jira_generation_binding \
             tests.test_restore_replay_protection \
             tests.test_incident_closure_ack \
+            tests.test_crash_checkpoints \
+            tests.test_independent_verify_false_positive \
             tests.test_staging_backup_restore \
             tests.test_ubuntu_host_adapter \
             tests.test_ubuntu_self_heal_worker \

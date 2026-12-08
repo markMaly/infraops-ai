@@ -82,6 +82,23 @@ class IncidentClosureAckTests(unittest.TestCase):
         self.assertEqual(learning, 0)
         self.assertEqual(phase, "resolved")
 
+    def test_forged_verification_and_generation_mismatch(self):
+        with self.agent.closing(self.agent.sqlite3.connect(self.agent.DB)) as db, db:
+            db.execute(
+                "UPDATE recovery_verification SET outcome=? WHERE dispatch=?",
+                ("failed", self.dispatch),
+            )
+        forged = self.agent.close_incident(
+            {"incident": "INC-CLOSE", "generation": 1, "dispatch": self.dispatch}
+        )
+        self.assertEqual(forged["status"], "rejected")
+        self.assertEqual(forged["reason"], "invalid_verification")
+        wrong_gen = self.agent.close_incident(
+            {"incident": "INC-CLOSE", "generation": 9, "dispatch": self.dispatch}
+        )
+        self.assertEqual(wrong_gen["status"], "rejected")
+        self.assertEqual(wrong_gen["reason"], "not_verified_resolved")
+
 
 if __name__ == "__main__":
     unittest.main()

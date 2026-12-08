@@ -200,6 +200,18 @@ def execute_lab_dns_then_app(
             }
         db.commit()
 
+    # Staging crash harness: durable marker committed; exit before mutation.
+    if os.environ.get("INFRAOPS_STAGING") == "1":
+        try:
+            from staging.crash_checkpoints import hit as _crash_hit
+
+            if _crash_hit("after_step_marker"):
+                raise SystemExit("staging_crash_checkpoint:after_step_marker")
+            if _crash_hit("during_external_mutation"):
+                raise SystemExit("staging_crash_checkpoint:during_external_mutation")
+        except ImportError:
+            pass
+
     # PR6-AUD-008: fresh DNS dependency observation after marker, before mutation.
     if dns_peer_healthy() is not True:
         with closing(_connect(database)) as db, db:
