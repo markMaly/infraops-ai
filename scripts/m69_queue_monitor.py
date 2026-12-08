@@ -216,13 +216,18 @@ def collect(path, now=None):
                 for state in ("read_retry","claimed","uncertain"):
                     count=db.execute("SELECT COUNT(*) FROM jira_delivery WHERE state=?",(state,)).fetchone()[0]
                     emit("jira_delivery",count,'{state="'+state+'"}')
+            def columns(table):
+                return {row[1].lower() for row in db.execute("PRAGMA table_info("+table+")")}
             for queue_name,table in (("jira_reopen","jira_reopen"),("jira_closure","jira_closure")):
-                emit(queue_name+"_schema_available",int(table in tables))
-                if table in tables:
+                ready=table in tables and "state" in columns(table)
+                emit(queue_name+"_schema_available",int(ready))
+                if ready:
                     for state in ("claimed","uncertain","read_retry"):
                         count=db.execute("SELECT COUNT(*) FROM "+table+" WHERE state IS NULL OR state=?",(state,)).fetchone()[0]
                         emit(queue_name,count,'{state="'+state+'"}')
-            orphan_ready={"recovery_reservations","resolver_cases"}<=tables
+            orphan_ready=("recovery_reservations" in tables and "resolver_cases" in tables
+                          and {"incident","generation"}<=columns("recovery_reservations")
+                          and {"id","generation"}<=columns("resolver_cases"))
             emit("orphaned_reservation_schema_available",int(orphan_ready))
             if orphan_ready:
                 orphaned=db.execute("""SELECT COUNT(*) FROM recovery_reservations r
