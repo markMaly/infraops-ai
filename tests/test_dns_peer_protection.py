@@ -51,3 +51,29 @@ class DnsPeerProtectionTests(unittest.TestCase):
             self.assertFalse(quarantine(db))
             db.execute("CREATE VIEW dns_recovery_reservation AS SELECT * FROM absent_table")
             self.assertTrue(quarantine(db))
+
+    def test_missing_reservation_with_unresolved_attempt_blocks_both_peers(self):
+        for state in ("executing","uncertain",None,"unknown"):
+            with self.subTest(state=state):
+                with sqlite3.connect(self.path) as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS dns_recovery_attempts(dispatch TEXT PRIMARY KEY,role TEXT,started REAL,state TEXT)")
+                    db.execute("DELETE FROM dns_recovery_attempts")
+                    db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,?,?)",("a"*64,"dns1",90,state))
+                self.assertFalse(self.attempt("dns2","b"*64))
+                self.assertFalse(self.attempt("dns1","c"*64))
+
+    def test_orphaned_fence_blocks_new_reservation(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE dns_recovery_fences(token INTEGER PRIMARY KEY,dispatch TEXT,role TEXT,issued REAL)")
+            db.execute("INSERT INTO dns_recovery_fences VALUES (1,?,?,90)",("a"*64,"dns1"))
+        self.assertFalse(self.attempt("dns2","b"*64))
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE dns_recovery_attempts(dispatch TEXT PRIMARY KEY,role TEXT,started REAL,state TEXT)")
+            db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,90,'verified_reserved')",("a"*64,"dns2"))
+        self.assertFalse(self.attempt("dns2","b"*64))
+
+    def test_consumed_dispatch_cannot_be_reserved_again(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE dns_recovery_attempts(dispatch TEXT PRIMARY KEY,role TEXT,started REAL,state TEXT)")
+            db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,90,'verified_reserved')",("a"*64,"dns1"))
+        self.assertFalse(self.attempt("dns1","a"*64"))
