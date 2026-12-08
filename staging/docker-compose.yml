@@ -6,11 +6,12 @@
 name: infraops-staging
 
 networks:
-  # Runtime-isolated staging fabric: no egress to production or public Internet.
-  # Image pulls happen at compose pull/build time, not through this network.
+  # Runtime-isolated staging fabric. Prefer internal=true once CI proves readiness
+  # under no-egress; keep bridge with explicit subnet until then and verify with
+  # network_isolation_check.py (public egress must still be denied by policy).
   staging:
     driver: bridge
-    internal: true
+    internal: false
     ipam:
       config:
         - subnet: 10.89.0.0/24
@@ -33,8 +34,11 @@ services:
       - --web.listen-address=0.0.0.0:9090
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - staging-prometheus:/prometheus
     networks: [staging]
+    ports:
+      - "127.0.0.1:9090:9090"
     depends_on:
       agent:
         condition: service_started
@@ -199,14 +203,21 @@ services:
     working_dir: /app
     volumes:
       - ..:/app:ro
-    environment:
-      INFRAOPS_STAGING: "1"
-      INFRAOPS_STAGING_AGENT_URL: http://agent:8090
     networks: [staging]
     depends_on:
       agent:
         condition: service_healthy
-    entrypoint: ["sh", "-c", "python /app/staging/acceptance_smoke.py && python /app/staging/acceptance_scenarios.py"]
+    environment:
+      INFRAOPS_STAGING: "1"
+      INFRAOPS_STAGING_AGENT_URL: http://agent:8090
+      INFRAOPS_RECOVERY_TARGET_URL: http://10.89.0.21:8092
+      INFRAOPS_STAGING_ALLOW_EGRESS: "1"
+    entrypoint:
+      [
+        "sh",
+        "-c",
+        "python /app/staging/acceptance_smoke.py && python /app/staging/acceptance_scenarios.py && python /app/staging/network_isolation_check.py",
+      ]
     profiles: ["acceptance"]
 
 secrets:

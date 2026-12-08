@@ -1130,6 +1130,9 @@ class Handler(BaseHTTPRequestHandler):
                 "# HELP infraops_staging_up Staging agent process up.",
                 "# TYPE infraops_staging_up gauge",
                 "infraops_staging_up 1",
+                "# HELP infraops_emergency_stop Emergency stop file present.",
+                "# TYPE infraops_emergency_stop gauge",
+                f"infraops_emergency_stop {1 if STOP.exists() else 0}",
             ]
             with closing(sqlite3.connect(DB)) as db:
                 for worker, status, updated, errors in db.execute(
@@ -1143,8 +1146,35 @@ class Handler(BaseHTTPRequestHandler):
                         f'infraops_worker_errors{{worker="{worker}"}} {int(errors)}'
                     )
                     lines.append(
-                        f'infraops_worker_last_heartbeat_seconds{{worker="{worker}"}} {float(updated)}'
+                        f'infraops_worker_heartbeat_timestamp{{worker="{worker}"}} {float(updated)}'
                     )
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_execution_claims'"
+                ).fetchone():
+                    for state, count in db.execute(
+                        "SELECT state, COUNT(*) FROM recovery_execution_claims GROUP BY state"
+                    ):
+                        lines.append(
+                            f'infraops_recovery_execution_claims{{state="{state}"}} {int(count)}'
+                        )
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_outbox'"
+                ).fetchone():
+                    for status, count in db.execute(
+                        "SELECT status, COUNT(*) FROM jira_outbox GROUP BY status"
+                    ):
+                        lines.append(
+                            f'infraops_jira_outbox{{status="{status}"}} {int(count)}'
+                        )
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_multi_step_markers'"
+                ).fetchone():
+                    for status, count in db.execute(
+                        "SELECT status, COUNT(*) FROM lab_multi_step_markers GROUP BY status"
+                    ):
+                        lines.append(
+                            f'infraops_lab_multi_step_markers{{status="{status}"}} {int(count)}'
+                        )
             body = ("\n".join(lines) + "\n").encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
@@ -1280,10 +1310,19 @@ def _startup_reconciliation():
     from resolver.execution_admission import reconcile_orphaned_claims
     from resolver.lab_multi_step import reconcile_all_lab_multi_step
 
-    claims = reconcile_orphaned_claims(DB)
-    plans = reconcile_all_lab_multi_step(DB)
-    READY["reconciliation"] = True
-    return {"claims": claims, "plans": plans}
+    try:
+        claims = reconcile_orphaned_claims(DB)
+        plans = reconcile_all_lab_multi_step(DB)
+        READY["reconciliation"] = True
+        READY.pop("reconciliation_error", None)
+        print(f"startup_reconciliation ok claims={claims.get('status')} plans={plans.get('status')}", flush=True)
+        return {"claims": claims, "plans": plans}
+    except Exception as exc:
+        READY["reconciliation"] = False
+        READY["reconciliation_error"] = f"{type(exc).__name__}:{exc}"
+        print(f"startup_reconciliation_failed {READY['reconciliation_error']}", flush=True)
+        # Fail closed for readiness, but keep the HTTP server up for diagnosis.
+        return {"status": "error", "error": READY["reconciliation_error"]}
 
 
 def main():
@@ -1294,6 +1333,7 @@ def main():
     _harden_database_permissions()
     # PR6-AUD-004: examine persisted claims before enabling new recovery execution.
     _startup_reconciliation()
+    _harden_database_permissions()
     stop_event = threading.Event()
     workers = (
         ("ingestion", ingestion_tick),

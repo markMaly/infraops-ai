@@ -285,6 +285,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(503, body)
             code = 200 if body.get("healthy") is True else 503
             return self._json(code, body)
+        if path == "/metrics":
+            obs = observe()
+            storage_ok = 1 if obs.get("storage_ok") is True else 0
+            healthy = 1 if obs.get("healthy") is True else 0
+            mutations = obs.get("mutation_count")
+            mutation_line = (
+                f"infraops_recovery_target_mutation_count {int(mutations)}"
+                if type(mutations) is int
+                else "# infraops_recovery_target_mutation_count NaN"
+            )
+            body = (
+                "# HELP infraops_recovery_target_storage_ok Target durable storage healthy.\n"
+                "# TYPE infraops_recovery_target_storage_ok gauge\n"
+                f"infraops_recovery_target_storage_ok {storage_ok}\n"
+                "# HELP infraops_recovery_target_healthy Resource health.\n"
+                "# TYPE infraops_recovery_target_healthy gauge\n"
+                f"infraops_recovery_target_healthy {healthy}\n"
+                "# HELP infraops_recovery_target_mutation_count Durable mutation count.\n"
+                "# TYPE infraops_recovery_target_mutation_count gauge\n"
+                f"{mutation_line}\n"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/identity":
             return self._json(
                 200,
