@@ -28,6 +28,8 @@ def main():
     assert ready.get("ready") is True, ready
     assert ready.get("database") is True, ready
     assert ready.get("workers") is True, ready
+    assert ready.get("trusted_database") is True, ready
+    assert ready.get("unified_stop_active") is False, ready
     assert ready.get("mock_bypass") is False, ready
     assert ready.get("emergency_stop") is False, ready
     assert isinstance(ready.get("heartbeats"), list) and ready["heartbeats"], ready

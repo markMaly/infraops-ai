@@ -53,21 +53,24 @@ def ensure_layout():
 def _harden_database_permissions():
     """Trusted DB ownership requires owner-only mode for the agent UID."""
     uid = os.geteuid() if hasattr(os, "geteuid") else 0
-    os.environ.setdefault("INFRAOPS_AGENT_DATABASE_UID", str(uid))
+    os.environ["INFRAOPS_AGENT_DATABASE_UID"] = str(uid)
     for path in (DATA, DB.parent):
         try:
             os.chmod(path, 0o700)
         except OSError:
             pass
-    try:
-        os.chmod(DB, 0o600)
-    except OSError:
-        pass
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = Path(str(DB) + suffix)
+        if candidate.exists():
+            try:
+                os.chmod(candidate, 0o600)
+            except OSError:
+                pass
     # Drop group/other write on ancestors when we own them (staging volume).
-    for parent in [DATA, *list(DATA.parents)[:3]]:
+    for parent in [DATA, *list(DATA.parents)[:4]]:
         try:
             info = parent.stat()
-            if info.st_uid == uid and (info.st_mode & 0o022):
+            if info.st_uid in (0, uid) and (info.st_mode & 0o022):
                 os.chmod(parent, info.st_mode & ~0o022)
         except OSError:
             pass
@@ -160,6 +163,7 @@ def init_database():
 
 def _touch_heartbeat(worker, *, status="ok", last_op=None, current_task=None, errors=None, queue_progress=None):
     now = time.time()
+    _harden_database_permissions()
     with LOCK:
         state = WORKER_STATE.setdefault(
             worker,
@@ -852,11 +856,17 @@ class Handler(BaseHTTPRequestHandler):
             stop_active = STOP.exists()
             workers_ok = _workers_ready()
             READY["workers"] = workers_ok
+            from resolver.executor_guard import trusted_agent_database, unified_executor_stop_active
+
+            trusted = bool(trusted_agent_database(DB))
+            unified_stop = unified_executor_stop_active() is True
             ready = (
                 READY["database"] is True
                 and READY["migrations"] is True
                 and workers_ok is True
                 and stop_active is False
+                and trusted is True
+                and unified_stop is False
             )
             with closing(sqlite3.connect(DB)) as db:
                 hearts = [
@@ -880,7 +890,10 @@ class Handler(BaseHTTPRequestHandler):
                     "migrations": READY["migrations"],
                     "workers": workers_ok,
                     "emergency_stop": stop_active,
+                    "trusted_database": trusted,
+                    "unified_stop_active": unified_stop,
                     "database_path": str(DB),
+                    "database_uid_env": os.environ.get("INFRAOPS_AGENT_DATABASE_UID"),
                     "heartbeats": hearts,
                     "mock_bypass": False,
                 },

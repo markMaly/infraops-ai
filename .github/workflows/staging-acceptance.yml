@@ -137,11 +137,23 @@ jobs:
       - name: Health and authority checks
         run: |
           set -euo pipefail
+          curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/ready | tee /tmp/ready-final.json
           curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/health
           curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/v1/authority/inventory
           curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/v1/workers
           python staging/acceptance_smoke.py
-          INFRAOPS_STAGING=1 INFRAOPS_STAGING_AGENT_URL=http://127.0.0.1:8090 python staging/acceptance_scenarios.py
+          set +e
+          INFRAOPS_STAGING=1 INFRAOPS_STAGING_AGENT_URL=http://127.0.0.1:8090 \
+            python staging/acceptance_scenarios.py 2>&1 | tee /tmp/acceptance-scenarios.txt
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [[ "$RC" -ne 0 ]]; then
+            echo "acceptance failed rc=$RC"
+            cat /tmp/ready-final.json || true
+            curl -sS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/ready || true
+            docker compose -f staging/docker-compose.yml logs --no-color --tail=120 agent || true
+            exit "$RC"
+          fi
 
       - name: Unit regression for Phase IV gates
         run: |
@@ -179,14 +191,20 @@ jobs:
 
       - name: Collect logs
         if: always()
-        run: docker compose -f staging/docker-compose.yml logs --no-color > staging-logs.txt || true
+        run: |
+          docker compose -f staging/docker-compose.yml logs --no-color > staging-logs.txt || true
+          cp /tmp/acceptance-scenarios.txt staging-acceptance-scenarios.txt 2>/dev/null || true
+          cp /tmp/ready-final.json staging-ready-final.json 2>/dev/null || true
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: staging-logs
-          path: staging-logs.txt
+          path: |
+            staging-logs.txt
+            staging-acceptance-scenarios.txt
+            staging-ready-final.json
 
       - name: Tear down
         if: always()

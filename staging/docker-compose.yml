@@ -125,13 +125,12 @@ services:
     environment:
       INFRAOPS_STAGING: "1"
       INFRAOPS_STAGING_DATA: /var/lib/infraops-executor
-      INFRAOPS_AGENT_STOP_DATABASE: /var/lib/infraops/agent.sqlite
+      INFRAOPS_AGENT_STOP_DATABASE: /var/lib/infraops-executor/agent.sqlite
       INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
       INFRAOPS_STAGING_BIND: 0.0.0.0
       INFRAOPS_STAGING_PORT: "8091"
       INFRAOPS_EXECUTOR_ISOLATED: "1"
     volumes:
-      - staging-agent:/var/lib/infraops:ro
       - staging-run:/run/infraops-executor
       - staging-executor:/var/lib/infraops-executor
     networks: [staging]
@@ -154,6 +153,7 @@ services:
       INFRAOPS_JIRA_BASE: http://jira-mock:8080
       INFRAOPS_STAGING_APP_PROBE: http://10.89.0.20/
       INFRAOPS_VERIFY_STABILIZE_SECONDS: "0.2"
+      INFRAOPS_AGENT_DATABASE_UID: "0"
     volumes:
       - staging-agent:/var/lib/infraops
       - staging-run:/run/infraops-executor

@@ -275,11 +275,11 @@ def run_scenarios():
                 {"incident": "INC-HTTP", "dispatch": dispatch, "dns_peer_healthy": True},
             )
             if ingested.get("phase") not in ("ingested", "reopened") or reserved.get("status") != "admitted":
-                failures.append("http_reserve")
+                failures.append("http_reserve:" + json.dumps(reserved, sort_keys=True)[:300])
             if reserved.get("executable") is not True:
-                failures.append("http_admission")
+                failures.append("http_admission:" + json.dumps(reserved, sort_keys=True)[:300])
             if executed.get("status") not in ("completed", "resolved", "verification_failed"):
-                failures.append("http_execute")
+                failures.append("http_execute:" + json.dumps(executed, sort_keys=True)[:300])
             # Denied admission must not be executable.
             deny_dispatch = "2" * 64
             _http_json(
