@@ -1,8 +1,19 @@
 # Phase IV status — Feature freeze / runtime stabilization
 
 Audited baseline: `88c1e7638849801fa4ebfa2e1950d7fb30bf1c4b`  
+Candidate tip: `6e058396418388d0d409fdef7df6eff7aa427142`  
 Branch: `fix/bug-201-202-forward-quarantine`  
-Feature freeze: **ACTIVE** until staging acceptance suite passes on CI.
+Feature freeze: **ACTIVE** (physical writes still NO-GO; 72h soak not run).
+
+## CI evidence (candidate tip)
+
+| Workflow | Conclusion | Run ID |
+|----------|------------|--------|
+| Resolver tests | success | 48064666926 |
+| Release security audit | success | 48064666945 |
+| Staging acceptance | success | 48064666844 |
+| M6.9 Stability | success | 48064666909 |
+| Extended 72h soak | SKIPPED | — |
 
 | Task | Root cause | Implementation | Tests | Acceptance | Remaining |
 |------|------------|----------------|-------|------------|-----------|

@@ -4,7 +4,7 @@
 **Software RC status: CONTINUING on PR #3 (Phase IV feature freeze)**  
 **Audited baseline: `88c1e7638849801fa4ebfa2e1950d7fb30bf1c4b`**  
 **Phase IV status: see `PHASE4_STATUS.md`**  
-**Verified green CI SHA: pending after Resolver/Security/Staging/M6.9 workflows on tip**  
+**Verified green CI SHA: `6e058396418388d0d409fdef7df6eff7aa427142`**  
 **Extended stability: SKIPPED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 
