@@ -36,7 +36,7 @@ class RollbackAcceptanceTests(unittest.TestCase):
         from unittest.mock import MagicMock
         import stat
         directory=MagicMock(st_mode=stat.S_IFDIR|0o700,st_uid=0)
-        regular=MagicMock(st_mode=stat.S_IFREG|0o600,st_uid=0)
+        regular=MagicMock(st_mode=stat.S_IFREG|0o600,st_uid=0,st_nlink=1)
         self.write([self.record])
         with patch.object(Path,"lstat",return_value=directory),patch.object(Path,"resolve",return_value=self.path),patch("os.fstat",return_value=regular):
             self.assertTrue(self.check())
