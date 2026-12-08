@@ -61,12 +61,18 @@ def execute(database,role,dispatch,enrollment,*,observe,admit,start,clock=time.t
                 return "blocked_reserved"
             db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,?,'executing')",(dispatch,role,started))
             token=issue(db,role,dispatch,started)
+        # Refresh both peers after the durable execution marker. The database
+        # transaction may have delayed dispatch or the healthy peer may have failed.
+        final=evidence()
+        if not eligible(final,clock()):
+            mark_uncertain(database,role,dispatch)
+            return "uncertain"
         # Recheck persisted ownership and admission outside the write transaction.
         with closing(sqlite3.connect(database,timeout=2)) as db:
             db.execute("BEGIN")
             if not owns(db,role,dispatch,token):
                 return "uncertain"
-        if admit(dict(target),dispatch) is not True:
+        if admit(dict(target),dispatch) is not True or not eligible(final,clock()):
             mark_uncertain(database,role,dispatch)
             return "uncertain"
         outcome="uncertain"
