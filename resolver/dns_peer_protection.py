@@ -31,30 +31,8 @@ def reserve(database, role, dispatch, enrollment, plain, encrypted, services, *,
                 dispatch TEXT UNIQUE NOT NULL, created REAL NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('claimed','uncertain'))
             )""")
-            if db.execute("SELECT 1 FROM dns_recovery_reservation LIMIT 1").fetchone():
+            if quarantine(db):
                 return False
-            # Losing the singleton reservation must not erase a consumed
-            # dispatch or authorize recovery while an attempt is unresolved.
-            tables={name.lower():kind for name,kind in db.execute("SELECT name,type FROM sqlite_master")}
-            for name in ("dns_recovery_attempts","dns_recovery_fences"):
-                if name in tables:
-                    if tables[name]!="table":
-                        return False
-                    if db.execute("SELECT 1 FROM "+name+" WHERE dispatch=? LIMIT 1",(dispatch,)).fetchone():
-                        return False
-            if "dns_recovery_attempts" in tables and db.execute(
-                "SELECT 1 FROM dns_recovery_attempts WHERE state IS NULL OR state NOT IN ('verified_reserved') LIMIT 1"
-            ).fetchone():
-                return False
-            # A fence without the corresponding verified attempt is ambiguous.
-            if "dns_recovery_fences" in tables:
-                if "dns_recovery_attempts" not in tables:
-                    if db.execute("SELECT 1 FROM dns_recovery_fences LIMIT 1").fetchone():
-                        return False
-                elif db.execute("""SELECT 1 FROM dns_recovery_fences f
-                    LEFT JOIN dns_recovery_attempts a ON a.dispatch=f.dispatch AND a.role=f.role
-                    WHERE a.dispatch IS NULL LIMIT 1""").fetchone():
-                    return False
             db.execute("INSERT INTO dns_recovery_reservation VALUES (1,?,?,?,'claimed')",(role,dispatch,now))
         return True
     except Exception:
@@ -72,10 +50,21 @@ def mark_uncertain(database, role, dispatch):
 
 
 def quarantine(db):
-    """Existing reservation blocks further recovery; malformed schema fails closed."""
+    """Retained DNS history blocks writes until independently reconciled.
+
+    Even a verified_reserved attempt is not a release record. There is no
+    authorized release procedure yet, so any retained execution evidence
+    without its reservation is an integrity incident, not an empty slot.
+    """
     try:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='dns_recovery_reservation'").fetchone():
-            return False
-        return db.execute("SELECT 1 FROM dns_recovery_reservation LIMIT 1").fetchone() is not None
+        tables={name.lower():kind for name,kind in db.execute("SELECT name,type FROM sqlite_master")}
+        for name in ("dns_recovery_reservation","dns_recovery_attempts",
+                     "dns_recovery_fences","dns_recovery_verification"):
+            if name in tables:
+                if tables[name]!="table":
+                    return True
+                if db.execute("SELECT 1 FROM "+name+" LIMIT 1").fetchone():
+                    return True
+        return False
     except Exception:
         return True
