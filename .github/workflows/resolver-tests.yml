@@ -2,7 +2,10 @@ name: Resolver tests
 on:
   pull_request:
   push:
-    branches: [feature/autoresolver-local-first]
+    branches:
+      - feature/autoresolver-local-first
+      - 'fix/**'
+      - 'gp*/**'
 permissions:
   contents: read
 env:

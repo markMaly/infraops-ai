@@ -1,0 +1,16 @@
+# Test matrix
+
+| Suite | Scope | Distinction | Status |
+|-------|-------|-------------|--------|
+| Unit (`tests/test_*.py`) | Resolver/scripts/upgrades | Hermetic mocks | Required green on PR SHA |
+| Sandbox integration | Bubblewrap candidate smoke | Isolated host, not live infra | Required in CI |
+| DNS operator release | `test_dns_operator_release` | Mock verify flow + release | Added |
+| AI journal validation | `test_ai_backend_journal_validation` | Write-path schema | Added |
+| AI backend health | `test_ai_backend_health` | Probe persistence | Added |
+| DR artifact verifier | `test_cross_site_dr_artifact_verifier` | Attestation dir | Added |
+| Collector partial failure | `test_m69_collect_once` | Queue fail omits resources | Extended |
+| Chaos (`test_chaos_*`) | DNS/WAN/DB/switch/cascade | Simulated faults | Present |
+| Live integration | Physical adapters | Requires isolated lab | BLOCKED without enrollment |
+| 72h soak | M6.9 orchestrator | Real wall-clock only | Prepared; not simulated |
+
+Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: raise critical recovery modules toward 95% with additional regressions after green baseline.

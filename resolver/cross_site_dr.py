@@ -206,6 +206,40 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
     return capacity,tests
 
 
+def load_artifact_verifier(path=None):
+    """Optional local attestation verifier. Missing or invalid config yields None."""
+    import os
+    from pathlib import Path
+    raw = path if path is not None else os.environ.get("INFRAOPS_CROSS_SITE_DR_ATTESTATION_DIR", "")
+    if not isinstance(raw, str) or not raw:
+        return None
+    root = Path(raw)
+    if not root.is_absolute() or root.resolve() != root or not root.is_dir():
+        return None
+
+    def verify(plan, test):
+        try:
+            artifact_id = test.get("artifact_id")
+            digest = test.get("sha256")
+            if not isinstance(artifact_id, str) or not _ID.fullmatch(artifact_id):
+                return False
+            if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                return False
+            marker = root / (artifact_id + ".sha256")
+            if marker.resolve().parent != root or not marker.is_file():
+                return False
+            recorded = marker.read_text(encoding="utf-8").strip().lower()
+            if recorded != digest:
+                return False
+            if test.get("site_id") != plan.get("secondary_site"):
+                return False
+            return True
+        except Exception:
+            return False
+
+    return verify
+
+
 def cross_site_dr_worker():
     import os
     while True:
@@ -218,7 +252,8 @@ def cross_site_dr_worker():
                     from .worker_inputs import env_json, env_flag
                     if env_flag("INFRAOPS_REMOTE_SITE_AGENT_ENABLED"):
                         capacity, tests = cross_site_dr_live_evidence(DB, enrollment, os.environ.get("INFRAOPS_CROSS_SITE_DR_AGENT_ID"), remote_enrollment=env_json("INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT","[]"), remote_keys=json.loads(os.environ.get("INFRAOPS_REMOTE_SITE_AGENT_KEYS","{}")))
-                cross_site_dr_collect(DB, enrollment, capacity, tests)
+                verifier = load_artifact_verifier()
+                cross_site_dr_collect(DB, enrollment, capacity, tests, artifact_verifier=verifier)
         except Exception as exc:
             log_worker_failure('cross_site_dr', exc)
         time.sleep(300)

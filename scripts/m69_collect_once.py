@@ -57,11 +57,17 @@ def collect_once(config, output):
         # Empty or partial inventory must never satisfy all() vacuously.
         if set(report["containers"])!=set(config["containers"]) or set(report["databases"])!={str(i) for i in range(len(config["databases"]))}:
             raise ValueError("Incomplete resource inventory")
-        healthy=ok is True and all(type(row["up"]) is int and row["up"]==1 for group in ("containers","databases") for row in report[group].values())
-        content=resources.prometheus(report)+metrics
+        resources_ok=all(type(row["up"]) is int and row["up"]==1 for group in ("containers","databases") for row in report[group].values())
+        # Queue collection failure must not leave stale resource lines looking healthy.
+        if ok is not True:
+            healthy=False
+            content=metrics+"infraops_soak_collector_queue_partial 1\n"
+        else:
+            healthy=resources_ok is True
+            content=resources.prometheus(report)+metrics+"infraops_soak_collector_queue_partial 0\n"
     except Exception:
         healthy=False
-        content="infraops_soak_queue_up 0\n"
+        content="infraops_soak_queue_up 0\ninfraops_soak_collector_queue_partial 1\n"
     content+=f"infraops_soak_collector_success {int(healthy)}\ninfraops_soak_collector_completed_timestamp_seconds {time.time()}\n"
     atomic_publish(output,content)
     return healthy

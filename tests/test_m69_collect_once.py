@@ -30,9 +30,20 @@ class CollectorTests(unittest.TestCase):
                 self.assertTrue(collector.collect_once(self.config(),root))
             path=Path(root)/"infraops-soak.prom"
             self.assertIn("infraops_soak_collector_success 1\n",path.read_text())
+            self.assertIn("infraops_soak_collector_queue_partial 0\n",path.read_text())
             with patch.object(collector.resources,"collect",side_effect=RuntimeError("secret")):
                 self.assertFalse(collector.collect_once(self.config(),root))
             content=path.read_text()
             self.assertIn("infraops_soak_collector_success 0\n",content)
             self.assertNotIn("secret",content)
+            self.assertNotIn("infraops_soak_containers_up",content)
+
+    def test_queue_failure_omits_resource_metrics(self):
+        report={"timestamp":1,"containers":{"infraops-ai-agent":{"up":1}},"databases":{"0":{"up":1}}}
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(collector.resources,"collect",return_value=report), patch.object(collector.queues,"collect",return_value=(False,"infraops_soak_queue_up 0\n")):
+                self.assertFalse(collector.collect_once(self.config(),root))
+            content=(Path(root)/"infraops-soak.prom").read_text()
+            self.assertIn("infraops_soak_collector_success 0\n",content)
+            self.assertIn("infraops_soak_collector_queue_partial 1\n",content)
             self.assertNotIn("infraops_soak_containers_up",content)

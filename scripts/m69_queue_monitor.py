@@ -76,6 +76,13 @@ def collect(path, now=None):
             emit("agent_stop_observed",int(stop is not None))
             if stop is not None:
                 emit("agent_stop_active",int(stop))
+            # Executor host stop file is independent of the durable UI flag.
+            try:
+                from resolver.executor_guard import executor_stop_active
+                emit("executor_stop_file_observed",1)
+                emit("executor_stop_file_active",int(executor_stop_active()))
+            except Exception:
+                emit("executor_stop_file_observed",0)
             # Direct ledger observations are not proof that the global write gate is open.
             for kind,table,predicate in (
                 ("ordinary","recovery_reservations","state IS NULL OR state NOT IN ('claimed')"),
@@ -209,6 +216,23 @@ def collect(path, now=None):
                 for state in ("read_retry","claimed","uncertain"):
                     count=db.execute("SELECT COUNT(*) FROM jira_delivery WHERE state=?",(state,)).fetchone()[0]
                     emit("jira_delivery",count,'{state="'+state+'"}')
+            for queue_name,table in (("jira_reopen","jira_reopen"),("jira_closure","jira_closure")):
+                emit(queue_name+"_schema_available",int(table in tables))
+                if table in tables:
+                    for state in ("claimed","uncertain","read_retry"):
+                        count=db.execute("SELECT COUNT(*) FROM "+table+" WHERE state IS NULL OR state=?",(state,)).fetchone()[0]
+                        emit(queue_name,count,'{state="'+state+'"}')
+            orphan_ready={"recovery_reservations","resolver_cases"}<=tables
+            emit("orphaned_reservation_schema_available",int(orphan_ready))
+            if orphan_ready:
+                orphaned=db.execute("""SELECT COUNT(*) FROM recovery_reservations r
+                    LEFT JOIN resolver_cases c ON c.id=r.incident AND c.generation=r.generation
+                    WHERE c.id IS NULL""").fetchone()[0]
+                emit("orphaned_reservations",orphaned)
+            dns_release_ready="dns_operator_release" in tables
+            emit("dns_operator_release_schema_available",int(dns_release_ready))
+            if dns_release_ready:
+                emit("dns_operator_releases",db.execute("SELECT COUNT(*) FROM dns_operator_release").fetchone()[0])
         return True,"infraops_soak_queue_up 1\n"+"\n".join(lines)+"\n"
     except sqlite3.Error as exc:
         code=getattr(exc,"sqlite_errorcode",None)

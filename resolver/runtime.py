@@ -315,9 +315,32 @@ def resolver_config(body=None):
 			'runbook': 'alloy_start', 'note': 'Limits apply to Alloy only; other repairs require an operator.'}
 
 
+def resolver_ai_backend_journal_payload(data):
+	"""Fail closed on malformed AI backend journal events before persistence."""
+	if not isinstance(data, dict):
+		raise ValueError('Invalid AI backend journal payload')
+	required = {'backend', 'stage', 'outcome'}
+	if not required.issubset(data) or set(data) - required - {'latency_ms', 'model'}:
+		raise ValueError('Invalid AI backend journal fields')
+	if data['backend'] not in ('local', 'cloud'):
+		raise ValueError('Invalid AI backend identity')
+	if not isinstance(data['stage'], str) or not data['stage'] or len(data['stage']) > 64:
+		raise ValueError('Invalid AI backend stage')
+	if not isinstance(data['outcome'], str) or not data['outcome'] or len(data['outcome']) > 64:
+		raise ValueError('Invalid AI backend outcome')
+	if 'latency_ms' in data and (type(data['latency_ms']) not in (int, float) or data['latency_ms'] < 0):
+		raise ValueError('Invalid AI backend latency')
+	if 'model' in data and (not isinstance(data['model'], str) or len(data['model']) > 128):
+		raise ValueError('Invalid AI backend model')
+	return {key: data[key] for key in data}
+
+
 def resolver_log(db, ident, phase, data):
+	payload = data
+	if phase == 'ai_backend':
+		payload = resolver_ai_backend_journal_payload(data)
 	db.execute('INSERT INTO resolver_journal (incident,ts,phase,data) VALUES (?,?,?,?)',
-			   (ident, time.time(), phase, json.dumps(data, ensure_ascii=True)))
+			   (ident, time.time(), phase, json.dumps(payload, ensure_ascii=True)))
 
 
 # Explicit case transitions. Terminal cases can only recur via ingestion.
