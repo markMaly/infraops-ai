@@ -26,7 +26,7 @@ class RollbackAdmissionTests(unittest.TestCase):
             read,self.f.apply,self.f.restore,health,lambda:True,
             lambda:dict(self.f.checks),self.f.store,lambda:False,
             accepted_adapters={"device":"v1"})
-        self.assertIn(result,("blocked","write_uncertain"))
+        self.assertIn(result,("blocked","uncertain"))
         self.assertGreaterEqual(reads,2)
         self.f.apply.assert_not_called()
         self.f.restore.assert_not_called()
