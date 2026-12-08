@@ -59,7 +59,6 @@ class RecoveryAuthorityTests(unittest.TestCase):
     def authority_stack(self, *, stop=False, trusted=True, distributed=False, forward=False):
         stack = ExitStack()
         stack.enter_context(patch("resolver.recovery_authority.unified_executor_stop_active", return_value=stop))
-        stack.enter_context(patch("resolver.recovery_authority.executor_stop_active", return_value=stop))
         stack.enter_context(patch("resolver.recovery_authority.trusted_agent_database", return_value=trusted))
         stack.enter_context(
             patch(
