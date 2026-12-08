@@ -1,7 +1,9 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: IN PROGRESS on PR #3**
+**Software RC status: CONTINUING on PR #3**  
+**Verified green CI SHA (Resolver + Security + M6.9): `826820ea99156832c59c152d6b80086ded423653`**  
+**Branch HEAD at report time: `d1bc0687d526cce954c63b602d93c2fed17bb5c3` (docs tracker only after green suite)**
 
 | Capability | Implementation | Unit | Integration | Live | Accepted |
 |------------|----------------|------|-------------|------|----------|
