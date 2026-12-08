@@ -61,3 +61,36 @@ class ResourceMonitorTests(unittest.TestCase):
         result=monitor.prometheus(report)
         self.assertIn('infraops_soak_containers_up{container="agent"} 0',result)
         self.assertNotIn("memory_bytes",result)
+
+    def test_host_snapshot_and_prometheus(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            (proc/"meminfo").write_text("MemTotal: 16384 kB\nMemAvailable: 8192 kB\nSwapTotal: 1024 kB\nSwapFree: 512 kB\n")
+            (proc/"uptime").write_text("100.5 200.0\n")
+            (proc/"loadavg").write_text("0.10 0.20 0.30 1/100 42\n")
+            result=monitor.sample_host(proc,proc)
+            self.assertEqual(result["up"],1)
+            self.assertEqual(result["memory_total_bytes"],16384*1024)
+            self.assertEqual(result["memory_available_bytes"],8192*1024)
+            self.assertEqual(result["swap_free_bytes"],512*1024)
+            self.assertEqual(result["uptime_seconds"],100.5)
+            self.assertEqual(result["load15"],0.30)
+            output=monitor.prometheus(dict(timestamp=100,host=result,containers={},databases={}))
+            self.assertIn("infraops_soak_host_up 1",output)
+            self.assertIn("infraops_soak_host_memory_available_bytes 8388608",output)
+
+    def test_invalid_host_evidence_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            (proc/"uptime").write_text("100 200")
+            (proc/"loadavg").write_text("0 0 0")
+            valid="MemTotal: 100 kB\nMemAvailable: 50 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+            for value in (valid.replace("50 kB","101 kB"),valid+"MemTotal: 100 kB\n",valid.replace("50 kB","50 MB"),""):
+                (proc/"meminfo").write_text(value)
+                self.assertEqual(monitor.sample_host(proc,proc),{"up":0})
+            (proc/"meminfo").write_text(valid)
+            (proc/"loadavg").write_text("nan 0 0")
+            self.assertEqual(monitor.sample_host(proc,proc),{"up":0})
+            (proc/"loadavg").write_text("0 0 0")
+            (proc/"uptime").write_text("-1 0")
+            self.assertEqual(monitor.sample_host(proc,proc),{"up":0})
