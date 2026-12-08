@@ -73,7 +73,7 @@ class ProductionHostFlows(unittest.TestCase):
             self.assertEqual(prefix,"/usr/local/sbin/infraops-device-write")
             result=helper.execute(self.db,self.policy,kind,target,action,int(token),dispatch,expected,run=self.run_command)
             return (0 if result=="applied" else 1,result)
-        with patch.object(adapter,"production_dispatch_token",return_value=9):
+        with patch.object(adapter,"production_dispatch_token",return_value=9),patch("resolver.recovery_authority.authorize_transport_write",return_value={"allowed":True,"reason":"ok"}),patch("resolver.executor_guard.unified_executor_stop_active",return_value=False):
             self.assertTrue(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
             self.assertFalse(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
         self.assertEqual(len(self.calls),1)
@@ -116,7 +116,7 @@ class ProductionHostFlows(unittest.TestCase):
                     return (0 if result=="applied" else 1,result)
                 config={"device_fencing":"host-helper-v1"}
                 dispatch=format(i,"064x")
-                with patch.object(adapter,"production_dispatch_token",return_value=i):
+                with patch.object(adapter,"production_dispatch_token",return_value=i),patch("resolver.recovery_authority.authorize_transport_write",return_value={"allowed":True,"reason":"ok"}),patch("resolver.executor_guard.unified_executor_stop_active",return_value=False):
                     self.assertTrue(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
                     self.assertFalse(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
                 self.assertEqual(calls,[[executable,"apply",resource]])

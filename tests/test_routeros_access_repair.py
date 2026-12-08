@@ -25,6 +25,9 @@ class AccessRepairTests(unittest.TestCase):
         for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_ACCESS_REPAIR":"1"});p.start();self.addCleanup(p.stop)
+        # Authority is ledger-backed; unit tests inject transport only and mock the gate.
+        p=patch("resolver.recovery_authority.authorize_transport_write",return_value={"allowed":True,"reason":"ok"});p.start();self.addCleanup(p.stop)
+        p=patch("resolver.executor_guard.unified_executor_stop_active",return_value=False);p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_access_enable","device":"switch","interface":"ether5","dispatch_id":"a"*64}
     def test_fixed_enable_and_verification(self):
         self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"executed")
