@@ -76,7 +76,7 @@ class DnsPeerProtectionTests(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             db.execute("CREATE TABLE dns_recovery_attempts(dispatch TEXT PRIMARY KEY,role TEXT,started REAL,state TEXT)")
             db.execute("INSERT INTO dns_recovery_attempts VALUES (?,?,90,'verified_reserved')",("a"*64,"dns1"))
-        self.assertFalse(self.attempt("dns1","a"*64"))
+        self.assertFalse(self.attempt("dns1","a"*64))
 
     def test_retained_history_blocks_global_quarantine_without_reservation(self):
         from resolver.executor_guard import distributed_coordination_quarantine
