@@ -46,6 +46,31 @@ def _http_json(method, url, payload=None, timeout=5):
         return exc.code, body
 
 
+def verified_http_recovery(result, *, dispatch, generation, resource):
+    """Require explicit successful recovery and matching verification evidence.
+
+    This checks the HTTP result contract, not external resource causality.
+    """
+    if not isinstance(result, dict) or result.get("status") != "completed":
+        return False
+    if type(result.get("writes")) is not int or result["writes"] != 1:
+        return False
+    evidence = result.get("verification")
+    return (
+        isinstance(evidence, dict)
+        and evidence.get("dispatch") == dispatch
+        and type(evidence.get("generation")) is int
+        and type(generation) is int
+        and generation > 0
+        and evidence["generation"] == generation
+        and evidence.get("resource") == resource
+        and evidence.get("source") == "staging_http_probe"
+        and evidence.get("outcome") == "passed"
+        and evidence.get("observed_state") == "healthy"
+        and evidence.get("expected_state") == "healthy"
+    )
+
+
 def run_scenarios():
     from resolver.lab_multi_step import execute_lab_dns_then_app, reconcile_lab_multi_step
     from resolver.lab_rollback_adapters import (
@@ -279,16 +304,18 @@ def run_scenarios():
                 agent + "/v1/recovery/reserve",
                 {"incident": "INC-HTTP", "dispatch": dispatch, "target": "service:staging-app"},
             )
-            _, executed = _http_json(
+            execute_code, executed = _http_json(
                 "POST",
                 agent + "/v1/recovery/execute",
-                {"incident": "INC-HTTP", "dispatch": dispatch, "dns_peer_healthy": True},
+                {"incident": "INC-HTTP", "dispatch": dispatch},
             )
             if ingested.get("phase") not in ("ingested", "reopened") or reserved.get("status") != "admitted":
                 failures.append("http_reserve:" + json.dumps(reserved, sort_keys=True)[:300])
             if reserved.get("executable") is not True:
                 failures.append("http_admission:" + json.dumps(reserved, sort_keys=True)[:300])
-            if executed.get("status") not in ("completed", "resolved", "verification_failed"):
+            if execute_code != 200 or not verified_http_recovery(
+                executed, dispatch=dispatch, generation=ingested.get("generation"), resource="service:staging-app"
+            ):
                 failures.append("http_execute:" + json.dumps(executed, sort_keys=True)[:300])
             # Denied admission must not be executable.
             deny_dispatch = "2" * 64
@@ -332,7 +359,7 @@ def run_scenarios():
             _, stopped_exec = _http_json(
                 "POST",
                 agent + "/v1/recovery/execute",
-                {"incident": "INC-STOP", "dispatch": stop_dispatch, "dns_peer_healthy": True},
+                {"incident": "INC-STOP", "dispatch": stop_dispatch},
             )
             if stop_reserved.get("status") != "admitted" or stopped_exec.get("status") != "blocked":
                 failures.append("http_emergency_stop")
@@ -348,7 +375,7 @@ def main():
     if failures:
         print("FAIL", ",".join(failures))
         return 1
-    print("PASS staging acceptance scenarios A-J", time.time())
+    print("PASS lab simulations and configured HTTP contract checks; not full external acceptance A-J", time.time())
     return 0
 
 
