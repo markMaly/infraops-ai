@@ -22,6 +22,7 @@ def validate(entries):
     endpoints=set()
     devices={}
     serials={}
+    identities={}
     for raw in entries:
         if not isinstance(raw,dict) or set(raw)!=FIELDS:
             raise ValueError("Invalid enrollment fields")
@@ -42,6 +43,7 @@ def validate(entries):
             raise ValueError("Only access ports eligible")
         device=row["device"].lower()
         serial=row["serial"].lower()
+        identity=row["identity"].lower()
         physical=(serial,row["port"].lower())
         obj=(serial,row["object_id"].lower())
         if physical in ports or obj in objects or row["mac"] in macs or row["endpoint"].lower() in endpoints:
@@ -50,6 +52,9 @@ def validate(entries):
             raise ValueError("Conflicting device identity")
         if serial in serials and serials[serial]!=device:
             raise ValueError("Device alias conflict")
+        if identity in identities and identities[identity]!=serial:
+            raise ValueError("RouterOS identity shared by different devices")
+        identities[identity]=serial
         devices[device]=(serial,row["identity"])
         serials[serial]=device
         ports.add(physical)
@@ -77,7 +82,7 @@ def review(entries, device, port, observation, now=None):
         row=matches[0]
         now=time.time() if now is None else now
         stamp=observation.get("observed")
-        if type(now) not in (int,float) or not math.isfinite(now) or type(stamp) not in (int,float) or not math.isfinite(stamp) or not 0<=now-stamp<=30:
+        if type(now) not in (int,float) or not math.isfinite(now) or type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp<0 or not 0<=now-stamp<=30:
             return result
         for key,value in row.items():
             observed=observation.get(key)
