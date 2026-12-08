@@ -32,8 +32,18 @@ def _http_json(method, url, payload=None, timeout=5):
         method=method,
         headers={"Content-Type": "application/json"} if data else {},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw else {"error": raw}
+        except json.JSONDecodeError:
+            body = {"error": raw[:500], "http_status": exc.code}
+        body.setdefault("http_status", exc.code)
+        return exc.code, body
 
 
 def run_scenarios():
@@ -232,8 +242,8 @@ def run_scenarios():
                     or reopen.get("recurrence", 0) < 1
                 ):
                     failures.append("I_jira_recurrence")
-            except Exception:
-                failures.append("I_jira_recurrence")
+            except Exception as exc:
+                failures.append(f"I_jira_recurrence:{type(exc).__name__}:{exc}")
 
         # Scenario J – database restore continuity: re-open DB and ensure history markers survive.
         with sqlite3.connect(db) as conn:
@@ -327,8 +337,8 @@ def run_scenarios():
             if stop_reserved.get("status") != "admitted" or stopped_exec.get("status") != "blocked":
                 failures.append("http_emergency_stop")
             _http_json("POST", agent + "/v1/emergency-stop", {"action": "clear"})
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
-            failures.append("agent_http")
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            failures.append(f"agent_http:{type(exc).__name__}:{exc}")
 
     return failures
 

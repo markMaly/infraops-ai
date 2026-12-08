@@ -411,6 +411,7 @@ def ingest_incident(payload):
     if not isinstance(alert, dict):
         raise ValueError("Invalid alert")
     fingerprint = _fingerprint(alert)
+    jira_action = None
     with LOCK, closing(sqlite3.connect(DB)) as db, db:
         prior = db.execute(
             """SELECT generation,phase,jira,recurrence FROM resolver_cases
@@ -442,14 +443,12 @@ def ingest_incident(payload):
             (f"incident:{incident}:phase", phase, time.time()),
         )
         if jira:
-            enqueue_jira(
-                incident,
+            jira_action = (
                 "transition",
                 {"key": jira, "transition_id": "11", "body": "reopened by recurrence"},
             )
         else:
-            enqueue_jira(
-                incident,
+            jira_action = (
                 "create",
                 {
                     "fields": {
@@ -460,6 +459,8 @@ def ingest_incident(payload):
                     }
                 },
             )
+    if jira_action is not None:
+        enqueue_jira(incident, jira_action[0], jira_action[1])
     _touch_heartbeat("incident", last_op="ingest", current_task=incident)
     return {
         "incident": incident,

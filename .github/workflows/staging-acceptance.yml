@@ -149,9 +149,19 @@ jobs:
           set -e
           if [[ "$RC" -ne 0 ]]; then
             echo "acceptance failed rc=$RC"
+            echo "::error::staging acceptance scenarios failed"
+            sed -n '1,40p' /tmp/acceptance-scenarios.txt || true
             cat /tmp/ready-final.json || true
             curl -sS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/ready || true
             docker compose -f staging/docker-compose.yml logs --no-color --tail=120 agent || true
+            # Emit failure line into job summary for unauthenticated diagnosis.
+            mkdir -p "${GITHUB_STEP_SUMMARY%/*}" 2>/dev/null || true
+            {
+              echo "## Staging acceptance failure"
+              echo '```'
+              cat /tmp/acceptance-scenarios.txt || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
             exit "$RC"
           fi
 
