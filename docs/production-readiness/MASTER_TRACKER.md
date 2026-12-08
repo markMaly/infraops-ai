@@ -10,7 +10,10 @@ Updated: 2026-12-08 (Phase V continuation)
 | GP1.0 | PR5-AUD-001 | P0 | DNS fail-open / exact transport evidence | Implemented | Done | Staging CI green at `03116e3` | dns live probe + staging | `d195a4a`…`8c0ebe9` | PASS | — | Live DNS writes | Keep write-blocked |
 | GP1.0 | PR5-AUD-002 | P0 | False-positive HTTP recovery evidence | Implemented | Done | Staging CI green at `03116e3` | acceptance_scenarios | `9db9816`…`03116e3` | PASS | — | External target | Continue PR5-AUD-005 |
 | GP1.0 | PR5-AUD-003 | P0 | Unverified incident closure | Implemented | Done | Staging CI green at `b79cb1d` | staging close endpoint | `ebaa95e`…`b79cb1d` | PASS | — | Broader lifecycle | Expand closure matrix |
-| GP1.0 | PR5-AUD-004 | P0 | Atomic admitted→executing CAS | Implemented | Done | Pending CI | `execution_admission.py`, agent, lab_multi_step | pending | Pending | — | Multi-process crash | Wire external target |
+| GP1.0 | PR5-AUD-004 | P0 | Atomic admitted→executing CAS | Implemented | Done | CI green at `e9974fb` | `execution_admission.py`, agent, lab_multi_step | `5f31cec` | PASS | — | Multi-process crash | Keep |
+| GP1.0 | PR5-AUD-005 | P1 | External recovery target | Implemented | Done | CI green at `e9974fb` | `recovery_target.py` + transport | `e9974fb` | PASS | — | Scenario A evidence | Expand |
+| GP1.0 | PR5-AUD-007 | P1 | Monitoring connectivity | Implemented | Partial | Pending CI | compose + prometheus.yml | pending | Pending | — | Grafana probe | CI |
+| GP1.0 | PR5-AUD-008 | P1 | Jira outbox claim states | Implemented | Partial | Pending CI | staging jira_tick | pending | Pending | — | Ambiguous reconcile | CI |
 | GP1.0 | PR4-AUD-001 | P1 | QNAP SID contract without truncation | Implemented | Done | Pending CI | `qnap_session.py`, adapters, tests | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR4-AUD-002 | P1 | Staging readiness polling/reliability | Implemented | Workflow | Pending CI | `staging-acceptance.yml` | pending | Pending | Docker | — | Staging CI |
 | GP1.0 | PR4-AUD-003 | P0 | Remove runtime safety mocking | Implemented | Smoke guard | Pending CI | `staging/agent_entrypoint.py` | pending | Pending | Trusted DB perms | — | Staging CI |
