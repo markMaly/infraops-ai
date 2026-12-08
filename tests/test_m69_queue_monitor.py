@@ -6,7 +6,7 @@ from scripts import m69_queue_monitor as monitor
 
 class QueueMonitorTests(unittest.TestCase):
     def test_queue_and_heartbeat(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
             path=Path(root)/"test.db"
             with sqlite3.connect(path) as db:
                 db.executescript("""
@@ -33,7 +33,7 @@ class QueueMonitorTests(unittest.TestCase):
                 self.assertIn(key, parsed)
                 self.assertEqual(float(parsed[key]), float(expected))
     def test_missing_database_and_schema(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
             path=Path(root)/"test.db"
             self.assertEqual(monitor.collect(path),(False,"infraops_soak_queue_up 0\n"))
             self.assertFalse(path.exists())

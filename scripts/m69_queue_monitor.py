@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 import math
 from pathlib import Path
+import re
 import sqlite3
 import time
 
@@ -207,6 +208,29 @@ def collect(path, now=None):
                     emit("ai_backend_observations",sum(counts.values()),'{backend="'+backend+'"}')
                     for outcome,count in counts.items():
                         emit("ai_backend_recent_events",count,'{backend="'+backend+'",outcome="'+outcome+'"}')
+            # Active probe persistence table (model-list vs inference remain distinct).
+            probe_ready="ai_backend_health" in tables
+            emit("ai_backend_health_schema_available",int(probe_ready))
+            if probe_ready:
+                for backend,observed,raw in db.execute("SELECT backend,observed,result FROM ai_backend_health"):
+                    if backend not in ("local","cloud"):
+                        continue
+                    age(now,observed)
+                    fresh=int(-5<=now-observed<=900)
+                    emit("ai_backend_probe_fresh",fresh,'{backend="'+backend+'"}')
+                    try:
+                        payload=json.loads(raw)
+                        status=payload.get("status") if isinstance(payload,dict) else "unverified"
+                    except Exception:
+                        status="unverified"
+                    if not isinstance(status,str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}",status or ""):
+                        status="unverified"
+                    emit("ai_backend_probe_status",1,'{backend="'+backend+'",status="'+status+'"}')
+                    # Never claim inference health from model_available alone.
+                    inference_up=0
+                    model_list_up=int(status=="model_available" and fresh==1)
+                    emit("ai_backend_model_list_up",model_list_up,'{backend="'+backend+'"}')
+                    emit("ai_backend_inference_up",inference_up,'{backend="'+backend+'"}')
             jira_ready={"resolver_jira_outbox","jira_delivery"}<=tables
             emit("jira_schema_available",int(jira_ready))
             if jira_ready:
