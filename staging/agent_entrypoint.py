@@ -669,7 +669,9 @@ def staging_dns_peers_healthy():
             result[row["role"]]["device"] == row["device"]
             and result[row["role"]]["address"] == row["address"]
             and result[row["role"]]["independent_dns_health"] is True
-            and result[row["role"]]["dns_transports"] == {"udp": True, "tcp": True}
+            and set(result[row["role"]]["dns_transports"]) == {"udp", "tcp"}
+            and all(result[row["role"]]["dns_transports"][protocol] is True
+                    for protocol in ("udp", "tcp"))
             for row in enrollment
         )
     except Exception:
