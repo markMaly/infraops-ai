@@ -150,6 +150,7 @@ services:
       INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
       INFRAOPS_STAGING_BIND: 0.0.0.0
       INFRAOPS_STAGING_PORT: "8090"
+      INFRAOPS_UBUNTU_SELF_HEAL: "0"
     volumes:
       - staging-agent:/var/lib/infraops
       - staging-run:/run/infraops-executor

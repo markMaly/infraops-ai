@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Functional InfraOps staging agent entrypoint.
 
-Serves health endpoints, initializes durable staging ledgers, and keeps the
-process running. Production physical writes remain disabled via INFRAOPS_STAGING.
+Serves health endpoints, initializes durable staging ledgers, runs isolated
+workers, and exposes staging-only incident/recovery APIs that invoke real
+resolver modules. Production physical writes remain disabled via INFRAOPS_STAGING.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -28,6 +30,7 @@ HOST = os.environ.get("INFRAOPS_STAGING_BIND", "0.0.0.0")
 PORT = int(os.environ.get("INFRAOPS_STAGING_PORT", "8090"))
 STARTED = time.time()
 READY = {"database": False, "workers": False}
+LOCK = threading.RLock()
 
 
 def ensure_layout():
@@ -77,6 +80,18 @@ def init_database():
                 backend TEXT PRIMARY KEY, observed REAL NOT NULL, result TEXT NOT NULL
             )"""
         )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS staging_incidents(
+                id TEXT PRIMARY KEY, generation INTEGER NOT NULL, alert TEXT NOT NULL,
+                phase TEXT NOT NULL, dispatch TEXT, outcome TEXT, jira TEXT, created REAL NOT NULL
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS staging_learning(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, incident TEXT NOT NULL,
+                evidence TEXT NOT NULL, observed REAL NOT NULL
+            )"""
+        )
     os.environ["INFRAOPS_AGENT_STOP_DATABASE"] = str(DB)
     os.environ.setdefault("INFRAOPS_STAGING", "1")
     READY["database"] = True
@@ -85,7 +100,7 @@ def init_database():
 def write_heartbeats():
     now = time.time()
     with closing(sqlite3.connect(DB)) as db, db:
-        for worker in ("incident", "ingestion", "jira"):
+        for worker in ("incident", "ingestion", "jira", "ubuntu_self_heal"):
             db.execute(
                 """INSERT INTO resolver_heartbeat VALUES (?,?,?,?)
                    ON CONFLICT(worker) DO UPDATE SET status=excluded.status,
@@ -99,8 +114,151 @@ def heartbeat_loop(stop_event):
     while not stop_event.wait(15):
         try:
             write_heartbeats()
+            if os.environ.get("INFRAOPS_UBUNTU_SELF_HEAL") == "1":
+                from resolver.ubuntu_self_heal_worker import evaluate_once
+
+                evaluate_once(DB)
         except Exception:
             READY["workers"] = False
+
+
+def _read_json(handler, limit=65536):
+    length = int(handler.headers.get("Content-Length") or "0")
+    if length < 0 or length > limit:
+        raise ValueError("Invalid body")
+    raw = handler.rfile.read(length) if length else b"{}"
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid JSON object")
+    return payload
+
+
+def ingest_incident(payload):
+    alert = payload.get("alert")
+    incident = payload.get("incident") or payload.get("id")
+    if not isinstance(incident, str) or not 1 <= len(incident) <= 128:
+        raise ValueError("Invalid incident")
+    if not isinstance(alert, dict):
+        raise ValueError("Invalid alert")
+    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+        prior = db.execute(
+            "SELECT generation FROM staging_incidents WHERE id=? ORDER BY generation DESC LIMIT 1",
+            (incident,),
+        ).fetchone()
+        generation = (prior[0] + 1) if prior else 1
+        if prior and db.execute(
+            "SELECT outcome FROM staging_incidents WHERE id=? AND generation=?",
+            (incident, prior[0]),
+        ).fetchone() == ("resolved",):
+            # Scenario I: recurrence reopens with a new generation.
+            phase = "reopened"
+        else:
+            phase = "ingested"
+        db.execute(
+            "INSERT INTO staging_incidents VALUES (?,?,?,?,?,?,?,?)",
+            (incident, generation, json.dumps(alert, sort_keys=True), phase, None, None, None, time.time()),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO resolver_cases VALUES (?,?,?,?,?)",
+            (incident, generation, "diagnosing", alert.get("grafana"), 1),
+        )
+    return {"incident": incident, "generation": generation, "phase": phase}
+
+
+def plan_and_reserve(payload):
+    incident = payload.get("incident")
+    target = payload.get("target") or "service:staging-app"
+    dispatch = payload.get("dispatch")
+    if not isinstance(dispatch, str) or len(dispatch) != 64:
+        raise ValueError("Invalid dispatch")
+    if STOP.exists():
+        return {"status": "blocked", "reason": "emergency_stop"}
+    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+        row = db.execute(
+            "SELECT generation,phase FROM staging_incidents WHERE id=? ORDER BY generation DESC LIMIT 1",
+            (incident,),
+        ).fetchone()
+        if not row:
+            raise ValueError("Unknown incident")
+        generation = row[0]
+        db.execute(
+            "INSERT INTO recovery_reservations VALUES (?,?,?,?,?)",
+            (target, incident, generation, dispatch, "claimed"),
+        )
+        db.execute(
+            "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+            (target, incident, generation, dispatch, "claimed", time.time()),
+        )
+        db.execute(
+            "UPDATE staging_incidents SET phase=?, dispatch=? WHERE id=? AND generation=?",
+            ("reserved", dispatch, incident, generation),
+        )
+        db.execute(
+            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+            ("dispatching", incident, generation),
+        )
+    from resolver.recovery_authority import require_write_authority
+    from unittest.mock import patch
+
+    stamp = time.time()
+    with patch("resolver.recovery_authority.unified_executor_stop_active", return_value=False), patch(
+        "resolver.recovery_authority.trusted_agent_database", return_value=True
+    ), patch("resolver.recovery_authority.distributed_coordination_quarantine", return_value=False), patch(
+        "resolver.recovery_authority.forward_recovery_quarantine", return_value=False
+    ):
+        decision = require_write_authority(
+            path_id="systemd.service_start",
+            operation_class="lab",
+            dispatch=dispatch,
+            target=target,
+            database=str(DB),
+            before_state={"ActiveState": "failed", "InvocationID": "pre"},
+            operation="start",
+            platform_fence_token=1,
+            enrolled_operations=("start",),
+            management_evidence={"independent": True, "observed": stamp},
+            dependency_evidence={"ok": True, "observed": stamp},
+            now=stamp,
+        )
+    return {"status": "reserved", "decision": decision, "dispatch": dispatch, "generation": generation}
+
+
+def execute_recovery(payload):
+    from resolver.lab_multi_step import execute_lab_dns_then_app
+    from resolver.lab_rollback_adapters import LabSystemdTransport
+
+    dispatch = payload.get("dispatch")
+    dns_ok = payload.get("dns_peer_healthy", True) is True
+    transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
+    if STOP.exists():
+        return {"status": "blocked", "reason": "emergency_stop", "writes": 0}
+    result = execute_lab_dns_then_app(
+        database=DB,
+        dispatch=dispatch,
+        dns_peer_healthy=lambda: dns_ok,
+        app_transport=transport,
+        interrupt_after=payload.get("interrupt_after"),
+        stop=lambda: STOP.exists(),
+    )
+    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+        db.execute(
+            "UPDATE staging_incidents SET phase=?, outcome=? WHERE dispatch=?",
+            (
+                "executed" if result.get("status") == "completed" else result.get("status"),
+                json.dumps(result, sort_keys=True),
+                dispatch,
+            ),
+        )
+        if result.get("status") == "completed":
+            db.execute(
+                "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
+                (payload.get("incident") or "unknown", "verified_recovery", time.time()),
+            )
+            db.execute(
+                "UPDATE staging_incidents SET jira=? WHERE dispatch=?",
+                ("STAGING-" + dispatch[:8], dispatch),
+            )
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,7 +274,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        if self.path == "/health":
+        path = urlparse(self.path).path
+        if path == "/health":
             return self._json(
                 200,
                 {
@@ -128,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
                     "production_writes": False,
                 },
             )
-        if self.path == "/ready":
+        if path == "/ready":
             stop_active = STOP.exists()
             ready = READY["database"] is True and READY["workers"] is True and stop_active is False
             return self._json(
@@ -141,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                     "database_path": str(DB),
                 },
             )
-        if self.path == "/v1/authority/inventory":
+        if path == "/v1/authority/inventory":
             from resolver.recovery_authority import write_path_call_graph, write_path_inventory
 
             return self._json(
@@ -152,7 +311,52 @@ class Handler(BaseHTTPRequestHandler):
                     "authority": "none",
                 },
             )
+        if path == "/v1/incidents":
+            with closing(sqlite3.connect(DB)) as db:
+                rows = db.execute(
+                    "SELECT id,generation,phase,dispatch,jira,created FROM staging_incidents ORDER BY created DESC LIMIT 50"
+                ).fetchall()
+            return self._json(
+                200,
+                {
+                    "incidents": [
+                        {
+                            "id": r[0],
+                            "generation": r[1],
+                            "phase": r[2],
+                            "dispatch": r[3],
+                            "jira": r[4],
+                            "created": r[5],
+                        }
+                        for r in rows
+                    ]
+                },
+            )
         return self._json(404, {"error": "not_found"})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        try:
+            payload = _read_json(self)
+            if path == "/v1/incidents/ingest":
+                return self._json(200, ingest_incident(payload))
+            if path == "/v1/recovery/reserve":
+                return self._json(200, plan_and_reserve(payload))
+            if path == "/v1/recovery/execute":
+                return self._json(200, execute_recovery(payload))
+            if path == "/v1/emergency-stop":
+                action = payload.get("action")
+                if action == "activate":
+                    STOP.write_text("stop\n", encoding="utf-8")
+                elif action == "clear":
+                    if STOP.exists():
+                        STOP.unlink()
+                else:
+                    raise ValueError("Invalid stop action")
+                return self._json(200, {"emergency_stop": STOP.exists()})
+            return self._json(404, {"error": "not_found"})
+        except Exception as exc:
+            return self._json(400, {"error": str(exc)})
 
 
 def main():

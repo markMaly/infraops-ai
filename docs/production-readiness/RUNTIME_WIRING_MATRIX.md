@@ -10,7 +10,8 @@ Updated during Phase III.
 | `resolver/dns_operator_release.py` | Runtime integrated | `reconciliation_cli release-dns` | N/A | Lab CLI; production needs enrolled verifier |
 | `resolver/ai_backend_health.py` | Runtime integrated | `ai_backend_health_worker` | optional | Enabled by env flag |
 | `resolver/cross_site_dr.py` | Runtime integrated | `cross_site_dr_worker` | optional | Attestation verifier enrolled by dir |
-| `resolver/ubuntu_host_adapter.py` | Library / partial | staging/collector candidates | pending | Network/self-heal contracts expanding |
+| `resolver/ubuntu_host_adapter.py` | Runtime integrated | staging agent + collector | optional | JSON network + admit_self_restart |
+| `resolver/ubuntu_self_heal_worker.py` | Runtime integrated | staging heartbeat loop / host worker | optional | Enabled by INFRAOPS_UBUNTU_SELF_HEAL=1 |
 | `resolver/qnap_session.py` | Runtime integrated | `integration_http_adapters.qnap_probe` | N/A | Session contract on probe |
 | `resolver/routeros_access_repair.py` | Runtime integrated | access enable apply | executor | Authority before CLI write |
 | `resolver/wan_autonomous_healing.py` | Runtime integrated | `wan_autonomous_collect` worker | optional | Composes Starlink/Teltonika libs |

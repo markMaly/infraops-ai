@@ -37,7 +37,7 @@ jobs:
           curl -fsS http://127.0.0.1:8090/health
           curl -fsS http://127.0.0.1:8090/v1/authority/inventory
           python staging/acceptance_smoke.py
-          INFRAOPS_STAGING=1 python staging/acceptance_scenarios.py
+          INFRAOPS_STAGING=1 INFRAOPS_STAGING_AGENT_URL=http://127.0.0.1:8090 python staging/acceptance_scenarios.py
       - name: Unit regression for Phase III gates
         run: |
           python -m unittest \
@@ -47,6 +47,7 @@ jobs:
             tests.test_lab_rollback_adapters \
             tests.test_lab_multi_step \
             tests.test_ubuntu_host_adapter \
+            tests.test_ubuntu_self_heal_worker \
             tests.test_m69_collect_once -q
       - name: Emergency Stop smoke
         run: |

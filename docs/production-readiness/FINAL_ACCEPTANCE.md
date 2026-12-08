@@ -3,7 +3,8 @@
 **Release candidate status: NO-GO for production physical writes**  
 **Software RC status: CONTINUING on PR #3 (Phase III runtime integration)**  
 **Audited baseline: `d999824bac74c4dc5681f1bebef2a425dc985355`**  
-**Verified green CI SHA: update after CI on the Phase III commit**  
+**Phase III implementation tip: branch `fix/bug-201-202-forward-quarantine` (see `PHASE3_STATUS.md`)**  
+**Verified green CI SHA: pending after Resolver/Security/Staging workflows on tip**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 
 | Capability | Implementation | Unit | Integration | Live | Accepted |

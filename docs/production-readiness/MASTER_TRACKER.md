@@ -13,7 +13,8 @@ Updated: 2026-12-08 (Phase III)
 | GP1.0 | PR3-AUD-004 | P1 | Functional staging agent entrypoint | Done | Smoke | Staging | `staging/agent_entrypoint.py`, Dockerfile | pending | Pending | Docker | — | CI workflow |
 | GP1.0 | PR3-AUD-005 | P1 | Isolated staging compose + monitoring | Done | Smoke | Staging | `staging/docker-compose.yml`, CoreDNS | pending | Pending | Docker | Full scrape proof | Run acceptance |
 | GP1.4.3 | PR3-AUD-006 | P1 | Ubuntu network JSON + route/iface bind | Done | Done | Host pending | `ubuntu_host_adapter.py` | pending | Pending | Host probes | — | Periodic collect |
-| GP1.4.3 | PR3-AUD-007 | P1 | Ubuntu self-heal admission from state | Partial | Done | Lab only | `ubuntu_host_adapter.py` | pending | Pending | Watchdog | Prod reboot | Keep disabled |
+| GP1.4.3 | PR3-AUD-007 | P1 | Ubuntu self-heal admission from state | Done | Done | Lab only | `ubuntu_self_heal_worker.py` | pending | Pending | Watchdog | Prod reboot | Keep disabled |
+| GP1.0 | STAGE-E2E | P1 | Staging acceptance scenarios A–J | Done | Done | Staging | `staging/acceptance_scenarios.py` | pending | Pending | Agent URL | Full compose scrape | CI staging job |
 | GP1.2 | PR3-AUD-008 | P1 | Collector host evidence integrity | Done | Done | Staging scrape | `m69_collect_once.py` | pending | Pending | Linux host | — | Alert rules |
 | GP1.3 | PR3-AUD-009 | P1 | Executable lab rollback adapters | Done | Done | Not production | `lab_rollback_adapters.py` | pending | Pending | Staging | Keep PRODUCTION_* empty | Enrollment |
 | GP1.3 | MS-LAB | P1 | Executable lab multi-step DNS→app | Done | Done | Not production | `lab_multi_step.py` | pending | Pending | Staging | Keep PRODUCTION_* empty | Enrollment |

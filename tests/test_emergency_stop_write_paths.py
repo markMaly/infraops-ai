@@ -146,7 +146,7 @@ class EmergencyStopExecutorIntegrationTests(unittest.TestCase):
                 self.assertEqual(mod.routeros_access_repair_dispatch(q)["status"], "blocked")
             run.assert_not_called()
 
-    def test_dns_operator_release_blocks_on_stop(self):
+    def test_dns_operator_release_blocks_when_not_quiescent_stopped(self):
         from resolver.dns_operator_release import operator_release_dns_quarantine
 
         result = operator_release_dns_quarantine(
@@ -160,6 +160,78 @@ class EmergencyStopExecutorIntegrationTests(unittest.TestCase):
             stopped=lambda: False,
         )
         self.assertEqual(result, "blocked")
+
+    def test_maintenance_write_stop_blocks_ssh(self):
+        from resolver import production_device_adapters as pda
+
+        ssh = Mock(return_value=(0, "applied"))
+        with patch.object(pda, "production_dispatch_token", return_value=2), patch.object(
+            pda, "executor_stop_active", return_value=True
+        ):
+            self.assertFalse(
+                pda.production_maintenance_write(
+                    {"device_fencing": "host-helper-v1"},
+                    "lab",
+                    "plex",
+                    "resource",
+                    "a" * 64,
+                    ssh,
+                )
+            )
+        ssh.assert_not_called()
+
+    def test_lab_multi_step_stop_between_steps(self):
+        from resolver.lab_multi_step import execute_lab_dns_then_app
+        from resolver.lab_rollback_adapters import LabSystemdTransport
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
+            db = Path(root) / "lab.sqlite"
+            db.touch()
+            with patch.dict("os.environ", {"INFRAOPS_STAGING": "1"}):
+                result = execute_lab_dns_then_app(
+                    database=db,
+                    dispatch="e" * 64,
+                    dns_peer_healthy=lambda: True,
+                    app_transport=LabSystemdTransport(),
+                    stop=lambda: True,
+                )
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result.get("writes", 0), 0)
+
+    def test_lab_rollback_stop_blocks_apply(self):
+        from resolver.lab_rollback_adapters import LabSystemdTransport, execute_lab_systemd_start_and_rollback
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
+            db = Path(root) / "lab.sqlite"
+            db.touch()
+            with patch.dict("os.environ", {"INFRAOPS_STAGING": "1"}), patch(
+                "resolver.lab_rollback_adapters.unified_executor_stop_active", return_value=True
+            ):
+                result = execute_lab_systemd_start_and_rollback(
+                    database=db,
+                    dispatch="f" * 64,
+                    transport=LabSystemdTransport(),
+                )
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["reason"], "emergency_stop")
+
+    def test_authorize_transport_write_stop_blocks(self):
+        from resolver.recovery_authority import authorize_transport_write
+
+        with patch("resolver.recovery_authority.unified_executor_stop_active", return_value=True):
+            decision = authorize_transport_write(
+                path_id="routeros.poe_lab",
+                operation_class="lab",
+                dispatch="a" * 64,
+                target="poe:lab",
+                before_state={"port": "ether8"},
+                operation="cycle",
+                platform_fence_token=1,
+                management_evidence={"independent": True, "observed": 1},
+                dependency_evidence={"ok": True, "observed": 1},
+            )
+        self.assertFalse(decision["allowed"])
+        self.assertEqual(decision["reason"], "emergency_stop")
 
 
 if __name__ == "__main__":

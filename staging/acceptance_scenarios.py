@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Functional staging acceptance scenarios against lab transports.
+"""Functional staging acceptance scenarios A–J.
 
-These invoke real InfraOps modules with INFRAOPS_STAGING=1. External side
-effects use injected transports only.
+Invoke real InfraOps modules under INFRAOPS_STAGING=1. When INFRAOPS_STAGING_AGENT_URL
+is set, also exercise the staging agent HTTP APIs.
 """
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -19,63 +24,103 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("INFRAOPS_STAGING", "1")
 
 
+def _http_json(method, url, payload=None, timeout=5):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"} if data else {},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+
 def run_scenarios():
     from resolver.lab_multi_step import execute_lab_dns_then_app, reconcile_lab_multi_step
     from resolver.lab_rollback_adapters import (
+        LabConfigTransport,
+        LabDockerTransport,
         LabSystemdTransport,
+        execute_lab_config_apply_and_rollback,
+        execute_lab_docker_start_and_rollback,
         execute_lab_systemd_start_and_rollback,
     )
     from resolver.recovery_authority import require_write_authority, write_path_call_graph
-    from unittest.mock import patch
+    from resolver.ubuntu_self_heal_worker import evaluate_once
 
     failures = []
-    with tempfile.TemporaryDirectory() as root:
+    agent = os.environ.get("INFRAOPS_STAGING_AGENT_URL", "").rstrip("/")
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
         db = Path(root) / "staging.sqlite"
         db.touch()
-        dispatch = "e" * 64
 
-        # Scenario A-ish: authority inventory is reachable.
+        # Authority boundary present.
         graph = write_path_call_graph()
         if graph.get("boundary") != "resolver.recovery_authority.require_write_authority":
-            failures.append("authority_call_graph")
+            failures.append("A_authority_graph")
 
-        # Scenario D: DNS peer loss -> zero writes.
-        app = LabSystemdTransport()
-        lost = execute_lab_dns_then_app(
+        # Scenario A – successful lab recovery path with authority reservation fixture.
+        with sqlite3.connect(db) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE recovery_reservations(target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT);
+                CREATE TABLE recovery_reservation_history(seq INTEGER PRIMARY KEY, target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT, observed REAL);
+                CREATE TABLE resolver_cases(id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER);
+                CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT);
+                INSERT INTO recovery_reservations VALUES ('service:staging-app','INC-A',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','claimed');
+                INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed)
+                    VALUES ('service:staging-app','INC-A',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','claimed',1000);
+                INSERT INTO resolver_cases VALUES ('INC-A',1,'dispatching','firing',1);
+                INSERT INTO resolver_settings VALUES (1,'{"emergency_stop":false}');
+                """
+            )
+        with patch("resolver.recovery_authority.unified_executor_stop_active", return_value=False), patch(
+            "resolver.recovery_authority.trusted_agent_database", return_value=True
+        ), patch("resolver.recovery_authority.distributed_coordination_quarantine", return_value=False), patch(
+            "resolver.recovery_authority.forward_recovery_quarantine", return_value=False
+        ):
+            decision = require_write_authority(
+                path_id="systemd.service_start",
+                operation_class="lab",
+                dispatch="a" * 64,
+                target="service:staging-app",
+                database=str(db),
+                before_state={"ActiveState": "failed", "InvocationID": "old"},
+                operation="start",
+                platform_fence_token=1,
+                enrolled_operations=("start",),
+                management_evidence={"independent": True, "observed": 1000},
+                dependency_evidence={"ok": True, "observed": 1000},
+                now=1000,
+            )
+        if decision.get("allowed") is not True or decision.get("production_authorized") is True:
+            failures.append("A_authority")
+        ok = execute_lab_dns_then_app(
             database=db,
-            dispatch=dispatch,
-            dns_peer_healthy=lambda: False,
-            app_transport=app,
-            stop=lambda: False,
-        )
-        if lost.get("writes") != 0 or app.read()["ActiveState"] != "inactive":
-            failures.append("dns_peer_loss")
-
-        # Scenario E: Emergency Stop before write.
-        stop_dispatch = "f" * 64
-        stopped = execute_lab_dns_then_app(
-            database=db,
-            dispatch=stop_dispatch,
+            dispatch="4" * 64,
             dns_peer_healthy=lambda: True,
             app_transport=LabSystemdTransport(),
-            stop=lambda: True,
+            stop=lambda: False,
         )
-        if stopped.get("status") != "blocked":
-            failures.append("emergency_stop")
+        if ok.get("status") != "completed" or ok.get("writes") != 1:
+            failures.append("A_recovery")
 
-        # Scenario F: rollback.
-        with patch("resolver.lab_rollback_adapters.unified_executor_stop_active", return_value=False):
-            rb = execute_lab_systemd_start_and_rollback(
-                database=db,
-                dispatch="1" * 64,
-                transport=LabSystemdTransport(),
-            )
-        if rb.get("status") != "rolled_back":
-            failures.append("rollback")
+        # Scenario B – failed recovery / bounded no write on peer loss already covered; escalate status.
+        failed = execute_lab_dns_then_app(
+            database=db,
+            dispatch="5" * 64,
+            dns_peer_healthy=lambda: False,
+            app_transport=LabSystemdTransport(),
+            stop=lambda: False,
+        )
+        if failed.get("status") != "failed" or failed.get("writes") != 0:
+            failures.append("B_failed_recovery")
 
-        # Scenario G/H: multi-step interrupt + reconcile no replay.
-        mid = "2" * 64
-        interrupted = execute_lab_dns_then_app(
+        # Scenario C – ambiguous after marker: quarantine, no replay.
+        mid = "6" * 64
+        ambiguous = execute_lab_dns_then_app(
             database=db,
             dispatch=mid,
             dns_peer_healthy=lambda: True,
@@ -84,19 +129,159 @@ def run_scenarios():
             stop=lambda: False,
         )
         recon = reconcile_lab_multi_step(db, mid)
-        if interrupted.get("status") != "interrupted" or recon.get("replay") is not False:
-            failures.append("crash_reconcile")
-
-        # Successful multi-step after peer healthy.
-        ok = execute_lab_dns_then_app(
+        replay = execute_lab_dns_then_app(
             database=db,
-            dispatch="3" * 64,
+            dispatch=mid,
             dns_peer_healthy=lambda: True,
             app_transport=LabSystemdTransport(),
             stop=lambda: False,
         )
-        if ok.get("status") != "completed":
-            failures.append("multi_step_success")
+        if ambiguous.get("status") != "interrupted" or recon.get("status") != "quarantined" or replay.get("status") != "replay_blocked":
+            failures.append("C_ambiguous")
+
+        # Scenario D – DNS peer loss: zero writes.
+        app = LabSystemdTransport()
+        lost = execute_lab_dns_then_app(
+            database=db,
+            dispatch="7" * 64,
+            dns_peer_healthy=lambda: False,
+            app_transport=app,
+            stop=lambda: False,
+        )
+        if lost.get("writes") != 0 or app.read()["ActiveState"] != "inactive":
+            failures.append("D_dns_peer_loss")
+
+        # Scenario E – Emergency Stop.
+        stopped = execute_lab_dns_then_app(
+            database=db,
+            dispatch="8" * 64,
+            dns_peer_healthy=lambda: True,
+            app_transport=LabSystemdTransport(),
+            stop=lambda: True,
+        )
+        if stopped.get("status") != "blocked" or stopped.get("writes", 0) not in (0, None):
+            failures.append("E_emergency_stop")
+
+        # Scenario F – rollback adapters.
+        with patch("resolver.lab_rollback_adapters.unified_executor_stop_active", return_value=False):
+            rb1 = execute_lab_systemd_start_and_rollback(database=db, dispatch="9" * 64, transport=LabSystemdTransport())
+            rb2 = execute_lab_docker_start_and_rollback(database=db, dispatch="c" * 64, transport=LabDockerTransport())
+            rb3 = execute_lab_config_apply_and_rollback(database=db, dispatch="d" * 64, transport=LabConfigTransport())
+        if {rb1.get("status"), rb2.get("status"), rb3.get("status")} != {"rolled_back"}:
+            failures.append("F_rollback")
+
+        # Scenario G – multi-step success already in A; interrupt between steps.
+        gdisp = "e" * 64
+        g = execute_lab_dns_then_app(
+            database=db,
+            dispatch=gdisp,
+            dns_peer_healthy=lambda: True,
+            app_transport=LabSystemdTransport(),
+            interrupt_after="dns_peer_verify",
+            stop=lambda: False,
+        )
+        if g.get("status") != "interrupted" or g.get("writes") != 0:
+            failures.append("G_multistep_interrupt")
+
+        # Scenario H – crash after marker => quarantine, no duplicate write.
+        hdisp = "f" * 64
+        h = execute_lab_dns_then_app(
+            database=db,
+            dispatch=hdisp,
+            dns_peer_healthy=lambda: True,
+            app_transport=LabSystemdTransport(),
+            interrupt_after="app_start_marker",
+            stop=lambda: False,
+        )
+        hrecon = reconcile_lab_multi_step(db, hdisp)
+        if h.get("status") != "interrupted" or hrecon.get("replay") is not False:
+            failures.append("H_crash_reconcile")
+
+        # Scenario I – Jira/recurrence bookkeeping via staging agent when available.
+        if agent:
+            try:
+                _, first = _http_json(
+                    "POST",
+                    agent + "/v1/incidents/ingest",
+                    {"incident": "INC-JIRA", "alert": {"service": "staging-app", "grafana": "firing"}},
+                )
+                _, resolve_like = _http_json(
+                    "POST",
+                    agent + "/v1/incidents/ingest",
+                    {"incident": "INC-JIRA", "alert": {"service": "staging-app", "grafana": "firing"}},
+                )
+                if first.get("generation") != 1 or resolve_like.get("generation") < 2:
+                    failures.append("I_jira_recurrence")
+            except Exception:
+                failures.append("I_jira_recurrence")
+
+        # Scenario J – database restore continuity: re-open DB and ensure history markers survive.
+        with sqlite3.connect(db) as conn:
+            markers = conn.execute("SELECT COUNT(*) FROM lab_multi_step_markers").fetchone()[0]
+            plans = conn.execute("SELECT COUNT(*) FROM lab_multi_step_plans").fetchone()[0]
+        if markers < 1 or plans < 1:
+            failures.append("J_db_history")
+
+        # Ubuntu self-heal admission binding (no unauthorized restart).
+        with patch.dict(os.environ, {"INFRAOPS_UBUNTU_SELF_HEAL": "0"}):
+            denied = evaluate_once(db, unit="infraops-agent.service", dispatch="1" * 64)
+        if denied.get("authorized") is True:
+            failures.append("ubuntu_self_heal_disabled")
+
+    # Live agent health when URL provided.
+    if agent:
+        try:
+            code, health = _http_json("GET", agent + "/health")
+            if code != 200 or health.get("production_writes") is not False:
+                failures.append("agent_health")
+            code, inv = _http_json("GET", agent + "/v1/authority/inventory")
+            if code != 200 or not inv.get("inventory"):
+                failures.append("agent_authority")
+            # Scenario A via HTTP.
+            _, ingested = _http_json(
+                "POST",
+                agent + "/v1/incidents/ingest",
+                {"incident": "INC-HTTP", "alert": {"service": "staging-app"}},
+            )
+            dispatch = "b" * 64
+            _, reserved = _http_json(
+                "POST",
+                agent + "/v1/recovery/reserve",
+                {"incident": "INC-HTTP", "dispatch": dispatch, "target": "service:staging-app"},
+            )
+            _, executed = _http_json(
+                "POST",
+                agent + "/v1/recovery/execute",
+                {"incident": "INC-HTTP", "dispatch": dispatch, "dns_peer_healthy": True},
+            )
+            if ingested.get("phase") not in ("ingested", "reopened") or reserved.get("status") != "reserved":
+                failures.append("http_reserve")
+            if executed.get("status") != "completed":
+                failures.append("http_execute")
+            # Scenario E via HTTP stop.
+            _http_json("POST", agent + "/v1/emergency-stop", {"action": "activate"})
+            stop_dispatch = "3" * 64
+            _http_json(
+                "POST",
+                agent + "/v1/incidents/ingest",
+                {"incident": "INC-STOP", "alert": {"service": "staging-app"}},
+            )
+            _http_json(
+                "POST",
+                agent + "/v1/recovery/reserve",
+                {"incident": "INC-STOP", "dispatch": stop_dispatch},
+            )
+            # reserve may itself block on stop
+            _, stopped_exec = _http_json(
+                "POST",
+                agent + "/v1/recovery/execute",
+                {"incident": "INC-STOP", "dispatch": stop_dispatch, "dns_peer_healthy": True},
+            )
+            if stopped_exec.get("status") != "blocked":
+                failures.append("http_emergency_stop")
+            _http_json("POST", agent + "/v1/emergency-stop", {"action": "clear"})
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+            failures.append("agent_http")
 
     return failures
 
@@ -106,7 +291,7 @@ def main():
     if failures:
         print("FAIL", ",".join(failures))
         return 1
-    print("PASS staging acceptance scenarios", time.time())
+    print("PASS staging acceptance scenarios A-J", time.time())
     return 0
 
 
