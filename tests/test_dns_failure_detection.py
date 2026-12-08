@@ -56,3 +56,25 @@ class DnsFailureDetectionTests(unittest.TestCase):
         self.encrypted={}
         self.services={}
         self.assertEqual(self.report()["members"]["dns1"]["state"],"INSUFFICIENT_EVIDENCE")
+
+    def test_incoherent_transport_pair_cannot_verify_peer(self):
+        self.plain["dns1"]["transport_source_times"]={"udp":70,"tcp":99}
+        report=self.report()
+        self.assertEqual(report["members"]["dns1"]["checks"]["udp"],"unknown")
+        self.assertEqual(report["members"]["dns1"]["checks"]["tcp"],"unknown")
+        self.assertEqual(report["verified_classic_peers"],["dns2"])
+
+    def test_transport_pair_boundary_is_valid(self):
+        self.plain["dns1"]["transport_source_times"]={"udp":84,"tcp":99}
+        self.assertEqual(self.report()["status"],"CLASSIC_REDUNDANCY_HEALTHY")
+
+    def test_negative_clock_is_unverified(self):
+        result=classify(self.rows,self.plain,self.encrypted,self.services,now=-1)
+        self.assertEqual(result["status"],"UNVERIFIED")
+        self.assertFalse(result["write_authorized"])
+
+    def test_negative_transport_timestamp_is_unknown(self):
+        self.plain["dns1"]["transport_source_times"]={"udp":-1,"tcp":0}
+        result=classify(self.rows,self.plain,self.encrypted,self.services,now=0)
+        self.assertEqual(result["members"]["dns1"]["checks"]["udp"],"unknown")
+        self.assertFalse(result["members"]["dns1"]["classic_healthy"])
