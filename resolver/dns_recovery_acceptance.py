@@ -16,17 +16,37 @@ def assess(db,role,dispatch):
             return report
         try:
             prior=db.execute(
-                "SELECT verification_evidence,release_authority,evidence_ref FROM dns_operator_release WHERE dispatch=? AND role=?",
+                """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
+                          release_reason,release_authority,evidence_ref,released
+                   FROM dns_operator_release WHERE dispatch=? AND role=?""",
                 (dispatch,role),
             ).fetchone()
         except Exception:
             prior=None
-        if prior and isinstance(prior[0],str) and re.fullmatch(r"[a-f0-9]{64}",prior[0]):
+        if prior is not None:
+            from .dns_operator_release import validate_release_record
+            fields=validate_release_record(db,prior,require_max_token=False)
+            if fields is None:
+                report.update(evidence="RELEASE_LEDGER_CORRUPT",decision="NO_GO")
+                return report
+            # Release with an active reservation remains a consistency incident.
+            open_claim=db.execute("SELECT 1 FROM dns_recovery_reservation").fetchone() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dns_recovery_reservation'"
+            ).fetchone() else None
+            if open_claim:
+                report.update(
+                    evidence="RESERVATION_RELEASE_CONFLICT",
+                    reservation="CONFLICT",
+                    decision="NO_GO",
+                    evidence_sha256=fields["verification_evidence"],
+                )
+                return report
             report.update(
                 decision="OPERATOR_RELEASED",
                 release_authorized=True,
+                production_authorized=False,
                 evidence="OPERATOR_RELEASED",
-                evidence_sha256=prior[0],
+                evidence_sha256=fields["verification_evidence"],
                 reservation="RELEASED",
             )
             return report

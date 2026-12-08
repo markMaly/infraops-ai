@@ -8,7 +8,7 @@ from resolver.dns_peer_protection import reserve, mark_uncertain, quarantine
 
 class DnsPeerProtectionTests(unittest.TestCase):
     def setUp(self):
-        tmp=tempfile.TemporaryDirectory()
+        tmp=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.path=Path(tmp.name)/"claims.db"
         self.rows=[dict(role=r,device=r,address=a,name="canary.example.test",expected_a="192.168.7.99")

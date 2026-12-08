@@ -57,14 +57,30 @@ def mark_uncertain(database, role, dispatch):
 def quarantine(db):
     """Retained DNS history blocks writes until an authorized release exists.
 
-    Verified attempts are not automatic releases. Orphaned and ambiguous
-    ledgers without a matching dns_operator_release row stay quarantined.
-    History is never deleted to clear this gate.
+    Active reservations always block, even when a release row exists for the
+    same dispatch. That coexistence is treated as a consistency incident.
+    Verified attempts are not automatic releases. History is never deleted.
     """
     try:
         tables={name.lower():kind for name,kind in db.execute("SELECT name,type FROM sqlite_master")}
-        from .dns_operator_release import released_dispatches
-        released=released_dispatches(db)
+        from .dns_operator_release import release_ledger_status
+        released,corrupt=release_ledger_status(db)
+        if corrupt:
+            return True
+        # PR-AUD-002: any active reservation blocks subsequent recovery.
+        if "dns_recovery_reservation" in tables:
+            if tables["dns_recovery_reservation"]!="table":
+                return True
+            try:
+                rows=db.execute("SELECT role,dispatch,state FROM dns_recovery_reservation").fetchall()
+            except Exception:
+                return True
+            if rows:
+                return True
+            # Malformed empty reservation schemas still fail closed.
+            columns={row[1].lower() for row in db.execute("PRAGMA table_info(dns_recovery_reservation)")}
+            if not {"slot","role","dispatch","created","state"}<=columns:
+                return True
         history_tables=("dns_recovery_attempts","dns_recovery_fences","dns_recovery_verification")
         for name in history_tables:
             if name not in tables:
@@ -78,15 +94,6 @@ def quarantine(db):
                     return True
                 continue
             for (dispatch,) in db.execute("SELECT DISTINCT dispatch FROM "+name):
-                if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or dispatch not in released:
-                    return True
-        if "dns_recovery_reservation" in tables:
-            if tables["dns_recovery_reservation"]!="table":
-                return True
-            for row in db.execute("SELECT role,dispatch,state FROM dns_recovery_reservation"):
-                if len(row)!=3 or row[0] not in ("dns1","dns2") or row[2] not in ("claimed","uncertain"):
-                    return True
-                dispatch=row[1]
                 if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or dispatch not in released:
                     return True
         return False

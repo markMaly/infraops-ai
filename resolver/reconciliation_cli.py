@@ -170,9 +170,11 @@ def main():
             if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
                 raise ValueError("Untrusted reconciliation lock")
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            # CLI release is lab-scoped offline reconciliation. Production
+            # authenticated live verification remains a separate acceptance gate.
             result=operator_release_dns_quarantine(
                 c["agent_database"],args.role,args.dispatch,operator,args.evidence,args.reason,
-                lambda:units_quiescent(c["units"]),local_stop_confirmed,
+                lambda:units_quiescent(c["units"]),local_stop_confirmed,mode="lab",
             )
             print(result)
             return 0 if result=="operator_released" else 1
