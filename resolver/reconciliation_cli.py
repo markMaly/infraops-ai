@@ -18,6 +18,7 @@ from .transaction_recovery import (
     operator_release_quarantine,
     operator_release_forward_quarantine,
 )
+from .dns_operator_release import operator_release_dns_quarantine
 
 CONFIG="/etc/infraops/reconciliation.json"
 STOP=Path("/run/infraops-executor/emergency-stop")
@@ -117,13 +118,15 @@ def units_quiescent(units,runner=subprocess.run,cgroup_check=cgroup_tree_empty):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("inventory","close","release","release-forward"))
+    parser.add_argument("action",choices=("inventory","close","release","release-forward","release-dns"))
     parser.add_argument("--kind",choices=("service","docker","access","maintenance"))
     parser.add_argument("--dispatch")
     parser.add_argument("--state")
     parser.add_argument("--updated",type=float)
     parser.add_argument("--target")
     parser.add_argument("--sequence")
+    parser.add_argument("--role",choices=("dns1","dns2"))
+    parser.add_argument("--reason",choices=("verified_consistent_unauthenticated","operator_verified_healthy"))
     parser.add_argument("--claims",help="JSON array of {dispatch,target,kind} for release-forward")
     parser.add_argument("--evidence")
     parser.add_argument("--remote-quiescence-reviewed",action="store_true")
@@ -151,6 +154,26 @@ def main():
                 raise ValueError("Untrusted reconciliation lock")
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             result=operator_release_forward_quarantine(c["executor_base"],c["agent_database"],args.sequence,claims,operator,args.evidence,lambda:units_quiescent(c["units"]),local_stop_confirmed)
+            print(result)
+            return 0 if result=="operator_released" else 1
+        finally:
+            os.close(fd)
+    if args.action=="release-dns":
+        if not all((args.role,args.dispatch,args.evidence,args.reason,args.remote_quiescence_reviewed)):
+            parser.error("role, dispatch, evidence, reason and remote quiescence review required")
+        operator=os.getlogin()
+        if input("Type RELEASE-DNS "+args.dispatch+": ")!="RELEASE-DNS "+args.dispatch:
+            return 1
+        fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            st=os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:
+                raise ValueError("Untrusted reconciliation lock")
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            result=operator_release_dns_quarantine(
+                c["agent_database"],args.role,args.dispatch,operator,args.evidence,args.reason,
+                lambda:units_quiescent(c["units"]),local_stop_confirmed,
+            )
             print(result)
             return 0 if result=="operator_released" else 1
         finally:

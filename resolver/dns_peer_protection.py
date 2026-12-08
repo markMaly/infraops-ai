@@ -33,6 +33,11 @@ def reserve(database, role, dispatch, enrollment, plain, encrypted, services, *,
             )""")
             if quarantine(db):
                 return False
+            # Released history clears the global gate but never authorizes replay.
+            tables={name.lower() for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for name in ("dns_recovery_attempts","dns_recovery_fences","dns_recovery_verification","dns_operator_release"):
+                if name in tables and db.execute("SELECT 1 FROM "+name+" WHERE dispatch=? LIMIT 1",(dispatch,)).fetchone():
+                    return False
             db.execute("INSERT INTO dns_recovery_reservation VALUES (1,?,?,?,'claimed')",(role,dispatch,now))
         return True
     except Exception:
@@ -50,20 +55,39 @@ def mark_uncertain(database, role, dispatch):
 
 
 def quarantine(db):
-    """Retained DNS history blocks writes until independently reconciled.
+    """Retained DNS history blocks writes until an authorized release exists.
 
-    Even a verified_reserved attempt is not a release record. There is no
-    authorized release procedure yet, so any retained execution evidence
-    without its reservation is an integrity incident, not an empty slot.
+    Verified attempts are not automatic releases. Orphaned and ambiguous
+    ledgers without a matching dns_operator_release row stay quarantined.
+    History is never deleted to clear this gate.
     """
     try:
         tables={name.lower():kind for name,kind in db.execute("SELECT name,type FROM sqlite_master")}
-        for name in ("dns_recovery_reservation","dns_recovery_attempts",
-                     "dns_recovery_fences","dns_recovery_verification"):
-            if name in tables:
-                if tables[name]!="table":
-                    return True
+        from .dns_operator_release import released_dispatches
+        released=released_dispatches(db)
+        history_tables=("dns_recovery_attempts","dns_recovery_fences","dns_recovery_verification")
+        for name in history_tables:
+            if name not in tables:
+                continue
+            if tables[name]!="table":
+                return True
+            columns={row[1].lower() for row in db.execute("PRAGMA table_info("+name+")")}
+            if "dispatch" not in columns:
+                # Malformed / evidence-only tables remain an integrity quarantine.
                 if db.execute("SELECT 1 FROM "+name+" LIMIT 1").fetchone():
+                    return True
+                continue
+            for (dispatch,) in db.execute("SELECT DISTINCT dispatch FROM "+name):
+                if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or dispatch not in released:
+                    return True
+        if "dns_recovery_reservation" in tables:
+            if tables["dns_recovery_reservation"]!="table":
+                return True
+            for row in db.execute("SELECT role,dispatch,state FROM dns_recovery_reservation"):
+                if len(row)!=3 or row[0] not in ("dns1","dns2") or row[2] not in ("claimed","uncertain"):
+                    return True
+                dispatch=row[1]
+                if not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or dispatch not in released:
                     return True
         return False
     except Exception:

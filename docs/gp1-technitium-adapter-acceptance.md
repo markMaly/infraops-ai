@@ -18,7 +18,7 @@ Decision: NO-GO for production DNS recovery, automated synchronization and merge
 | Automatic recovery | PARTIAL | Trusted start-only transport; final peer observation and ownership enforcement at host |
 | DoH / DoT | PARTIAL | Live TLS validation, independent probes, certificate expiry monitoring |
 | Configuration synchronization | PARTIAL | Approved per-peer baseline and complete authenticated zone exports; no automatic writes |
-| Reconciliation | PARTIAL | Independent release procedure and Jira escalation; orphaned history remains globally quarantined |
+| Reconciliation | PARTIAL | Authorized `release-dns` + durable `dns_operator_release` implemented; orphaned/ambiguous history remains globally quarantined until consistent evidence exists; live operator drill still required |
 | Production acceptance | BLOCKED | Full live evidence, final CI and explicit operator approval |
 
 ## Lab acceptance matrix

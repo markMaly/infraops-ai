@@ -10,9 +10,25 @@ def assess(db,role,dispatch):
     report={"decision":"NO_GO","production_authorized":False,"release_authorized":False,
             "replay_authorized":False,"evidence":"UNVERIFIED","reservation":"UNKNOWN",
             "host_fencing":"NOT_VERIFIED","transport_provenance":"NOT_VERIFIED",
-            "live_acceptance":"NOT_VERIFIED"}
+            "live_acceptance":"NOT_VERIFIED","release_candidate":False}
     try:
         if role not in ("dns1","dns2") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
+            return report
+        try:
+            prior=db.execute(
+                "SELECT verification_evidence,release_authority,evidence_ref FROM dns_operator_release WHERE dispatch=? AND role=?",
+                (dispatch,role),
+            ).fetchone()
+        except Exception:
+            prior=None
+        if prior and isinstance(prior[0],str) and re.fullmatch(r"[a-f0-9]{64}",prior[0]):
+            report.update(
+                decision="OPERATOR_RELEASED",
+                release_authorized=True,
+                evidence="OPERATOR_RELEASED",
+                evidence_sha256=prior[0],
+                reservation="RELEASED",
+            )
             return report
         reservations=db.execute("SELECT role,dispatch,created,state FROM dns_recovery_reservation").fetchall()
         if len(reservations)!=1 or reservations[0][:2]!=(role,dispatch):
@@ -54,8 +70,10 @@ def assess(db,role,dispatch):
         checked=review(payload["enrollment"],payload["baseline"],payload["samples"],started=started,now=finished)
         if checked["status"]!="CONSISTENT_UNAUTHENTICATED":
             return report
+        digest=hashlib.sha256(raw.encode()).hexdigest()
         report.update(evidence=checked["status"],samples=checked["samples"],
-                      evidence_sha256=hashlib.sha256(raw.encode()).hexdigest())
+                      evidence_sha256=digest,release_candidate=True)
+        # Authorized release is recorded separately; never auto-authorize here.
     except Exception:
         pass
     return report

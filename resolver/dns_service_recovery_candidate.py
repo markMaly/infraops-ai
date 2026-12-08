@@ -1,7 +1,7 @@
 """Isolated DNS start-only candidate. No production transport or authority.
 
 Injected callbacks are lab-only. A durable reservation remains even after
-successful verification until an independent reconciliation procedure exists.
+successful verification until an authorized dns_operator_release is recorded.
 """
 import math
 import re
