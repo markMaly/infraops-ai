@@ -94,3 +94,54 @@ class ResourceMonitorTests(unittest.TestCase):
             (proc/"loadavg").write_text("0 0 0")
             (proc/"uptime").write_text("-1 0")
             self.assertEqual(monitor.sample_host(proc,proc),{"up":0})
+
+    def test_memory_pressure_and_oom_counters(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            (proc/"pressure").mkdir()
+            (proc/"pressure"/"memory").write_text(
+                "some avg10=12.50 avg60=2.25 avg300=0.10 total=123456\n"
+                "full avg10=1.00 avg60=0.50 avg300=0.00 total=789\n")
+            (proc/"vmstat").write_text("pgfault 100\noom_kill 3\n")
+            result=monitor.sample_memory_pressure(proc)
+            self.assertEqual(result["memory_pressure_up"],1)
+            self.assertEqual(result["oom_counter_up"],1)
+            self.assertEqual(result["oom_kills_total"],3)
+            self.assertEqual(result["memory_pressure_some_avg10_percent"],12.5)
+            self.assertEqual(result["memory_pressure_full_stall_microseconds_total"],789)
+            output=monitor.prometheus(dict(timestamp=100,host=result,containers={},databases={}))
+            self.assertIn("infraops_soak_host_oom_kills_total 3",output)
+
+    def test_missing_and_invalid_pressure_is_not_zero_pressure(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            self.assertEqual(monitor.sample_memory_pressure(proc),
+                             {"memory_pressure_up":0,"oom_counter_up":0})
+            (proc/"pressure").mkdir()
+            some="some avg10=1 avg60=2 avg300=3 total=4\n"
+            full="full avg10=0 avg60=0 avg300=0 total=0\n"
+            (proc/"vmstat").write_text("oom_kill 0\n")
+            for raw in (some,some+some,some.replace("avg10=1","avg10=nan")+full,
+                        some.replace("avg10=1","avg10=101")+full,
+                        some.replace("total=4","total=-1")+full,
+                        some.replace("avg60=2","avg10=2")+full):
+                with self.subTest(raw=raw):
+                    (proc/"pressure"/"memory").write_text(raw)
+                    result=monitor.sample_memory_pressure(proc)
+                    self.assertEqual(result,{"memory_pressure_up":0,"oom_counter_up":1,"oom_kills_total":0})
+
+    def test_invalid_oom_counter_independent_of_pressure(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            (proc/"pressure").mkdir()
+            (proc/"pressure"/"memory").write_text(
+                "some avg10=0 avg60=0 avg300=0 total=0\n"
+                "full avg10=0 avg60=0 avg300=0 total=0\n")
+            for raw in ("oom_kill -1\n","oom_kill 1\noom_kill 2\n",
+                        "oom_kill nan\n","pgfault 1\n","oom_kill 1 extra\n"):
+                with self.subTest(raw=raw):
+                    (proc/"vmstat").write_text(raw)
+                    result=monitor.sample_memory_pressure(proc)
+                    self.assertEqual(result["memory_pressure_up"],1)
+                    self.assertEqual(result["oom_counter_up"],0)
+                    self.assertNotIn("oom_kills_total",result)
