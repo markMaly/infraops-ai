@@ -49,3 +49,27 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_contract_changes_with_identity(self):
         self.assertNotEqual(contract(self.row),contract(dict(self.row,serial="LAB456")))
+
+    def test_router_identity_collision_across_serials(self):
+        for identity in ("CRS328","crs328"):
+            with self.subTest(identity=identity):
+                other=dict(self.row,device="other",serial="LAB456",identity=identity,
+                           mac="02:12:34:56:78:91",endpoint="ap2")
+                with self.assertRaises(ValueError):
+                    validate([self.row,other])
+
+    def test_multiple_ports_on_same_router_remain_valid(self):
+        other=dict(self.row,port="ether11",object_id="*A2",
+                   mac="02:12:34:56:78:91",endpoint="ap2")
+        self.assertEqual(len(validate([self.row,other])),2)
+
+    def test_distinct_router_identities_remain_valid(self):
+        other=dict(self.row,device="crs310",identity="CRS310",serial="LAB456",
+                   mac="02:12:34:56:78:91",endpoint="ap2")
+        self.assertEqual(len(validate([self.row,other])),2)
+
+    def test_negative_evidence_clock_rejected(self):
+        result=review([self.row],"crs328","ether10",
+                      dict(self.observation,observed=-10),now=0)
+        self.assertFalse(result["identity_matched"])
+        self.assertFalse(result["write_authorized"])
