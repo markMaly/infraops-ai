@@ -182,3 +182,55 @@ class ResourceMonitorTests(unittest.TestCase):
             raise OSError("unavailable")
         self.assertEqual(monitor.sample_filesystem("/",statvfs=fail),
                          {"filesystem_up":0,"inode_up":0})
+
+    def test_process_resource_counters(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            (proc/"stat").write_text("cpu 100 20 30 400 50 6 7 8 9 10\nprocesses 123\nprocs_running 2\nprocs_blocked 3\nctxt 456\n")
+            (proc/"sys"/"fs").mkdir(parents=True)
+            (proc/"sys"/"fs"/"file-nr").write_text("100 20 1000\n")
+            with patch.object(monitor.os,"sysconf",return_value=100):
+                result=monitor.sample_process_resources(proc)
+            self.assertEqual(result["cpu_counters_up"],1)
+            self.assertAlmostEqual(result["cpu_total_seconds_total"],6.21)
+            self.assertEqual(result["cpu_idle_seconds_total"],4)
+            self.assertEqual(result["cpu_iowait_seconds_total"],0.5)
+            self.assertEqual(result["process_counters_up"],1)
+            self.assertEqual(result["processes_created_total"],123)
+            self.assertEqual(result["processes_runnable"],2)
+            self.assertEqual(result["processes_blocked"],3)
+            self.assertEqual(result["context_switches_total"],456)
+            self.assertEqual(result["file_handles_up"],1)
+            self.assertEqual(result["file_handles_used"],80)
+            self.assertEqual(result["file_handles_maximum"],1000)
+
+    def test_process_resources_missing_and_independent_availability(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            self.assertEqual(monitor.sample_process_resources(proc),
+                             {"cpu_counters_up":0,"process_counters_up":0,"file_handles_up":0})
+            (proc/"stat").write_text("cpu 100 0 0 400 0 0 0 0\nprocesses -1\nprocs_running 2\nprocs_blocked 3\nctxt 4\n")
+            (proc/"sys"/"fs").mkdir(parents=True)
+            (proc/"sys"/"fs"/"file-nr").write_text("100 101 1000\n")
+            result=monitor.sample_process_resources(proc)
+            self.assertEqual(result["cpu_counters_up"],1)
+            self.assertEqual(result["process_counters_up"],0)
+            self.assertEqual(result["file_handles_up"],0)
+            self.assertNotIn("file_handles_used",result)
+            (proc/"stat").unlink()
+            (proc/"sys"/"fs"/"file-nr").write_text("100 0 1000\n")
+            result=monitor.sample_process_resources(proc)
+            self.assertEqual(result["cpu_counters_up"],0)
+            self.assertEqual(result["file_handles_up"],1)
+
+    def test_malformed_kernel_resource_counters(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc=Path(root)
+            (proc/"sys"/"fs").mkdir(parents=True)
+            for raw in ("100 0 99","100 0 0","100 -1 1000","100 0 1000 extra"):
+                (proc/"sys"/"fs"/"file-nr").write_text(raw)
+                self.assertEqual(monitor.sample_process_resources(proc)["file_handles_up"],0)
+            for raw in ("cpu 0 0 0 0 0 0 0 0","cpu 100 0 0","cpu -1 0 0 1 0 0 0 0","cpu 1 0 0 1 0 0 0 0\ncpu 1 0 0 1 0 0 0 0"):
+                (proc/"stat").write_text(raw)
+                self.assertEqual(monitor.sample_process_resources(proc)["cpu_counters_up"],0)
