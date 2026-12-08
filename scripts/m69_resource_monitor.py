@@ -23,6 +23,27 @@ def size(value):
     return int(float(m[1])*UNITS[m[2]])
 
 
+def sample_host(proc=Path('/proc'), root=Path('/')):
+    """Independent read-only host resource evidence; no recovery authority."""
+    try:
+        fields={}
+        for line in (proc/'meminfo').read_text().splitlines():
+            key,sep,value=line.partition(':')
+            if key in ('MemTotal','MemAvailable','SwapTotal','SwapFree'):
+                if key in fields or not sep or not re.fullmatch(r'\s*[0-9]+\s+kB\s*',value):
+                    raise ValueError('Invalid memory evidence')
+                fields[key]=int(value.split()[0])*1024
+        total,available,swap,free=(fields[k] for k in ('MemTotal','MemAvailable','SwapTotal','SwapFree'))
+        uptime=float((proc/'uptime').read_text().split()[0])
+        loads=list(map(float,(proc/'loadavg').read_text().split()[:3]))
+        disk=shutil.disk_usage(root)
+        if total<=0 or not 0<=available<=total or not 0<=free<=swap or len(loads)!=3 or not all(math.isfinite(v) and v>=0 for v in [uptime,*loads]) or not 0<=disk.free<=disk.total or disk.total<=0:
+            raise ValueError('Invalid host evidence')
+        return dict(up=1,memory_total_bytes=total,memory_available_bytes=available,swap_total_bytes=swap,swap_free_bytes=free,uptime_seconds=uptime,load1=loads[0],load5=loads[1],load15=loads[2],disk_total_bytes=disk.total,disk_free_bytes=disk.free)
+    except (OSError,ValueError,KeyError,IndexError,OverflowError):
+        return {'up':0}
+
+
 def command(args):
     result = subprocess.run(["/usr/bin/docker", *args], capture_output=True,
                             text=True, timeout=15, check=True)
@@ -90,7 +111,7 @@ def sample_database(path):
 
 
 def collect(containers, databases):
-    return {"timestamp":time.time(),
+    return {"timestamp":time.time(), "host":sample_host(),
             "containers":{n:sample_container(n) for n in containers},
             "databases":{str(i):sample_database(p) for i,p in enumerate(databases)}}
 
@@ -101,6 +122,8 @@ def prometheus(report):
         for name,metrics in report[group].items():
             for key,value in metrics.items():
                 lines.append(f'infraops_soak_{group}_{key}{{{label}="{name}"}} {value}')
+    for key,value in report.get("host",{}).items():
+        lines.append(f"infraops_soak_host_{key} {value}")
     lines.append(f'infraops_soak_sample_timestamp_seconds {report["timestamp"]}')
     return "\n".join(lines)+"\n"
 
