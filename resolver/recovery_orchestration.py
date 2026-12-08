@@ -180,9 +180,13 @@ def dependency_hold(case,candidates,now):
     # Do not let a failed or uncertain upstream repair authorize a downstream
     # write merely by expiring the coordination delay. Escalated firing
     # upstreams still represent an unresolved dependency.
-    if not any(p.get("phase") in ("diagnosing","analysis_running","planning","planning_running","dispatching","verifying","awaiting_approval","resolving","verification_review","review_running","escalated") and p.get("grafana")=="firing" for p in candidates):
+    # Unknown upstream evidence is not a healthy dependency. Only an explicit
+    # resolved signal outside an active repair phase can clear the dependency.
+    if not isinstance(candidates,(list,tuple)) or any(not isinstance(p,dict) for p in candidates):
+        return -1
+    if not any(p.get("grafana")!="resolved" or p.get("phase") not in ("resolved","observing") for p in candidates):
         return 0
-    if not all(type(v) in (int,float) and math.isfinite(v) for v in (now,case.get("started"))):
+    if not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (now,case.get("started"))) or case["started"]>now+5:
         return -1
     remaining=180-max(0,now-case["started"])
     return min(30,remaining) if remaining>0 else -1
