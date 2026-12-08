@@ -242,33 +242,30 @@ def run_scenarios():
         if h.get("status") != "interrupted" or hrecon.get("replay") is not False:
             failures.append("H_crash_reconcile")
 
-        # Scenario I – Jira/recurrence bookkeeping via staging agent when available.
+        # Scenario I partial: an unverified incident cannot be closed or reopened
+        # as a new generation. Full verified recurrence remains an external scenario.
         if agent:
             try:
-                _, first = _http_json(
-                    "POST",
-                    agent + "/v1/incidents/ingest",
+                code, first = _http_json(
+                    "POST", agent + "/v1/incidents/ingest",
                     {"incident": "INC-JIRA", "alert": {"service": "staging-app", "grafana": "firing"}},
                 )
                 _, closed = _http_json(
-                    "POST",
-                    agent + "/v1/incidents/close",
-                    {"incident": "INC-JIRA"},
+                    "POST", agent + "/v1/incidents/close",
+                    {"incident": "INC-JIRA", "generation": first.get("generation"), "dispatch": "a" * 64},
                 )
-                _, reopen = _http_json(
-                    "POST",
-                    agent + "/v1/incidents/ingest",
+                _, duplicate = _http_json(
+                    "POST", agent + "/v1/incidents/ingest",
                     {"incident": "INC-JIRA", "alert": {"service": "staging-app", "grafana": "firing"}},
                 )
-                if (
-                    first.get("generation") != 1
-                    or closed.get("phase") != "resolved"
-                    or reopen.get("generation") != 2
-                    or reopen.get("recurrence", 0) < 1
-                ):
-                    failures.append("I_jira_recurrence")
+                if (code != 200 or first.get("generation") != 1
+                        or closed.get("status") != "rejected"
+                        or closed.get("reason") != "not_verified_resolved"
+                        or duplicate.get("generation") != 1
+                        or duplicate.get("deduplicated") is not True):
+                    failures.append("I_unverified_closure_and_deduplication")
             except Exception as exc:
-                failures.append(f"I_jira_recurrence:{type(exc).__name__}:{exc}")
+                failures.append(f"I_unverified_closure:{type(exc).__name__}:{exc}")
 
         # Scenario J – database restore continuity: re-open DB and ensure history markers survive.
         with sqlite3.connect(db) as conn:
