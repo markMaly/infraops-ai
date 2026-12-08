@@ -62,3 +62,22 @@ class VerificationTests(unittest.TestCase):
     def test_missing_cycle(self):
         self.samples.pop()
         self.assertEqual(self.assess(),"UNVERIFIED")
+
+    def test_external_canary_name_change_rejected(self):
+        for row in self.samples[1]["external"]["canary"]:
+            row["name"]="different.example.test"
+        self.assertEqual(self.assess(),"UNVERIFIED")
+
+    def test_external_canary_answer_change_rejected(self):
+        for row in self.samples[2]["external"]["canary"]:
+            row["expected_a"]="203.0.113.2"
+        self.assertEqual(self.assess(),"UNVERIFIED")
+
+    def test_external_canary_order_does_not_change_contract(self):
+        self.samples[1]["external"]["canary"].reverse()
+        self.assertEqual(self.assess(),"CONSISTENT_UNAUTHENTICATED")
+
+    def test_negative_recovery_start_rejected(self):
+        result=review(self.rows,self.baseline,self.samples,started=-1,now=126)
+        self.assertEqual(result["status"],"UNVERIFIED")
+        self.assertFalse(result["release_authorized"])
