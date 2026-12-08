@@ -19,7 +19,7 @@ class DnsRecoveryCandidateTests(unittest.TestCase):
 
     def evidence(self, mode):
         self.calls+=1
-        after=self.calls>=3
+        after=self.calls>=4
         self.tick=110 if after else 100
         result={"plain":{},"encrypted":{},"services":{}}
         stamp=109 if after and mode!="stale" else 99
@@ -27,7 +27,7 @@ class DnsRecoveryCandidateTests(unittest.TestCase):
             role=row["role"]
             ident=dict(device=role,address=row["address"])
             healthy=after or role=="dns2"
-            if mode=="peer_lost" and self.calls==2 and role=="dns2":
+            if ((mode=="peer_lost" and self.calls==2) or (mode=="late_peer_lost" and self.calls==3)) and role=="dns2":
                 healthy=False
             result["plain"][role]=dict(ident,dns_transports={"udp":healthy,"tcp":healthy},
                 transport_source_times={"udp":stamp,"tcp":stamp})
@@ -86,3 +86,11 @@ class DnsRecoveryCandidateTests(unittest.TestCase):
         result,action=self.run_candidate("dot_failed")
         self.assertEqual(result,"uncertain")
         action.assert_called_once()
+
+    def test_peer_loss_after_execution_marker_prevents_start(self):
+        result,action=self.run_candidate("late_peer_lost")
+        self.assertEqual(result,"uncertain")
+        action.assert_not_called()
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT state FROM dns_recovery_reservation").fetchone()[0],"uncertain")
+            self.assertEqual(db.execute("SELECT state FROM dns_recovery_attempts").fetchone()[0],"executing")
