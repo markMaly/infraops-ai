@@ -100,7 +100,9 @@ def poe_candidate_execute(database,spec,dispatch,*,observe,admit,apply,verify,cl
                         return "uncertain"
                 if db.execute("UPDATE poe_execution_claims SET state='executing' WHERE dispatch=? AND state='claimed'",(dispatch,)).rowcount!=1:
                     return "uncertain"
-            if admit(dict(spec),dispatch) is not True:
+            # Re-observe the target after the durable claim transition. The
+            # earlier port identity and protection evidence may have changed.
+            if not preflight():
                 outcome="blocked"
             else:
                 started=clock()
