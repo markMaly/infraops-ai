@@ -1,20 +1,22 @@
 # Production readiness master tracker
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Baseline HEAD before this continuation: `8623234a1d642c183ab54020fe8e927577b08eb2`  
-Current RC HEAD: `826820ea99156832c59c152d6b80086ded423653`  
+Audited baseline: `40e9c0854c986e5fdbb0ce73a70c5f2f0421ee63`  
+Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
 Updated: 2026-12-08
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.4.2 | DNS-REL-001 | P0 | Authorized DNS quarantine release with durable `dns_operator_release` | Done | Done | Lab drill pending | `resolver/dns_operator_release.py`, `dns_peer_protection.py`, `dns_recovery_acceptance.py`, `reconciliation_cli.py`, docs | `aa741d4` | Pending | Forward release pattern | Live operator drill | Verify CI |
-| GP1.2 | AI-JRN-001 | P0 | Validate `ai_backend` journal payloads at write time | Done | Done | N/A | `resolver/runtime.py`, tests | `3cd81c7` | Pending | Soak collector | — | Verify CI |
-| GP1.2 | OBS-001 | P1 | Jira reopen/closure, orphaned reservation, executor stop, DNS release metrics | Done | Partial | Staging scrape | `scripts/m69_queue_monitor.py` | `3cd81c7` | Pending | Agent DB schemas | — | Add soak metric assertions |
-| GP1.2 | COL-001 | P1 | Queue failure must not publish resource metrics as healthy | Done | Done | Staging | `scripts/m69_collect_once.py` | `3cd81c7` | Pending | M69 collector | Windows `statvfs` N/A | Verify CI |
-| GP1.3 | DR-VER-001 | P1 | Wire optional DR attestation-dir artifact verifier into worker | Done | Done | Staging attest dir | `resolver/cross_site_dr.py` | `3cd81c7` | Pending | Enrollment | Live Malachov evidence | Configure attestation dir |
-| GP1.2 | AI-HP-001 | P1 | Active local AI backend health probes | Done | Done | Staging enable | `resolver/ai_backend_health.py` | `3cd81c7` | Pending | Local AI URL | Cloud probe still unverified | Enable flag in staging |
-| CI | CI-001 | P1 | Run resolver tests on `fix/**` pushes | Done | N/A | N/A | `.github/workflows/resolver-tests.yml` | `3cd81c7` | Pending | — | — | Verify CI |
-| Docs | DOC-001 | P2 | Production-readiness tracker pack | Done | N/A | N/A | `docs/production-readiness/*` | `3cd81c7` | Pending | — | — | Keep current |
+| GP1.4.2 | PR-AUD-001 | P0 | Relational DNS release ledger validation | Done | Done | Lab drill pending | `dns_operator_release.py`, tests | `7f02333` | Pending | — | Live operator drill | Verify CI |
+| GP1.4.2 | PR-AUD-002 | P0 | Active reservation always blocks; conflict detection | Done | Done | Lab drill pending | `dns_peer_protection.py`, `dns_recovery_acceptance.py` | `7f02333` | Pending | PR-AUD-001 | — | Verify CI |
+| GP1.4.2 | PR-AUD-003 | P0 | Lab vs production release authority; live verify gate | Done | Done | Production NO-GO | `dns_operator_release.py`, `reconciliation_cli.py` | `7f02333` | Pending | Auth enrollment | Live DNS verify | Keep lab-scoped CLI |
+| GP1.3 | PR-AUD-004 | P1 | Signed DR attestation; digest markers insufficient | Done | Done | Staging attest dir | `cross_site_dr.py`, tests | `71da559` | Pending | Signer enrollment | Live Malachov | Configure attest dir |
+| GP1.2 | PR-AUD-005 | P1 | AI backend health schema + monotonic persistence | Done | Done | Staging enable | `ai_backend_health.py`, tests | `8b296cc` | Pending | Local AI URL | Cloud inference | Enable flag in staging |
+| GP1.2 | PR-AUD-006 | P1 | Collector protected config entrypoint | Done | Done | Staging | `m69_collect_once.py`, tests | `8b296cc` | Pending | — | — | Verify CI |
+| GP1.2 | PR-AUD-007 | P1 | Host metrics in collector health | Partial | Partial | Staging | `m69_resource_monitor.py`, `m69_collect_once.py` | `8b296cc` | Pending | Linux host | Windows statvfs N/A | Expand alert rules |
+| GP1.0 | PR-AUD-008 | P1 | Tracker / acceptance matrix update | Done | N/A | N/A | `docs/production-readiness/*` | docs-followup | Pending | — | — | Keep current |
+| GP1.0 | AUTH-INV | P0 | Unified write-path inventory + gate helper | Done | Done | N/A | `recovery_authority.py`, tests | pending | Pending | Adapters | Wire into every executor | Expand integration |
+| GP1.3 | RB-LAB | P1 | Isolated lab rollback/multi-step contracts | Done | Done | Not production | `recovery_authority.py` | pending | Pending | Acceptance | Keep PRODUCTION_* empty | Lab enrollment process |
 | GP1.4.1 | MT-PHYS | Blocker | Live MikroTik PoE/port apply | Intentional stubs | Done | NO-GO | — | — | — | Lab CRS328 | Physical acceptance | Lab only |
 | GP1.3 | RB-REG | Blocker | `PRODUCTION_ROLLBACK_ADAPTERS` empty | Intentional | Done | NO-GO | — | — | — | Lab contracts | Physical acceptance | Keep empty |
 | GP1.4.10 | MAL-W | Blocker | Malachov remote writes | Observation-only | Done | NO-GO | — | — | — | Write authority | Physical acceptance | Keep NO-GO |
@@ -23,4 +25,7 @@ Updated: 2026-12-08
 
 - Software release candidate work continues on PR #3 only.
 - Production physical writes remain **NO-GO**.
-- DNS global quarantine can now be cleared only via authorized consistent release; orphans stay blocked.
+- DNS global quarantine clears only via relationally validated authorized release; active reservations always block.
+- DR digest markers alone never establish verified readiness.
+- AI `model_available` is not inference health.
+- Lab rollback/multi-step contracts exist but production registries stay empty until acceptance evidence.
