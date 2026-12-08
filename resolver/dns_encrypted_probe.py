@@ -103,15 +103,22 @@ def encrypted_observations(entries,*,query=encrypted_query,clock=time.time):
             started=clock()
             try:
                 status=query(dict(row),transport)
+            except TimeoutError:
+                status="timeout"
             except Exception:
                 status="unavailable"
             ended=clock()
-            if not all(type(v) in (int,float) and math.isfinite(v) for v in (started,ended)) or not 0<=ended-started<=5:
+            if not all(type(v) in (int,float) and math.isfinite(v) for v in (started,ended)) or started<0 or not 0<=ended-started<=5:
                 status="unverified"
-            if not isinstance(status,str) or not re.fullmatch(r"[a-z0-9_]{1,32}",status):
+            if not isinstance(status,str) or status not in ("healthy","certificate_invalid","answer_mismatch","nxdomain","servfail","refused","http_error","invalid_response","timeout","unavailable","unverified"):
                 status="unverified"
             protocols[transport]={"status":status,"healthy":True if status=="healthy" else False if status in ("certificate_invalid","answer_mismatch","nxdomain","servfail","refused","http_error","invalid_response") else None,
                                   "observed":started,"latency_ms":round((ended-started)*1000,3) if type(started) in (int,float) and type(ended) in (int,float) and math.isfinite(ended-started) and ended>=started else None}
+        finished=clock()
+        for observation in protocols.values():
+            stamp=observation["observed"]
+            if not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (finished,stamp)) or not 0<=finished-stamp<=15:
+                observation.update(status="unverified",healthy=None)
         result[row["role"]]={"device":row["device"],"address":row["address"],"protocols":protocols,
                               "authority":"none","write_authorized":False}
     return result
