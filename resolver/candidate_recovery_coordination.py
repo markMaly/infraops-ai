@@ -28,6 +28,11 @@ def conflict(db,kind):
                 return True
         for candidate in ("poe","port"):
             name=candidate+"_execution_claims"
+            if name in tables and kind in ("poe","port"):
+                # SQLite MAX ignores NULL and may compare text instead of time.
+                # A damaged history must not silently bypass a shared cooldown.
+                if db.execute("SELECT 1 FROM "+name+" WHERE state='verified' AND (created IS NULL OR typeof(created) NOT IN ('integer','real') OR created<0 OR created>1.7976931348623157e308 OR device IS NULL OR typeof(device)<>'text' OR trim(device)='' OR port IS NULL OR typeof(port)<>'text' OR trim(port)='') LIMIT 1").fetchone():
+                    return True
             if candidate!=kind and name in tables:
                 if db.execute("SELECT 1 FROM "+name+" WHERE state IS NULL OR state NOT IN ('verified','blocked') LIMIT 1").fetchone():
                     return True
