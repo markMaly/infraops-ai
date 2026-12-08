@@ -42,7 +42,7 @@ jobs:
           PY
 
       - name: Build staging images
-        run: docker compose -f staging/docker-compose.yml build agent
+        run: docker compose -f staging/docker-compose.yml build agent recovery-target executor
 
       - name: Start staging stack
         run: |
@@ -181,6 +181,7 @@ jobs:
             tests.test_lab_rollback_adapters \
             tests.test_lab_multi_step \
             tests.test_execution_admission \
+            tests.test_recovery_target \
             tests.test_ubuntu_host_adapter \
             tests.test_ubuntu_self_heal_worker \
             tests.test_m69_collect_once \

@@ -19,6 +19,7 @@ volumes:
   staging-run:
   staging-exporter:
   staging-executor:
+  staging-recovery-target:
 
 services:
   prometheus:
@@ -104,10 +105,27 @@ services:
     networks: [staging]
 
   recovery-target:
-    image: nginx:1.27-alpine
+    build:
+      context: ..
+      dockerfile: staging/Dockerfile.agent
+    command: ["python", "/app/staging/recovery_target.py"]
+    environment:
+      INFRAOPS_STAGING: "1"
+      INFRAOPS_RECOVERY_TARGET_BIND: 0.0.0.0
+      INFRAOPS_RECOVERY_TARGET_PORT: "8092"
+      INFRAOPS_RECOVERY_TARGET_DATA: /var/lib/infraops-recovery-target
+      INFRAOPS_RECOVERY_TARGET_ID: recovery-target:staging-v1
+    volumes:
+      - staging-recovery-target:/var/lib/infraops-recovery-target
     networks:
       staging:
         ipv4_address: 10.89.0.21
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/identity', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
   verify-probe:
     image: curlimages/curl:8.10.1
@@ -151,7 +169,8 @@ services:
       INFRAOPS_STAGING_PORT: "8090"
       INFRAOPS_UBUNTU_SELF_HEAL: "0"
       INFRAOPS_JIRA_BASE: http://jira-mock:8080
-      INFRAOPS_STAGING_APP_PROBE: http://10.89.0.20/
+      INFRAOPS_STAGING_APP_PROBE: http://10.89.0.21:8092/observe
+      INFRAOPS_RECOVERY_TARGET_URL: http://10.89.0.21:8092
       INFRAOPS_VERIFY_STABILIZE_SECONDS: "0.2"
       INFRAOPS_AGENT_DATABASE_UID: "0"
     volumes:
@@ -170,6 +189,7 @@ services:
       - dns1
       - dns2
       - jira-mock
+      - recovery-target
 
   acceptance:
     image: python:3.12-slim

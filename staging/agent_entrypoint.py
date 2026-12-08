@@ -628,16 +628,29 @@ def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
     observed_state = "unknown"
     outcome = "failed"
     try:
-        with urlopen(APP_PROBE, timeout=3) as resp:
-            code = resp.status
-            body = resp.read(256)
-        if 200 <= code < 400 and body is not None:
+        try:
+            with urlopen(APP_PROBE, timeout=3) as resp:
+                code = resp.status
+                raw = resp.read(65536)
+        except HTTPError as exc:
+            code = exc.code
+            raw = exc.read(65536)
+        payload = json.loads(raw.decode("utf-8")) if raw else {}
+        # Prefer structured recovery-target observation when present.
+        if isinstance(payload, dict) and "healthy" in payload:
+            healthy = payload.get("healthy") is True and code == 200
+            observed_state = "healthy" if healthy else "unhealthy"
+            if expected == "healthy":
+                outcome = "passed" if healthy else "failed"
+            else:
+                outcome = "passed" if not healthy else "failed"
+        elif 200 <= code < 400 and raw is not None:
             observed_state = "healthy"
             outcome = "passed" if expected == "healthy" else "failed"
         else:
             observed_state = f"http_{code}"
             outcome = "failed"
-    except (URLError, HTTPError, TimeoutError, OSError) as exc:
+    except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         observed_state = f"error:{type(exc).__name__}"
         outcome = "failed"
     evidence = {
@@ -780,7 +793,16 @@ def execute_recovery(payload):
         )
         return {"status": "blocked", "reason": "emergency_stop", "writes": 0, "claim": claim}
 
-    transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
+    from staging.recovery_target_transport import RecoveryTargetTransport
+
+    if os.environ.get("INFRAOPS_RECOVERY_TARGET_URL"):
+        transport = RecoveryTargetTransport(unit=payload.get("unit") or "recovery-target")
+    else:
+        transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
+    # Ensure the target is unhealthy before repair so success proves a real change.
+    if isinstance(transport, RecoveryTargetTransport) and payload.get("induce_failure") is not False:
+        induce = "0" + dispatch[1:] if dispatch[0] != "0" else "1" + dispatch[1:]
+        transport.fail(induce)
     result = execute_lab_dns_then_app(
         database=DB,
         dispatch=dispatch,
