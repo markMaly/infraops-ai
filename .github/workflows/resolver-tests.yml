@@ -31,11 +31,20 @@ jobs:
             echo "$tracked"
             exit 1
           fi
-      - run: coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+      - run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
-        run: coverage report -m --fail-under=70
+        run: coverage report -m --fail-under=70 --show-missing
+      - if: always()
+        name: Branch coverage report
+        run: coverage report --fail-under=0 | tee branch-coverage.txt
       - if: always()
         run: coverage xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolver-branch-coverage
+          path: branch-coverage.txt
+          if-no-files-found: ignore
       - if: always()
         uses: actions/upload-artifact@v4
         with:
