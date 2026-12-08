@@ -8,12 +8,12 @@ def classify(enrollment, plain, encrypted, services, *, now):
             "automatic_recovery":False,"write_authorized":False}
     try:
         targets=dns_probe_enrollment(enrollment)
-        if type(now) not in (int,float) or not math.isfinite(now):
+        if type(now) not in (int,float) or not math.isfinite(now) or now<0:
             return result
         if not all(isinstance(v,dict) for v in (plain,encrypted,services)):
             return result
         def fresh(t):
-            return type(t) in (int,float) and math.isfinite(t) and 0<=now-t<=30
+            return type(t) in (int,float) and math.isfinite(t) and 0<=t<=now and now-t<=30
         def bound(obs,target):
             return isinstance(obs,dict) and obs.get("device")==target["device"] and obs.get("address")==target["address"]
         for target in targets:
@@ -29,6 +29,9 @@ def classify(enrollment, plain, encrypted, services, *, now):
                     for key in ("udp","tcp"):
                         if fresh(times.get(key)) and type(values.get(key)) is bool:
                             checks[key]="healthy" if values[key] else "query_failed"
+                    # Do not combine separate probe cycles into a healthy pair.
+                    if all(checks[k]!="unknown" for k in ("udp","tcp")) and abs(times["udp"]-times["tcp"])>15:
+                        checks["udp"]=checks["tcp"]="unknown"
             if bound(e,target) and isinstance(e.get("protocols"),dict):
                 for key in ("doh","dot"):
                     v=e["protocols"].get(key)
