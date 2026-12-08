@@ -15,12 +15,34 @@ def assess(db,role,dispatch):
         if role not in ("dns1","dns2") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
             return report
         try:
-            prior=db.execute(
-                """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
-                          release_reason,release_authority,evidence_ref,released
-                   FROM dns_operator_release WHERE dispatch=? AND role=?""",
-                (dispatch,role),
-            ).fetchone()
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dns_operator_release'"
+            ).fetchone():
+                prior=None
+            else:
+                columns={row[1].lower() for row in db.execute("PRAGMA table_info(dns_operator_release)")}
+                required={
+                    "dispatch","role","fencing_token","recovery_generation","verification_evidence",
+                    "release_reason","release_authority","evidence_ref","released",
+                }
+                if not required<=columns:
+                    report.update(evidence="RELEASE_LEDGER_CORRUPT",decision="NO_GO")
+                    return report
+                if {"release_mode","production_attestation"}<=columns:
+                    prior=db.execute(
+                        """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
+                                  release_reason,release_authority,evidence_ref,released,
+                                  COALESCE(release_mode,'lab'),production_attestation
+                           FROM dns_operator_release WHERE dispatch=? AND role=?""",
+                        (dispatch,role),
+                    ).fetchone()
+                else:
+                    prior=db.execute(
+                        """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
+                                  release_reason,release_authority,evidence_ref,released
+                           FROM dns_operator_release WHERE dispatch=? AND role=?""",
+                        (dispatch,role),
+                    ).fetchone()
         except Exception:
             prior=None
         if prior is not None:

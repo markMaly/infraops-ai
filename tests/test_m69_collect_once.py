@@ -48,6 +48,19 @@ class CollectorTests(unittest.TestCase):
             self.assertIn("infraops_soak_collector_queue_partial 1\n",content)
             self.assertNotIn("infraops_soak_containers_up",content)
 
+    def test_host_monitoring_requires_host_evidence(self):
+        report={"timestamp":1,"containers":{"infraops-ai-agent":{"up":1}},"databases":{"0":{"up":1}}}
+        config={**self.config(),"host_monitoring":True}
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(collector.resources,"collect",return_value=report), patch.object(collector.queues,"collect",return_value=(True,"infraops_soak_queue_up 1\n")):
+                self.assertFalse(collector.collect_once(config,root))
+            self.assertIn("infraops_soak_collector_success 0\n",(Path(root)/"infraops-soak.prom").read_text())
+            report2={**report,"host":{"up":1,"observed":__import__("time").time()}}
+            with patch.object(collector.resources,"collect",return_value=report2), patch.object(collector.queues,"collect",return_value=(True,"infraops_soak_queue_up 1\n")):
+                self.assertTrue(collector.collect_once(config,root))
+            with patch.object(collector.resources,"collect",return_value={**report,"host":{"up":True}}), patch.object(collector.queues,"collect",return_value=(True,"infraops_soak_queue_up 1\n")):
+                self.assertFalse(collector.collect_once(config,root))
+
     def test_protected_collect_publishes_config_failure(self):
         with tempfile.TemporaryDirectory() as root:
             root_path=Path(root).resolve()

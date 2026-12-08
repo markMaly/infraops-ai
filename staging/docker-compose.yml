@@ -1,51 +1,143 @@
-# Isolated InfraOps staging stack. Does not target production DNS/MikroTik/WAN.
+# Isolated InfraOps staging stack. Does not target production inventory.
 # Start: docker compose -f staging/docker-compose.yml up --build
+# Accept: docker compose -f staging/docker-compose.yml run --rm acceptance
+# Down:  docker compose -f staging/docker-compose.yml down -v
+
+name: infraops-staging
+
+networks:
+  staging:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.89.0.0/24
+
+volumes:
+  staging-prometheus:
+  staging-grafana:
+  staging-agent:
+  staging-run:
+  staging-exporter:
+  staging-executor:
+
 services:
   prometheus:
     image: prom/prometheus:v2.54.1
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --web.enable-lifecycle
+      - --web.listen-address=127.0.0.1:9090
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - staging-prometheus:/prometheus
-    ports:
-      - "9090:9090"
+    networks: [staging]
+    depends_on:
+      agent:
+        condition: service_started
 
   grafana:
     image: grafana/grafana:11.2.0
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: staging-only
+      GF_SECURITY_ADMIN_PASSWORD_FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
     volumes:
       - staging-grafana:/var/lib/grafana
-    ports:
-      - "3000:3000"
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    secrets:
+      - grafana_admin_password
+    networks: [staging]
     depends_on:
       - prometheus
 
-  mock-dns1:
+  dns1:
     image: coredns/coredns:1.11.3
-    command: ["-dns.port", "53"]
-    profiles: ["dns"]
-    ports:
-      - "5301:53/udp"
+    command: ["-conf", "/etc/coredns/Corefile"]
+    volumes:
+      - ./coredns/Corefile:/etc/coredns/Corefile:ro
+      - ./coredns/canary.db:/etc/coredns/zones/canary.db:ro
+    networks:
+      staging:
+        ipv4_address: 10.89.0.53
 
-  mock-dns2:
+  dns2:
     image: coredns/coredns:1.11.3
-    command: ["-dns.port", "53"]
-    profiles: ["dns"]
-    ports:
-      - "5302:53/udp"
+    command: ["-conf", "/etc/coredns/Corefile"]
+    volumes:
+      - ./coredns/Corefile:/etc/coredns/Corefile:ro
+      - ./coredns/canary.db:/etc/coredns/zones/canary.db:ro
+    networks:
+      staging:
+        ipv4_address: 10.89.0.54
 
   jira-mock:
     image: wiremock/wiremock:3.9.1
-    ports:
-      - "8089:8080"
+    command: ["--port", "8080", "--global-response-templating"]
     volumes:
       - ./wiremock:/home/wiremock:ro
+    networks: [staging]
+
+  mikrotik-mock:
+    image: wiremock/wiremock:3.9.1
+    command: ["--port", "8080"]
+    volumes:
+      - ./wiremock-mikrotik:/home/wiremock:ro
+    networks: [staging]
+
+  app-target:
+    image: nginx:1.27-alpine
+    networks:
+      staging:
+        ipv4_address: 10.89.0.20
+
+  textfile-exporter:
+    image: prom/node-exporter:v1.8.2
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.textfile.directory=/textfile
+      - --web.listen-address=127.0.0.1:9100
+    volumes:
+      - staging-exporter:/textfile
+    networks: [staging]
+
+  recovery-target:
+    image: nginx:1.27-alpine
+    networks:
+      staging:
+        ipv4_address: 10.89.0.21
+
+  verify-probe:
+    image: curlimages/curl:8.10.1
+    command: ["sleep", "infinity"]
+    networks: [staging]
+    depends_on:
+      - app-target
+      - dns1
+      - dns2
+
+  executor:
+    build:
+      context: ..
+      dockerfile: staging/Dockerfile.agent
+    environment:
+      INFRAOPS_STAGING: "1"
+      INFRAOPS_STAGING_DATA: /var/lib/infraops-executor
+      INFRAOPS_AGENT_STOP_DATABASE: /var/lib/infraops/agent.sqlite
+      INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
+      INFRAOPS_STAGING_BIND: 0.0.0.0
+      INFRAOPS_STAGING_PORT: "8091"
+      INFRAOPS_EXECUTOR_ISOLATED: "1"
+    volumes:
+      - staging-agent:/var/lib/infraops:ro
+      - staging-run:/run/infraops-executor
+      - staging-executor:/var/lib/infraops-executor
+    networks: [staging]
+    depends_on:
+      agent:
+        condition: service_healthy
 
   agent:
     build:
@@ -53,19 +145,43 @@ services:
       dockerfile: staging/Dockerfile.agent
     environment:
       INFRAOPS_STAGING: "1"
+      INFRAOPS_STAGING_DATA: /var/lib/infraops
+      INFRAOPS_AGENT_STOP_DATABASE: /var/lib/infraops/agent.sqlite
       INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
-      INFRAOPS_CROSS_SITE_DR_ENABLED: "0"
-      INFRAOPS_AI_BACKEND_HEALTH_ENABLED: "0"
+      INFRAOPS_STAGING_BIND: 0.0.0.0
+      INFRAOPS_STAGING_PORT: "8090"
     volumes:
       - staging-agent:/var/lib/infraops
       - staging-run:/run/infraops-executor
+    networks: [staging]
+    ports:
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
     depends_on:
-      - prometheus
+      - dns1
+      - dns2
       - jira-mock
-    profiles: ["agent"]
 
-volumes:
-  staging-prometheus:
-  staging-grafana:
-  staging-agent:
-  staging-run:
+  acceptance:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ..:/app:ro
+    environment:
+      INFRAOPS_STAGING: "1"
+      INFRAOPS_STAGING_AGENT_URL: http://agent:8090
+    networks: [staging]
+    depends_on:
+      agent:
+        condition: service_healthy
+    entrypoint: ["sh", "-c", "python /app/staging/acceptance_smoke.py && python /app/staging/acceptance_scenarios.py"]
+    profiles: ["acceptance"]
+
+secrets:
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password.txt

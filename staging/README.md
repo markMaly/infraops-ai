@@ -1,29 +1,40 @@
-# InfraOps staging environment
+# Isolated InfraOps staging
 
-Reproducible isolated stack for software acceptance. It must not point at production DNS1/DNS2, CCR2004, CRS devices, or live WAN controllers.
+Functional staging stack for PR #3 Phase III. Does **not** contact production inventory or mount the production Docker socket.
 
 ## Start
 
 ```bash
-docker compose -f staging/docker-compose.yml up
+docker compose -f staging/docker-compose.yml up --build -d
 ```
 
-Optional profiles:
+Agent health: `http://127.0.0.1:8090/health`  
+Ready: `http://127.0.0.1:8090/ready`
+
+## Acceptance
 
 ```bash
-docker compose -f staging/docker-compose.yml --profile dns --profile agent up --build
+docker compose -f staging/docker-compose.yml --profile acceptance run --rm acceptance
+# or locally:
+INFRAOPS_STAGING=1 python staging/acceptance_smoke.py
+INFRAOPS_STAGING=1 python staging/acceptance_scenarios.py
 ```
 
-## Included
+## Tear down (staging only)
 
-- Prometheus
-- Grafana
-- WireMock Jira endpoint
-- Optional Technitium DNS mocks (`dns` profile)
-- Optional agent image scaffold (`agent` profile)
+```bash
+docker compose -f staging/docker-compose.yml down -v
+```
 
-## Acceptance posture
+## Services
 
-- Emergency Stop remains fail-closed.
-- Production write adapters stay disabled.
-- Physical MikroTik/QNAP/Fibaro/Malachov writes require separate authorization outside this stack.
+- Real staging agent (`staging/agent_entrypoint.py`)
+- Isolated executor
+- CoreDNS dns1/dns2 with canary zone (UDP/TCP)
+- Mock Jira + MikroTik (WireMock)
+- App + recovery targets
+- Prometheus + Grafana provisioning
+- Textfile/node exporter
+- Verify probe helper
+
+Administrative ports bind to `127.0.0.1` on the host. Rotate `staging/secrets/grafana_admin_password.txt` for any shared environment; do not reuse production credentials.

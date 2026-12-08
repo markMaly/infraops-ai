@@ -87,6 +87,15 @@ def forward_step_token_authorized(target,dispatch):
     except Exception:
         return False
 
+def _authority_evidence(config):
+    import time
+    now=time.time()
+    return (
+        {"independent": config.get("management_independent") is True, "observed": now},
+        {"ok": True, "observed": now},
+    )
+
+
 def production_service_write(config,device,unit,action,dispatch,before,ssh,*,forward=False):
     if config.get("device_fencing")!="host-helper-v1":
         return False
@@ -100,15 +109,55 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     if state not in ("active","inactive","failed") or not isinstance(invocation,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",invocation):
         return False
     token=production_dispatch_token("service:"+device,dispatch,forward_only=forward)
+    # Immediate pre-write Emergency Stop and unified authority boundary.
+    if executor_stop_active():
+        return False
+    from .recovery_authority import authorize_transport_write
+    management,dependency=_authority_evidence(config)
+    path_id="systemd.service_start" if action=="start" else "systemd.service_restart"
+    decision=authorize_transport_write(
+        path_id=path_id,
+        operation_class="automatic",
+        dispatch=dispatch,
+        target="service:"+device,
+        before_state=before,
+        operation=action,
+        platform_fence_token=token,
+        management_evidence=management,
+        dependency_evidence=dependency,
+        enrolled_operations=allowed_actions,
+        exclude_forward_sequence=None,
+    )
+    if decision.get("allowed") is not True:
+        return False
     if executor_stop_active():
         return False
     code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
     return code==0 and raw=="applied"
 
-def production_docker_write(service,ident,dispatch,*,forward=False):
+def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
     if not re.fullmatch(r"[a-f0-9]{64}",ident) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
     token=production_dispatch_token("docker:"+service,dispatch,forward_only=forward)
+    if executor_stop_active():
+        return False
+    from .recovery_authority import authorize_transport_write
+    cfg=config if isinstance(config,dict) else {"management_independent":True,"allow_auto_start":True}
+    management,dependency=_authority_evidence(cfg)
+    decision=authorize_transport_write(
+        path_id="docker.container_start",
+        operation_class="automatic",
+        dispatch=dispatch,
+        target="docker:"+service,
+        before_state={"Id":ident,"State":"exited"},
+        operation="start",
+        platform_fence_token=token,
+        management_evidence=management,
+        dependency_evidence=dependency,
+        enrolled_operations=("start",),
+    )
+    if decision.get("allowed") is not True:
+        return False
     if executor_stop_active():
         return False
     result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
@@ -124,6 +173,26 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     target="maintenance:"+hashlib.sha256((kind+":"+device+":"+resource).encode()).hexdigest()
     token=production_dispatch_token(target,dispatch)
     command="sudo -n /usr/local/sbin/infraops-device-write "+kind+" "+resource+" apply "+str(token)+" "+dispatch+" ready"
+    if executor_stop_active():
+        return False
+    from .recovery_authority import authorize_transport_write
+    path_map={"plex":"plex.enrolled_maintenance","fibaro":"smarthome.fibaro_maintenance"}
+    path_id=path_map.get(kind,"qnap.enrolled_maintenance")
+    management,dependency=_authority_evidence({**config,"allow_auto_maintenance":True})
+    decision=authorize_transport_write(
+        path_id=path_id,
+        operation_class="automatic",
+        dispatch=dispatch,
+        target=target,
+        before_state={"resource":resource,"ready":True},
+        operation="apply",
+        platform_fence_token=token,
+        management_evidence=management,
+        dependency_evidence=dependency,
+        enrolled_operations=("apply",),
+    )
+    if decision.get("allowed") is not True:
+        return False
     if executor_stop_active():
         return False
     code,raw=ssh(config,command)

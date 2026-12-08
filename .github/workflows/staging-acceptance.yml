@@ -1,0 +1,72 @@
+name: Staging acceptance
+on:
+  push:
+    branches: ["fix/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose
+        run: docker compose -f staging/docker-compose.yml config
+      - name: Build agent image
+        run: docker compose -f staging/docker-compose.yml build agent
+      - name: Start staging stack
+        run: docker compose -f staging/docker-compose.yml up -d agent dns1 dns2 jira-mock app-target
+      - name: Wait for agent readiness
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8090/ready | tee /tmp/ready.json; then
+              python - <<'PY'
+          import json
+          ready=json.load(open("/tmp/ready.json"))
+          assert ready.get("ready") is True, ready
+          PY
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose -f staging/docker-compose.yml logs agent
+          exit 1
+      - name: Health and authority checks
+        run: |
+          curl -fsS http://127.0.0.1:8090/health
+          curl -fsS http://127.0.0.1:8090/v1/authority/inventory
+          python staging/acceptance_smoke.py
+          INFRAOPS_STAGING=1 python staging/acceptance_scenarios.py
+      - name: Unit regression for Phase III gates
+        run: |
+          python -m unittest \
+            tests.test_recovery_authority \
+            tests.test_dns_operator_release \
+            tests.test_emergency_stop_write_paths \
+            tests.test_lab_rollback_adapters \
+            tests.test_lab_multi_step \
+            tests.test_ubuntu_host_adapter \
+            tests.test_m69_collect_once -q
+      - name: Emergency Stop smoke
+        run: |
+          docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          from pathlib import Path
+          Path("/run/infraops-executor/emergency-stop").write_text("stop\n")
+          PY
+          code=$(curl -s -o /tmp/ready2.json -w "%{http_code}" http://127.0.0.1:8090/ready || true)
+          test "$code" = "503"
+          docker compose -f staging/docker-compose.yml exec -T agent rm -f /run/infraops-executor/emergency-stop
+      - name: Collect logs
+        if: always()
+        run: docker compose -f staging/docker-compose.yml logs --no-color > staging-logs.txt || true
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-logs
+          path: staging-logs.txt
+      - name: Tear down
+        if: always()
+        run: docker compose -f staging/docker-compose.yml down -v
+

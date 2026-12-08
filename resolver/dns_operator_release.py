@@ -7,6 +7,7 @@ fence, attempt and verification rows are preserved.
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import time
@@ -26,6 +27,32 @@ RELEASE_REASONS = LAB_RELEASE_REASONS | PRODUCTION_RELEASE_REASONS
 SHA256 = re.compile(r"[a-f0-9]{64}")
 OPERATOR = re.compile(r"[A-Za-z0-9_.@-]{1,128}")
 EVIDENCE_REF = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
+VERIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+PRODUCTION_VERIFY_KEYS = frozenset({
+    "schema_version",
+    "deployment_environment",
+    "verifier_identity",
+    "authenticated_operator",
+    "role",
+    "dispatch",
+    "fencing_token",
+    "recovery_generation",
+    "dns1",
+    "dns2",
+    "internal_dns_ok",
+    "external_dns_ok",
+    "udp_ok",
+    "tcp_ok",
+    "doh_ok",
+    "dot_ok",
+    "independent_source",
+    "observed_at",
+    "verification_evidence",
+    "authentication_proof",
+})
+PRODUCTION_ENVIRONMENTS = frozenset({"production"})
+CLOCK_SKEW = 5
+PRODUCTION_FRESHNESS = 30
 
 
 def stamp_now():
@@ -44,9 +71,16 @@ def ensure_release_schema(db):
             release_reason TEXT NOT NULL,
             release_authority TEXT NOT NULL,
             evidence_ref TEXT NOT NULL,
-            released REAL NOT NULL
+            released REAL NOT NULL,
+            release_mode TEXT NOT NULL DEFAULT 'lab',
+            production_attestation TEXT
         )"""
     )
+    columns = {row[1].lower() for row in db.execute("PRAGMA table_info(dns_operator_release)")}
+    if "release_mode" not in columns:
+        db.execute("ALTER TABLE dns_operator_release ADD COLUMN release_mode TEXT NOT NULL DEFAULT 'lab'")
+    if "production_attestation" not in columns:
+        db.execute("ALTER TABLE dns_operator_release ADD COLUMN production_attestation TEXT")
     db.execute(
         """CREATE TABLE IF NOT EXISTS dns_release_audit (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,10 +111,76 @@ def _tables(db):
     return {name.lower(): kind for name, kind in db.execute("SELECT name,type FROM sqlite_master")}
 
 
-def _release_row_fields(row):
-    if not isinstance(row, (tuple, list)) or len(row) != 9:
+def _peer_observation(value):
+    if not isinstance(value, dict) or set(value) != {"identity", "healthy", "observed_at"}:
         return None
-    dispatch, role, token, generation, digest, reason, authority, evidence_ref, released = row
+    if not isinstance(value["identity"], str) or not VERIFIER.fullmatch(value["identity"]):
+        return None
+    if value["healthy"] is not True:
+        return None
+    if type(value["observed_at"]) not in (int, float) or not math.isfinite(value["observed_at"]) or value["observed_at"] < 0:
+        return None
+    return value
+
+
+def validate_production_live_evidence(payload, *, role, dispatch, token, generation, evidence_sha, now=None):
+    """Reject bare True and incomplete production verification payloads."""
+    now = stamp_now() if now is None else now
+    if payload is True or payload is False or payload is None:
+        return None
+    if not isinstance(payload, dict) or set(payload) != PRODUCTION_VERIFY_KEYS:
+        return None
+    if payload.get("schema_version") != 1:
+        return None
+    if payload.get("deployment_environment") not in PRODUCTION_ENVIRONMENTS:
+        return None
+    for field in ("verifier_identity", "authenticated_operator", "independent_source"):
+        if not isinstance(payload.get(field), str) or not VERIFIER.fullmatch(payload[field]):
+            return None
+    if payload.get("role") != role or role not in ("dns1", "dns2"):
+        return None
+    if payload.get("dispatch") != dispatch or not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
+        return None
+    if payload.get("fencing_token") != token or type(token) is not int or token <= 0:
+        return None
+    if float(payload.get("recovery_generation")) != float(generation):
+        return None
+    if payload.get("verification_evidence") != evidence_sha or not isinstance(evidence_sha, str) or not SHA256.fullmatch(evidence_sha):
+        return None
+    proof = payload.get("authentication_proof")
+    if not isinstance(proof, str) or not SHA256.fullmatch(proof):
+        return None
+    observed = payload.get("observed_at")
+    if type(observed) not in (int, float) or not math.isfinite(observed) or observed < 0:
+        return None
+    if not -CLOCK_SKEW <= now - float(observed) <= PRODUCTION_FRESHNESS:
+        return None
+    for flag in ("internal_dns_ok", "external_dns_ok", "udp_ok", "tcp_ok"):
+        if payload.get(flag) is not True:
+            return None
+    # DoH/DoT may be False when enrollment does not require them; True or False only.
+    for flag in ("doh_ok", "dot_ok"):
+        if payload.get(flag) not in (True, False):
+            return None
+    dns1 = _peer_observation(payload.get("dns1"))
+    dns2 = _peer_observation(payload.get("dns2"))
+    if dns1 is None or dns2 is None:
+        return None
+    for peer in (dns1, dns2):
+        if not -CLOCK_SKEW <= now - float(peer["observed_at"]) <= PRODUCTION_FRESHNESS:
+            return None
+    enrolled = os.environ.get("INFRAOPS_DNS_PRODUCTION_VERIFIER", "")
+    if not enrolled or enrolled != payload["verifier_identity"]:
+        return None
+    return dict(payload)
+
+
+def _release_row_fields(row):
+    if not isinstance(row, (tuple, list)) or len(row) not in (9, 10, 11):
+        return None
+    dispatch, role, token, generation, digest, reason, authority, evidence_ref, released = row[:9]
+    release_mode = row[9] if len(row) >= 10 else "lab"
+    attestation = row[10] if len(row) >= 11 else None
     if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
         return None
     if role not in ("dns1", "dns2"):
@@ -99,6 +199,15 @@ def _release_row_fields(row):
         return None
     if type(released) not in (int, float) or not math.isfinite(released) or released < 0:
         return None
+    if release_mode not in ("lab", "production"):
+        return None
+    if release_mode == "production":
+        if reason not in PRODUCTION_RELEASE_REASONS:
+            return None
+        if not isinstance(attestation, str) or not attestation or len(attestation) > 262144:
+            return None
+    elif attestation not in (None, ""):
+        return None
     return {
         "dispatch": dispatch,
         "role": role,
@@ -109,6 +218,8 @@ def _release_row_fields(row):
         "release_authority": authority,
         "evidence_ref": evidence_ref,
         "released": float(released),
+        "release_mode": release_mode,
+        "production_attestation": attestation,
     }
 
 
@@ -188,17 +299,28 @@ def release_ledger_status(db):
         }
         if not required <= columns:
             return set(), True
-        rows = db.execute(
-            """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
-                      release_reason,release_authority,evidence_ref,released
-               FROM dns_operator_release"""
-        ).fetchall()
+        if {"release_mode", "production_attestation"} <= columns:
+            rows = db.execute(
+                """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
+                          release_reason,release_authority,evidence_ref,released,
+                          COALESCE(release_mode,'lab'),production_attestation
+                   FROM dns_operator_release"""
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
+                          release_reason,release_authority,evidence_ref,released
+                   FROM dns_operator_release"""
+            ).fetchall()
         valid = set()
         for row in rows:
             fields = validate_release_record(db, row, require_max_token=False)
             if fields is None:
                 return set(), True
             if fields["dispatch"] in valid:
+                return set(), True
+            # Production releases require an enrolled verifier identity at read time.
+            if fields.get("release_mode") == "production" and os.environ.get("INFRAOPS_DNS_PRODUCTION_VERIFIER", "") == "":
                 return set(), True
             valid.add(fields["dispatch"])
         return valid, False
@@ -265,7 +387,8 @@ def operator_release_dns_quarantine(
 
         prior = db.execute(
             """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
-                      release_reason,release_authority,evidence_ref,released
+                      release_reason,release_authority,evidence_ref,released,
+                      COALESCE(release_mode,'lab'),production_attestation
                FROM dns_operator_release WHERE dispatch=?""",
             (dispatch,),
         ).fetchone()
@@ -278,6 +401,7 @@ def operator_release_dns_quarantine(
                 and fields["release_authority"] == operator
                 and fields["evidence_ref"] == evidence
                 and fields["release_reason"] == reason
+                and fields.get("release_mode", "lab") == mode
             ):
                 # Idempotent only when reservation slot is already clear.
                 open_rows = db.execute("SELECT 1 FROM dns_recovery_reservation").fetchall()
@@ -323,30 +447,31 @@ def operator_release_dns_quarantine(
             return "not_releasable"
 
         live_payload = None
+        attestation_raw = None
         if mode == "production":
+            if not os.environ.get("INFRAOPS_DNS_PRODUCTION_VERIFIER"):
+                return "production_verifier_unenrolled"
             if not callable(live_verify):
                 return "production_verify_required"
             try:
                 live_payload = live_verify(role, dispatch, evidence_sha)
             except Exception:
                 return "live_verify_failed"
+            # Bare True is explicitly insufficient for production release.
             if live_payload is True:
-                live_payload = {"ok": True}
-            if not isinstance(live_payload, dict) or live_payload.get("ok") is not True:
                 return "live_verify_failed"
-            peers = live_payload.get("peers")
-            if peers is not None:
-                if not isinstance(peers, dict) or set(peers) != {"dns1", "dns2"}:
-                    return "live_verify_failed"
-                if any(peers.get(name) is not True for name in ("dns1", "dns2")):
-                    return "peer_health_changed"
-            observed = live_payload.get("observed_at")
-            if observed is not None:
-                if type(observed) not in (int, float) or not math.isfinite(observed):
-                    return "stale_evidence"
-                if stamp_now() - float(observed) > 30:
-                    return "stale_evidence"
-            # Live verification never auto-marks production GO.
+            live_payload = validate_production_live_evidence(
+                live_payload,
+                role=role,
+                dispatch=dispatch,
+                token=token,
+                generation=started,
+                evidence_sha=evidence_sha,
+                now=stamp_now(),
+            )
+            if live_payload is None:
+                return "live_verify_failed"
+            attestation_raw = json.dumps(live_payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
             report["production_authorized"] = False
 
         if not safe():
@@ -358,9 +483,9 @@ def operator_release_dns_quarantine(
         db.execute(
             """INSERT INTO dns_operator_release(
                 dispatch,role,fencing_token,recovery_generation,verification_evidence,
-                release_reason,release_authority,evidence_ref,released
-            ) VALUES (?,?,?,?,?,?,?,?,?)""",
-            (dispatch, role, token, float(started), evidence_sha, reason, operator, evidence, stamp),
+                release_reason,release_authority,evidence_ref,released,release_mode,production_attestation
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (dispatch, role, token, float(started), evidence_sha, reason, operator, evidence, stamp, mode, attestation_raw),
         )
         deleted = db.execute(
             "DELETE FROM dns_recovery_reservation WHERE slot=1 AND role=? AND dispatch=? AND state='claimed'",
@@ -371,7 +496,8 @@ def operator_release_dns_quarantine(
             return "reservation_changed"
         inserted = db.execute(
             """SELECT dispatch,role,fencing_token,recovery_generation,verification_evidence,
-                      release_reason,release_authority,evidence_ref,released
+                      release_reason,release_authority,evidence_ref,released,
+                      COALESCE(release_mode,'lab'),production_attestation
                FROM dns_operator_release WHERE dispatch=?""",
             (dispatch,),
         ).fetchone()
@@ -391,7 +517,8 @@ def operator_release_dns_quarantine(
                 "recovery_generation": float(started),
                 "verification_evidence": evidence_sha,
                 "release_reason": reason,
-                "live_verify": bool(live_payload),
+                "release_mode": mode,
+                "live_verify": live_payload is not None,
             },
         )
     return "operator_released"

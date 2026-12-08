@@ -6,6 +6,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from resolver.dns_configuration_review import FIELDS, field_digest
 from resolver.dns_operator_release import (
@@ -242,8 +243,20 @@ class DnsOperatorReleaseTests(unittest.TestCase):
 
                 # Orphaned release row with no matching attempt/fence/verification.
                 db.execute(
-                    "INSERT INTO dns_operator_release VALUES (?,?,?,?,?,?,?,?,?)",
-                    ("c" * 64, "dns1", 1, 90.0, "d" * 64, "verified_consistent_unauthenticated", "admin", "ORPHAN", 200.0),
+                    "INSERT INTO dns_operator_release VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        "c" * 64,
+                        "dns1",
+                        1,
+                        90.0,
+                        "d" * 64,
+                        "verified_consistent_unauthenticated",
+                        "admin",
+                        "ORPHAN",
+                        200.0,
+                        "lab",
+                        None,
+                    ),
                 )
                 self.assertEqual(released_dispatches(db), set())
                 self.assertTrue(release_ledger_status(db)[1])
@@ -252,8 +265,20 @@ class DnsOperatorReleaseTests(unittest.TestCase):
                 # Broken digest / relational mismatch remains corrupt after cleanup attempt.
                 db.execute("DELETE FROM dns_operator_release")
                 db.execute(
-                    "INSERT INTO dns_operator_release VALUES (?,?,?,?,?,?,?,?,?)",
-                    ("a" * 64, "dns1", 1, 90.0, "d" * 64, "verified_consistent_unauthenticated", "admin", "DUP1", 200.0),
+                    "INSERT INTO dns_operator_release VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        "a" * 64,
+                        "dns1",
+                        1,
+                        90.0,
+                        "d" * 64,
+                        "verified_consistent_unauthenticated",
+                        "admin",
+                        "DUP1",
+                        200.0,
+                        "lab",
+                        None,
+                    ),
                 )
                 self.assertTrue(release_ledger_status(db)[1])
 
@@ -286,41 +311,63 @@ class DnsOperatorReleaseTests(unittest.TestCase):
                 reason="authenticated_operator_verified",
                 live_verify=None,
             ),
-            "production_verify_required",
+            "production_verifier_unenrolled",
         )
-        self.assertEqual(
-            self.release(
-                path,
-                role,
-                dispatch,
-                mode="production",
-                reason="authenticated_operator_verified",
-                live_verify=lambda *_: {"ok": True, "peers": {"dns1": True, "dns2": False}},
-            ),
-            "peer_health_changed",
-        )
-        self.assertEqual(
-            self.release(
-                path,
-                role,
-                dispatch,
-                mode="production",
-                reason="authenticated_operator_verified",
-                live_verify=lambda *_: {"ok": True, "observed_at": 1},
-            ),
-            "stale_evidence",
-        )
-        self.assertEqual(
-            self.release(
-                path,
-                role,
-                dispatch,
-                mode="production",
-                reason="authenticated_operator_verified",
-                live_verify=lambda *_: {"ok": True, "peers": {"dns1": True, "dns2": True}, "observed_at": time.time()},
-            ),
-            "operator_released",
-        )
+        with patch.dict("os.environ", {"INFRAOPS_DNS_PRODUCTION_VERIFIER": "dns-verifier-1"}, clear=False):
+            self.assertEqual(
+                self.release(
+                    path,
+                    role,
+                    dispatch,
+                    mode="production",
+                    reason="authenticated_operator_verified",
+                    live_verify=lambda *_: True,
+                ),
+                "live_verify_failed",
+            )
+            with sqlite3.connect(path) as db:
+                token, started = db.execute(
+                    "SELECT token,started FROM dns_recovery_verification WHERE dispatch=?",
+                    (dispatch,),
+                ).fetchone()
+                evidence_sha = assess(db, role, dispatch)["evidence_sha256"]
+            now = time.time()
+
+            def production_payload(*_):
+                return {
+                    "schema_version": 1,
+                    "deployment_environment": "production",
+                    "verifier_identity": "dns-verifier-1",
+                    "authenticated_operator": "admin",
+                    "role": role,
+                    "dispatch": dispatch,
+                    "fencing_token": token,
+                    "recovery_generation": started,
+                    "dns1": {"identity": "dns1", "healthy": True, "observed_at": now},
+                    "dns2": {"identity": "dns2", "healthy": True, "observed_at": now},
+                    "internal_dns_ok": True,
+                    "external_dns_ok": True,
+                    "udp_ok": True,
+                    "tcp_ok": True,
+                    "doh_ok": False,
+                    "dot_ok": False,
+                    "independent_source": "probe-a",
+                    "observed_at": now,
+                    "verification_evidence": evidence_sha,
+                    "authentication_proof": "c" * 64,
+                }
+
+            self.assertEqual(
+                self.release(
+                    path,
+                    role,
+                    dispatch,
+                    mode="production",
+                    reason="authenticated_operator_verified",
+                    live_verify=production_payload,
+                ),
+                "operator_released",
+            )
 
     def test_concurrent_release_exactly_one_winner(self):
         path, role, dispatch = self.verified_db()
@@ -350,22 +397,12 @@ class DnsOperatorReleaseTests(unittest.TestCase):
                 "SELECT token,started,verified_at FROM dns_recovery_verification WHERE dispatch=?",
                 (dispatch,),
             ).fetchone()
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS dns_operator_release (
-                    dispatch TEXT PRIMARY KEY NOT NULL,
-                    role TEXT NOT NULL,
-                    fencing_token INTEGER NOT NULL,
-                    recovery_generation REAL NOT NULL,
-                    verification_evidence TEXT NOT NULL,
-                    release_reason TEXT NOT NULL,
-                    release_authority TEXT NOT NULL,
-                    evidence_ref TEXT NOT NULL,
-                    released REAL NOT NULL
-                )"""
-            )
+            from resolver.dns_operator_release import ensure_release_schema
+
+            ensure_release_schema(db)
             # Partial restore / interrupted commit: release row without clearing reservation.
             db.execute(
-                "INSERT INTO dns_operator_release VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO dns_operator_release VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     dispatch,
                     role,
@@ -376,6 +413,8 @@ class DnsOperatorReleaseTests(unittest.TestCase):
                     "admin",
                     "PARTIAL",
                     float(verified_at) + 1,
+                    "lab",
+                    None,
                 ),
             )
             self.assertTrue(quarantine(db))

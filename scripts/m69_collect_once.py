@@ -2,6 +2,7 @@
 """One-shot read-only collector for a dedicated staging textfile exporter."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -52,7 +53,8 @@ def failure_snapshot(reason):
 
 
 def validate(config):
-    if set(config)!={"containers","databases","queue_database"}:
+    allowed = {"containers", "databases", "queue_database", "host_monitoring"}
+    if not isinstance(config, dict) or not {"containers", "databases", "queue_database"} <= set(config) or set(config) - allowed:
         raise ValueError("Invalid configuration fields")
     containers=config["containers"]
     databases=config["databases"]
@@ -67,6 +69,14 @@ def validate(config):
         raise ValueError("Invalid databases")
     if not isinstance(queue,str) or queue not in databases:
         raise ValueError("Queue database must be explicitly selected")
+    if "host_monitoring" in config and config["host_monitoring"] is not True and config["host_monitoring"] is not False:
+        raise ValueError("Invalid host_monitoring flag")
+
+
+def _exact_availability(value, name):
+    if type(value) is not int or value not in (0, 1):
+        raise ValueError(f"Invalid {name} availability flag")
+    return value
 
 
 def collect_once(config, output):
@@ -79,14 +89,28 @@ def collect_once(config, output):
             raise ValueError("Incomplete resource inventory")
         resources_ok=all(type(row["up"]) is int and row["up"]==1 for group in ("containers","databases") for row in report[group].values())
         host=report.get("host") if isinstance(report.get("host"), dict) else None
+        require_host = config.get("host_monitoring") is True
         host_ok = True
         host_metrics = ""
+        if require_host:
+            if host is None:
+                raise ValueError("Missing required host evidence group")
+            host_ok = _exact_availability(host.get("up"), "host") == 1
+        elif host is not None:
+            host_ok = _exact_availability(host.get("up"), "host") == 1
         if host is not None:
-            host_ok = host.get("up") == 1
             # Optional pressure/process groups expose their own availability bits.
             for key in ("memory_pressure_up", "oom_counter_up", "cpu_counters_up", "process_counters_up", "file_handles_up"):
-                if key in host and host[key] not in (0, 1):
-                    raise ValueError("Invalid host availability flag")
+                if key in host:
+                    _exact_availability(host[key], key)
+            observed = host.get("observed")
+            if observed is not None:
+                if type(observed) not in (int, float) or not math.isfinite(observed) or observed < 0:
+                    raise ValueError("Invalid host observation timestamp")
+                if observed > time.time() + 5:
+                    raise ValueError("Future host observation")
+                if time.time() - observed > 300:
+                    raise ValueError("Stale host observation")
         # Queue collection failure must not leave stale resource lines looking healthy.
         if ok is not True:
             healthy=False

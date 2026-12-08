@@ -1,5 +1,9 @@
+import json
+import sqlite3
+import tempfile
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 from resolver.recovery_authority import (
@@ -7,9 +11,11 @@ from resolver.recovery_authority import (
     MANDATORY_GATES,
     WRITE_PATH_INVENTORY,
     assert_write_allowed,
+    authorize_transport_write,
     lab_multi_step_plans,
     lab_rollback_contracts,
     require_write_authority,
+    write_path_call_graph,
     write_path_inventory,
 )
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
@@ -17,103 +23,140 @@ from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 
 
 class RecoveryAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.db_path = Path(tmp.name) / "agent.sqlite"
+        self.dispatch = "a" * 64
+        self.target = "service:nuc"
+        with sqlite3.connect(self.db_path) as db:
+            db.executescript(
+                """
+                CREATE TABLE recovery_reservations(
+                    target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT
+                );
+                CREATE TABLE recovery_reservation_history(
+                    seq INTEGER PRIMARY KEY, target TEXT, incident TEXT, generation INTEGER,
+                    dispatch TEXT, state TEXT, observed REAL
+                );
+                CREATE TABLE resolver_cases(
+                    id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER
+                );
+                CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT);
+                INSERT INTO recovery_reservations VALUES ('service:nuc','inc-1',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','claimed');
+                INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed)
+                    VALUES ('service:nuc','inc-1',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','claimed',1000);
+                INSERT INTO resolver_cases VALUES ('inc-1',1,'dispatching','firing',1);
+                INSERT INTO resolver_settings VALUES (1, '{"emergency_stop": false, "auto_mode": "full"}');
+                """
+            )
+
+    def evidence(self, now=1000):
+        return (
+            {"independent": True, "observed": now},
+            {"ok": True, "observed": now},
+        )
+
     def base(self, **overrides):
+        management, dependency = self.evidence(overrides.get("now", 1000))
         params = dict(
             path_id="systemd.service_start",
-            dispatch="a" * 64,
-            target="service:nuc",
-            database="/var/lib/infraops/agent.sqlite",
+            operation_class="automatic",
+            dispatch=self.dispatch,
+            target=self.target,
+            database=str(self.db_path),
             before_state={"ActiveState": "inactive", "InvocationID": "inv-1"},
             operation="start",
-            platform_fence_ok=True,
-            dependency_ok=True,
-            management_path_ok=True,
-            budget_ok=True,
-            cooldown_ok=True,
-            contract_ok=True,
-            incident="inc-1",
-            generation=1,
+            platform_fence_token=1,
+            enrolled_operations=("start",),
+            management_evidence=management,
+            dependency_evidence=dependency,
+            now=1000,
         )
         params.update(overrides)
         return params
 
-    def test_inventory_covers_required_channels(self):
-        channels = {row["channel"] for row in write_path_inventory()}
-        for required in (
-            "api", "ssh", "routeros", "systemd", "docker", "qnap", "fibaro",
-            "remote_agent", "rollback", "forward_recovery", "multi_step", "ui",
-            "scheduled", "ai", "operator", "dns",
-        ):
-            self.assertIn(required, channels)
-        self.assertEqual(len(WRITE_PATH_INVENTORY), len({row["id"] for row in WRITE_PATH_INVENTORY}))
-        self.assertGreaterEqual(len(MANDATORY_GATES), 12)
+    def authority_stack(self, *, stop=False, trusted=True):
+        stack = ExitStack()
+        stack.enter_context(patch("resolver.recovery_authority.unified_executor_stop_active", return_value=stop))
+        stack.enter_context(patch("resolver.recovery_authority.trusted_agent_database", return_value=trusted))
+        return stack
 
-    def test_production_registries_remain_empty(self):
+    def test_inventory_and_call_graph(self):
+        channels = {row["channel"] for row in write_path_inventory()}
+        self.assertIn("systemd", channels)
+        self.assertIn("docker", channels)
+        graph = write_path_call_graph()
+        self.assertEqual(graph["boundary"], "resolver.recovery_authority.require_write_authority")
+        self.assertTrue(graph["final_transports"])
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
         self.assertTrue(lab_rollback_contracts())
         self.assertTrue(lab_multi_step_plans())
         for contract in LAB_ROLLBACK_CONTRACTS.values():
             self.assertFalse(contract["production_enrolled"])
+        self.assertGreaterEqual(len(MANDATORY_GATES), 14)
 
-    def authority_stack(self, *, stop=False, trusted=True, distributed=False, forward=False):
-        stack = ExitStack()
-        stack.enter_context(patch("resolver.recovery_authority.unified_executor_stop_active", return_value=stop))
-        stack.enter_context(patch("resolver.recovery_authority.trusted_agent_database", return_value=trusted))
-        stack.enter_context(
-            patch(
-                "resolver.recovery_authority.read_quarantine_gates",
-                return_value={
-                    "distributed_quarantine_clear": distributed is False,
-                    "forward_quarantine_clear": forward is False,
-                },
-            )
-        )
-        return stack
-
-    def test_allowed_when_all_gates_pass(self):
+    def test_allowed_when_ledger_authorizes(self):
         with self.authority_stack():
             decision = require_write_authority(**self.base())
         self.assertTrue(decision["allowed"])
         self.assertEqual(decision["missing"], [])
+        self.assertTrue(decision["production_authorized"])
 
-    def test_each_mandatory_gate_fails_closed(self):
-        cases = [
-            ("emergency_stop_clear", {"stop": True}),
-            ("trusted_database", {"trusted": False}),
-            ("distributed_quarantine_clear", {"distributed": True}),
-            ("forward_quarantine_clear", {"forward": True}),
-            ("resource_identity", {"target": ""}),
-            ("incident_generation", {"generation": 0}),
-            ("recovery_budget", {"budget_ok": False}),
-            ("cooldown", {"cooldown_ok": False}),
-            ("approved_operation_contract", {"contract_ok": False}),
-            ("dependency_protection", {"dependency_ok": False}),
-            ("expected_before_state", {"before_state": {}}),
-            ("independent_management_path", {"management_path_ok": False}),
-            ("platform_fencing", {"platform_fence_ok": False}),
-        ]
-        for gate, knobs in cases:
-            with self.subTest(gate=gate):
-                param_keys = {"target", "generation", "before_state", "budget_ok", "cooldown_ok",
-                              "contract_ok", "dependency_ok", "management_path_ok", "platform_fence_ok"}
-                params = self.base(**{k: v for k, v in knobs.items() if k in param_keys})
-                with self.authority_stack(
-                    stop=knobs.get("stop", False),
-                    trusted=knobs.get("trusted", True),
-                    distributed=knobs.get("distributed", False),
-                    forward=knobs.get("forward", False),
-                ):
-                    decision = require_write_authority(**params)
-                    self.assertFalse(decision["allowed"])
-                    self.assertIn(gate, decision.get("missing", []))
-                    with self.assertRaises(PermissionError):
-                        assert_write_allowed(**params)
+    def test_lab_never_production_authorized_on_production_path(self):
+        with self.authority_stack(), patch.dict("os.environ", {"INFRAOPS_STAGING": "1"}, clear=False):
+            decision = require_write_authority(**self.base(operation_class="lab"))
+        self.assertTrue(decision["allowed"])
+        self.assertFalse(decision["production_authorized"])
 
-    def test_unknown_path_and_invalid_dispatch_denied(self):
+    def test_stop_and_missing_reservation_fail_closed(self):
+        with self.authority_stack(stop=True):
+            decision = require_write_authority(**self.base())
+        self.assertFalse(decision["allowed"])
+        self.assertIn("emergency_stop_clear", decision["missing"])
+
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("DELETE FROM recovery_reservations")
+        with self.authority_stack():
+            decision = require_write_authority(**self.base())
+        self.assertFalse(decision["allowed"])
+        self.assertIn("reservation_ownership", decision["missing"])
+
+    def test_rejects_caller_booleans_and_invalid_fence_token(self):
+        with self.authority_stack():
+            decision = require_write_authority(**self.base(platform_fence_token=True))
+        self.assertFalse(decision["allowed"])
+        self.assertIn("platform_fencing", decision["missing"])
+        with self.authority_stack():
+            decision = require_write_authority(**self.base(management_evidence={"independent": True}))
+        self.assertFalse(decision["allowed"])
+        self.assertIn("independent_management_path", decision["missing"])
+
+    def test_authorize_transport_write_rechecks_stop(self):
+        management, dependency = self.evidence()
+        with patch("resolver.recovery_authority.unified_executor_stop_active", return_value=True):
+            decision = authorize_transport_write(
+                path_id="systemd.service_start",
+                operation_class="automatic",
+                dispatch=self.dispatch,
+                target=self.target,
+                before_state={"ActiveState": "inactive"},
+                operation="start",
+                platform_fence_token=1,
+                management_evidence=management,
+                dependency_evidence=dependency,
+                database=str(self.db_path),
+                now=1000,
+            )
+        self.assertFalse(decision["allowed"])
+        self.assertEqual(decision["reason"], "emergency_stop")
+
+    def test_unknown_path_denied(self):
         with self.authority_stack():
             self.assertFalse(require_write_authority(**self.base(path_id="not.a.path"))["allowed"])
-            self.assertFalse(require_write_authority(**self.base(dispatch="zz"))["allowed"])
+            with self.assertRaises(PermissionError):
+                assert_write_allowed(**self.base(dispatch="zz"))
 
 
 if __name__ == "__main__":

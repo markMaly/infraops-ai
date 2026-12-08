@@ -1,0 +1,23 @@
+# Runtime wiring matrix
+
+Branch: `fix/bug-201-202-forward-quarantine`  
+Updated during Phase III.
+
+| Module | Classification | Runtime entrypoint | Worker | Notes |
+|--------|----------------|--------------------|--------|-------|
+| `resolver/recovery_authority.py` | Runtime integrated | `production_device_adapters` transport writes; staging `/v1/authority/inventory` | N/A | Enforced at final write boundary |
+| `resolver/production_device_adapters.py` | Runtime integrated | service/docker/maintenance writes | executor | Calls `authorize_transport_write` |
+| `resolver/dns_operator_release.py` | Runtime integrated | `reconciliation_cli release-dns` | N/A | Lab CLI; production needs enrolled verifier |
+| `resolver/ai_backend_health.py` | Runtime integrated | `ai_backend_health_worker` | optional | Enabled by env flag |
+| `resolver/cross_site_dr.py` | Runtime integrated | `cross_site_dr_worker` | optional | Attestation verifier enrolled by dir |
+| `resolver/ubuntu_host_adapter.py` | Library / partial | staging/collector candidates | pending | Network/self-heal contracts expanding |
+| `resolver/qnap_session.py` | Library only | QNAP helpers | pending | Session bounds + redaction |
+| `staging/agent_entrypoint.py` | Runtime integrated | Docker CMD | staging heartbeats | Functional staging agent |
+| `resolver/lab_rollback_adapters.py` | Lab only | staging acceptance / unit tests | N/A | Executable; not production |
+| `resolver/lab_multi_step.py` | Lab only | staging acceptance / unit tests | N/A | DNS→app harness |
+| `scripts/m69_collect_once.py` | Runtime integrated | soak collector unit | timer/CI | Host evidence when configured |
+| `resolver/independent_watchdog.py` | Runtime integrated | host watchdog | host | Existing |
+| MikroTik PoE/port candidates | Candidate only | lab executors | blocked prod | Physical acceptance required |
+| Malachov remote writes | Blocked | observation only | remote | Production writes NO-GO |
+| `PRODUCTION_ROLLBACK_ADAPTERS` | Lab only | empty production registry | N/A | Intentional |
+| `PRODUCTION_MULTI_STEP_PLANS` | Lab only | empty production registry | N/A | Intentional |
