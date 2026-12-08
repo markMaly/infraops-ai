@@ -15,8 +15,8 @@ Updated: 2026-12-08
 | GP1.2 | PR-AUD-006 | P1 | Collector protected config entrypoint | Done | Done | Staging | `m69_collect_once.py`, tests | `8b296cc` | Pending | — | — | Verify CI |
 | GP1.2 | PR-AUD-007 | P1 | Host metrics in collector health | Partial | Partial | Staging | `m69_resource_monitor.py`, `m69_collect_once.py` | `8b296cc` | Pending | Linux host | Windows statvfs N/A | Expand alert rules |
 | GP1.0 | PR-AUD-008 | P1 | Tracker / acceptance matrix update | Done | N/A | N/A | `docs/production-readiness/*` | docs-followup | Pending | — | — | Keep current |
-| GP1.0 | AUTH-INV | P0 | Unified write-path inventory + gate helper | Done | Done | N/A | `recovery_authority.py`, tests | pending | Pending | Adapters | Wire into every executor | Expand integration |
-| GP1.3 | RB-LAB | P1 | Isolated lab rollback/multi-step contracts | Done | Done | Not production | `recovery_authority.py` | pending | Pending | Acceptance | Keep PRODUCTION_* empty | Lab enrollment process |
+| GP1.0 | AUTH-INV | P0 | Unified write-path inventory + gate helper | Done | Done | N/A | `recovery_authority.py`, tests | `91e0893` | Pending | Adapters | Wire into every executor | Expand integration |
+| GP1.3 | RB-LAB | P1 | Isolated lab rollback/multi-step contracts | Done | Done | Not production | `recovery_authority.py` | `91e0893` | Pending | Acceptance | Keep PRODUCTION_* empty | Lab enrollment process |
 | GP1.4.1 | MT-PHYS | Blocker | Live MikroTik PoE/port apply | Intentional stubs | Done | NO-GO | — | — | — | Lab CRS328 | Physical acceptance | Lab only |
 | GP1.3 | RB-REG | Blocker | `PRODUCTION_ROLLBACK_ADAPTERS` empty | Intentional | Done | NO-GO | — | — | — | Lab contracts | Physical acceptance | Keep empty |
 | GP1.4.10 | MAL-W | Blocker | Malachov remote writes | Observation-only | Done | NO-GO | — | — | — | Write authority | Physical acceptance | Keep NO-GO |
