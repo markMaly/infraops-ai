@@ -53,35 +53,22 @@ jobs:
       - name: Wait for agent readiness
         run: |
           set -euo pipefail
+          # Probe from inside the agent container so internal:true networks still work
+          # even when host port publishing is unavailable on the runner.
           DEADLINE=$((SECONDS + 120))
           READY_FILE=/tmp/ready.json
           while (( SECONDS < DEADLINE )); do
             set +e
-            HTTP_CODE=$(curl -sS \
-              --connect-timeout 2 \
-              --max-time 5 \
-              -o "$READY_FILE" \
-              -w "%{http_code}" \
-              http://127.0.0.1:8090/ready)
-            CURL_RC=$?
+            docker compose -f staging/docker-compose.yml exec -T agent \
+              python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=2).read().decode())" \
+              >"$READY_FILE" 2>/tmp/ready_err.txt
+            RC=$?
             set -e
-            if [[ "$CURL_RC" -ne 0 ]]; then
-              echo "readiness curl failed rc=$CURL_RC (connection/transient)"
-            elif [[ ! -s "$READY_FILE" ]]; then
-              echo "readiness empty body http=$HTTP_CODE"
-            elif [[ "$HTTP_CODE" != "200" && "$HTTP_CODE" != "503" ]]; then
-              echo "readiness unexpected http=$HTTP_CODE"
-            else
+            if [[ "$RC" -eq 0 && -s "$READY_FILE" ]]; then
               set +e
               python - <<'PY'
           import json, sys
-          path="/tmp/ready.json"
-          try:
-              raw=open(path,"r",encoding="utf-8").read().strip()
-          except OSError as exc:
-              print("read_error", exc); sys.exit(2)
-          if not raw:
-              print("empty_json"); sys.exit(3)
+          raw=open("/tmp/ready.json","r",encoding="utf-8").read().strip()
           try:
               ready=json.loads(raw)
           except json.JSONDecodeError as exc:
@@ -97,8 +84,9 @@ jobs:
               if [[ "$PY_RC" -eq 0 ]]; then
                 exit 0
               fi
-              echo "readiness poll py_rc=$PY_RC http=$HTTP_CODE"
-              echo "ready_body=$(head -c 2000 "$READY_FILE" 2>/dev/null || true)"
+              echo "readiness poll py_rc=$PY_RC body=$(head -c 2000 "$READY_FILE")"
+            else
+              echo "readiness exec failed rc=$RC err=$(head -c 500 /tmp/ready_err.txt 2>/dev/null || true)"
             fi
             sleep 3
           done
@@ -151,14 +139,19 @@ jobs:
       - name: Health and authority checks
         run: |
           set -euo pipefail
-          curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/ready | tee /tmp/ready-final.json
-          curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/health
-          curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/v1/authority/inventory
-          curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/v1/workers
-          python staging/acceptance_smoke.py
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=5).read().decode())" \
+            | tee /tmp/ready-final.json
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5).read().decode())"
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/v1/authority/inventory', timeout=5).read().decode())"
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/v1/workers', timeout=5).read().decode())"
+          # Run smoke + scenarios + isolation probe on the isolated compose network.
           set +e
-          INFRAOPS_STAGING=1 INFRAOPS_STAGING_AGENT_URL=http://127.0.0.1:8090 \
-            python staging/acceptance_scenarios.py 2>&1 | tee /tmp/acceptance-scenarios.txt
+          docker compose -f staging/docker-compose.yml --profile acceptance run --rm acceptance \
+            2>&1 | tee /tmp/acceptance-scenarios.txt
           RC=${PIPESTATUS[0]}
           set -e
           if [[ "$RC" -ne 0 ]]; then
@@ -166,10 +159,7 @@ jobs:
             echo "::error::staging acceptance scenarios failed"
             sed -n '1,40p' /tmp/acceptance-scenarios.txt || true
             cat /tmp/ready-final.json || true
-            curl -sS --connect-timeout 2 --max-time 5 http://127.0.0.1:8090/ready || true
             docker compose -f staging/docker-compose.yml logs --no-color --tail=120 agent || true
-            # Emit failure line into job summary for unauthenticated diagnosis.
-            mkdir -p "${GITHUB_STEP_SUMMARY%/*}" 2>/dev/null || true
             {
               echo "## Staging acceptance failure"
               echo '```'
@@ -218,8 +208,17 @@ jobs:
           from pathlib import Path
           Path("/run/infraops-executor/emergency-stop").write_text("stop\n")
           PY
-          code=$(curl -sS --connect-timeout 2 --max-time 5 -o /tmp/ready2.json -w "%{http_code}" http://127.0.0.1:8090/ready || true)
-          test "$code" = "503"
+          docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          import json, urllib.error, urllib.request
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8090/ready", timeout=5)
+              raise SystemExit("expected_503")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 503, exc.code
+              body=json.loads(exc.read().decode())
+              assert body.get("ready") is False
+              print("stop_ready_503_ok", body.get("emergency_stop"))
+          PY
           docker compose -f staging/docker-compose.yml exec -T agent rm -f /run/infraops-executor/emergency-stop
           docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
           import json, sqlite3
