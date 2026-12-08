@@ -145,3 +145,40 @@ class ResourceMonitorTests(unittest.TestCase):
                     self.assertEqual(result["memory_pressure_up"],1)
                     self.assertEqual(result["oom_counter_up"],0)
                     self.assertNotIn("oom_kills_total",result)
+
+    def test_filesystem_available_space_and_inodes(self):
+        from types import SimpleNamespace
+        import os
+        info=SimpleNamespace(f_blocks=100,f_bfree=20,f_bavail=10,f_frsize=4096,
+                             f_files=1000,f_ffree=20,f_favail=0,f_flag=os.ST_RDONLY)
+        result=monitor.sample_filesystem("/",statvfs=lambda _:info)
+        self.assertEqual(result["filesystem_up"],1)
+        self.assertEqual(result["filesystem_available_bytes"],40960)
+        self.assertEqual(result["filesystem_reserved_free_bytes"],40960)
+        self.assertEqual(result["inode_up"],1)
+        self.assertEqual(result["inodes_available"],0)
+        self.assertEqual(result["filesystem_read_only"],1)
+
+    def test_filesystem_without_inode_accounting(self):
+        from types import SimpleNamespace
+        info=SimpleNamespace(f_blocks=100,f_bfree=20,f_bavail=10,f_frsize=4096,
+                             f_files=0,f_ffree=0,f_favail=0,f_flag=0)
+        result=monitor.sample_filesystem("/",statvfs=lambda _:info)
+        self.assertEqual(result["filesystem_up"],1)
+        self.assertEqual(result["inode_up"],0)
+        self.assertNotIn("inodes_available",result)
+
+    def test_invalid_filesystem_evidence(self):
+        from types import SimpleNamespace
+        base=dict(f_blocks=100,f_bfree=20,f_bavail=10,f_frsize=4096,
+                  f_files=1000,f_ffree=20,f_favail=10,f_flag=0)
+        for change in (dict(f_bavail=21),dict(f_bfree=101),dict(f_frsize=0),
+                       dict(f_favail=-1),dict(f_ffree=1001),dict(f_blocks=True)):
+            with self.subTest(change=change):
+                info=SimpleNamespace(**(base|change))
+                self.assertEqual(monitor.sample_filesystem("/",statvfs=lambda _:info),
+                                 {"filesystem_up":0,"inode_up":0})
+        def fail(_):
+            raise OSError("unavailable")
+        self.assertEqual(monitor.sample_filesystem("/",statvfs=fail),
+                         {"filesystem_up":0,"inode_up":0})
