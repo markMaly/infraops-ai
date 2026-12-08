@@ -1,15 +1,24 @@
 """F92: cross-site disaster-recovery planning and isolated tests — no assumed capacity."""
 from .worker_diagnostics import log_worker_failure
+import hashlib
+import hmac
 import json
 import math
-from .worker_inputs import live_payload_or_skip, env_json, env_flag
-from .remote_site_agent import remote_report_current, remote_site_agent_enrollment
+import os
 import re
 import sqlite3
+import stat
 import time
 from contextlib import closing
+from pathlib import Path
+
+from .worker_inputs import live_payload_or_skip, env_json, env_flag
+from .remote_site_agent import remote_report_current, remote_site_agent_enrollment
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+_HEX = re.compile(r"[a-f0-9]{64}")
+_ARTIFACT_MAX = 16 * 1024 * 1024
+_MANIFEST_MAX = 65536
 CAPABILITY_KEYS = (
     "encrypted_config_backups",
     "operational_db_backups",
@@ -19,6 +28,13 @@ CAPABILITY_KEYS = (
     "emergency_dns",
     "lightweight_control_plane",
 )
+DR_ATTEST_MAC_PREFIX = b"infraops:cross-site-dr-attest:v1\x00"
+SNAPSHOT_PLAN_KEYS = frozenset({
+    "plan_id", "primary_site", "secondary_site", "capabilities_present", "capabilities_missing",
+    "secondary_capacity_sufficient", "capacity_assumed", "tests", "capacity_observed",
+    "missing_tests", "restoration_planning_only", "failover_enabled", "ready_for_failover",
+    "authority", "status",
+})
 
 
 def cross_site_dr_enrollment(entries):
@@ -145,22 +161,70 @@ def cross_site_dr_collect(database, enrollment, capacity_evidence, tests, now=No
 
 def cross_site_dr_snapshot(database, now=None):
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(database)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_dr_latest'").fetchone():
-            return {"plans": [], "authority": "none", "failover_enabled": False, "capacity_assumed": False}
-        rows = db.execute("SELECT plan_id,observed,result FROM cross_site_dr_latest ORDER BY plan_id LIMIT 4").fetchall()
+    empty = {"plans": [], "authority": "none", "failover_enabled": False, "capacity_assumed": False}
+    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+        return empty
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_dr_latest'").fetchone():
+                return empty
+            rows = db.execute("SELECT plan_id,observed,result FROM cross_site_dr_latest ORDER BY plan_id LIMIT 4").fetchall()
+    except Exception:
+        return empty
     plans = []
     for plan_id, stamp, raw in rows:
-        value = json.loads(raw)
-        capacity_stamp = value.get("capacity_observed")
-        if not -5 <= now - stamp <= 900 or type(capacity_stamp) not in (int, float) or not -5 <= now - capacity_stamp <= 900 or any(type(t.get("observed")) not in (int, float) or not -5 <= now - t["observed"] <= 30 * 86400 for t in value.get("tests", [])):
-            if value.get("status") != "unavailable":
-                value["status"] = "stale"
-            value["ready_for_failover"] = False
-        value["authority"] = "none"
-        value["failover_enabled"] = False
-        value["capacity_assumed"] = False
-        plans.append({"plan_id": plan_id, "observed": stamp, **value})
+        try:
+            if not isinstance(plan_id, str) or not _ID.fullmatch(plan_id):
+                continue
+            if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp < 0:
+                continue
+            if not isinstance(raw, str) or not raw or len(raw) > 262144:
+                continue
+            value = json.loads(raw)
+            if not isinstance(value, dict):
+                continue
+            # Database identity is authoritative; payload cannot override it.
+            value.pop("plan_id", None)
+            value.pop("observed", None)
+            if not set(value) <= SNAPSHOT_PLAN_KEYS:
+                continue
+            capacity_stamp = value.get("capacity_observed")
+            tests = value.get("tests", [])
+            stale = (
+                not -5 <= now - stamp <= 900
+                or type(capacity_stamp) not in (int, float)
+                or not math.isfinite(capacity_stamp)
+                or not -5 <= now - capacity_stamp <= 900
+                or not isinstance(tests, list)
+                or any(
+                    not isinstance(t, dict)
+                    or type(t.get("observed")) not in (int, float)
+                    or not math.isfinite(t["observed"])
+                    or not -5 <= now - t["observed"] <= 30 * 86400
+                    for t in tests
+                )
+            )
+            if value.get("status") == "unavailable" or stale:
+                if value.get("status") != "unavailable":
+                    value["status"] = "stale"
+                ready = False
+            else:
+                ready = value.get("ready_for_failover") is True
+            primary = value.get("primary_site")
+            secondary = value.get("secondary_site")
+            if primary not in (None, "bernolakovo", "malachov") or secondary not in (None, "bernolakovo", "malachov"):
+                ready = False
+            plans.append({
+                **value,
+                "plan_id": plan_id,
+                "observed": stamp,
+                "ready_for_failover": ready,
+                "authority": "none",
+                "failover_enabled": False,
+                "capacity_assumed": False,
+            })
+        except Exception:
+            continue
     return {"plans": plans, "authority": "none", "failover_enabled": False, "capacity_assumed": False}
 
 
@@ -206,33 +270,228 @@ def cross_site_dr_live_evidence(database, enrollment, agent_id, now=None, *, rem
     return capacity,tests
 
 
-def load_artifact_verifier(path=None):
-    """Optional local attestation verifier. Missing or invalid config yields None."""
-    import os
-    from pathlib import Path
+def _ownership_ok(info):
+    if not hasattr(os, "geteuid"):
+        # Windows lab hosts cannot enforce POSIX uid/mode bits; require explicit lab flag.
+        return os.environ.get("INFRAOPS_CROSS_SITE_DR_ATTESTATION_LAB") == "1"
+    if info.st_uid not in (0, os.geteuid()):
+        return False
+    # Group/other write bits are never acceptable on the attestation trust boundary.
+    return (info.st_mode & 0o022) == 0
+
+
+def _trusted_attest_path(root, name):
+    """Open a regular file child of the attestation root via FD."""
+    if not isinstance(name, str) or "/" in name or "\\" in name or name in (".", "..") or not name:
+        return None
+    path = root / name
+    if path.parent.resolve() != root.resolve():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            return None
+        if not _ownership_ok(info):
+            os.close(fd)
+            return None
+        return fd
+    except Exception:
+        os.close(fd)
+        return None
+
+
+def _read_bounded(fd, limit):
+    chunks = []
+    total = 0
+    while total <= limit:
+        block = os.read(fd, min(65536, limit + 1 - total))
+        if not block:
+            break
+        total += len(block)
+        if total > limit:
+            return None
+        chunks.append(block)
+    return b"".join(chunks)
+
+
+def _load_trusted_signers(root):
+    fd = _trusted_attest_path(root, "signers.json")
+    if fd is None:
+        return None
+    try:
+        raw = _read_bounded(fd, _MANIFEST_MAX)
+    finally:
+        os.close(fd)
+    if raw is None:
+        return None
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict) or set(payload) != {"verifier_id", "signers"}:
+        return None
+    verifier_id = payload["verifier_id"]
+    signers = payload["signers"]
+    if not isinstance(verifier_id, str) or not _ID.fullmatch(verifier_id):
+        return None
+    if not isinstance(signers, dict) or not signers or len(signers) > 32:
+        return None
+    out = {}
+    seen_secrets = set()
+    for key_id, secret in signers.items():
+        if not isinstance(key_id, str) or not _ID.fullmatch(key_id):
+            return None
+        if not isinstance(secret, str) or not re.fullmatch(r"[a-f0-9]{64}", secret):
+            return None
+        if secret in seen_secrets:
+            return None
+        seen_secrets.add(secret)
+        out[key_id] = bytes.fromhex(secret)
+    return {"verifier_id": verifier_id, "signers": out}
+
+
+def _attest_mac(key, body):
+    material = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(material) > _MANIFEST_MAX:
+        raise ValueError("Attestation body too large")
+    return hmac.new(key, DR_ATTEST_MAC_PREFIX + material, hashlib.sha256).hexdigest()
+
+
+def build_dr_attestation(*, plan_id, site_id, run_id, test_name, test_passed, artifact_id, artifact_sha256, created, signer_id, verifier_id, key, nonce=None):
+    """Lab/helper: construct a signed DR attestation manifest body."""
+    import secrets
+    body = {
+        "version": 1,
+        "verifier_id": verifier_id,
+        "signer_id": signer_id,
+        "plan_id": plan_id,
+        "site_id": site_id,
+        "run_id": run_id,
+        "test_name": test_name,
+        "test_passed": test_passed is True,
+        "artifact_id": artifact_id,
+        "artifact_sha256": artifact_sha256,
+        "created": float(created),
+        "nonce": nonce or secrets.token_hex(32),
+    }
+    return {**body, "mac": _attest_mac(key, body)}
+
+
+def load_artifact_verifier(path=None, *, now_fn=None):
+    """Load FD-backed signed attestation verifier. Digest markers alone never verify."""
     raw = path if path is not None else os.environ.get("INFRAOPS_CROSS_SITE_DR_ATTESTATION_DIR", "")
     if not isinstance(raw, str) or not raw:
         return None
     root = Path(raw)
-    if not root.is_absolute() or root.resolve() != root or not root.is_dir():
+    try:
+        if not root.is_absolute() or root.resolve() != root:
+            return None
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or not _ownership_ok(info):
+            return None
+    except OSError:
         return None
+    enrolled = _load_trusted_signers(root)
+    if enrolled is None:
+        return None
+    clock = now_fn or time.time
+    seen_nonces = set()
 
     def verify(plan, test):
         try:
             artifact_id = test.get("artifact_id")
             digest = test.get("sha256")
+            run_id = test.get("run_id")
+            name = test.get("name")
             if not isinstance(artifact_id, str) or not _ID.fullmatch(artifact_id):
                 return False
-            if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            if not isinstance(digest, str) or not _HEX.fullmatch(digest):
                 return False
+            if not isinstance(run_id, str) or not _ID.fullmatch(run_id):
+                return False
+            if not isinstance(name, str) or not _ID.fullmatch(name):
+                return False
+            if test.get("site_id") != plan.get("secondary_site") or plan.get("plan_id") is None:
+                return False
+            if test.get("passed") is not True or test.get("isolated") is not True:
+                return False
+            # Digest-only markers are explicitly insufficient.
             marker = root / (artifact_id + ".sha256")
-            if marker.resolve().parent != root or not marker.is_file():
+            if marker.exists() and not (root / (artifact_id + ".attest.json")).exists():
                 return False
-            recorded = marker.read_text(encoding="utf-8").strip().lower()
-            if recorded != digest:
+            manifest_name = artifact_id + ".attest.json"
+            mfd = _trusted_attest_path(root, manifest_name)
+            if mfd is None:
                 return False
-            if test.get("site_id") != plan.get("secondary_site"):
+            try:
+                manifest_raw = _read_bounded(mfd, _MANIFEST_MAX)
+            finally:
+                os.close(mfd)
+            if manifest_raw is None:
                 return False
+            manifest = json.loads(manifest_raw.decode("utf-8"))
+            required = {
+                "version", "verifier_id", "signer_id", "plan_id", "site_id", "run_id",
+                "test_name", "test_passed", "artifact_id", "artifact_sha256", "created", "nonce", "mac",
+            }
+            if not isinstance(manifest, dict) or set(manifest) != required:
+                return False
+            if manifest["version"] != 1:
+                return False
+            if manifest["verifier_id"] != enrolled["verifier_id"]:
+                return False
+            key = enrolled["signers"].get(manifest["signer_id"])
+            if key is None:
+                return False
+            for field in ("plan_id", "site_id", "run_id", "test_name", "artifact_id", "signer_id", "verifier_id"):
+                if not isinstance(manifest[field], str) or not _ID.fullmatch(manifest[field]):
+                    return False
+            if not isinstance(manifest["artifact_sha256"], str) or not _HEX.fullmatch(manifest["artifact_sha256"]):
+                return False
+            if not isinstance(manifest["nonce"], str) or not _HEX.fullmatch(manifest["nonce"]):
+                return False
+            if not isinstance(manifest["mac"], str) or not _HEX.fullmatch(manifest["mac"]):
+                return False
+            if manifest["test_passed"] is not True:
+                return False
+            created = manifest["created"]
+            now = clock()
+            if type(created) not in (int, float) or not math.isfinite(created) or created < 0:
+                return False
+            if type(now) not in (int, float) or not math.isfinite(now) or not -5 <= now - created <= 30 * 86400:
+                return False
+            if (
+                manifest["plan_id"] != plan["plan_id"]
+                or manifest["site_id"] != plan["secondary_site"]
+                or manifest["site_id"] != test.get("site_id")
+                or manifest["run_id"] != run_id
+                or manifest["test_name"] != name
+                or manifest["artifact_id"] != artifact_id
+                or manifest["artifact_sha256"] != digest
+            ):
+                return False
+            body = {k: v for k, v in manifest.items() if k != "mac"}
+            if not hmac.compare_digest(manifest["mac"], _attest_mac(key, body)):
+                return False
+            nonce_key = (manifest["signer_id"], manifest["nonce"])
+            if nonce_key in seen_nonces:
+                return False
+            afd = _trusted_attest_path(root, artifact_id + ".artifact")
+            if afd is None:
+                return False
+            try:
+                artifact_raw = _read_bounded(afd, _ARTIFACT_MAX)
+            finally:
+                os.close(afd)
+            if artifact_raw is None:
+                return False
+            actual = hashlib.sha256(artifact_raw).hexdigest()
+            if not hmac.compare_digest(actual, digest) or not hmac.compare_digest(actual, manifest["artifact_sha256"]):
+                return False
+            seen_nonces.add(nonce_key)
             return True
         except Exception:
             return False
