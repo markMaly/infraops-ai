@@ -129,13 +129,122 @@ def _finite_nonneg(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-def _fresh_evidence(payload, *, now):
+def _fresh_evidence(payload, *, now, require_provenance=True):
+    """Fresh evidence must come from a trusted reader/probe, not arbitrary caller flags."""
     if not isinstance(payload, dict):
         return False
     observed = payload.get("observed")
     if not _finite_nonneg(observed) or not -5 <= now - float(observed) <= EVIDENCE_FRESH_SECONDS:
         return False
+    if require_provenance:
+        source = payload.get("source")
+        if source not in ("local_reader", "trusted_probe", "staging_probe"):
+            return False
+        if not isinstance(payload.get("device"), str) or not 0 < len(payload["device"]) <= 128:
+            return False
     return True
+
+
+BEFORE_STATE_KEYS = {
+    "systemd.service_start": frozenset({"ActiveState", "InvocationID"}),
+    "systemd.service_restart": frozenset({"ActiveState", "InvocationID"}),
+    "technitium.service_start": frozenset({"ActiveState", "InvocationID"}),
+    "docker.container_start": frozenset({"Id", "State"}),
+    "docker.container_restart": frozenset({"Id", "State"}),
+    "routeros.access_enable": frozenset({"disabled", "object_id", "interface"}),
+}
+
+
+def _valid_before_state(path_id, before_state):
+    if not isinstance(before_state, dict) or not before_state:
+        return False
+    required = BEFORE_STATE_KEYS.get(path_id)
+    if required is None:
+        return all(isinstance(k, str) and k for k in before_state)
+    return required <= set(before_state)
+
+
+def _load_platform_fence(db, *, token, dispatch, target, incident=None, generation=None):
+    """Bind fence token to exact history ownership — never accept a bare integer.
+
+    Prefer explicit platform_fences rows when present (staging). Otherwise require
+    recovery_reservation_history seq ownership for the exact dispatch/target.
+    """
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_fences'"
+    ).fetchone():
+        rows = db.execute(
+            """SELECT token,dispatch,target,owner,scope,state,incident,generation
+               FROM platform_fences WHERE token=? AND dispatch=? AND target=?""",
+            (token, dispatch, target),
+        ).fetchall()
+        if len(rows) == 1:
+            token_v, disp, tgt, owner, scope, state, inc, gen = rows[0]
+            if state != "active" or not isinstance(owner, str) or not isinstance(scope, str):
+                return None
+            if incident is not None and inc != incident:
+                return None
+            if generation is not None and gen != generation:
+                return None
+            max_token = db.execute(
+                "SELECT MAX(token) FROM platform_fences WHERE target=?",
+                (target,),
+            ).fetchone()[0]
+            if max_token != token_v:
+                return None
+            return {
+                "token": token_v,
+                "dispatch": disp,
+                "target": tgt,
+                "owner": owner,
+                "scope": scope,
+                "state": state,
+                "incident": inc,
+                "generation": gen,
+            }
+
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+    ).fetchone():
+        return None
+    rows = db.execute(
+        """SELECT h.seq,h.dispatch,h.target,h.incident,h.generation,h.state,r.state
+           FROM recovery_reservation_history h
+           JOIN recovery_reservations r
+             ON h.target=r.target AND h.dispatch=r.dispatch
+            AND h.incident=r.incident AND h.generation=r.generation
+           WHERE h.seq=? AND h.dispatch=? AND h.target=?
+           LIMIT 2""",
+        (token, dispatch, target),
+    ).fetchall()
+    if len(rows) != 1:
+        return None
+    seq, disp, tgt, inc, gen, hist_state, res_state = rows[0]
+    if hist_state not in ("claimed", "forward_claimed"):
+        return None
+    if res_state not in ("claimed", "admitted", "executing"):
+        return None
+    if incident is not None and inc != incident:
+        return None
+    if generation is not None and gen != generation:
+        return None
+    max_token = db.execute(
+        """SELECT MAX(seq) FROM recovery_reservation_history
+           WHERE target=? AND state IN ('claimed','forward_claimed')""",
+        (target,),
+    ).fetchone()[0]
+    if max_token != seq:
+        return None
+    return {
+        "token": seq,
+        "dispatch": disp,
+        "target": tgt,
+        "owner": "recovery_reservation_history",
+        "scope": "single_target",
+        "state": hist_state,
+        "incident": inc,
+        "generation": gen,
+    }
 
 
 def read_quarantine_gates(path, *, exclude_forward_sequence=None):
@@ -161,7 +270,7 @@ def _load_reservation(db, dispatch, target):
     if len(rows) != 1:
         return None
     row = rows[0]
-    if row[0] != target or row[3] != dispatch or row[4] != "claimed":
+    if row[0] != target or row[3] != dispatch or row[4] not in ("claimed", "admitted", "executing"):
         return None
     return {
         "target": row[0],
@@ -280,13 +389,15 @@ def require_write_authority(
         # Re-check stop immediately at the authority boundary.
         gates["emergency_stop_clear"] = unified_executor_stop_active() is False
 
+        # read_only never authorizes mutation transports.
         if operation_class == "read_only":
             return {
-                "allowed": True,
-                "reason": "read_only",
-                "gates": {**gates, "operation_class_allowed": True},
+                "allowed": False,
+                "reason": "read_only_not_writable",
+                "gates": {**gates, "operation_class_allowed": False},
                 "production_authorized": False,
-                "missing": [],
+                "missing": ["operation_class_allowed"],
+                "mutation_authorized": False,
             }
 
         if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
@@ -299,27 +410,24 @@ def require_write_authority(
 
         if not isinstance(operation, str) or not 0 < len(operation) <= 64:
             return {"allowed": False, "reason": "invalid_operation", "gates": gates, "production_authorized": False}
-        if enrolled_operations is not None:
-            if not isinstance(enrolled_operations, (set, frozenset, list, tuple)) or operation not in enrolled_operations:
-                gates["approved_operation_contract"] = False
-            else:
-                gates["approved_operation_contract"] = True
+        # Missing enrollment never establishes an approved operation contract.
+        if not isinstance(enrolled_operations, (set, frozenset, list, tuple)) or operation not in enrolled_operations:
+            gates["approved_operation_contract"] = False
         else:
             gates["approved_operation_contract"] = True
 
-        if not isinstance(before_state, dict) or not before_state:
-            gates["expected_before_state"] = False
-        else:
-            gates["expected_before_state"] = True
+        gates["expected_before_state"] = _valid_before_state(path_id, before_state)
 
         gates["independent_management_path"] = (
-            _fresh_evidence(management_evidence, now=stamp) and management_evidence.get("independent") is True
+            _fresh_evidence(management_evidence, now=stamp, require_provenance=True)
+            and management_evidence.get("independent") is True
         )
         gates["dependency_protection"] = (
-            _fresh_evidence(dependency_evidence, now=stamp) and dependency_evidence.get("ok") is True
+            _fresh_evidence(dependency_evidence, now=stamp, require_provenance=True)
+            and dependency_evidence.get("ok") is True
         )
 
-        # Platform fencing must be a positive durable token, never a boolean.
+        # Platform fencing requires a durable ledger binding, not a bare integer.
         gates["platform_fencing"] = type(platform_fence_token) is int and 1 <= platform_fence_token < 2**63
 
         path = _database_path(database)
@@ -358,7 +466,10 @@ def require_write_authority(
                     gates["reservation_ownership"] = False
                     gates["incident_generation"] = False
             else:
-                gates["reservation_ownership"] = True
+                if reservation.get("state") not in ("claimed", "admitted", "executing"):
+                    gates["reservation_ownership"] = False
+                else:
+                    gates["reservation_ownership"] = True
                 incident = reservation["incident"]
                 generation = reservation["generation"]
                 if not isinstance(incident, str) or not INCIDENT.fullmatch(incident) or type(generation) is not int:
@@ -366,15 +477,30 @@ def require_write_authority(
                 else:
                     gates["incident_generation"] = _incident_matches(db, incident, generation)
 
+            # Fence token must match the exact reservation/dispatch/target ledger row.
+            if gates["platform_fencing"] is True:
+                fence_incident = reservation["incident"] if reservation else incident
+                fence_generation = reservation["generation"] if reservation else generation
+                fence = _load_platform_fence(
+                    db,
+                    token=platform_fence_token,
+                    dispatch=dispatch,
+                    target=target,
+                    incident=fence_incident,
+                    generation=fence_generation,
+                )
+                gates["platform_fencing"] = fence is not None
+
             gates["recovery_budget"] = _budget_ok(db, target, now=stamp)
             gates["cooldown"] = _cooldown_ok(db, target, dispatch, now=stamp)
 
         # Lab must never silently become production-authorized.
+        # Staging flag alone never grants production_authorized.
         if inventory["production_writes"] and operation_class == "lab":
             gates["operation_class_allowed"] = staging is True
             production_authorized = False
         elif inventory["production_writes"] and operation_class in PRODUCTION_CLASSES:
-            gates["operation_class_allowed"] = True
+            gates["operation_class_allowed"] = staging is False
             production_authorized = staging is False and gates["emergency_stop_clear"] is True
         elif not inventory["production_writes"] and operation_class in ("lab", "operator_reconciliation"):
             gates["operation_class_allowed"] = True

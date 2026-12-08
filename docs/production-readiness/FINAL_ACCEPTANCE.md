@@ -1,10 +1,11 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase III runtime integration)**  
-**Audited baseline: `d999824bac74c4dc5681f1bebef2a425dc985355`**  
-**Phase III implementation tip: branch `fix/bug-201-202-forward-quarantine` (see `PHASE3_STATUS.md`)**  
-**Verified green CI SHA: pending after Resolver/Security/Staging workflows on tip**  
+**Software RC status: CONTINUING on PR #3 (Phase IV feature freeze)**  
+**Audited baseline: `88c1e7638849801fa4ebfa2e1950d7fb30bf1c4b`**  
+**Phase IV status: see `PHASE4_STATUS.md`**  
+**Verified green CI SHA: pending after Resolver/Security/Staging/M6.9 workflows on tip**  
+**Extended stability: SKIPPED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 
 | Capability | Implementation | Unit | Integration | Live | Accepted |
@@ -24,19 +25,33 @@
 | `PRODUCTION_ROLLBACK_ADAPTERS` | EMPTY BY POLICY | YES | — | NO | NO |
 | 72h soak | HARNESS READY | YES | — | NOT RUN HERE | NO |
 
-## Phase III audit tasks
+## Phase IV audit tasks
 
 | Task | Status | Notes |
 |------|--------|-------|
-| PR3-AUD-001 Recovery authority | Implemented + wired | Caller booleans not trusted; DB gates |
+| PR4-AUD-001 QNAP SID | Implemented | Full SID validation; no truncate |
+| PR4-AUD-002 Staging readiness | Implemented | Bounded curl/JSON/deadline + logs |
+| PR4-AUD-003 Runtime mocks removed | Implemented | No unittest.mock in agent runtime |
+| PR4-AUD-004 Authority integrity | Implemented | Enrollment/fence/evidence/read_only |
+| PR4-AUD-005 Admission lifecycle | Implemented | Denied never executable |
+| PR4-AUD-006 Jira WireMock | Implemented | Outbox + real HTTP; no STAGING- fabrications |
+| PR4-AUD-007 Recurrence | Implemented | resolver_cases generations |
+| PR4-AUD-008 Worker heartbeats | Implemented | Per-worker loops + metrics |
+| PR4-AUD-009 Independent verify | Partial | External HTTP probe + durable evidence |
+
+## Phase III audit tasks (reclassified)
+
+| Task | Status | Notes |
+|------|--------|-------|
+| PR3-AUD-001 Recovery authority | Re-verify | Hardened further in Phase IV |
 | PR3-AUD-002 Emergency Stop tests | Implemented | Real executor entrypoints |
 | PR3-AUD-003 DNS production verify | Implemented | Structured contract; bare True rejected |
-| PR3-AUD-004 Staging agent | Implemented | Functional entrypoint, not placeholder |
-| PR3-AUD-005 Isolated staging | Implemented | Compose + DNS + mocks + CI workflow |
+| PR3-AUD-004 Staging agent | Downgraded then rebuilt | Prior mocks invalidated acceptance |
+| PR3-AUD-005 Isolated staging | In progress | Compose expanded; scrape proof pending |
 | PR3-AUD-006 Ubuntu network | Implemented | iproute2 JSON + route/iface bind |
 | PR3-AUD-007 Ubuntu self-heal | Partial runtime | Admission bound; prod reboot disabled |
 | PR3-AUD-008 Collector integrity | Improved | Host evidence required when configured |
-| PR3-AUD-009 Lab rollback | Executable | Systemd/Docker/config lab adapters |
+| PR3-AUD-009 Lab rollback | Executable lab only | Not production acceptance |
 
 ## Production GO criteria (all required)
 

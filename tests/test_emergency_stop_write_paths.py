@@ -227,8 +227,18 @@ class EmergencyStopExecutorIntegrationTests(unittest.TestCase):
                 before_state={"port": "ether8"},
                 operation="cycle",
                 platform_fence_token=1,
-                management_evidence={"independent": True, "observed": 1},
-                dependency_evidence={"ok": True, "observed": 1},
+                management_evidence={
+                    "independent": True,
+                    "observed": 1,
+                    "source": "local_reader",
+                    "device": "lab",
+                },
+                dependency_evidence={
+                    "ok": True,
+                    "observed": 1,
+                    "source": "trusted_probe",
+                    "device": "lab",
+                },
             )
         self.assertFalse(decision["allowed"])
         self.assertEqual(decision["reason"], "emergency_stop")

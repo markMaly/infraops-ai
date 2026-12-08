@@ -1,13 +1,22 @@
 # Production readiness master tracker
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Audited baseline: `d999824bac74c4dc5681f1bebef2a425dc985355`  
+Audited baseline: `88c1e7638849801fa4ebfa2e1950d7fb30bf1c4b`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-08 (Phase III)
+Updated: 2026-12-08 (Phase IV feature freeze)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.0 | PR3-AUD-001 | P0 | Enforce recovery authority from DB at write boundary | Done | Done | Staging | `recovery_authority.py`, `production_device_adapters.py` | pending | Pending | Trusted DB | — | Keep production NO-GO |
+| GP1.0 | PR4-AUD-001 | P1 | QNAP SID contract without truncation | Implemented | Done | Pending CI | `qnap_session.py`, adapters, tests | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR4-AUD-002 | P1 | Staging readiness polling/reliability | Implemented | Workflow | Pending CI | `staging-acceptance.yml` | pending | Pending | Docker | — | Staging CI |
+| GP1.0 | PR4-AUD-003 | P0 | Remove runtime safety mocking | Implemented | Smoke guard | Pending CI | `staging/agent_entrypoint.py` | pending | Pending | Trusted DB perms | — | Staging CI |
+| GP1.0 | PR4-AUD-004 | P0 | Recovery authority integrity gaps | Implemented | Done | Pending staging | `recovery_authority.py` | pending | Pending | Fence ledger | Device TOCTOU | Expand executor tests |
+| GP1.0 | PR4-AUD-005 | P0 | Prevent execute without admission | Implemented | Acceptance HTTP | Pending staging | `staging/agent_entrypoint.py` | pending | Pending | Authority | — | Staging CI |
+| GP1.0 | PR4-AUD-006 | P1 | Real Jira adapter via WireMock | Implemented | Partial | Pending staging | wiremock + agent outbox | pending | Pending | jira-mock | Ambiguity cases | Verify outbound HTTP |
+| GP1.0 | PR4-AUD-007 | P1 | Incident recurrence generations | Implemented | Acceptance I | Pending staging | resolver_cases lifecycle | pending | Pending | Jira | — | E2E recurrence |
+| GP1.0 | PR4-AUD-008 | P1 | Real per-worker heartbeats | Implemented | `/ready` `/metrics` | Pending staging | agent workers | pending | Pending | Prometheus | — | Scrape proof |
+| GP1.0 | PR4-AUD-009 | P1 | Independent recovery verification | Implemented | Partial | Pending staging | recovery_verification + probe | pending | Pending | app-target | Window tuning | External probe proof |
+| GP1.0 | PR3-AUD-001 | P0 | Enforce recovery authority from DB at write boundary | Done | Done | Re-verify (was mocked) | `recovery_authority.py`, `production_device_adapters.py` | pending | Pending | Trusted DB | — | Keep production NO-GO |
 | GP1.0 | PR3-AUD-002 | P0 | Real Emergency Stop executor entrypoint tests | Done | Done | Staging | `test_emergency_stop_write_paths.py` | pending | Pending | AUTH | Host soak | Expand matrix |
 | GP1.4.2 | PR3-AUD-003 | P0 | DNS production structured verification contract | Done | Done | Production NO-GO | `dns_operator_release.py`, acceptance | pending | Pending | Verifier enrollment | Live DNS | Keep lab CLI |
 | GP1.0 | PR3-AUD-004 | P1 | Functional staging agent entrypoint | Done | Smoke | Staging | `staging/agent_entrypoint.py`, Dockerfile | pending | Pending | Docker | — | CI workflow |

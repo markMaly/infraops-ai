@@ -27,12 +27,16 @@ def main():
     assert code == 200, ready
     assert ready.get("ready") is True, ready
     assert ready.get("database") is True, ready
+    assert ready.get("workers") is True, ready
+    assert ready.get("mock_bypass") is False, ready
     assert ready.get("emergency_stop") is False, ready
+    assert isinstance(ready.get("heartbeats"), list) and ready["heartbeats"], ready
 
     code, authority = get(base + "/v1/authority/inventory")
     assert code == 200, authority
     assert isinstance(authority.get("inventory"), list) and authority["inventory"], authority
     assert "boundary" in authority.get("call_graph", {}), authority
+    assert authority.get("mock_bypass") is False, authority
     print("staging acceptance smoke passed", flush=True)
     return 0
 

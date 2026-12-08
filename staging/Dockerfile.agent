@@ -13,6 +13,6 @@ ENV INFRAOPS_EXECUTOR_STOP_FILE=/run/infraops-executor/emergency-stop
 ENV INFRAOPS_STAGING_BIND=0.0.0.0
 ENV INFRAOPS_STAGING_PORT=8090
 EXPOSE 8090
-HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=10 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=12 \
+  CMD python -c "import json,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=2); body=json.loads(r.read().decode()); assert body.get('ready') is True"
 CMD ["python", "/app/staging/agent_entrypoint.py"]

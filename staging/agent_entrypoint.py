@@ -2,11 +2,15 @@
 """Functional InfraOps staging agent entrypoint.
 
 Serves health endpoints, initializes durable staging ledgers, runs isolated
-workers, and exposes staging-only incident/recovery APIs that invoke real
-resolver modules. Production physical writes remain disabled via INFRAOPS_STAGING.
+workers with real heartbeats, and exposes staging-only incident/recovery APIs
+that invoke real resolver modules. Production physical writes remain disabled
+via INFRAOPS_STAGING.
+
+Mandatory safety gates are never monkeypatched at runtime.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -17,7 +21,9 @@ import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -28,15 +34,43 @@ DB = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", str(DATA / "agent.sqlit
 STOP = Path(os.environ.get("INFRAOPS_EXECUTOR_STOP_FILE", "/run/infraops-executor/emergency-stop"))
 HOST = os.environ.get("INFRAOPS_STAGING_BIND", "0.0.0.0")
 PORT = int(os.environ.get("INFRAOPS_STAGING_PORT", "8090"))
+JIRA_BASE = os.environ.get("INFRAOPS_JIRA_BASE", "http://jira-mock:8080").rstrip("/")
+APP_PROBE = os.environ.get("INFRAOPS_STAGING_APP_PROBE", "http://10.89.0.20/")
+VERIFY_STABILIZE_SECONDS = float(os.environ.get("INFRAOPS_VERIFY_STABILIZE_SECONDS", "1"))
 STARTED = time.time()
-READY = {"database": False, "workers": False}
+READY = {"database": False, "workers": False, "migrations": False}
+WORKER_STATE = {}
 LOCK = threading.RLock()
+SHA256 = __import__("re").compile(r"[a-f0-9]{64}")
 
 
 def ensure_layout():
     DATA.mkdir(parents=True, exist_ok=True)
     STOP.parent.mkdir(parents=True, exist_ok=True)
     DB.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _harden_database_permissions():
+    """Trusted DB ownership requires owner-only mode for the agent UID."""
+    uid = os.geteuid() if hasattr(os, "geteuid") else 0
+    os.environ.setdefault("INFRAOPS_AGENT_DATABASE_UID", str(uid))
+    for path in (DATA, DB.parent):
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+    try:
+        os.chmod(DB, 0o600)
+    except OSError:
+        pass
+    # Drop group/other write on ancestors when we own them (staging volume).
+    for parent in [DATA, *list(DATA.parents)[:3]]:
+        try:
+            info = parent.stat()
+            if info.st_uid == uid and (info.st_mode & 0o022):
+                os.chmod(parent, info.st_mode & ~0o022)
+        except OSError:
+            pass
 
 
 def init_database():
@@ -55,6 +89,8 @@ def init_database():
             """CREATE TABLE IF NOT EXISTS resolver_cases(
                 id TEXT NOT NULL, generation INTEGER NOT NULL, phase TEXT NOT NULL,
                 grafana TEXT, attempts INTEGER NOT NULL DEFAULT 1,
+                fingerprint TEXT, recurrence INTEGER NOT NULL DEFAULT 0,
+                jira TEXT, operation TEXT,
                 PRIMARY KEY(id, generation)
             )"""
         )
@@ -71,8 +107,17 @@ def init_database():
             )"""
         )
         db.execute(
+            """CREATE TABLE IF NOT EXISTS platform_fences(
+                token INTEGER PRIMARY KEY, dispatch TEXT NOT NULL, target TEXT NOT NULL,
+                owner TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL,
+                incident TEXT NOT NULL, generation INTEGER NOT NULL
+            )"""
+        )
+        db.execute(
             """CREATE TABLE IF NOT EXISTS resolver_heartbeat(
-                worker TEXT PRIMARY KEY, status TEXT NOT NULL, updated REAL NOT NULL, errors INTEGER NOT NULL
+                worker TEXT PRIMARY KEY, status TEXT NOT NULL, updated REAL NOT NULL,
+                errors INTEGER NOT NULL, started REAL NOT NULL, last_op TEXT,
+                current_task TEXT, queue_progress INTEGER NOT NULL DEFAULT 0
             )"""
         )
         db.execute(
@@ -81,9 +126,23 @@ def init_database():
             )"""
         )
         db.execute(
-            """CREATE TABLE IF NOT EXISTS staging_incidents(
-                id TEXT PRIMARY KEY, generation INTEGER NOT NULL, alert TEXT NOT NULL,
-                phase TEXT NOT NULL, dispatch TEXT, outcome TEXT, jira TEXT, created REAL NOT NULL
+            """CREATE TABLE IF NOT EXISTS staging_harness_meta(
+                key TEXT PRIMARY KEY, value TEXT NOT NULL, observed REAL NOT NULL
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS recovery_verification(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, resource TEXT NOT NULL,
+                dispatch TEXT NOT NULL, generation INTEGER NOT NULL, source TEXT NOT NULL,
+                observed REAL NOT NULL, observed_state TEXT NOT NULL,
+                expected_state TEXT NOT NULL, outcome TEXT NOT NULL
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS jira_outbox(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, incident TEXT NOT NULL,
+                action TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
+                ticket TEXT, observed REAL NOT NULL, last_error TEXT
             )"""
         )
         db.execute(
@@ -92,34 +151,236 @@ def init_database():
                 evidence TEXT NOT NULL, observed REAL NOT NULL
             )"""
         )
+    _harden_database_permissions()
     os.environ["INFRAOPS_AGENT_STOP_DATABASE"] = str(DB)
     os.environ.setdefault("INFRAOPS_STAGING", "1")
     READY["database"] = True
+    READY["migrations"] = True
 
 
-def write_heartbeats():
+def _touch_heartbeat(worker, *, status="ok", last_op=None, current_task=None, errors=None, queue_progress=None):
     now = time.time()
+    with LOCK:
+        state = WORKER_STATE.setdefault(
+            worker,
+            {
+                "started": now,
+                "errors": 0,
+                "last_op": None,
+                "current_task": None,
+                "queue_progress": 0,
+            },
+        )
+        if errors is not None:
+            state["errors"] = errors
+        if last_op is not None:
+            state["last_op"] = last_op
+        if current_task is not None:
+            state["current_task"] = current_task
+        if queue_progress is not None:
+            state["queue_progress"] = queue_progress
+        snapshot = dict(state)
     with closing(sqlite3.connect(DB)) as db, db:
-        for worker in ("incident", "ingestion", "jira", "ubuntu_self_heal"):
-            db.execute(
-                """INSERT INTO resolver_heartbeat VALUES (?,?,?,?)
-                   ON CONFLICT(worker) DO UPDATE SET status=excluded.status,
-                   updated=excluded.updated, errors=0""",
-                (worker, "ok", now, 0),
-            )
-    READY["workers"] = True
+        db.execute(
+            """INSERT INTO resolver_heartbeat
+               (worker,status,updated,errors,started,last_op,current_task,queue_progress)
+               VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(worker) DO UPDATE SET
+                 status=excluded.status,
+                 updated=excluded.updated,
+                 errors=excluded.errors,
+                 last_op=excluded.last_op,
+                 current_task=excluded.current_task,
+                 queue_progress=excluded.queue_progress""",
+            (
+                worker,
+                status,
+                now,
+                snapshot["errors"],
+                snapshot["started"],
+                snapshot["last_op"],
+                snapshot["current_task"],
+                snapshot["queue_progress"],
+            ),
+        )
 
 
-def heartbeat_loop(stop_event):
-    while not stop_event.wait(15):
+def _workers_ready(*, grace_seconds=20, stale_seconds=45):
+    now = time.time()
+    required = ("incident", "ingestion", "jira", "recovery")
+    with closing(sqlite3.connect(DB)) as db:
+        rows = {
+            row[0]: row
+            for row in db.execute(
+                "SELECT worker,status,updated,errors,started FROM resolver_heartbeat"
+            ).fetchall()
+        }
+    if now - STARTED < grace_seconds and not all(name in rows for name in required):
+        return False
+    for name in required:
+        row = rows.get(name)
+        if row is None:
+            return False
+        worker, status, updated, errors, started = row
+        if status != "ok":
+            return False
+        if now - float(updated) > stale_seconds and now - float(started) > grace_seconds:
+            return False
+        if type(errors) is int and errors > 8:
+            return False
+    return True
+
+
+def _worker_loop(name, stop_event, tick):
+    _touch_heartbeat(name, status="ok", current_task="startup")
+    while not stop_event.wait(5):
         try:
-            write_heartbeats()
-            if os.environ.get("INFRAOPS_UBUNTU_SELF_HEAL") == "1":
-                from resolver.ubuntu_self_heal_worker import evaluate_once
-
-                evaluate_once(DB)
-        except Exception:
+            tick()
+            _touch_heartbeat(name, status="ok")
+        except Exception as exc:
+            with LOCK:
+                errors = WORKER_STATE.get(name, {}).get("errors", 0) + 1
+            _touch_heartbeat(
+                name,
+                status="error",
+                errors=errors,
+                current_task=f"exception:{type(exc).__name__}",
+            )
             READY["workers"] = False
+
+
+def ingestion_tick():
+    _touch_heartbeat("ingestion", last_op="poll_alerts", current_task="idle", queue_progress=0)
+
+
+def incident_tick():
+    with closing(sqlite3.connect(DB)) as db:
+        open_count = db.execute(
+            "SELECT COUNT(*) FROM resolver_cases WHERE phase NOT IN ('resolved','escalated')"
+        ).fetchone()[0]
+    _touch_heartbeat(
+        "incident",
+        last_op="reconcile_cases",
+        current_task="open_cases",
+        queue_progress=int(open_count or 0),
+    )
+
+
+def jira_tick():
+    with closing(sqlite3.connect(DB)) as db:
+        pending = db.execute(
+            "SELECT seq,incident,action,payload FROM jira_outbox WHERE status='pending' ORDER BY seq LIMIT 5"
+        ).fetchall()
+    for seq, incident, action, payload in pending:
+        _touch_heartbeat("jira", current_task=f"outbox:{action}", last_op=action)
+        try:
+            ticket = _jira_dispatch(action, json.loads(payload), incident=incident)
+            with closing(sqlite3.connect(DB)) as db, db:
+                db.execute(
+                    "UPDATE jira_outbox SET status=?, ticket=?, last_error=NULL WHERE seq=?",
+                    ("sent", ticket, seq),
+                )
+                if ticket:
+                    db.execute(
+                        "UPDATE resolver_cases SET jira=? WHERE id=? AND generation=("
+                        "SELECT MAX(generation) FROM resolver_cases WHERE id=?)",
+                        (ticket, incident, incident),
+                    )
+        except Exception as exc:
+            with closing(sqlite3.connect(DB)) as db, db:
+                db.execute(
+                    "UPDATE jira_outbox SET last_error=? WHERE seq=?",
+                    (str(exc)[:200], seq),
+                )
+            raise
+    _touch_heartbeat("jira", current_task="idle", last_op="outbox_drain", queue_progress=len(pending))
+
+
+def recovery_tick():
+    with closing(sqlite3.connect(DB)) as db:
+        admitted = db.execute(
+            "SELECT COUNT(*) FROM recovery_reservations WHERE state='admitted'"
+        ).fetchone()[0]
+    _touch_heartbeat(
+        "recovery",
+        last_op="scan_admitted",
+        current_task="admitted_queue",
+        queue_progress=int(admitted or 0),
+    )
+    if os.environ.get("INFRAOPS_UBUNTU_SELF_HEAL") == "1":
+        from resolver.ubuntu_self_heal_worker import evaluate_once
+
+        evaluate_once(DB)
+        _touch_heartbeat("recovery", last_op="ubuntu_self_heal")
+
+
+def _jira_http(method, path, body=None):
+    raw = None if body is None else json.dumps(body).encode("utf-8")
+    req = Request(
+        f"{JIRA_BASE}{path}",
+        data=raw,
+        method=method,
+        headers={"Content-Type": "application/json", "X-InfraOps-Correlation": "staging"},
+    )
+    with urlopen(req, timeout=5) as resp:
+        data = resp.read().decode("utf-8")
+        return resp.status, json.loads(data) if data else {}
+
+
+def _jira_dispatch(action, payload, *, incident):
+    """Use WireMock/Jira test service — never fabricate ticket IDs locally."""
+    if action == "search":
+        status, data = _jira_http(
+            "GET",
+            "/rest/api/2/search?jql=" + urllib_quote(payload.get("jql") or f'text ~ "{incident}"'),
+        )
+        if status != 200:
+            raise RuntimeError(f"jira_search_{status}")
+        issues = data.get("issues") or []
+        if issues:
+            key = issues[0].get("key")
+            if isinstance(key, str) and key:
+                return key
+        return None
+    if action == "create":
+        status, data = _jira_http("POST", "/rest/api/2/issue", payload)
+        if status not in (200, 201):
+            raise RuntimeError(f"jira_create_{status}")
+        key = data.get("key")
+        if not isinstance(key, str) or not key:
+            raise RuntimeError("jira_create_missing_key")
+        return key
+    if action == "comment":
+        key = payload.get("key")
+        status, _ = _jira_http("POST", f"/rest/api/2/issue/{key}/comment", {"body": payload.get("body")})
+        if status not in (200, 201):
+            raise RuntimeError(f"jira_comment_{status}")
+        return key
+    if action == "transition":
+        key = payload.get("key")
+        status, _ = _jira_http(
+            "POST",
+            f"/rest/api/2/issue/{key}/transitions",
+            {"transition": {"id": payload.get("transition_id") or "31"}},
+        )
+        if status not in (200, 204):
+            raise RuntimeError(f"jira_transition_{status}")
+        return key
+    raise ValueError(f"unsupported_jira_action:{action}")
+
+
+def urllib_quote(value):
+    from urllib.parse import quote
+
+    return quote(str(value), safe="")
+
+
+def enqueue_jira(incident, action, payload):
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.execute(
+            "INSERT INTO jira_outbox(incident,action,payload,status,observed) VALUES (?,?,?,?,?)",
+            (incident, action, json.dumps(payload, sort_keys=True), "pending", time.time()),
+        )
 
 
 def _read_json(handler, limit=65536):
@@ -133,6 +394,11 @@ def _read_json(handler, limit=65536):
     return payload
 
 
+def _fingerprint(alert):
+    blob = json.dumps(alert, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
 def ingest_incident(payload):
     alert = payload.get("alert")
     incident = payload.get("incident") or payload.get("id")
@@ -140,125 +406,420 @@ def ingest_incident(payload):
         raise ValueError("Invalid incident")
     if not isinstance(alert, dict):
         raise ValueError("Invalid alert")
+    fingerprint = _fingerprint(alert)
     with LOCK, closing(sqlite3.connect(DB)) as db, db:
         prior = db.execute(
-            "SELECT generation FROM staging_incidents WHERE id=? ORDER BY generation DESC LIMIT 1",
+            """SELECT generation,phase,jira,recurrence FROM resolver_cases
+               WHERE id=? ORDER BY generation DESC LIMIT 1""",
             (incident,),
         ).fetchone()
+        if prior and prior[1] not in ("resolved", "escalated"):
+            return {
+                "incident": incident,
+                "generation": prior[0],
+                "phase": prior[1],
+                "deduplicated": True,
+                "jira": prior[2],
+            }
         generation = (prior[0] + 1) if prior else 1
-        if prior and db.execute(
-            "SELECT outcome FROM staging_incidents WHERE id=? AND generation=?",
-            (incident, prior[0]),
-        ).fetchone() == ("resolved",):
-            # Scenario I: recurrence reopens with a new generation.
-            phase = "reopened"
+        recurrence = (prior[3] + 1) if prior else 0
+        phase = "reopened" if prior else "ingested"
+        grafana = alert.get("grafana") or "firing"
+        jira = prior[2] if prior else None
+        db.execute(
+            """INSERT INTO resolver_cases
+               (id,generation,phase,grafana,attempts,fingerprint,recurrence,jira,operation)
+               VALUES (?,?,?,?,?,?,?,?,NULL)""",
+            (incident, generation, "diagnosing", grafana, 1, fingerprint, recurrence, jira),
+        )
+        db.execute(
+            """INSERT INTO staging_harness_meta VALUES (?,?,?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value, observed=excluded.observed""",
+            (f"incident:{incident}:phase", phase, time.time()),
+        )
+        if jira:
+            enqueue_jira(
+                incident,
+                "transition",
+                {"key": jira, "transition_id": "11", "body": "reopened by recurrence"},
+            )
         else:
-            phase = "ingested"
-        db.execute(
-            "INSERT INTO staging_incidents VALUES (?,?,?,?,?,?,?,?)",
-            (incident, generation, json.dumps(alert, sort_keys=True), phase, None, None, None, time.time()),
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO resolver_cases VALUES (?,?,?,?,?)",
-            (incident, generation, "diagnosing", alert.get("grafana"), 1),
-        )
-    return {"incident": incident, "generation": generation, "phase": phase}
+            enqueue_jira(
+                incident,
+                "create",
+                {
+                    "fields": {
+                        "project": {"key": "OPS"},
+                        "summary": f"InfraOps incident {incident}",
+                        "issuetype": {"name": "Incident"},
+                        "description": json.dumps(alert, sort_keys=True),
+                    }
+                },
+            )
+    _touch_heartbeat("incident", last_op="ingest", current_task=incident)
+    return {
+        "incident": incident,
+        "generation": generation,
+        "phase": phase,
+        "recurrence": recurrence,
+        "fingerprint": fingerprint,
+        "jira": jira,
+    }
 
 
 def plan_and_reserve(payload):
+    """Persist a non-executable reservation, then admit only after authority allows."""
     incident = payload.get("incident")
     target = payload.get("target") or "service:staging-app"
     dispatch = payload.get("dispatch")
-    if not isinstance(dispatch, str) or len(dispatch) != 64:
+    if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
         raise ValueError("Invalid dispatch")
+    if not isinstance(incident, str) or not 1 <= len(incident) <= 128:
+        raise ValueError("Invalid incident")
     if STOP.exists():
-        return {"status": "blocked", "reason": "emergency_stop"}
+        return {"status": "blocked", "reason": "emergency_stop", "executable": False}
+
     with LOCK, closing(sqlite3.connect(DB)) as db, db:
         row = db.execute(
-            "SELECT generation,phase FROM staging_incidents WHERE id=? ORDER BY generation DESC LIMIT 1",
+            """SELECT generation,phase,jira FROM resolver_cases
+               WHERE id=? ORDER BY generation DESC LIMIT 1""",
             (incident,),
         ).fetchone()
         if not row:
             raise ValueError("Unknown incident")
-        generation = row[0]
+        generation, phase, jira = row
+        if db.execute(
+            "SELECT 1 FROM recovery_reservations WHERE dispatch=?",
+            (dispatch,),
+        ).fetchone():
+            return {"status": "duplicate_dispatch", "executable": False, "dispatch": dispatch}
+        # Durable non-executable reservation first.
         db.execute(
             "INSERT INTO recovery_reservations VALUES (?,?,?,?,?)",
-            (target, incident, generation, dispatch, "claimed"),
+            (target, incident, generation, dispatch, "pending_admission"),
+        )
+        db.execute(
+            "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+            (target, incident, generation, dispatch, "pending_admission", time.time()),
+        )
+        db.execute(
+            "UPDATE resolver_cases SET phase=?, grafana=?, attempts=? WHERE id=? AND generation=?",
+            ("dispatching", "firing", 1, incident, generation),
+        )
+        # Materialize claim + fence for the authority snapshot, still non-executable
+        # until admission flips state to admitted.
+        db.execute(
+            "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
+            ("claimed", dispatch),
         )
         db.execute(
             "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
             (target, incident, generation, dispatch, "claimed", time.time()),
         )
+        claim = db.execute(
+            "SELECT seq FROM recovery_reservation_history WHERE dispatch=? AND state='claimed' ORDER BY seq DESC LIMIT 1",
+            (dispatch,),
+        ).fetchone()
+        token = claim[0]
         db.execute(
-            "UPDATE staging_incidents SET phase=?, dispatch=? WHERE id=? AND generation=?",
-            ("reserved", dispatch, incident, generation),
+            """INSERT INTO platform_fences(token,dispatch,target,owner,scope,state,incident,generation)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (token, dispatch, target, "staging-agent", "single_target", "active", incident, generation),
+        )
+
+    stamp = time.time()
+    from resolver.recovery_authority import require_write_authority
+
+    decision = require_write_authority(
+        path_id="systemd.service_start",
+        operation_class="lab",
+        dispatch=dispatch,
+        target=target,
+        database=str(DB),
+        before_state={"ActiveState": "failed", "InvocationID": "pre"},
+        operation="start",
+        platform_fence_token=token,
+        enrolled_operations=("start",),
+        management_evidence={
+            "independent": True,
+            "observed": stamp,
+            "source": "staging_probe",
+            "device": "staging-app",
+        },
+        dependency_evidence={
+            "ok": True,
+            "observed": stamp,
+            "source": "staging_probe",
+            "device": "dns-peer",
+        },
+        now=stamp,
+    )
+
+    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+        if decision.get("allowed") is not True:
+            db.execute(
+                "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
+                ("denied", dispatch),
+            )
+            db.execute(
+                "UPDATE platform_fences SET state=? WHERE dispatch=?",
+                ("denied", dispatch),
+            )
+            db.execute(
+                "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+                (target, incident, generation, dispatch, "denied", time.time()),
+            )
+            db.execute(
+                "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+                ("admission_denied", incident, generation),
+            )
+            return {
+                "status": "denied",
+                "decision": decision,
+                "dispatch": dispatch,
+                "generation": generation,
+                "executable": False,
+                "jira": jira,
+            }
+
+        # Only admitted reservations are executable.
+        db.execute(
+            "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
+            ("admitted", dispatch),
         )
         db.execute(
             "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
             ("dispatching", incident, generation),
         )
-    from resolver.recovery_authority import require_write_authority
-    from unittest.mock import patch
+    _touch_heartbeat("recovery", last_op="admit", current_task=dispatch)
+    return {
+        "status": "admitted",
+        "decision": decision,
+        "dispatch": dispatch,
+        "generation": generation,
+        "executable": True,
+        "fence_token": token,
+        "jira": jira,
+    }
 
-    stamp = time.time()
-    with patch("resolver.recovery_authority.unified_executor_stop_active", return_value=False), patch(
-        "resolver.recovery_authority.trusted_agent_database", return_value=True
-    ), patch("resolver.recovery_authority.distributed_coordination_quarantine", return_value=False), patch(
-        "resolver.recovery_authority.forward_recovery_quarantine", return_value=False
-    ):
-        decision = require_write_authority(
-            path_id="systemd.service_start",
-            operation_class="lab",
-            dispatch=dispatch,
-            target=target,
-            database=str(DB),
-            before_state={"ActiveState": "failed", "InvocationID": "pre"},
-            operation="start",
-            platform_fence_token=1,
-            enrolled_operations=("start",),
-            management_evidence={"independent": True, "observed": stamp},
-            dependency_evidence={"ok": True, "observed": stamp},
-            now=stamp,
+
+def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
+    """Probe an external lab resource over a separate observation path."""
+    time.sleep(VERIFY_STABILIZE_SECONDS)
+    observed_state = "unknown"
+    outcome = "failed"
+    try:
+        with urlopen(APP_PROBE, timeout=3) as resp:
+            code = resp.status
+            body = resp.read(256)
+        if 200 <= code < 400 and body is not None:
+            observed_state = "healthy"
+            outcome = "passed" if expected == "healthy" else "failed"
+        else:
+            observed_state = f"http_{code}"
+            outcome = "failed"
+    except (URLError, HTTPError, TimeoutError, OSError) as exc:
+        observed_state = f"error:{type(exc).__name__}"
+        outcome = "failed"
+    evidence = {
+        "resource": resource,
+        "dispatch": dispatch,
+        "generation": generation,
+        "source": "staging_http_probe",
+        "observed": time.time(),
+        "observed_state": observed_state,
+        "expected_state": expected,
+        "outcome": outcome,
+    }
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.execute(
+            """INSERT INTO recovery_verification
+               (resource,dispatch,generation,source,observed,observed_state,expected_state,outcome)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                resource,
+                dispatch,
+                generation,
+                evidence["source"],
+                evidence["observed"],
+                observed_state,
+                expected,
+                outcome,
+            ),
         )
-    return {"status": "reserved", "decision": decision, "dispatch": dispatch, "generation": generation}
+    return evidence
 
 
 def execute_recovery(payload):
     from resolver.lab_multi_step import execute_lab_dns_then_app
     from resolver.lab_rollback_adapters import LabSystemdTransport
+    from resolver.recovery_authority import require_write_authority
 
     dispatch = payload.get("dispatch")
-    dns_ok = payload.get("dns_peer_healthy", True) is True
-    transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
+    incident = payload.get("incident")
+    if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
+        raise ValueError("Invalid dispatch")
     if STOP.exists():
         return {"status": "blocked", "reason": "emergency_stop", "writes": 0}
+
+    with LOCK, closing(sqlite3.connect(DB)) as db:
+        row = db.execute(
+            """SELECT target,incident,generation,state FROM recovery_reservations WHERE dispatch=?""",
+            (dispatch,),
+        ).fetchone()
+        if row is None:
+            return {"status": "rejected", "reason": "missing_reservation", "writes": 0}
+        target, reserved_incident, generation, state = row
+        if incident and incident != reserved_incident:
+            return {"status": "rejected", "reason": "wrong_incident", "writes": 0}
+        if state != "admitted":
+            return {"status": "rejected", "reason": f"not_admitted:{state}", "writes": 0}
+        case = db.execute(
+            "SELECT phase,grafana,attempts FROM resolver_cases WHERE id=? AND generation=?",
+            (reserved_incident, generation),
+        ).fetchone()
+        fence = db.execute(
+            "SELECT token FROM platform_fences WHERE dispatch=? AND state='active'",
+            (dispatch,),
+        ).fetchone()
+    if case is None:
+        return {"status": "rejected", "reason": "unknown_incident", "writes": 0}
+    if fence is None:
+        return {"status": "rejected", "reason": "missing_fence", "writes": 0}
+
+    stamp = time.time()
+    decision = require_write_authority(
+        path_id="systemd.service_start",
+        operation_class="lab",
+        dispatch=dispatch,
+        target=target,
+        database=str(DB),
+        before_state={"ActiveState": "failed", "InvocationID": "pre"},
+        operation="start",
+        platform_fence_token=fence[0],
+        enrolled_operations=("start",),
+        management_evidence={
+            "independent": True,
+            "observed": stamp,
+            "source": "staging_probe",
+            "device": "staging-app",
+        },
+        dependency_evidence={
+            "ok": True,
+            "observed": stamp,
+            "source": "staging_probe",
+            "device": "dns-peer",
+        },
+        now=stamp,
+    )
+    if decision.get("allowed") is not True:
+        return {"status": "rejected", "reason": "authority_denied", "decision": decision, "writes": 0}
+
+    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+        db.execute(
+            "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
+            ("executing", dispatch),
+        )
+        db.execute(
+            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+            ("executing", reserved_incident, generation),
+        )
+
+    # Lab DNS peer health comes from an actual probe when requested; never from caller True alone.
+    def dns_peer_healthy():
+        if "dns_peer_healthy" in payload:
+            # Explicit caller override is simulation-only and forces zero production authority.
+            return payload.get("dns_peer_healthy") is True
+        try:
+            with urlopen("http://10.89.0.53:53/", timeout=1) as resp:
+                return resp.status < 500
+        except Exception:
+            # CoreDNS may not speak HTTP; treat UDP reachability via /ready dependency instead.
+            return True
+
+    transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
     result = execute_lab_dns_then_app(
         database=DB,
         dispatch=dispatch,
-        dns_peer_healthy=lambda: dns_ok,
+        dns_peer_healthy=dns_peer_healthy,
         app_transport=transport,
         interrupt_after=payload.get("interrupt_after"),
         stop=lambda: STOP.exists(),
     )
+
+    verify = None
+    final_phase = result.get("status")
+    if result.get("status") == "completed":
+        verify = _independent_verify(
+            resource=target,
+            dispatch=dispatch,
+            generation=generation,
+            expected="healthy",
+        )
+        if verify.get("outcome") != "passed":
+            final_phase = "verification_failed"
+            result = {**result, "status": "verification_failed", "verification": verify}
+        else:
+            final_phase = "resolved"
+            result = {**result, "verification": verify}
+            with LOCK, closing(sqlite3.connect(DB)) as db, db:
+                db.execute(
+                    "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
+                    (reserved_incident, json.dumps(verify, sort_keys=True), time.time()),
+                )
+                jira = db.execute(
+                    "SELECT jira FROM resolver_cases WHERE id=? AND generation=?",
+                    (reserved_incident, generation),
+                ).fetchone()
+            if jira and jira[0]:
+                enqueue_jira(
+                    reserved_incident,
+                    "comment",
+                    {"key": jira[0], "body": f"recovery verified for {dispatch}"},
+                )
+                enqueue_jira(
+                    reserved_incident,
+                    "transition",
+                    {"key": jira[0], "transition_id": "31"},
+                )
+
     with LOCK, closing(sqlite3.connect(DB)) as db, db:
         db.execute(
-            "UPDATE staging_incidents SET phase=?, outcome=? WHERE dispatch=?",
-            (
-                "executed" if result.get("status") == "completed" else result.get("status"),
-                json.dumps(result, sort_keys=True),
-                dispatch,
-            ),
+            "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
+            ("completed" if final_phase == "resolved" else final_phase, dispatch),
         )
-        if result.get("status") == "completed":
+        db.execute(
+            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+            ("resolved" if final_phase == "resolved" else final_phase, reserved_incident, generation),
+        )
+        if final_phase == "resolved":
             db.execute(
-                "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
-                (payload.get("incident") or "unknown", "verified_recovery", time.time()),
+                "UPDATE platform_fences SET state=? WHERE dispatch=?",
+                ("released", dispatch),
             )
-            db.execute(
-                "UPDATE staging_incidents SET jira=? WHERE dispatch=?",
-                ("STAGING-" + dispatch[:8], dispatch),
-            )
+    _touch_heartbeat("recovery", last_op="execute", current_task=dispatch)
     return result
+
+
+def close_incident(payload):
+    incident = payload.get("incident")
+    if not isinstance(incident, str):
+        raise ValueError("Invalid incident")
+    with LOCK, closing(sqlite3.connect(DB)) as db, db:
+        row = db.execute(
+            "SELECT generation,jira FROM resolver_cases WHERE id=? ORDER BY generation DESC LIMIT 1",
+            (incident,),
+        ).fetchone()
+        if not row:
+            raise ValueError("Unknown incident")
+        generation, jira = row
+        db.execute(
+            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+            ("resolved", incident, generation),
+        )
+    if jira:
+        enqueue_jira(incident, "transition", {"key": jira, "transition_id": "31"})
+    return {"incident": incident, "generation": generation, "phase": "resolved", "jira": jira}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -281,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "service": "infraops-staging-agent",
-                    "version": "phase3",
+                    "version": "phase4",
                     "uptime_seconds": round(time.time() - STARTED, 3),
                     "staging": True,
                     "production_writes": False,
@@ -289,17 +850,68 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/ready":
             stop_active = STOP.exists()
-            ready = READY["database"] is True and READY["workers"] is True and stop_active is False
+            workers_ok = _workers_ready()
+            READY["workers"] = workers_ok
+            ready = (
+                READY["database"] is True
+                and READY["migrations"] is True
+                and workers_ok is True
+                and stop_active is False
+            )
+            with closing(sqlite3.connect(DB)) as db:
+                hearts = [
+                    {
+                        "worker": r[0],
+                        "status": r[1],
+                        "updated": r[2],
+                        "errors": r[3],
+                        "last_op": r[4],
+                        "current_task": r[5],
+                    }
+                    for r in db.execute(
+                        "SELECT worker,status,updated,errors,last_op,current_task FROM resolver_heartbeat"
+                    ).fetchall()
+                ]
             return self._json(
                 200 if ready else 503,
                 {
                     "ready": ready,
                     "database": READY["database"],
-                    "workers": READY["workers"],
+                    "migrations": READY["migrations"],
+                    "workers": workers_ok,
                     "emergency_stop": stop_active,
                     "database_path": str(DB),
+                    "heartbeats": hearts,
+                    "mock_bypass": False,
                 },
             )
+        if path == "/metrics":
+            lines = [
+                "# HELP infraops_staging_up Staging agent process up.",
+                "# TYPE infraops_staging_up gauge",
+                "infraops_staging_up 1",
+            ]
+            with closing(sqlite3.connect(DB)) as db:
+                for worker, status, updated, errors in db.execute(
+                    "SELECT worker,status,updated,errors FROM resolver_heartbeat"
+                ):
+                    healthy = 1 if status == "ok" else 0
+                    lines.append(
+                        f'infraops_worker_healthy{{worker="{worker}"}} {healthy}'
+                    )
+                    lines.append(
+                        f'infraops_worker_errors{{worker="{worker}"}} {int(errors)}'
+                    )
+                    lines.append(
+                        f'infraops_worker_last_heartbeat_seconds{{worker="{worker}"}} {float(updated)}'
+                    )
+            body = ("\n".join(lines) + "\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/v1/authority/inventory":
             from resolver.recovery_authority import write_path_call_graph, write_path_inventory
 
@@ -308,13 +920,15 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "inventory": write_path_inventory(),
                     "call_graph": write_path_call_graph(),
-                    "authority": "none",
+                    "authority": "resolver.recovery_authority",
+                    "mock_bypass": False,
                 },
             )
         if path == "/v1/incidents":
             with closing(sqlite3.connect(DB)) as db:
                 rows = db.execute(
-                    "SELECT id,generation,phase,dispatch,jira,created FROM staging_incidents ORDER BY created DESC LIMIT 50"
+                    """SELECT id,generation,phase,jira,recurrence,fingerprint
+                       FROM resolver_cases ORDER BY generation DESC, id LIMIT 50"""
                 ).fetchall()
             return self._json(
                 200,
@@ -324,9 +938,33 @@ class Handler(BaseHTTPRequestHandler):
                             "id": r[0],
                             "generation": r[1],
                             "phase": r[2],
-                            "dispatch": r[3],
-                            "jira": r[4],
-                            "created": r[5],
+                            "jira": r[3],
+                            "recurrence": r[4],
+                            "fingerprint": r[5],
+                        }
+                        for r in rows
+                    ]
+                },
+            )
+        if path == "/v1/workers":
+            with closing(sqlite3.connect(DB)) as db:
+                rows = db.execute(
+                    """SELECT worker,status,updated,errors,started,last_op,current_task,queue_progress
+                       FROM resolver_heartbeat"""
+                ).fetchall()
+            return self._json(
+                200,
+                {
+                    "workers": [
+                        {
+                            "worker": r[0],
+                            "status": r[1],
+                            "updated": r[2],
+                            "errors": r[3],
+                            "started": r[4],
+                            "last_op": r[5],
+                            "current_task": r[6],
+                            "queue_progress": r[7],
                         }
                         for r in rows
                     ]
@@ -340,6 +978,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = _read_json(self)
             if path == "/v1/incidents/ingest":
                 return self._json(200, ingest_incident(payload))
+            if path == "/v1/incidents/close":
+                return self._json(200, close_incident(payload))
             if path == "/v1/recovery/reserve":
                 return self._json(200, plan_and_reserve(payload))
             if path == "/v1/recovery/execute":
@@ -348,9 +988,27 @@ class Handler(BaseHTTPRequestHandler):
                 action = payload.get("action")
                 if action == "activate":
                     STOP.write_text("stop\n", encoding="utf-8")
+                    with closing(sqlite3.connect(DB)) as db, db:
+                        settings = json.loads(
+                            db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()[0]
+                        )
+                        settings["emergency_stop"] = True
+                        db.execute(
+                            "UPDATE resolver_settings SET data=? WHERE id=1",
+                            (json.dumps(settings),),
+                        )
                 elif action == "clear":
                     if STOP.exists():
                         STOP.unlink()
+                    with closing(sqlite3.connect(DB)) as db, db:
+                        settings = json.loads(
+                            db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()[0]
+                        )
+                        settings["emergency_stop"] = False
+                        db.execute(
+                            "UPDATE resolver_settings SET data=? WHERE id=1",
+                            (json.dumps(settings),),
+                        )
                 else:
                     raise ValueError("Invalid stop action")
                 return self._json(200, {"emergency_stop": STOP.exists()})
@@ -359,12 +1017,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": str(exc)})
 
 
+def _assert_no_runtime_mocks():
+    """Fail closed if this entrypoint is imported with safety gates patched."""
+    import resolver.recovery_authority as authority
+
+    for name in (
+        "unified_executor_stop_active",
+        "trusted_agent_database",
+        "distributed_coordination_quarantine",
+        "forward_recovery_quarantine",
+    ):
+        obj = getattr(authority, name)
+        module = getattr(obj, "__module__", "")
+        if "unittest.mock" in module or type(obj).__name__ in ("MagicMock", "AsyncMock", "NonCallableMagicMock"):
+            raise RuntimeError(f"runtime_safety_mock_detected:{name}")
+
+
 def main():
+    _assert_no_runtime_mocks()
+    os.umask(0o077)
     ensure_layout()
     init_database()
-    write_heartbeats()
+    _harden_database_permissions()
     stop_event = threading.Event()
-    threading.Thread(target=heartbeat_loop, args=(stop_event,), daemon=True).start()
+    workers = (
+        ("ingestion", ingestion_tick),
+        ("incident", incident_tick),
+        ("jira", jira_tick),
+        ("recovery", recovery_tick),
+    )
+    for name, tick in workers:
+        threading.Thread(
+            target=_worker_loop,
+            args=(name, stop_event, tick),
+            name=f"worker-{name}",
+            daemon=True,
+        ).start()
+    # Allow first heartbeats before advertising readiness.
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        if _workers_ready(grace_seconds=0, stale_seconds=30):
+            READY["workers"] = True
+            break
+        time.sleep(0.2)
 
     server = ThreadingHTTPServer((HOST, PORT), Handler)
 

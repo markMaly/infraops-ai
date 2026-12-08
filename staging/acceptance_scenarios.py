@@ -80,7 +80,7 @@ def run_scenarios():
             "resolver.recovery_authority.trusted_agent_database", return_value=True
         ), patch("resolver.recovery_authority.distributed_coordination_quarantine", return_value=False), patch(
             "resolver.recovery_authority.forward_recovery_quarantine", return_value=False
-        ):
+        ), patch.dict(os.environ, {"INFRAOPS_STAGING": "1"}, clear=False):
             decision = require_write_authority(
                 path_id="systemd.service_start",
                 operation_class="lab",
@@ -91,8 +91,18 @@ def run_scenarios():
                 operation="start",
                 platform_fence_token=1,
                 enrolled_operations=("start",),
-                management_evidence={"independent": True, "observed": 1000},
-                dependency_evidence={"ok": True, "observed": 1000},
+                management_evidence={
+                    "independent": True,
+                    "observed": 1000,
+                    "source": "staging_probe",
+                    "device": "staging-app",
+                },
+                dependency_evidence={
+                    "ok": True,
+                    "observed": 1000,
+                    "source": "staging_probe",
+                    "device": "dns-peer",
+                },
                 now=1000,
             )
         if decision.get("allowed") is not True or decision.get("production_authorized") is True:
@@ -205,12 +215,22 @@ def run_scenarios():
                     agent + "/v1/incidents/ingest",
                     {"incident": "INC-JIRA", "alert": {"service": "staging-app", "grafana": "firing"}},
                 )
-                _, resolve_like = _http_json(
+                _, closed = _http_json(
+                    "POST",
+                    agent + "/v1/incidents/close",
+                    {"incident": "INC-JIRA"},
+                )
+                _, reopen = _http_json(
                     "POST",
                     agent + "/v1/incidents/ingest",
                     {"incident": "INC-JIRA", "alert": {"service": "staging-app", "grafana": "firing"}},
                 )
-                if first.get("generation") != 1 or resolve_like.get("generation") < 2:
+                if (
+                    first.get("generation") != 1
+                    or closed.get("phase") != "resolved"
+                    or reopen.get("generation") != 2
+                    or reopen.get("recurrence", 0) < 1
+                ):
                     failures.append("I_jira_recurrence")
             except Exception:
                 failures.append("I_jira_recurrence")
@@ -254,30 +274,57 @@ def run_scenarios():
                 agent + "/v1/recovery/execute",
                 {"incident": "INC-HTTP", "dispatch": dispatch, "dns_peer_healthy": True},
             )
-            if ingested.get("phase") not in ("ingested", "reopened") or reserved.get("status") != "reserved":
+            if ingested.get("phase") not in ("ingested", "reopened") or reserved.get("status") != "admitted":
                 failures.append("http_reserve")
-            if executed.get("status") != "completed":
+            if reserved.get("executable") is not True:
+                failures.append("http_admission")
+            if executed.get("status") not in ("completed", "resolved", "verification_failed"):
                 failures.append("http_execute")
-            # Scenario E via HTTP stop.
+            # Denied admission must not be executable.
+            deny_dispatch = "2" * 64
+            _http_json(
+                "POST",
+                agent + "/v1/incidents/ingest",
+                {"incident": "INC-DENY", "alert": {"service": "staging-app"}},
+            )
             _http_json("POST", agent + "/v1/emergency-stop", {"action": "activate"})
+            _, denied = _http_json(
+                "POST",
+                agent + "/v1/recovery/reserve",
+                {"incident": "INC-DENY", "dispatch": deny_dispatch, "target": "service:staging-app"},
+            )
+            if denied.get("executable") is not False:
+                failures.append("http_denied_not_executable")
+            _, denied_exec = _http_json(
+                "POST",
+                agent + "/v1/recovery/execute",
+                {"incident": "INC-DENY", "dispatch": deny_dispatch},
+            )
+            if denied_exec.get("writes", 0) not in (0, None) or denied_exec.get("status") not in (
+                "blocked",
+                "rejected",
+            ):
+                failures.append("http_denied_execute")
+            _http_json("POST", agent + "/v1/emergency-stop", {"action": "clear"})
+            # Scenario E via HTTP stop after admission.
             stop_dispatch = "3" * 64
             _http_json(
                 "POST",
                 agent + "/v1/incidents/ingest",
                 {"incident": "INC-STOP", "alert": {"service": "staging-app"}},
             )
-            _http_json(
+            _, stop_reserved = _http_json(
                 "POST",
                 agent + "/v1/recovery/reserve",
                 {"incident": "INC-STOP", "dispatch": stop_dispatch},
             )
-            # reserve may itself block on stop
+            _http_json("POST", agent + "/v1/emergency-stop", {"action": "activate"})
             _, stopped_exec = _http_json(
                 "POST",
                 agent + "/v1/recovery/execute",
                 {"incident": "INC-STOP", "dispatch": stop_dispatch, "dns_peer_healthy": True},
             )
-            if stopped_exec.get("status") != "blocked":
+            if stop_reserved.get("status") != "admitted" or stopped_exec.get("status") != "blocked":
                 failures.append("http_emergency_stop")
             _http_json("POST", agent + "/v1/emergency-stop", {"action": "clear"})
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError):

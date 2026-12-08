@@ -1,0 +1,15 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/rest/api/2/issue"
+  },
+  "response": {
+    "status": 201,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "id": "10001",
+      "key": "OPS-1001",
+      "self": "http://jira-mock:8080/rest/api/2/issue/10001"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPathPattern": "/rest/api/2/issue/.*/transitions"
+  },
+  "response": {
+    "status": 204,
+    "headers": { "Content-Type": "application/json" }
+  }
+}

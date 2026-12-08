@@ -53,8 +53,18 @@ class RecoveryAuthorityTests(unittest.TestCase):
 
     def evidence(self, now=1000):
         return (
-            {"independent": True, "observed": now},
-            {"ok": True, "observed": now},
+            {
+                "independent": True,
+                "observed": now,
+                "source": "local_reader",
+                "device": "nuc",
+            },
+            {
+                "ok": True,
+                "observed": now,
+                "source": "trusted_probe",
+                "device": "nuc",
+            },
         )
 
     def base(self, **overrides):
@@ -132,6 +142,38 @@ class RecoveryAuthorityTests(unittest.TestCase):
             decision = require_write_authority(**self.base(management_evidence={"independent": True}))
         self.assertFalse(decision["allowed"])
         self.assertIn("independent_management_path", decision["missing"])
+
+    def test_rejects_missing_enrollment_and_flag_only_evidence(self):
+        with self.authority_stack():
+            decision = require_write_authority(**self.base(enrolled_operations=None))
+        self.assertFalse(decision["allowed"])
+        self.assertIn("approved_operation_contract", decision["missing"])
+        with self.authority_stack():
+            decision = require_write_authority(
+                **self.base(
+                    management_evidence={"independent": True, "observed": 1000},
+                    dependency_evidence={"ok": True, "observed": 1000},
+                )
+            )
+        self.assertFalse(decision["allowed"])
+        self.assertIn("independent_management_path", decision["missing"])
+
+    def test_read_only_never_authorizes_mutation(self):
+        with self.authority_stack():
+            decision = require_write_authority(**self.base(operation_class="read_only"))
+        self.assertFalse(decision["allowed"])
+        self.assertEqual(decision["reason"], "read_only_not_writable")
+
+    def test_rejects_wrong_fence_target_binding(self):
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "UPDATE recovery_reservation_history SET target=? WHERE dispatch=?",
+                ("service:other", self.dispatch),
+            )
+        with self.authority_stack():
+            decision = require_write_authority(**self.base())
+        self.assertFalse(decision["allowed"])
+        self.assertIn("platform_fencing", decision["missing"])
 
     def test_authorize_transport_write_rechecks_stop(self):
         management, dependency = self.evidence()

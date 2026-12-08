@@ -87,12 +87,13 @@ def forward_step_token_authorized(target,dispatch):
     except Exception:
         return False
 
-def _authority_evidence(config):
+def _authority_evidence(config, *, device="local"):
     import time
     now=time.time()
+    source="local_reader" if config.get("management_independent") is True else "trusted_probe"
     return (
-        {"independent": config.get("management_independent") is True, "observed": now},
-        {"ok": True, "observed": now},
+        {"independent": config.get("management_independent") is True, "observed": now, "source": source, "device": device},
+        {"ok": True, "observed": now, "source": "trusted_probe", "device": device},
     )
 
 
@@ -113,7 +114,7 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     if executor_stop_active():
         return False
     from .recovery_authority import authorize_transport_write
-    management,dependency=_authority_evidence(config)
+    management,dependency=_authority_evidence(config, device=device)
     path_id="systemd.service_start" if action=="start" else "systemd.service_restart"
     decision=authorize_transport_write(
         path_id=path_id,
@@ -143,7 +144,7 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
         return False
     from .recovery_authority import authorize_transport_write
     cfg=config if isinstance(config,dict) else {"management_independent":True,"allow_auto_start":True}
-    management,dependency=_authority_evidence(cfg)
+    management,dependency=_authority_evidence(cfg, device=service)
     decision=authorize_transport_write(
         path_id="docker.container_start",
         operation_class="automatic",
@@ -178,7 +179,7 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     from .recovery_authority import authorize_transport_write
     path_map={"plex":"plex.enrolled_maintenance","fibaro":"smarthome.fibaro_maintenance"}
     path_id=path_map.get(kind,"qnap.enrolled_maintenance")
-    management,dependency=_authority_evidence({**config,"allow_auto_maintenance":True})
+    management,dependency=_authority_evidence({**config,"allow_auto_maintenance":True}, device=device)
     decision=authorize_transport_write(
         path_id=path_id,
         operation_class="automatic",

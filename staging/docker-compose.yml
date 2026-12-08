@@ -151,6 +151,9 @@ services:
       INFRAOPS_STAGING_BIND: 0.0.0.0
       INFRAOPS_STAGING_PORT: "8090"
       INFRAOPS_UBUNTU_SELF_HEAL: "0"
+      INFRAOPS_JIRA_BASE: http://jira-mock:8080
+      INFRAOPS_STAGING_APP_PROBE: http://10.89.0.20/
+      INFRAOPS_VERIFY_STABILIZE_SECONDS: "0.2"
     volumes:
       - staging-agent:/var/lib/infraops
       - staging-run:/run/infraops-executor
