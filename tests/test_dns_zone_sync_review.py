@@ -53,6 +53,17 @@ class ZoneSyncReviewTests(unittest.TestCase):
         self.observed["serial"]=11
         self.assertEqual(self.review()["status"],"UNVERIFIED")
 
+    def test_multiple_cname_targets_rejected(self):
+        self.observed["records"].append({"owner":"alias.example.test.","type":"CNAME",
+                                        "ttl":300,"data":"other.example.test."})
+        self.assertEqual(self.review()["status"],"UNVERIFIED")
+
+    def test_identical_invalid_baseline_and_observation_rejected(self):
+        self.zone["records"].append({"owner":"alias.example.test.","type":"CNAME",
+                                    "ttl":300,"data":"other.example.test."})
+        self.observed=copy.deepcopy(self.zone)
+        self.assertEqual(self.review()["status"],"UNVERIFIED")
+
 
 class SerialTests(unittest.TestCase):
     def test_serial_arithmetic(self):
