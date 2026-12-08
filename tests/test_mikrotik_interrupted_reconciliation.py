@@ -19,7 +19,7 @@ class InterruptedRecoveryTests(unittest.TestCase):
                            (self.dispatch,"crs328","ether10",900,"executing"))
 
     def run_assessment(self,kind="poe",**changes):
-        evidence=dict(device="crs328",port="ether10",observed=990,disabled=False,
+        evidence=dict(device="crs328",port="ether10",observed=998,disabled=False,
                       poe_out="auto-on",running=True,application_healthy=True)
         evidence.update(changes)
         result=assess(self.path,kind,self.dispatch,observe=lambda *args:evidence,clock=lambda:1000)
@@ -54,7 +54,7 @@ class InterruptedRecoveryTests(unittest.TestCase):
         def observe(*args):
             with sqlite3.connect(self.path) as db:
                 db.execute("UPDATE poe_execution_claims SET state='uncertain'")
-            return dict(device="crs328",port="ether10",observed=990,disabled=False,
+            return dict(device="crs328",port="ether10",observed=998,disabled=False,
                         poe_out="auto-on",application_healthy=True)
         result=assess(self.path,"poe",self.dispatch,observe=observe,clock=lambda:1000)
         self.assertEqual(result["status"],"CLAIM_CHANGED")
@@ -73,3 +73,25 @@ class InterruptedRecoveryTests(unittest.TestCase):
         observe=Mock()
         self.assertEqual(assess(self.path,"poe",self.dispatch,observe=observe)["status"],"TERMINAL_CLAIM")
         observe.assert_not_called()
+
+    def test_cached_probe_before_current_reconciliation(self):
+        self.assertEqual(self.run_assessment(observed=994),"UNVERIFIED")
+        self.assertEqual(self.run_assessment(observed=995),"OBSERVED_HEALTHY")
+
+    def test_invalid_claim_timestamp_rejected_before_probe(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE poe_execution_claims SET created=-1")
+        observe=Mock()
+        self.assertEqual(assess(self.path,"poe",self.dispatch,observe=observe,clock=lambda:1000)["status"],"UNVERIFIED")
+        observe.assert_not_called()
+
+    def test_clock_regression_and_slow_probe(self):
+        for end in (999,1031,True,float("nan")):
+            with self.subTest(end=end):
+                clock=Mock(side_effect=[1000,end])
+                evidence=dict(device="crs328",port="ether10",observed=998,disabled=False,
+                              poe_out="auto-on",application_healthy=True)
+                result=assess(self.path,"poe",self.dispatch,observe=lambda *args:evidence,clock=clock)
+                self.assertEqual(result["status"],"UNVERIFIED")
+                self.assertTrue(result["quarantine_retained"])
+                self.assertFalse(result["replay_authorized"])
