@@ -11,6 +11,11 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python test dependencies
+        run: pip install -r requirements-integrations.txt
 
       - name: Validate Compose
         run: docker compose -f staging/docker-compose.yml config
@@ -167,6 +172,8 @@ jobs:
 
       - name: Unit regression for Phase IV gates
         run: |
+          set -euo pipefail
+          set +e
           python -m unittest \
             tests.test_recovery_authority \
             tests.test_dns_operator_release \
@@ -177,7 +184,21 @@ jobs:
             tests.test_ubuntu_self_heal_worker \
             tests.test_m69_collect_once \
             tests.test_qnap_session \
-            tests.test_integration_adapters_security -q
+            tests.test_integration_adapters_security \
+            tests.test_staging_runtime_guards \
+            -v 2>&1 | tee /tmp/unit-regression.txt
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [[ "$RC" -ne 0 ]]; then
+            echo "::error::unit regression failed"
+            {
+              echo "## Unit regression failure"
+              echo '```'
+              tail -n 80 /tmp/unit-regression.txt || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$RC"
+          fi
 
       - name: Emergency Stop smoke
         run: |
