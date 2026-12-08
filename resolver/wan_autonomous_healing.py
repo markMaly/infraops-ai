@@ -294,16 +294,53 @@ def wan_autonomous_collect(database, payload, now=None):
     now = time.time() if now is None else now
     if not isinstance(payload, dict):
         raise ValueError("Invalid WAN payload")
+    # Compose library diagnostics from injected observations; never authorize writes.
+    diagnosis = payload.get("diagnosis")
+    if diagnosis is None and isinstance(payload.get("probes"), list) and isinstance(payload.get("components"), dict):
+        try:
+            diagnosis = wan_failure_diagnosis(payload.get("binding") or {}, payload["probes"], payload["components"])
+        except ValueError:
+            diagnosis = {"origin": "insufficient_evidence", "authority": "none", "automatic_write": False}
+    starlink = payload.get("starlink")
+    if starlink is None and isinstance(payload.get("starlink_observation"), dict):
+        try:
+            starlink = starlink_degradation(
+                payload["starlink_observation"],
+                enrolled_actions=payload.get("starlink_actions"),
+            )
+        except ValueError:
+            starlink = {"status": "invalid", "authority": "none", "automatic_write": False}
+    teltonika = payload.get("teltonika")
+    if teltonika is None and isinstance(payload.get("teltonika_observation"), dict):
+        try:
+            teltonika = teltonika_recovery(
+                payload.get("teltonika_enrollment") or {},
+                payload["teltonika_observation"],
+            )
+        except ValueError:
+            teltonika = {"status": "invalid", "authority": "none", "automatic_write": False}
+    failover = payload.get("failover")
+    if failover is None and payload.get("starlink_failed") in (True, False) and payload.get("teltonika_available") in (True, False):
+        try:
+            failover = multiwan_failover_verify(
+                payload.get("multiwan_enrollment") or [],
+                payload["starlink_failed"],
+                payload["teltonika_available"],
+                payload.get("failover_observations") or {},
+            )
+        except ValueError:
+            failover = {"status": "invalid", "authority": "none", "automatic_write": False}
     result = {
         "status":"unavailable" if unavailable else "observed",
-        "diagnosis": payload.get("diagnosis"),
-        "starlink": payload.get("starlink"),
-        "teltonika": payload.get("teltonika"),
-        "failover": payload.get("failover"),
+        "diagnosis": diagnosis,
+        "starlink": starlink,
+        "teltonika": teltonika,
+        "failover": failover,
         "performance": payload.get("performance"),
         "outage": payload.get("outage"),
         "competing_controller": False,
         "replay_queued_physical_writes": False,
+        "automatic_write": False,
         "authority": "none",
     }
     with closing(sqlite3.connect(database)) as db, db:

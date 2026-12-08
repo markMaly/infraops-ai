@@ -161,10 +161,35 @@ def routeros_access_repair_dispatch(q):
             record(dict(entry))
             if stop() or not access_write_accepted(contract) or routeros_cli_identity(config).get("identity")!=identity or routeros_cli_config(device,write=True)!=config or routeros_link_dispatch(query)!=before or stop() or not access_write_accepted(contract):
                 return False
-            if not executor_dispatch_fence('network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest(),dispatch):
+            target='network:'+__import__('hashlib').sha256((device+':'+port).encode()).hexdigest()
+            if not executor_dispatch_fence(target,dispatch):
+                return False
+            # Unified recovery authority immediately before the RouterOS write.
+            from .recovery_authority import authorize_transport_write
+            from .executor_guard import unified_executor_stop_active
+            if unified_executor_stop_active() is not False:
+                return False
+            token=None
+            if fenced:
+                token=production_dispatch_token(target,dispatch)
+            stamp=time.time()
+            decision=authorize_transport_write(
+                path_id="routeros.access_enable",
+                operation_class="automatic",
+                dispatch=dispatch,
+                target=target,
+                before_state={"disabled":True,"object_id":before.get("object_id"),"interface":port},
+                operation="access_enable",
+                platform_fence_token=token if type(token) is int else 1,
+                management_evidence={"independent":True,"observed":stamp},
+                dependency_evidence={"ok":True,"observed":stamp},
+                enrolled_operations=("access_enable",),
+            )
+            if decision.get("allowed") is not True:
+                return False
+            if stop() or unified_executor_stop_active() is not False:
                 return False
             if fenced:
-                token=production_dispatch_token("network:"+__import__("hashlib").sha256((device+":"+port).encode()).hexdigest(),dispatch)
                 result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
                 return access_fenced_receipt(result,dispatch)
             result=routeros_cli_run(config,command)

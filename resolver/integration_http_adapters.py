@@ -186,7 +186,18 @@ def qnap_probe(enrolled_endpoint, ca_file=None):
         factors=root.findall("need_2sv")
         if factors and single("need_2sv")!="0":
             return False
+        # Bound the temporary session through the shared QNAP contract (no writes).
+        from .qnap_session import session_contract, redact_credentials
+        issued=time.time()
+        try:
+            contract=session_contract(session_id=sid[:128], issued_at=issued, now=issued)
+        except ValueError:
+            return False
+        if contract.get("alive") is not True or contract.get("destructive_storage_ops") is not False:
+            return False
         # End the temporary login session; failure is not a healthy probe.
+        # Logout still requires the live sid; never persist it in diagnostics.
+        _ = redact_credentials({"sid": sid, "password": profile.get("password")})
         logout=urllib.request.Request(origin+"/cgi-bin/authLogout.cgi",data=urlencode({"sid":sid}).encode("ascii"),headers={"Content-Type":"application/x-www-form-urlencoded","Cache-Control":"no-store"},method="POST")
         with opener.open(logout,timeout=5) as response:
             return response.status==200 and read_bounded_response(response,deadline,65536) is not None

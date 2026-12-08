@@ -29,6 +29,12 @@ class RemoteSiteTransportTests(unittest.TestCase):
         ])
         self.agent_id = "malachov-agent"
 
+    def test_write_authority_enrollment_true_rejected(self):
+        with self.assertRaises(ValueError):
+            remote_site_agent_enrollment([
+                {"agent_id": "malachov-agent", "site_id": "malachov", "write_authority_enrolled": True},
+            ])
+
     def test_good_mac_accepts_observation(self):
         events = [{"kind": "observation", "payload": {"ok": True}}]
         observed, nonce = 100.0, "nonce-good-01"

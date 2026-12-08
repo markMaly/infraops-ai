@@ -107,6 +107,10 @@ def remote_site_agent_enrollment(entries):
             raise ValueError("Invalid site_id")
         if write_auth is not True and write_auth is not False:
             raise ValueError("Invalid write_authority_enrolled")
+        # Production remote writes remain disabled until external acceptance.
+        # Enrollment may not claim write authority as True.
+        if write_auth is True:
+            raise ValueError("Remote write authority enrollment is blocked")
         caps = entry.get("capabilities") or [
             "local_observations",
             "local_health",

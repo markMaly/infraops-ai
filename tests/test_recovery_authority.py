@@ -158,6 +158,25 @@ class RecoveryAuthorityTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 assert_write_allowed(**self.base(dispatch="zz"))
 
+    def test_inventory_path_ids_require_authority_matrix(self):
+        path_ids = [
+            "routeros.access_enable",
+            "cloudflare.tunnel_start",
+            "qnap.enrolled_maintenance",
+            "plex.enrolled_maintenance",
+            "smarthome.fibaro_maintenance",
+            "technitium.service_start",
+            "remote.malachov_agent",
+            "dns.service_recovery",
+        ]
+        inventory = {row["id"] for row in WRITE_PATH_INVENTORY}
+        for path_id in path_ids:
+            self.assertIn(path_id, inventory)
+            with self.authority_stack(stop=True):
+                decision = require_write_authority(**self.base(path_id=path_id, operation="apply" if "maintenance" in path_id else "start"))
+            self.assertFalse(decision["allowed"])
+
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -11,7 +11,10 @@ Updated during Phase III.
 | `resolver/ai_backend_health.py` | Runtime integrated | `ai_backend_health_worker` | optional | Enabled by env flag |
 | `resolver/cross_site_dr.py` | Runtime integrated | `cross_site_dr_worker` | optional | Attestation verifier enrolled by dir |
 | `resolver/ubuntu_host_adapter.py` | Library / partial | staging/collector candidates | pending | Network/self-heal contracts expanding |
-| `resolver/qnap_session.py` | Library only | QNAP helpers | pending | Session bounds + redaction |
+| `resolver/qnap_session.py` | Runtime integrated | `integration_http_adapters.qnap_probe` | N/A | Session contract on probe |
+| `resolver/routeros_access_repair.py` | Runtime integrated | access enable apply | executor | Authority before CLI write |
+| `resolver/wan_autonomous_healing.py` | Runtime integrated | `wan_autonomous_collect` worker | optional | Composes Starlink/Teltonika libs |
+| `resolver/remote_site_agent.py` | Runtime integrated | observation ingest | remote | `write_authority_enrolled=True` rejected |
 | `staging/agent_entrypoint.py` | Runtime integrated | Docker CMD | staging heartbeats | Functional staging agent |
 | `resolver/lab_rollback_adapters.py` | Lab only | staging acceptance / unit tests | N/A | Executable; not production |
 | `resolver/lab_multi_step.py` | Lab only | staging acceptance / unit tests | N/A | DNS→app harness |
