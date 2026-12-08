@@ -6,12 +6,11 @@
 name: infraops-staging
 
 networks:
-  # Runtime-isolated staging fabric. Prefer internal=true once CI proves readiness
-  # under no-egress; keep bridge with explicit subnet until then and verify with
-  # network_isolation_check.py (public egress must still be denied by policy).
+  # Runtime-isolated staging fabric: no egress to production or public Internet.
+  # Image pulls happen at compose pull/build time, not through this network.
   staging:
     driver: bridge
-    internal: false
+    internal: true
     ipam:
       config:
         - subnet: 10.89.0.0/24
@@ -211,7 +210,7 @@ services:
       INFRAOPS_STAGING: "1"
       INFRAOPS_STAGING_AGENT_URL: http://agent:8090
       INFRAOPS_RECOVERY_TARGET_URL: http://10.89.0.21:8092
-      INFRAOPS_STAGING_ALLOW_EGRESS: "1"
+      INFRAOPS_STAGING_ALLOW_EGRESS: "0"
     entrypoint:
       [
         "sh",

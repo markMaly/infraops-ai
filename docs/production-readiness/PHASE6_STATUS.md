@@ -40,14 +40,24 @@
 | Physical hardware verified | Live device drill |
 | Production accepted / enabled | Explicit operator GO |
 
-## Current measured local evidence (Windows host)
+## Current measured evidence
 
-- Phase VI safety suite: 26 passed (`test_execution_admission`, `test_recovery_target`, `test_lab_multi_step`, `test_phase6_execution_safety`).
-- Full Linux CI suite and staging compose acceptance: pending push.
-- Extended 72h stability: not started.
+| Item | Value |
+|------|-------|
+| Initial audited SHA | `981b6152df2939db682ebd1d64f1bc7519a3b696` |
+| Candidate SHA (docs commit may follow) | `10d52b24…` on branch |
+| Local Phase VI safety tests | 28 passed (admission/target/lab/phase6/backup) |
+| Resolver tests CI | PASS run `48183954437` on `10d52b2` |
+| Release security audit CI | PASS run `48183954195` on `10d52b2` |
+| Staging acceptance CI | PASS runs `48183954200`, `48183944875` on `10d52b2` |
+| M6.9 Stability | in progress / see Actions |
+| Extended 72h stability | NOT STARTED |
+| Production automatic recovery | NO-GO |
+| Production observe-only | NO-GO |
 
 ## Decision
 
-Software blockers for AUD-001–008 and 013–016 addressed in code.  
-AUD-009/010/011 external evidence and full CI remain before software RC.  
+Software blockers for AUD-001–008 and 013–016 addressed in code and covered by green resolver + staging acceptance on `10d52b2`.  
+AUD-009/010 remaining: fuller kill-based Scenario H and external restore vs live target ledger soak.  
+AUD-017: re-enable `internal: true` after transitional green CI.  
 Production writes remain **NO-GO**.
