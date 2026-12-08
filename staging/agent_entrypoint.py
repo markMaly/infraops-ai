@@ -154,6 +154,20 @@ def init_database():
                 evidence TEXT NOT NULL, observed REAL NOT NULL
             )"""
         )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS recovery_execution_claims(
+                dispatch TEXT PRIMARY KEY, incident TEXT NOT NULL, generation INTEGER NOT NULL,
+                target TEXT NOT NULL, fence_token INTEGER NOT NULL, executor_id TEXT NOT NULL,
+                operation TEXT NOT NULL, before_state TEXT NOT NULL, policy_version TEXT NOT NULL,
+                state TEXT NOT NULL, observed REAL NOT NULL
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS recovery_execution_journal(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, dispatch TEXT NOT NULL,
+                state TEXT NOT NULL, observed REAL NOT NULL, detail TEXT
+            )"""
+        )
     _harden_database_permissions()
     os.environ["INFRAOPS_AGENT_STOP_DATABASE"] = str(DB)
     os.environ.setdefault("INFRAOPS_STAGING", "1")
@@ -679,6 +693,7 @@ def staging_dns_peers_healthy():
 
 
 def execute_recovery(payload):
+    from resolver.execution_admission import claim_execution, finalize_execution
     from resolver.lab_multi_step import execute_lab_dns_then_app
     from resolver.lab_rollback_adapters import LabSystemdTransport
     from resolver.recovery_authority import require_write_authority
@@ -690,7 +705,7 @@ def execute_recovery(payload):
     if STOP.exists():
         return {"status": "blocked", "reason": "emergency_stop", "writes": 0}
 
-    with LOCK, closing(sqlite3.connect(DB)) as db:
+    with closing(sqlite3.connect(DB)) as db:
         row = db.execute(
             """SELECT target,incident,generation,state FROM recovery_reservations WHERE dispatch=?""",
             (dispatch,),
@@ -702,19 +717,14 @@ def execute_recovery(payload):
             return {"status": "rejected", "reason": "wrong_incident", "writes": 0}
         if state != "admitted":
             return {"status": "rejected", "reason": f"not_admitted:{state}", "writes": 0}
-        case = db.execute(
-            "SELECT phase,grafana,attempts FROM resolver_cases WHERE id=? AND generation=?",
-            (reserved_incident, generation),
-        ).fetchone()
         fence = db.execute(
             "SELECT token FROM platform_fences WHERE dispatch=? AND state='active'",
             (dispatch,),
         ).fetchone()
-    if case is None:
-        return {"status": "rejected", "reason": "unknown_incident", "writes": 0}
     if fence is None:
         return {"status": "rejected", "reason": "missing_fence", "writes": 0}
 
+    before_state = {"ActiveState": "failed", "InvocationID": "pre"}
     stamp = time.time()
     decision = require_write_authority(
         path_id="systemd.service_start",
@@ -722,7 +732,7 @@ def execute_recovery(payload):
         dispatch=dispatch,
         target=target,
         database=str(DB),
-        before_state={"ActiveState": "failed", "InvocationID": "pre"},
+        before_state=before_state,
         operation="start",
         platform_fence_token=fence[0],
         enrolled_operations=("start",),
@@ -743,15 +753,32 @@ def execute_recovery(payload):
     if decision.get("allowed") is not True:
         return {"status": "rejected", "reason": "authority_denied", "decision": decision, "writes": 0}
 
-    with LOCK, closing(sqlite3.connect(DB)) as db, db:
-        db.execute(
-            "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
-            ("executing", dispatch),
+    # Durable compare-and-set claim; threading locks are not ownership.
+    claim = claim_execution(
+        DB,
+        dispatch=dispatch,
+        incident=reserved_incident,
+        generation=generation,
+        target=target,
+        fence_token=fence[0],
+        operation="start",
+        before_state=before_state,
+        executor_id=os.environ.get("INFRAOPS_EXECUTOR_ID") or f"staging:{os.getpid()}",
+        now=stamp,
+    )
+    if claim.get("status") != "claimed":
+        return {**claim, "writes": 0}
+
+    # Re-check stop after durable marker commit, before external mutation.
+    if STOP.exists():
+        finalize_execution(
+            DB,
+            dispatch=dispatch,
+            terminal_state="blocked_stop",
+            reservation_state="blocked_stop",
+            case_phase="blocked_stop",
         )
-        db.execute(
-            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
-            ("executing", reserved_incident, generation),
-        )
+        return {"status": "blocked", "reason": "emergency_stop", "writes": 0, "claim": claim}
 
     transport = LabSystemdTransport(unit=payload.get("unit") or "staging-app.service")
     result = execute_lab_dns_then_app(
@@ -778,7 +805,7 @@ def execute_recovery(payload):
         else:
             final_phase = "resolved"
             result = {**result, "verification": verify}
-            with LOCK, closing(sqlite3.connect(DB)) as db, db:
+            with closing(sqlite3.connect(DB)) as db, db:
                 db.execute(
                     "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
                     (reserved_incident, json.dumps(verify, sort_keys=True), time.time()),
@@ -799,20 +826,18 @@ def execute_recovery(payload):
                     {"key": jira[0], "transition_id": "31"},
                 )
 
-    with LOCK, closing(sqlite3.connect(DB)) as db, db:
-        db.execute(
-            "UPDATE recovery_reservations SET state=? WHERE dispatch=?",
-            ("completed" if final_phase == "resolved" else final_phase, dispatch),
-        )
-        db.execute(
-            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
-            ("resolved" if final_phase == "resolved" else final_phase, reserved_incident, generation),
-        )
-        if final_phase == "resolved":
-            db.execute(
-                "UPDATE platform_fences SET state=? WHERE dispatch=?",
-                ("released", dispatch),
-            )
+    reservation_state = "completed" if final_phase == "resolved" else final_phase
+    case_phase = "resolved" if final_phase == "resolved" else final_phase
+    finalize_execution(
+        DB,
+        dispatch=dispatch,
+        terminal_state=final_phase,
+        reservation_state=reservation_state,
+        case_phase=case_phase,
+        release_fence=final_phase == "resolved",
+        detail={"writes": result.get("writes"), "verification": verify},
+    )
+    result = {**result, "claim": {"executor_id": claim["executor_id"], "dispatch": dispatch}}
     _touch_heartbeat("recovery", last_op="execute", current_task=dispatch)
     return result
 

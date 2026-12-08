@@ -12,6 +12,7 @@ class StagingRuntimeGuardTests(unittest.TestCase):
         self.assertIn("runtime_safety_mock_detected", text)
         self.assertIn("pending_admission", text)
         self.assertIn("admitted", text)
+        self.assertIn("claim_execution", text)
 
     def test_authority_requires_enrollment_contract(self):
         import inspect

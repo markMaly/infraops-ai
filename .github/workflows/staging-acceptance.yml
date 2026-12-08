@@ -180,6 +180,7 @@ jobs:
             tests.test_emergency_stop_write_paths \
             tests.test_lab_rollback_adapters \
             tests.test_lab_multi_step \
+            tests.test_execution_admission \
             tests.test_ubuntu_host_adapter \
             tests.test_ubuntu_self_heal_worker \
             tests.test_m69_collect_once \

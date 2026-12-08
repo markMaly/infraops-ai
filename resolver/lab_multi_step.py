@@ -1,11 +1,10 @@
 """Functional isolated multi-step recovery harness for lab/staging.
 
-Uses durable step markers and injected transports. Production multi-step plans
-remain empty until acceptance.
+Uses durable step markers committed before external mutation. Production
+multi-step plans remain empty until acceptance.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import sqlite3
@@ -47,6 +46,10 @@ def ensure_plan_schema(database):
     return path
 
 
+def _connect(database):
+    return sqlite3.connect(Path(database), timeout=5)
+
+
 def execute_lab_dns_then_app(
     *,
     database,
@@ -56,7 +59,16 @@ def execute_lab_dns_then_app(
     interrupt_after=None,
     stop=None,
 ):
-    """Minimum accepted lab scenario: DNS availability then isolated app start."""
+    """Minimum accepted lab scenario: DNS availability then isolated app start.
+
+    Lifecycle:
+    1) admit/plan row under IMMEDIATE lock and commit
+    2) observe DNS (no mutation)
+    3) persist executing marker and commit
+    4) revalidate stop
+    5) external mutation outside any open DB transaction
+    6) persist terminal outcome
+    """
     _staging_required()
     if not SHA256.fullmatch(dispatch):
         raise ValueError("Invalid dispatch")
@@ -68,27 +80,33 @@ def execute_lab_dns_then_app(
     def halted():
         return stop() is not False
 
-    with closing(sqlite3.connect(database)) as db, db:
+    # --- Plan admission (committed before any observation side effects) ---
+    with closing(_connect(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute(
             "SELECT status FROM lab_multi_step_plans WHERE dispatch=?",
             (dispatch,),
         ).fetchone()
         if existing:
+            db.execute("ROLLBACK")
             return {"status": "replay_blocked", "prior": existing[0]}
         db.execute(
             "INSERT INTO lab_multi_step_plans VALUES (?,?,?,?)",
             (dispatch, "lab-dns-then-app-v1", "running", time.time()),
         )
+        db.commit()
 
-        # Step 1: DNS peer verification (observe only).
-        if halted():
+    if halted():
+        with closing(_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("blocked_stop", dispatch),
             )
-            return {"status": "blocked", "reason": "emergency_stop", "step": "dns_peer_verify"}
-        if dns_peer_healthy() is not True:
+        return {"status": "blocked", "reason": "emergency_stop", "step": "dns_peer_verify"}
+
+    # --- Step 1: DNS peer verification (observe only) ---
+    if dns_peer_healthy() is not True:
+        with closing(_connect(database)) as db, db:
             db.execute(
                 "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
                 (dispatch, "dns_peer_verify", "failed", time.time()),
@@ -97,7 +115,9 @@ def execute_lab_dns_then_app(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("failed", dispatch),
             )
-            return {"status": "failed", "reason": "dns_peer_unhealthy", "writes": 0}
+        return {"status": "failed", "reason": "dns_peer_unhealthy", "writes": 0}
+
+    with closing(_connect(database)) as db, db:
         db.execute(
             "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
             (dispatch, "dns_peer_verify", "verified", time.time()),
@@ -107,15 +127,27 @@ def execute_lab_dns_then_app(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("interrupted", dispatch),
             )
-            return {"status": "interrupted", "step": "dns_peer_verify", "writes": 0}
+    if interrupt_after == "dns_peer_verify":
+        return {"status": "interrupted", "step": "dns_peer_verify", "writes": 0}
 
-        # Step 2: application start with durable marker before write.
-        if halted():
+    if halted():
+        with closing(_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("blocked_stop", dispatch),
             )
-            return {"status": "blocked", "reason": "emergency_stop", "step": "app_start", "writes": 0}
+        return {"status": "blocked", "reason": "emergency_stop", "step": "app_start", "writes": 0}
+
+    # --- Step 2: durable executing marker committed BEFORE mutation ---
+    with closing(_connect(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        prior_marker = db.execute(
+            "SELECT status FROM lab_multi_step_markers WHERE dispatch=? AND step_id=?",
+            (dispatch, "app_start"),
+        ).fetchone()
+        if prior_marker is not None:
+            db.execute("ROLLBACK")
+            return {"status": "replay_blocked", "step": "app_start", "prior": prior_marker[0]}
         db.execute(
             "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
             (dispatch, "app_start", "executing", time.time()),
@@ -125,8 +157,31 @@ def execute_lab_dns_then_app(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("interrupted", dispatch),
             )
+            db.commit()
             return {"status": "interrupted", "step": "app_start_marker", "writes": 0}
-        if halted() or not app_transport.start(dispatch):
+        db.commit()
+
+    # Marker is durable. Re-check stop, then mutate with no open DB transaction.
+    if halted():
+        with closing(_connect(database)) as db, db:
+            db.execute(
+                "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
+                ("failed", time.time(), dispatch, "app_start"),
+            )
+            db.execute(
+                "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
+                ("blocked_stop", dispatch),
+            )
+        return {"status": "blocked", "reason": "emergency_stop", "step": "app_start", "writes": 0}
+
+    started = False
+    try:
+        started = app_transport.start(dispatch) is True
+    except Exception:
+        started = False
+
+    with closing(_connect(database)) as db, db:
+        if not started:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
                 ("failed", time.time(), dispatch, "app_start"),
@@ -157,7 +212,7 @@ def execute_lab_dns_then_app(
 def reconcile_lab_multi_step(database, dispatch, *, app_transport=None):
     """Startup reconciliation for interrupted lab multi-step plans."""
     ensure_plan_schema(database)
-    with closing(sqlite3.connect(database)) as db, db:
+    with closing(_connect(database)) as db, db:
         row = db.execute(
             "SELECT status FROM lab_multi_step_plans WHERE dispatch=?",
             (dispatch,),
@@ -173,7 +228,7 @@ def reconcile_lab_multi_step(database, dispatch, *, app_transport=None):
             )
         }
         if status == "interrupted" and markers.get("app_start") == "executing":
-            # Ambiguous: do not replay write.
+            # Ambiguous: durable marker exists; do not replay write.
             db.execute(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("quarantined", dispatch),

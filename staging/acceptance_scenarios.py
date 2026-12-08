@@ -21,8 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-os.environ.setdefault("INFRAOPS_STAGING", "1")
-
 
 def _http_json(method, url, payload=None, timeout=5):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
@@ -72,6 +70,7 @@ def verified_http_recovery(result, *, dispatch, generation, resource):
 
 
 def run_scenarios():
+    os.environ.setdefault("INFRAOPS_STAGING", "1")
     from resolver.lab_multi_step import execute_lab_dns_then_app, reconcile_lab_multi_step
     from resolver.lab_rollback_adapters import (
         LabConfigTransport,
