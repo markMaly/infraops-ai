@@ -181,6 +181,12 @@ jobs:
             tests.test_lab_multi_step \
             tests.test_execution_admission \
             tests.test_recovery_target \
+            tests.test_phase6_execution_safety \
+            tests.test_process_crash_reconciliation \
+            tests.test_jira_generation_binding \
+            tests.test_restore_replay_protection \
+            tests.test_incident_closure_ack \
+            tests.test_staging_backup_restore \
             tests.test_ubuntu_host_adapter \
             tests.test_ubuntu_self_heal_worker \
             tests.test_m69_collect_once \

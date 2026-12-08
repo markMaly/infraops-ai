@@ -346,7 +346,13 @@ def jira_tick():
                     "UPDATE jira_outbox SET status=?, last_error=? WHERE seq=?",
                     (status, str(exc)[:200], seq),
                 )
-            if status == "retryable_failure" and action not in ("create", "transition", "comment", "reopen"):
+            if status == "retryable_failure" and action not in (
+                "create",
+                "search_or_create",
+                "transition",
+                "comment",
+                "reopen",
+            ):
                 with closing(sqlite3.connect(DB)) as db, db:
                     db.execute(
                         "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
@@ -402,6 +408,11 @@ def _jira_dispatch(action, payload, *, incident):
             if isinstance(key, str) and key:
                 return key
         return None
+    if action == "search_or_create":
+        found = _jira_dispatch("search", {"jql": payload.get("jql")}, incident=incident)
+        if found:
+            return found
+        return _jira_dispatch("create", {"fields": payload.get("fields") or {}}, incident=incident)
     if action == "create":
         status, data = _jira_http("POST", "/rest/api/2/issue", payload)
         if status not in (200, 201):
@@ -519,15 +530,17 @@ def ingest_incident(payload):
                 {"key": jira, "transition_id": "11", "body": "reopened by recurrence"},
             )
         else:
+            # Prefer reusing an existing issue via search before creating.
             jira_action = (
-                "create",
+                "search_or_create",
                 {
+                    "jql": f'text ~ "{incident}"',
                     "fields": {
                         "project": {"key": "OPS"},
                         "summary": f"InfraOps incident {incident}",
                         "issuetype": {"name": "Incident"},
                         "description": json.dumps(alert, sort_keys=True),
-                    }
+                    },
                 },
             )
     if jira_action is not None:
@@ -1047,8 +1060,15 @@ def close_incident(payload):
                 or not 0 <= stamp <= time.time() + 5):
             return {"status": "rejected", "reason": "invalid_verification"}
         # Idempotent acknowledgement only. No state transition, Jira write or learning.
-        return {"status": "already_resolved", "incident": incident,
-                "generation": generation, "phase": phase, "jira": jira}
+        # Distinct from verified_automatic_repair (already committed) and admin closure.
+        return {
+            "status": "already_resolved",
+            "classification": "verified_automatic_repair_ack",
+            "incident": incident,
+            "generation": generation,
+            "phase": phase,
+            "jira": jira,
+        }
 
 
 class Handler(BaseHTTPRequestHandler):

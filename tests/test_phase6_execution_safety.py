@@ -27,6 +27,28 @@ from resolver.lab_multi_step import (
 from resolver.lab_rollback_adapters import LabSystemdTransport
 
 
+def _os_claim_worker(db_path, dispatch, idx, queue):
+    """Module-level for multiprocessing spawn pickling on Windows."""
+    from unittest.mock import patch
+    from resolver.execution_admission import claim_execution
+
+    with patch("resolver.execution_admission.unified_executor_stop_active", return_value=False), patch(
+        "resolver.execution_admission.trusted_agent_database", return_value=True
+    ):
+        out = claim_execution(
+            db_path,
+            dispatch=dispatch,
+            incident="INC-1",
+            generation=1,
+            target="service:staging-app",
+            fence_token=7,
+            operation="start",
+            before_state={"ActiveState": "failed"},
+            executor_id=f"os-{idx}",
+        )
+    queue.put(out.get("status"))
+
+
 def _seed_db(path: Path, *, generation=1, phase="dispatching", fence_token=7, dispatch=None, target="service:staging-app"):
     dispatch = dispatch or ("a" * 64)
     with sqlite3.connect(path) as db:
@@ -176,6 +198,24 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
             list(pool.map(worker, range(4)))
         self.assertEqual(sum(1 for r in results if r["status"] == "claimed"), 1)
         self.assertTrue(all(r.get("writes", 0) == 0 for r in results if r["status"] != "claimed"))
+
+    def test_os_process_pool_claim_single_winner(self):
+        import multiprocessing as mp
+
+        ctx = mp.get_context("spawn")
+        queue = ctx.Queue()
+        procs = [
+            ctx.Process(target=_os_claim_worker, args=(str(self.db), self.dispatch, i, queue))
+            for i in range(4)
+        ]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(timeout=30)
+            self.assertEqual(p.exitcode, 0)
+        statuses = [queue.get(timeout=1) for _ in range(4)]
+        self.assertEqual(statuses.count("claimed"), 1)
+        self.assertEqual(statuses.count("rejected"), 3)
 
     def test_finalize_rejects_arbitrary_terminal_and_requires_executor(self):
         self.assertEqual(self._claim()["status"], "claimed")

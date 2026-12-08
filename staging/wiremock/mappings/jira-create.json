@@ -1,4 +1,7 @@
 {
+  "scenarioName": "JiraRecurrence",
+  "requiredScenarioState": "Started",
+  "newScenarioState": "Created",
   "request": {
     "method": "POST",
     "urlPath": "/rest/api/2/issue"

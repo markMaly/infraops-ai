@@ -246,7 +246,9 @@ def run_scenarios():
         if g.get("status") != "interrupted" or g.get("writes") != 0:
             failures.append("G_multistep_interrupt")
 
-        # Scenario H – crash after marker => quarantine, no duplicate write.
+        # Scenario H – crash shapes: simulated marker interrupt AND running+executing.
+        from resolver.lab_multi_step import reconcile_all_lab_multi_step
+
         hdisp = "f" * 64
         h = execute_lab_dns_then_app(
             database=db,
@@ -257,7 +259,30 @@ def run_scenarios():
             stop=lambda: False,
         )
         hrecon = reconcile_lab_multi_step(db, hdisp)
-        if h.get("status") != "interrupted" or hrecon.get("replay") is not False:
+        # Real crash shape without interrupt_after flag.
+        hcrash = "a1" + ("0" * 62)
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "INSERT INTO lab_multi_step_plans VALUES (?,?,?,?)",
+                (hcrash, "lab-dns-then-app-v1", "running", time.time()),
+            )
+            conn.execute(
+                "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
+                (hcrash, "dns_peer_verify", "verified", time.time()),
+            )
+            conn.execute(
+                "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
+                (hcrash, "app_start", "executing", time.time()),
+            )
+        hall = reconcile_all_lab_multi_step(db)
+        hcrash_row = next((p for p in hall.get("plans", []) if p.get("dispatch") == hcrash), None)
+        if (
+            h.get("status") != "interrupted"
+            or hrecon.get("replay") is not False
+            or not hcrash_row
+            or hcrash_row.get("status") != "quarantined"
+            or hcrash_row.get("replay") is not False
+        ):
             failures.append("H_crash_reconcile")
 
         # Scenario I partial: an unverified incident cannot be closed or reopened
@@ -311,12 +336,41 @@ def run_scenarios():
                         "SELECT COUNT(*) FROM lab_multi_step_plans WHERE dispatch=?",
                         ("1" * 64,),
                     ).fetchone()[0]
-                if (
-                    result.get("status") != "ok"
-                    or check.get("ok") is not True
-                    or restored_plans != 0
-                ):
-                    failures.append("J_backup_restore")
+                # External target ledger must retain replay protection after agent restore.
+                from staging import recovery_target as rtarget
+
+                tdata = Path(root) / "target-data"
+                prev = {
+                    "DATA": rtarget.DATA,
+                    "DB_FILE": rtarget.DB_FILE,
+                    "RESOURCE_ID": rtarget.RESOURCE_ID,
+                    "STORAGE": dict(rtarget.STORAGE),
+                }
+                try:
+                    rtarget.DATA = tdata
+                    rtarget.DB_FILE = tdata / "target.sqlite"
+                    rtarget.RESOURCE_ID = "recovery-target:scenario-j"
+                    rtarget.STORAGE = {"ok": False, "reason": "uninitialized"}
+                    rtarget.init_storage()
+                    jdisp = "a2" + ("0" * 62)
+                    applied = rtarget.mutate(action="fail", dispatch=jdisp)
+                    mutations = rtarget.observe().get("mutation_count")
+                    replay = rtarget.mutate(action="heal", dispatch=jdisp)
+                    if (
+                        result.get("status") != "ok"
+                        or check.get("ok") is not True
+                        or restored_plans != 0
+                        or applied.get("status") != "applied"
+                        or replay.get("status") != "replay_blocked"
+                        or replay.get("writes") != 0
+                        or rtarget.observe().get("mutation_count") != mutations
+                    ):
+                        failures.append("J_backup_restore")
+                finally:
+                    rtarget.DATA = prev["DATA"]
+                    rtarget.DB_FILE = prev["DB_FILE"]
+                    rtarget.RESOURCE_ID = prev["RESOURCE_ID"]
+                    rtarget.STORAGE = prev["STORAGE"]
             except Exception as exc:
                 failures.append(f"J_backup_restore:{type(exc).__name__}:{exc}")
 
@@ -373,6 +427,35 @@ def run_scenarios():
                 executed, dispatch=dispatch, generation=ingested.get("generation"), resource="service:staging-app"
             ):
                 failures.append("http_execute:" + json.dumps(executed, sort_keys=True)[:300])
+            else:
+                # Scenario I – verified recovery then recurrence reopen/reuse.
+                time.sleep(0.5)  # allow jira worker drain for create confirmation
+                _, closed_ok = _http_json(
+                    "POST",
+                    agent + "/v1/incidents/close",
+                    {
+                        "incident": "INC-HTTP",
+                        "generation": ingested.get("generation"),
+                        "dispatch": dispatch,
+                    },
+                )
+                _, recur = _http_json(
+                    "POST",
+                    agent + "/v1/incidents/ingest",
+                    {"incident": "INC-HTTP", "alert": {"service": "staging-app", "grafana": "firing"}},
+                )
+                if (
+                    closed_ok.get("status") != "already_resolved"
+                    or closed_ok.get("classification") != "verified_automatic_repair_ack"
+                    or type(recur.get("generation")) is not int
+                    or recur.get("generation") != (ingested.get("generation") or 0) + 1
+                    or recur.get("recurrence") != 1
+                    or recur.get("phase") != "reopened"
+                ):
+                    failures.append(
+                        "I_jira_recurrence:"
+                        + json.dumps({"close": closed_ok, "recur": recur}, sort_keys=True)[:400]
+                    )
             # Denied admission must not be executable.
             deny_dispatch = "2" * 64
             _http_json(

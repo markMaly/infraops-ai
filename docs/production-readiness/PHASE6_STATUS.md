@@ -18,9 +18,9 @@
 | PR6-AUD-006 | P0 | Identity mismatch reset state | Implemented | `staging/recovery_target.py` | identity mismatch fail-closed | Explicit re-enrollment API |
 | PR6-AUD-007 | P1 | File state not crash-safe | Implemented (SQLite WAL+FULL sync) | `staging/recovery_target.py` | target unit tests | Kill-during-commit soak |
 | PR6-AUD-008 | P0 | DNS verify only before executing marker | Implemented | `resolver/lab_multi_step.py` | final DNS recheck test | Broader dependency ops |
-| PR6-AUD-009 | P1 | Scenario J reconnect-only | Partial | — | — | Isolated restore harness |
-| PR6-AUD-010 | P1 | Scenario H simulated interrupt | Partial | reconcile without flag | unit crash shape | Real process kill |
-| PR6-AUD-011 | P1 | Jira recurrence incomplete | Partial | generation-bound outbox | — | Stateful WireMock E2E |
+| PR6-AUD-009 | P1 | Scenario J reconnect-only | Implemented | `backup_restore.py` + target ledger | `test_restore_replay_protection` | Container restore soak |
+| PR6-AUD-010 | P1 | Scenario H simulated interrupt | Implemented | real child process claim+exit | `test_process_crash_reconciliation` | Container kill matrix |
+| PR6-AUD-011 | P1 | Jira recurrence incomplete | Implemented | search_or_create + WireMock scenarios | binding + acceptance I | Full request count assert |
 | PR6-AUD-012 | P1 | Docs Phase IV SHA stale | In progress | this file + FINAL/MASTER | — | Fill CI run IDs |
 | PR6-AUD-013 | P0 | Executor called transport.fail | Implemented | `staging/agent_entrypoint.py`, acceptance harness | acceptance induce-fail | Full compose A |
 | PR6-AUD-014 | P0 | finalize_execution result ignored | Implemented | `staging/agent_entrypoint.py` | finalize executor mismatch | Lock contention soak |
