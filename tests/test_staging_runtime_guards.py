@@ -50,5 +50,40 @@ class StagingRuntimeGuardTests(unittest.TestCase):
             self.assertIs(staging_dns_peers_healthy(), False)
 
 
+    def test_http_success_requires_matching_verified_evidence(self):
+        from copy import deepcopy
+        from staging.acceptance_scenarios import verified_http_recovery
+
+        expected = dict(dispatch="a" * 64, generation=2, resource="service:staging-app")
+        result = {
+            "status": "completed", "writes": 1,
+            "verification": {**expected, "source": "staging_http_probe",
+                             "outcome": "passed", "observed_state": "healthy",
+                             "expected_state": "healthy"},
+        }
+        self.assertIs(verified_http_recovery(result, **expected), True)
+        for key, values in (
+            ("status", ("verification_failed", "failed", "resolved", None)),
+            ("writes", (0, 2, True, 1.0, None)),
+        ):
+            for value in values:
+                candidate = deepcopy(result)
+                candidate[key] = value
+                with self.subTest(key=key, value=value):
+                    self.assertIs(verified_http_recovery(candidate, **expected), False)
+        for key, value in (
+            ("dispatch", "b" * 64), ("generation", 1), ("generation", 2.0),
+            ("resource", "other"), ("source", "unknown"), ("outcome", "failed"),
+            ("observed_state", "unknown"), ("expected_state", "failed"),
+        ):
+            candidate = deepcopy(result)
+            candidate["verification"][key] = value
+            with self.subTest(key=key, value=value):
+                self.assertIs(verified_http_recovery(candidate, **expected), False)
+        for evidence in (None, {}, [], True):
+            with self.subTest(evidence=evidence):
+                self.assertIs(verified_http_recovery(dict(result, verification=evidence), **expected), False)
+
+
 if __name__ == "__main__":
     unittest.main()
