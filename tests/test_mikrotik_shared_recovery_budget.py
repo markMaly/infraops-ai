@@ -67,3 +67,19 @@ class SharedRecoveryBudgetTests(unittest.TestCase):
         result,apply=self.attempt("poe",maximum=1)
         self.assertEqual(result,"uncertain")
         apply.assert_called_once()
+
+    def test_invalid_history_blocks_both_physical_candidates(self):
+        for kind,other in (("poe","port"),("port","poe")):
+            for ledger in (kind,other):
+                for column,value in (("created",None),("created",-1),
+                                     ("created","invalid"),("created",float("inf")),
+                                     ("device",None),("device",""),
+                                     ("port",None),("port"," ")):
+                    with self.subTest(kind=kind,ledger=ledger,column=column,value=value):
+                        self.path.unlink(missing_ok=True)
+                        self.history(ledger,800)
+                        with sqlite3.connect(self.path) as db:
+                            db.execute(f"UPDATE {ledger}_execution_claims SET {column}=?",(value,))
+                        result,apply=self.attempt(kind)
+                        self.assertEqual(result,"blocked")
+                        apply.assert_not_called()
