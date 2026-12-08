@@ -50,8 +50,20 @@ def evaluate_config_drift(enrollment, observed, approved):
     if not isinstance(observed, dict) or not isinstance(approved, dict):
         raise ValueError("Invalid observed/approved maps")
     repairs, blocked = [], []
+    # Legacy flat evidence is keyed only by property_id. Never attribute the
+    # same evidence to multiple routers when property names collide.
+    counts = {}
     for spec in specs:
         key = spec["property_id"]
+        counts[key] = counts.get(key, 0) + 1
+    for spec in specs:
+        key = spec["property_id"]
+        if counts[key] > 1:
+            blocked.append({"device": spec["device"], "property_id": key,
+                            "kind": spec["kind"], "reason": "ambiguous_device_evidence",
+                            "automatic_restore": False, "full_config_overwrite": False,
+                            "authority": "none"})
+            continue
         actual = observed.get(key)
         expect = approved.get(key)
         if actual is None or expect is None or actual == expect:
