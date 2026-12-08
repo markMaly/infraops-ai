@@ -17,10 +17,10 @@ Updated: 2026-12-08
 | GP1.0 | PR-AUD-008 | P1 | Tracker / acceptance matrix update | Done | N/A | N/A | `docs/production-readiness/*` | docs-followup | Pending | — | — | Keep current |
 | GP1.0 | AUTH-INV | P0 | Unified write-path inventory + gate helper | Done | Done | N/A | `recovery_authority.py`, tests | `91e0893` | Pending | Adapters | Wire into every executor | Expand integration |
 | GP1.3 | RB-LAB | P1 | Isolated lab rollback/multi-step contracts | Done | Done | Not production | `recovery_authority.py` | `91e0893` | Pending | Acceptance | Keep PRODUCTION_* empty | Lab enrollment process |
-| GP1.4.3 | UBUNTU-1 | P1 | Ubuntu network/systemd/self-heal/reboot contracts | Done | Done | NO-GO writes | `ubuntu_host_adapter.py`, tests | pending | Pending | Host probes | Physical reboot acceptance | Keep writes disabled |
-| GP1.0 | STOP-1 | P1 | Emergency Stop blocks inventoried production write paths | Done | Done | N/A | `test_emergency_stop_write_paths.py` | pending | Pending | AUTH-INV | Resume must not auto-clear | Expand live stop matrix |
-| GP1.0 | STAGE-1 | P1 | Reproducible staging compose harness | Done | N/A | Staging only | `staging/*` | pending | Pending | Docker | Live DNS mocks optional | Run acceptance automation |
-| Docs | ADAPT-1 | P1 | Write-adapter acceptance matrix | Done | N/A | N/A | `ADAPTER_ACCEPTANCE_MATRIX.md` | pending | Pending | — | — | Keep current |
+| GP1.4.3 | UBUNTU-1 | P1 | Ubuntu network/systemd/self-heal/reboot contracts | Done | Done | NO-GO writes | `ubuntu_host_adapter.py`, tests | `8b5bbfd` | Pending | Host probes | Physical reboot acceptance | Keep writes disabled |
+| GP1.0 | STOP-1 | P1 | Emergency Stop blocks inventoried production write paths | Done | Done | N/A | `test_emergency_stop_write_paths.py` | `8b5bbfd` | Pending | AUTH-INV | Resume must not auto-clear | Expand live stop matrix |
+| GP1.0 | STAGE-1 | P1 | Reproducible staging compose harness | Done | N/A | Staging only | `staging/*` | `8b5bbfd` | Pending | Docker | Live DNS mocks optional | Run acceptance automation |
+| Docs | ADAPT-1 | P1 | Write-adapter acceptance matrix | Done | N/A | N/A | `ADAPTER_ACCEPTANCE_MATRIX.md` | `8b5bbfd` | Pending | — | — | Keep current |
 | GP1.4.1 | MT-PHYS | Blocker | Live MikroTik PoE/port apply | Intentional stubs | Done | NO-GO | — | — | — | Lab CRS328 | Physical acceptance | Lab only |
 | GP1.3 | RB-REG | Blocker | `PRODUCTION_ROLLBACK_ADAPTERS` empty | Intentional | Done | NO-GO | — | — | — | Lab contracts | Physical acceptance | Keep empty |
 | GP1.4.10 | MAL-W | Blocker | Malachov remote writes | Observation-only | Done | NO-GO | — | — | — | Write authority | Physical acceptance | Keep NO-GO |
