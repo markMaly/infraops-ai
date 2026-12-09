@@ -17,19 +17,17 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-try:
+# Package mode imports siblings; flattened artifacts share one module namespace
+# (``__package__`` is falsy), so ``contracts`` aliases the current module.
+if __package__:
     from . import software_rollback_contracts as contracts
-except ImportError:  # flattened production artifact
+    from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+    from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+else:  # flattened production artifact
     import sys
 
     contracts = sys.modules[__name__]
-try:
-    from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
-except ImportError:
     PRODUCTION_MULTI_STEP_PLANS = {}
-try:
-    from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
-except ImportError:
     PRODUCTION_ROLLBACK_ADAPTERS = {}
 
 SHA256 = re.compile(r"^[a-f0-9]{64}$")

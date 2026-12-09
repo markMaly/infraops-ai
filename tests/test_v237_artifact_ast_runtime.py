@@ -127,8 +127,15 @@ class V237ArtifactAstRuntimeTests(unittest.TestCase):
         self.assertNotIn("finalize_execution", ns)
         mod = types.ModuleType("infraops_generated_executor_v237")
         mod.__dict__.update(ns)
-        # PR11-AUD-004: no soft-fail — NameError/ImportError/missing globals fail acceptance.
-        exec(compile(executor, "executor.py", "exec"), mod.__dict__)
+        # Dataclass processing requires the module registered in sys.modules.
+        import sys
+
+        sys.modules[mod.__name__] = mod
+        try:
+            # PR11-AUD-004: no soft-fail — NameError/ImportError/missing globals fail acceptance.
+            exec(compile(executor, "executor.py", "exec"), mod.__dict__)
+        finally:
+            sys.modules.pop(mod.__name__, None)
         for critical in (
             "claim_execution",
             "finalize_execution",

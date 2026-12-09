@@ -132,7 +132,8 @@ def _trusted_regular_file(path: Path, *, must_exist: bool) -> Path:
     return path
 
 
-def _connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+def _software_recovery_connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+    """Ledger-only SQLite opener — distinct name avoids flatten collisions with lab ``_connect``."""
     if readonly:
         return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
     db = sqlite3.connect(path, timeout=5)
@@ -219,7 +220,7 @@ def initialize_ledger(
     os.chmod(path, 0o600)
     path = _trusted_regular_file(path, must_exist=True)
     ledger_id = uuid.uuid4().hex
-    with closing(_connect(path)) as db, db:
+    with closing(_software_recovery_connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(
             """CREATE TABLE software_recovery_meta (
@@ -286,7 +287,7 @@ def open_existing_ledger(
                     if bound is not None and not path.exists():
                         raise ValueError("ledger_missing_after_init")
     path = _trusted_regular_file(path, must_exist=True)
-    with closing(_connect(path, readonly=True)) as db:
+    with closing(_software_recovery_connect(path, readonly=True)) as db:
         if not _schema_ok(db):
             raise ValueError("ledger_partial_schema")
         row = db.execute(
@@ -314,7 +315,7 @@ def ensure_initialized(
     if path.exists():
         opened = open_existing_ledger(path, fence_database=None)
         # Re-bind ledger identity into the active fence DB when missing there.
-        with closing(_connect(opened, readonly=True)) as db:
+        with closing(_software_recovery_connect(opened, readonly=True)) as db:
             ledger_id = db.execute(
                 "SELECT value FROM software_recovery_meta WHERE key='ledger_id'"
             ).fetchone()[0]
@@ -393,7 +394,7 @@ def persist_marker(
     if not _finite_positive(stamp):
         raise ValueError("invalid_observed")
     path = open_existing_ledger(database, fence_database=fence_database)
-    with closing(_connect(path)) as db:
+    with closing(_software_recovery_connect(path)) as db:
         db.execute("BEGIN IMMEDIATE")
         try:
             latest, identity = _latest_phase(db, dispatch)
@@ -464,7 +465,7 @@ def load_markers(database: str | Path, dispatch: str, *, fence_database: str | P
     if not DISPATCH.fullmatch(dispatch):
         raise ValueError("invalid_dispatch")
     path = open_existing_ledger(database, fence_database=fence_database, readonly=True)
-    with closing(_connect(path, readonly=True)) as db:
+    with closing(_software_recovery_connect(path, readonly=True)) as db:
         rows = db.execute(
             """SELECT seq,phase,before_state,after_state,evidence,detail,observed,fence_token,target,operation,contract_sha256,incident,generation
                FROM software_recovery_markers WHERE dispatch=? ORDER BY seq""",
@@ -508,7 +509,7 @@ def quarantine(
     if not DISPATCH.fullmatch(dispatch):
         raise ValueError("invalid_dispatch")
     path = open_existing_ledger(database, fence_database=fence_database)
-    with closing(_connect(path)) as db, db:
+    with closing(_software_recovery_connect(path)) as db, db:
         db.execute(
             """INSERT INTO software_recovery_quarantine(dispatch,reason,observed,detail)
                VALUES (?,?,?,?)
@@ -522,7 +523,7 @@ def is_quarantined(database: str | Path, dispatch: str, *, fence_database: str |
     if not DISPATCH.fullmatch(dispatch):
         raise ValueError("invalid_dispatch")
     path = open_existing_ledger(database, fence_database=fence_database, readonly=True)
-    with closing(_connect(path, readonly=True)) as db:
+    with closing(_software_recovery_connect(path, readonly=True)) as db:
         return (
             db.execute(
                 "SELECT 1 FROM software_recovery_quarantine WHERE dispatch=?",

@@ -674,6 +674,285 @@ class SoftwareRollbackContractTests(unittest.TestCase):
         )
         self.assertEqual(uncertain["outcome"], "uncertain")
 
+    def test_observation_helpers_and_no_op_classification(self):
+        transport = SystemdStartTransport(
+            "infraops-agent.service",
+            read_state=lambda: {"ActiveState": "inactive", "InvocationID": "x"},
+            start=lambda d: TypedMutationResult("confirmed_applied"),
+            stop_if_ours=lambda d: TypedMutationResult("confirmed_applied"),
+        )
+        self.assertEqual(
+            contracts.expected_healthy_state(transport),
+            {"ActiveState": "active"},
+        )
+        cid = "a" * 64
+        docker = DockerStartTransport(
+            "web",
+            read_state=lambda: {"Id": cid, "State": "exited"},
+            start=lambda d: TypedMutationResult("confirmed_applied"),
+            stop_if_ours=lambda d: TypedMutationResult("confirmed_applied"),
+        )
+        self.assertEqual(
+            contracts.expected_healthy_state(docker, {"Id": cid, "State": "running"}),
+            {"State": "running", "Id": cid},
+        )
+        cfg = ConfigPropertyTransport(
+            "feature.flag",
+            read_state=lambda: {"property": "feature.flag", "value": "on"},
+            apply=lambda d, v: TypedMutationResult("confirmed_applied"),
+            restore=lambda d, v: TypedMutationResult("confirmed_applied"),
+        )
+        self.assertEqual(
+            contracts.expected_healthy_state(cfg, {"property": "feature.flag", "value": "on"}),
+            {"property": "feature.flag", "value": "on"},
+        )
+        self.assertEqual(
+            contracts.classify_no_op(
+                before={"ActiveState": "active"},
+                observed={"ActiveState": "active"},
+                transport=transport,
+            ),
+            "already_healthy",
+        )
+        self.assertEqual(
+            contracts.classify_no_op(
+                before={"ActiveState": "inactive"},
+                observed={"ActiveState": "active"},
+                transport=transport,
+            ),
+            "spontaneously_recovered",
+        )
+        self.assertEqual(
+            contracts.classify_no_op(
+                before={"ActiveState": "inactive"},
+                observed={"ActiveState": "failed"},
+                transport=transport,
+            ),
+            "uncertain_execution",
+        )
+
+        dispatch = "9" * 64
+        merged, reason = contracts.run_independent_observation(
+            lambda phase: {
+                "source": "local_reader",
+                "observed": time.time(),
+                "observed_state": {"ActiveState": "active"},
+            },
+            phase="post",
+            resource="systemd:infraops-agent.service",
+            operation="start",
+            dispatch=dispatch,
+            incident="INC-1",
+            generation=1,
+            expected_state={"ActiveState": "active"},
+        )
+        self.assertEqual(reason, "ok")
+        self.assertEqual(merged["resource"], "systemd:infraops-agent.service")
+        self.assertIsNone(
+            contracts.run_independent_observation(
+                "not-callable",
+                phase="post",
+                resource="systemd:infraops-agent.service",
+                operation="start",
+                dispatch=dispatch,
+                incident="INC-1",
+                generation=1,
+                expected_state={"ActiveState": "active"},
+            )[0]
+        )
+        self.assertEqual(
+            contracts.run_independent_observation(
+                lambda phase: (_ for _ in ()).throw(RuntimeError("boom")),
+                phase="post",
+                resource="systemd:infraops-agent.service",
+                operation="start",
+                dispatch=dispatch,
+                incident="INC-1",
+                generation=1,
+                expected_state={"ActiveState": "active"},
+            )[1],
+            "verifier_exception:RuntimeError",
+        )
+        self.assertEqual(
+            contracts.run_independent_observation(
+                lambda phase: "bad",
+                phase="post",
+                resource="systemd:infraops-agent.service",
+                operation="start",
+                dispatch=dispatch,
+                incident="INC-1",
+                generation=1,
+                expected_state={"ActiveState": "active"},
+            )[1],
+            "invalid_verifier_result",
+        )
+        self.assertEqual(
+            contracts.run_independent_observation(
+                lambda phase: {
+                    "source": "local_reader",
+                    "observed": time.time(),
+                    "observed_state": {"ActiveState": "active"},
+                    "resource": "other",
+                },
+                phase="post",
+                resource="systemd:infraops-agent.service",
+                operation="start",
+                dispatch=dispatch,
+                incident="INC-1",
+                generation=1,
+                expected_state={"ActiveState": "active"},
+            )[1],
+            "verifier_identity_mismatch:resource",
+        )
+        self.assertEqual(
+            contracts.run_independent_observation(
+                lambda phase: {"source": "local_reader", "observed_state": {"ActiveState": "active"}},
+                phase="post",
+                resource="systemd:infraops-agent.service",
+                operation="start",
+                dispatch=dispatch,
+                incident="INC-1",
+                generation=1,
+                expected_state={"ActiveState": "active"},
+            )[1],
+            "missing_observation_timestamp",
+        )
+        forbidden = dict(_evidence("systemd:infraops-agent.service", "start", dispatch))
+        forbidden["from_transport"] = True
+        forbidden["observed_state"] = {"ActiveState": "active"}
+        self.assertEqual(
+            contracts.validate_independent_evidence(
+                forbidden,
+                resource="systemd:infraops-agent.service",
+                operation="start",
+                dispatch=dispatch,
+                incident="INC-1",
+                generation=1,
+                expected_state={"ActiveState": "active"},
+            )[1],
+            "transport_observation_forbidden",
+        )
+
+    def test_production_transports_with_injected_runners(self):
+        def systemd_runner(argv, mutate=False):
+            if mutate:
+                return True
+            return {
+                "Id": "infraops-agent.service",
+                "ActiveState": "inactive" if not mutate else "active",
+                "InvocationID": "inv-0",
+                "UnitFileState": "enabled",
+                "FragmentPath": "/lib/systemd/system/infraops-agent.service",
+            }
+
+        state = {"ActiveState": "inactive", "InvocationID": "inv-0"}
+
+        def runner(argv, mutate=False):
+            if not mutate:
+                return {
+                    "Id": "infraops-agent.service",
+                    "ActiveState": state["ActiveState"],
+                    "InvocationID": state["InvocationID"],
+                    "UnitFileState": "enabled",
+                    "FragmentPath": "/x",
+                }
+            state["ActiveState"] = "active" if argv[1] == "start" else "inactive"
+            state["InvocationID"] = "inv-1" if argv[1] == "start" else "inv-0"
+            return True
+
+        prod = contracts.ProductionSystemdTransport("infraops-agent.service", runner=runner)
+        self.assertEqual(prod.discover_state()["ActiveState"], "inactive")
+        self.assertEqual(prod.apply("a" * 64).outcome, "confirmed_applied")
+        self.assertEqual(prod.discover_state()["ActiveState"], "active")
+        self.assertEqual(prod.rollback("a" * 64).outcome, "confirmed_applied")
+        with self.assertRaisesRegex(ValueError, "invalid_unit"):
+            contracts.ProductionSystemdTransport("bad")
+
+        cid = "b" * 64
+        dstate = {"Id": cid, "State": "exited"}
+
+        def docker_runner(argv, mutate=False):
+            if not mutate:
+                return dict(dstate)
+            if argv[1] == "start":
+                dstate["State"] = "running"
+            else:
+                dstate["State"] = "exited"
+            return True
+
+        pd = contracts.ProductionDockerTransport("app1", runner=docker_runner)
+        self.assertEqual(pd.discover_state()["State"], "exited")
+        self.assertEqual(pd.apply("a" * 64).outcome, "confirmed_applied")
+        self.assertEqual(pd.rollback("a" * 64).outcome, "confirmed_applied")
+        with self.assertRaisesRegex(ValueError, "invalid_name"):
+            contracts.ProductionDockerTransport("!!!")
+
+        # Runner argv guards
+        with self.assertRaisesRegex(ValueError, "invalid_argv"):
+            contracts._systemctl_runner("bad")
+        with self.assertRaisesRegex(ValueError, "systemd_runner_restricted"):
+            contracts._systemctl_runner(["notctl", "show"])
+        with self.assertRaisesRegex(ValueError, "invalid_argv"):
+            contracts._docker_runner([])
+        with self.assertRaisesRegex(ValueError, "docker_runner_restricted"):
+            contracts._docker_runner(["podman", "inspect", "x"])
+
+        # Mutation outcome edges on production transports
+        def fail_runner(argv, mutate=False):
+            if mutate:
+                return False
+            return {
+                "Id": "infraops-agent.service",
+                "ActiveState": "inactive",
+                "InvocationID": "inv",
+                "UnitFileState": "enabled",
+                "FragmentPath": "/x",
+            }
+
+        failed = contracts.ProductionSystemdTransport("infraops-agent.service", runner=fail_runner)
+        self.assertEqual(failed.apply("a" * 64).outcome, "confirmed_not_applied")
+
+        def boom_runner(argv, mutate=False):
+            if mutate:
+                raise OSError("x")
+            return {
+                "Id": "infraops-agent.service",
+                "ActiveState": "inactive",
+                "InvocationID": "inv",
+                "UnitFileState": "enabled",
+                "FragmentPath": "/x",
+            }
+
+        boom = contracts.ProductionSystemdTransport("infraops-agent.service", runner=boom_runner)
+        self.assertEqual(boom.apply("a" * 64).outcome, "uncertain")
+
+    def test_multi_step_requires_real_fencing(self):
+        plan = contracts.SOFTWARE_MULTI_STEP_SPECS["dns-then-app-start-v1"]
+        steps = [lambda: {"status": "verified", "outcome": "verified"} for _ in plan["steps"]]
+        blocked = contracts.execute_software_multi_step(
+            plan_name="dns-then-app-start-v1",
+            steps=steps,
+            stop_clear=lambda: True,
+            ledger_database=self.ledger,
+            plan_id="c" * 64,
+            incident="INC-1",
+            generation=1,
+            fence_database=None,
+        )
+        self.assertEqual(blocked["reason"], "fence_database_required")
+        fence = _fence(self.tmp.name, 1, "d" * 64, "plan:dns-then-app-start-v1:app_start", operation="service_start")
+        synthetic = contracts.execute_software_multi_step(
+            plan_name="dns-then-app-start-v1",
+            steps=steps,
+            stop_clear=lambda: True,
+            ledger_database=self.ledger,
+            plan_id="d" * 64,
+            incident="INC-1",
+            generation=1,
+            fence_database=fence,
+        )
+        self.assertEqual(synthetic["reason"], "synthetic_multi_step_fence_rejected")
+
 
 def hashlib_hex(seed: str) -> str:
     import hashlib

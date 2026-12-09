@@ -19,9 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-try:
+# Package mode imports the ledger sibling; flattened artifacts share one namespace.
+if __package__:
     from . import software_recovery_ledger as ledger
-except ImportError:  # flattened production artifact
+else:  # flattened production artifact
     ledger = None  # type: ignore
 
 

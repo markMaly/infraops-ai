@@ -454,6 +454,473 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         self.assertEqual(result["reason"], "registry_not_empty")
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
 
+    def test_spec_payload(self):
+        spec = contracts.SOFTWARE_ROLLBACK_SPECS[("systemd-enrolled-start", "v1")]
+        payload = enroll.spec_payload("systemd-enrolled-start", "v1", spec)
+        self.assertEqual(payload["contract_id"], "systemd-enrolled-start")
+        self.assertEqual(payload["contract_version"], "v1")
+        self.assertIn("start", payload["operations"])
+
+    def test_parent_path_and_evidence_fail_closed(self):
+        path, _ = self._acceptance()
+        body = path.read_text(encoding="utf-8")
+        real_parent = self.base / "real-parent"
+        real_parent.mkdir()
+        parent_link = self.base / "plink"
+        parent_link.symlink_to(real_parent)
+        linked = parent_link / "acc.json"
+        linked.write_text(body, encoding="utf-8")
+        os.chmod(linked, 0o600)
+        with self.assertRaisesRegex(ValueError, "acceptance_parent_symlink"):
+            enroll._trusted_acceptance_path(linked)
+
+        writable = self.base / "wparent"
+        writable.mkdir()
+        mode = writable.stat().st_mode
+        os.chmod(writable, (mode & ~stat.S_ISVTX) | 0o022)
+        wpath = writable / "acc.json"
+        wpath.write_text(body, encoding="utf-8")
+        os.chmod(wpath, 0o600)
+        with self.assertRaisesRegex(ValueError, "acceptance_parent_writable"):
+            enroll._trusted_acceptance_path(wpath.resolve())
+
+        self.assertEqual(enroll._validate_test_evidence("x"), "test_evidence_required")
+        self.assertEqual(enroll._validate_test_evidence({"verified": False}), "test_evidence_required")
+        self.assertEqual(
+            enroll._validate_test_evidence({"verified": True}),
+            "test_evidence_missing_suite",
+        )
+        self.assertEqual(
+            enroll._validate_test_evidence(
+                {"verified": True, "suite": "s", "observed_at": "x", "operator": "ops@example.com"}
+            ),
+            "test_evidence_invalid_timestamp",
+        )
+        self.assertEqual(
+            enroll._validate_test_evidence(
+                {"verified": True, "suite": "", "observed_at": 1.0, "operator": "ops@example.com"}
+            ),
+            "test_evidence_suite_required",
+        )
+        self.assertEqual(
+            enroll._validate_test_evidence(
+                {"verified": True, "suite": "s", "observed_at": 1.0, "operator": "bad operator"}
+            ),
+            "test_evidence_operator_required",
+        )
+
+    def test_release_identity_and_artifact_guards(self):
+        path, _ = self._acceptance()
+        confused = enroll.validate_acceptance_evidence(
+            str(path.resolve()),
+            expected_release_sha="f" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(confused["reason"], "release_commit_sha_required_not_artifact_digest")
+        bad_git = enroll.validate_acceptance_evidence(
+            str(path.resolve()),
+            expected_release_sha="not-a-sha",
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(bad_git["reason"], "release_commit_sha_required")
+        bad_art = enroll.validate_acceptance_evidence(
+            str(path.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="zz",
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(bad_art["reason"], "artifact_sha256_invalid")
+
+        # Payload with legacy release_sha digest alone.
+        legacy, _ = self._acceptance(**{"release_commit_sha": None, "release_sha": "c" * 64})
+        legacy_payload = json.loads(legacy.read_text(encoding="utf-8"))
+        legacy_payload.pop("release_commit_sha", None)
+        legacy_payload["release_sha"] = "c" * 64
+        legacy.write_text(json.dumps(legacy_payload), encoding="utf-8")
+        os.chmod(legacy, 0o600)
+        legacy_rej = enroll.validate_acceptance_evidence(
+            str(legacy.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(legacy_rej["reason"], "release_commit_sha_required_not_artifact_digest")
+
+        # Missing artifact in payload when caller does not pin one.
+        no_art, _ = self._acceptance()
+        payload = json.loads(no_art.read_text(encoding="utf-8"))
+        payload.pop("artifact_sha256", None)
+        no_art.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(no_art, 0o600)
+        missing = enroll.validate_acceptance_evidence(
+            str(no_art.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(missing["reason"], "artifact_sha256_required")
+
+        # Invalid artifact in payload when caller does not pin.
+        bad_payload, _ = self._acceptance(artifact_sha256="nothex")
+        invalid = enroll.validate_acceptance_evidence(
+            str(bad_payload.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(invalid["reason"], "artifact_sha256_invalid")
+
+        clock_path, _ = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "clock",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        clock = enroll.validate_acceptance_evidence(
+            str(clock_path.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+            now=float("nan"),
+        )
+        self.assertEqual(clock["reason"], "invalid_clock")
+
+    def test_revoke_reenroll_history_and_runtime_gate(self):
+        path, digest = self._acceptance()
+        enroll.enroll(
+            enrollment_database=self.db,
+            acceptance_path=str(path.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        eid = enroll.list_enrollments(self.db)[0]["id"]
+        self.assertEqual(
+            enroll._set_state(self.db, eid, "not-a-state")["reason"],
+            "invalid_state",
+        )
+        enroll.revoke_enrollment(self.db, eid, operator="ops@example.com")
+        # Illegal transition from revoked via suspend.
+        self.assertIn(
+            "illegal_enrollment_transition",
+            enroll.suspend_enrollment(self.db, eid)["reason"],
+        )
+        # Fresh acceptance identity can re-enroll after revoke.
+        fresh, _ = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "reenroll",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        reenrolled = enroll.enroll(
+            enrollment_database=self.db,
+            acceptance_path=str(fresh.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(reenrolled["status"], "enrolled")
+        history = enroll.enrollment_history(self.db, eid)
+        self.assertTrue(any(row["action"] == "re_enroll" for row in history))
+        self.assertTrue(any(row["action"] == "revoked" for row in history))
+
+        gate_ok = enroll.require_execution_enrollment(
+            self.db,
+            target="systemd-enrolled-start",
+            version="v1",
+            resource_id="systemd:infraops-agent.service",
+            operation="start",
+            device_id="device-1",
+            release_commit_sha="a" * 40,
+            contract_sha256=digest,
+        )
+        self.assertTrue(gate_ok["allowed"])
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:missing",
+                operation="start",
+                device_id="device-1",
+            )["reason"],
+            "not_enrolled",
+        )
+        enroll.suspend_enrollment(self.db, eid)
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:infraops-agent.service",
+                operation="start",
+                device_id="device-1",
+            )["reason"],
+            "suspended",
+        )
+        enroll.revoke_enrollment(self.db, eid)
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:infraops-agent.service",
+                operation="start",
+                device_id="device-1",
+            )["reason"],
+            "revoked",
+        )
+
+        # Re-enroll then expire / mismatch paths.
+        path2, digest2 = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "gate2",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        enroll.enroll(
+            enrollment_database=self.db,
+            acceptance_path=str(path2.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:infraops-agent.service",
+                operation="start",
+                device_id="device-1",
+                contract_sha256="0" * 64,
+            )["reason"],
+            "contract_digest_mismatch",
+        )
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:infraops-agent.service",
+                operation="start",
+                device_id="device-1",
+                release_commit_sha="9" * 40,
+            )["reason"],
+            "release_commit_mismatch",
+        )
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:infraops-agent.service",
+                operation="start",
+                device_id="device-1",
+                now=time.time() + 10_000,
+            )["reason"],
+            "expired",
+        )
+        missing_db = enroll.require_execution_enrollment(
+            self.base / "missing-enroll.db",
+            target="systemd-enrolled-start",
+            version="v1",
+            resource_id="systemd:infraops-agent.service",
+            operation="start",
+            device_id="device-1",
+        )
+        self.assertFalse(missing_db["allowed"])
+
+        self.assertFalse(
+            enroll.is_operation_enrolled(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:never",
+                operation="start",
+                device_id="device-1",
+            )
+        )
+
+    def test_additional_fail_closed_edges(self):
+        # Git SHA via expected_release_sha alias.
+        path, _ = self._acceptance(release_commit_sha="c" * 40)
+        ok = enroll.validate_acceptance_evidence(
+            str(path.resolve()),
+            expected_release_sha="c" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(ok["status"], "acceptance_valid")
+
+        # World-writable acceptance file.
+        wfile, _ = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "perms",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        os.chmod(wfile, 0o666)
+        with self.assertRaisesRegex(ValueError, "acceptance_writable_by_others"):
+            enroll._trusted_acceptance_path(wfile.resolve())
+
+        # Oversized body after path trust (len(raw) gate).
+        path2, _ = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "identity",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        with mock.patch.object(Path, "read_bytes", return_value=b"x" * (enroll.MAX_ACCEPTANCE_BYTES + 8)):
+            oversized = enroll.validate_acceptance_evidence(
+                str(path2.resolve()),
+                expected_release_commit_sha="a" * 40,
+                expected_artifact_sha256="b" * 64,
+                expected_device_id="device-1",
+                expected_resource_id="systemd:infraops-agent.service",
+                expected_operation="start",
+                expected_contract_version="v1",
+            )
+        self.assertEqual(oversized["reason"], "acceptance_size")
+
+        # Mid-read identity change.
+        path_id, _ = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "midread",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        real_lstat = Path.lstat
+        seen = {"file_lstats": 0}
+
+        def selective_lstat(self, *args, **kwargs):
+            info = real_lstat(self)
+            if self.resolve() == path_id.resolve():
+                seen["file_lstats"] += 1
+                # validate_acceptance: first post-trust lstat = before, next = after
+                if seen["file_lstats"] >= 3:
+                    altered = mock.Mock()
+                    altered.st_size = info.st_size
+                    altered.st_mtime_ns = info.st_mtime_ns + 99
+                    altered.st_ino = info.st_ino
+                    altered.st_mode = info.st_mode
+                    altered.st_uid = info.st_uid
+                    altered.st_nlink = info.st_nlink
+                    return altered
+            return info
+
+        with mock.patch.object(Path, "lstat", selective_lstat):
+            changed = enroll.validate_acceptance_evidence(
+                str(path_id.resolve()),
+                expected_release_commit_sha="a" * 40,
+                expected_artifact_sha256="b" * 64,
+                expected_device_id="device-1",
+                expected_resource_id="systemd:infraops-agent.service",
+                expected_operation="start",
+                expected_contract_version="v1",
+            )
+        self.assertEqual(changed["reason"], "acceptance_identity_changed")
+
+        # Caller hash mismatch.
+        bad_hash, _ = self._acceptance(contract_sha256="0" * 64)
+        mismatch = enroll.validate_acceptance_evidence(
+            str(bad_hash.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(mismatch["reason"], "caller_hash_mismatch")
+
+        # Pending state gate (force DB state).
+        path3, digest = self._acceptance(
+            test_evidence={
+                "verified": True,
+                "suite": "pending",
+                "observed_at": time.time() - 1,
+                "operator": "ops@example.com",
+            }
+        )
+        enroll.enroll(
+            enrollment_database=self.db,
+            acceptance_path=str(path3.resolve()),
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
+            expected_device_id="device-1",
+            expected_resource_id="systemd:infraops-agent.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE software_enrollments SET state='pending'")
+        self.assertEqual(
+            enroll.require_execution_enrollment(
+                self.db,
+                target="systemd-enrolled-start",
+                version="v1",
+                resource_id="systemd:infraops-agent.service",
+                operation="start",
+                device_id="device-1",
+                contract_sha256=digest,
+            )["reason"],
+            "state:pending",
+        )
+
+        # Empty file size rejection.
+        empty = self.base / "empty.json"
+        empty.write_text("", encoding="utf-8")
+        os.chmod(empty, 0o600)
+        with self.assertRaisesRegex(ValueError, "acceptance_size"):
+            enroll._trusted_acceptance_path(empty.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

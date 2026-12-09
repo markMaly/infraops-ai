@@ -717,10 +717,16 @@ def plan_and_reserve(payload):
 
 
 def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
-    """Probe an external lab resource over a separate observation path."""
+    """Probe an external lab resource over a separate observation path.
+
+    Phase XV finalize requires ``observed_state`` to be a genuine observation
+    dict (not a classification string). Classification lives inside the dict.
+    """
     time.sleep(VERIFY_STABILIZE_SECONDS)
-    observed_state = "unknown"
+    classification = "unknown"
     outcome = "failed"
+    http_status = None
+    healthy_field = None
     try:
         try:
             with urlopen(APP_PROBE, timeout=3) as resp:
@@ -729,29 +735,38 @@ def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
         except HTTPError as exc:
             code = exc.code
             raw = exc.read(65536)
+        http_status = code
         # Structured observation only — bare HTTP 200 / HTML is never recovery proof.
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, json.JSONDecodeError):
             payload = None
         if not isinstance(payload, dict) or "healthy" not in payload:
-            observed_state = "unstructured_probe"
+            classification = "unstructured_probe"
             outcome = "failed"
         else:
-            healthy = payload.get("healthy") is True and code == 200
-            # Reject non-boolean healthy (integer 1 / string "true" are not evidence).
-            if payload.get("healthy") is not True and payload.get("healthy") is not False:
-                observed_state = "malformed_healthy"
+            healthy_field = payload.get("healthy")
+            healthy = healthy_field is True and code == 200
+            # Reject non-Boolean healthy (integer 1 / string "true" are not evidence).
+            if healthy_field is not True and healthy_field is not False:
+                classification = "malformed_healthy"
                 outcome = "failed"
             else:
-                observed_state = "healthy" if healthy else "unhealthy"
+                classification = "healthy" if healthy else "unhealthy"
                 if expected == "healthy":
                     outcome = "passed" if healthy else "failed"
                 else:
                     outcome = "passed" if not healthy else "failed"
     except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        observed_state = f"error:{type(exc).__name__}"
+        classification = f"error:{type(exc).__name__}"
         outcome = "failed"
+    observed_state = {
+        "classification": classification,
+        "http_status": http_status,
+        "healthy": healthy_field is True,
+        "healthy_field": healthy_field,
+        "probe": "staging_http_probe",
+    }
     evidence = {
         "resource": resource,
         "dispatch": dispatch,
@@ -773,7 +788,7 @@ def _independent_verify(*, resource, dispatch, generation, expected="healthy"):
                 generation,
                 evidence["source"],
                 evidence["observed"],
-                observed_state,
+                json.dumps(observed_state, sort_keys=True),
                 expected,
                 outcome,
             ),

@@ -56,10 +56,17 @@ class StagingRuntimeGuardTests(unittest.TestCase):
         from staging.acceptance_scenarios import verified_http_recovery
 
         expected = dict(dispatch="a" * 64, generation=2, resource="service:staging-app")
+        healthy_state = {
+            "classification": "healthy",
+            "http_status": 200,
+            "healthy": True,
+            "healthy_field": True,
+            "probe": "staging_http_probe",
+        }
         result = {
             "status": "completed", "writes": 1,
             "verification": {**expected, "source": "staging_http_probe",
-                             "outcome": "passed", "observed_state": "healthy",
+                             "outcome": "passed", "observed_state": healthy_state,
                              "expected_state": "healthy"},
         }
         self.assertIs(verified_http_recovery(result, **expected), True)
@@ -75,7 +82,7 @@ class StagingRuntimeGuardTests(unittest.TestCase):
         for key, value in (
             ("dispatch", "b" * 64), ("generation", 1), ("generation", 2.0),
             ("resource", "other"), ("source", "unknown"), ("outcome", "failed"),
-            ("observed_state", "unknown"), ("expected_state", "failed"),
+            ("observed_state", {"classification": "unknown", "healthy": False}), ("expected_state", "failed"),
         ):
             candidate = deepcopy(result)
             candidate["verification"][key] = value

@@ -79,7 +79,8 @@ class IndependentVerifyFalsePositiveTests(unittest.TestCase):
             generation=1,
         )
         self.assertEqual(evidence["outcome"], "failed")
-        self.assertEqual(evidence["observed_state"], "unstructured_probe")
+        self.assertIsInstance(evidence["observed_state"], dict)
+        self.assertEqual(evidence["observed_state"]["classification"], "unstructured_probe")
 
     def test_structured_healthy_passes(self):
         self.agent.APP_PROBE = f"http://127.0.0.1:{self.ok.server_address[1]}/"
@@ -89,7 +90,9 @@ class IndependentVerifyFalsePositiveTests(unittest.TestCase):
             generation=1,
         )
         self.assertEqual(evidence["outcome"], "passed")
-        self.assertEqual(evidence["observed_state"], "healthy")
+        self.assertIsInstance(evidence["observed_state"], dict)
+        self.assertEqual(evidence["observed_state"]["classification"], "healthy")
+        self.assertIs(evidence["observed_state"]["healthy"], True)
 
     def test_integer_healthy_rejected(self):
         _StructuredHandler.payload = {"healthy": 1}
@@ -100,7 +103,8 @@ class IndependentVerifyFalsePositiveTests(unittest.TestCase):
             generation=1,
         )
         self.assertEqual(evidence["outcome"], "failed")
-        self.assertEqual(evidence["observed_state"], "malformed_healthy")
+        self.assertIsInstance(evidence["observed_state"], dict)
+        self.assertEqual(evidence["observed_state"]["classification"], "malformed_healthy")
         _StructuredHandler.payload = {"healthy": True, "resource_id": "recovery-target:test"}
 
 

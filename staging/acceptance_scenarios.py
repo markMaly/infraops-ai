@@ -64,7 +64,9 @@ def verified_http_recovery(result, *, dispatch, generation, resource):
         and evidence.get("resource") == resource
         and evidence.get("source") == "staging_http_probe"
         and evidence.get("outcome") == "passed"
-        and evidence.get("observed_state") == "healthy"
+        and isinstance(evidence.get("observed_state"), dict)
+        and evidence["observed_state"].get("classification") == "healthy"
+        and evidence["observed_state"].get("healthy") is True
         and evidence.get("expected_state") == "healthy"
     )
 
