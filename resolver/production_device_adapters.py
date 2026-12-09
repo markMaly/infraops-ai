@@ -25,8 +25,14 @@ MUTATION_OUTCOMES = frozenset({
     "verification_failed",
 })
 EVIDENCE_FRESH_SECONDS = 30
+MAX_DEPENDENCY_INVENTORY = 64
+# Local observation protocols can prove management independence. Bare TCP/HTTP
+# reachability alone cannot — those require an explicit management-plane marker.
+MANAGEMENT_LOCAL_PROTOCOLS = frozenset({"systemd", "docker"})
 _CONTAINER_ID = re.compile(r"^[a-f0-9]{64}$")
 _UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service$")
+_SHA256 = re.compile(r"^[a-f0-9]{64}$")
+_GIT_SHA = re.compile(r"^[a-f0-9]{40}$")
 
 def production_fence_required():
     return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
@@ -118,6 +124,74 @@ def _typed_from_helper(raw, *, before=None, after=None, dispatched=False):
     return {"outcome": "invalid_response", "detail": type(raw).__name__, "observed": after or before}
 
 
+def _independent_verification_evidence(claim, *, observed_state, fence_token, now=None):
+    """Build finalize-grade independent verification evidence (fail-closed fields)."""
+    stamp = time.time() if now is None else float(now)
+    if not isinstance(claim, dict) or not isinstance(observed_state, dict):
+        raise ValueError("verification_identity_required")
+    return {
+        "dispatch": claim.get("dispatch"),
+        "incident": claim.get("incident"),
+        "generation": claim.get("generation"),
+        "resource": claim.get("target"),
+        "operation": claim.get("operation"),
+        "executor_id": claim.get("executor_id"),
+        "fence_token": fence_token,
+        "observed": stamp,
+        "observed_state": observed_state,
+        "ok": True,
+        "source": "independent_observe",
+    }
+
+
+def _evaluate_independent_verify(claim, *, verify, fence_token, applied):
+    """Run optional independent verify after a confirmed helper apply."""
+    if applied is not True or not callable(verify):
+        return False, None, None, None
+    try:
+        observed = verify()
+    except Exception as exc:
+        return False, {"ok": False, "reason": f"verify_error:{type(exc).__name__}", "observed": time.time(), "observed_state": {}}, None, None
+    if observed is True:
+        evidence = _independent_verification_evidence(
+            claim, observed_state={"verified": True}, fence_token=fence_token
+        )
+    elif isinstance(observed, dict) and observed.get("ok") is True and isinstance(observed.get("observed_state"), dict):
+        evidence = _independent_verification_evidence(
+            claim, observed_state=observed["observed_state"], fence_token=fence_token
+        )
+    elif isinstance(observed, dict) and (
+        observed.get("ActiveState") == "active"
+        or observed.get("State") == "running"
+        or observed.get("healthy") is True
+    ):
+        evidence = _independent_verification_evidence(
+            claim, observed_state=observed, fence_token=fence_token
+        )
+    else:
+        return False, {"ok": False, "reason": "independent_verify_failed", "observed": time.time(), "observed_state": observed if isinstance(observed, dict) else {}}, None, None
+    learning_event = {
+        "kind": "verified_automatic_repair",
+        "dispatch": claim.get("dispatch"),
+        "target": claim.get("target"),
+        "operation": claim.get("operation"),
+        "verification": evidence,
+    }
+    jira_events = [
+        {
+            "action": "resolve",
+            "payload": {
+                "dispatch": claim.get("dispatch"),
+                "outcome": "verified_automatic_repair",
+                "verification": evidence,
+            },
+            "operation_id": f"{claim.get('dispatch')}:resolve",
+            "correlation_id": f"{claim.get('incident')}:{claim.get('generation')}:resolve",
+        }
+    ]
+    return True, evidence, learning_event, jira_events
+
+
 def _finalize_production_write(
     claim,
     *,
@@ -127,6 +201,8 @@ def _finalize_production_write(
     independent_verified=False,
     verification=None,
     mutation=None,
+    learning_event=None,
+    jira_events=None,
 ):
     """Finalize after a production write attempt.
 
@@ -161,6 +237,8 @@ def _finalize_production_write(
         outcome=outcome,
         executor_id=claim["executor_id"],
         fence_token=fence_token,
+        learning_event=learning_event if outcome == "verified_automatic_repair" else None,
+        jira_events=jira_events if outcome == "verified_automatic_repair" else None,
         detail={
             "applied": applied,
             "dispatched": dispatched is True,
@@ -483,23 +561,52 @@ def _authority_evidence(config, *, device="local", now=None, runners=None):
             runners=runners,
         )
         disrupt = management_spec.get("recovery_may_disrupt") is True
-        independent = (
-            mgmt_probe.get("ok") is True
-            and mgmt_probe.get("source") in ("local_reader", "trusted_probe", "staging_probe", "recovery_target_observe")
-            and not disrupt
+        protocol = mgmt_probe.get("protocol")
+        source = mgmt_probe.get("source")
+        trusted_source = source in (
+            "local_reader",
+            "trusted_probe",
+            "staging_probe",
+            "recovery_target_observe",
         )
-        # Optional: explicit independent flag from probe result (tcp/http default independent).
-        if mgmt_probe.get("independent") is False:
-            independent = False
+        independent = False
+        reason = mgmt_probe.get("reason") or "management_not_independent"
+        if disrupt:
+            reason = "recovery_may_disrupt"
+        elif mgmt_probe.get("ok") is not True or not trusted_source:
+            reason = mgmt_probe.get("reason") or "management_probe_failed"
+        elif protocol in MANAGEMENT_LOCAL_PROTOCOLS:
+            # Local systemd/docker observation proves an independent path when
+            # the probe already succeeded with trusted provenance.
+            independent = True
+            reason = None
+        elif protocol in ("tcp", "http") and management_spec.get("management_plane") is True:
+            # Reachability alone is insufficient — require explicit plane + identity.
+            expected_identity = management_spec.get("expected_identity") or management_spec.get("device") or device
+            probe_body = mgmt_probe.get("probe") if isinstance(mgmt_probe.get("probe"), dict) else {}
+            observed_identity = (
+                probe_body.get("device_identity")
+                or probe_body.get("device")
+                or management_spec.get("device")
+                or mgmt_probe.get("device")
+            )
+            if observed_identity == expected_identity and mgmt_probe.get("independent") is not False:
+                independent = True
+                reason = None
+            else:
+                reason = "management_identity_mismatch"
+        else:
+            reason = "management_plane_evidence_required"
         management = {
             "independent": independent,
             "observed": mgmt_probe.get("observed", stamp),
-            "source": mgmt_probe.get("source") if independent else "unverified",
+            "source": source if independent else "unverified",
             "device": mgmt_probe.get("device") or device,
-            "reason": None if independent else (mgmt_probe.get("reason") or "management_not_independent"),
-            "protocol": mgmt_probe.get("protocol"),
+            "reason": reason,
+            "protocol": protocol,
             "endpoint": mgmt_probe.get("endpoint"),
             "recovery_may_disrupt": disrupt,
+            "management_plane": management_spec.get("management_plane") is True,
             "probe": mgmt_probe.get("probe"),
         }
 
@@ -524,7 +631,16 @@ def _authority_evidence(config, *, device="local", now=None, runners=None):
         }
         return management, dependency
     if len(inventory) == 0:
-        # Explicit empty inventory: no dependencies required for this operation.
+        # Empty inventory is only valid when the contract explicitly declares none.
+        if cfg.get("dependencies_declared_empty") is not True:
+            dependency = {
+                "ok": False,
+                "observed": stamp,
+                "source": "unverified",
+                "device": device,
+                "reason": "dependency_inventory_empty_undeclared",
+            }
+            return management, dependency
         dependency = {
             "ok": True,
             "observed": stamp,
@@ -535,9 +651,49 @@ def _authority_evidence(config, *, device="local", now=None, runners=None):
             "graph": {"required": 0, "healthy": 0},
         }
         return management, dependency
+    if len(inventory) > MAX_DEPENDENCY_INVENTORY:
+        dependency = {
+            "ok": False,
+            "observed": stamp,
+            "source": "unverified",
+            "device": device,
+            "reason": "dependency_inventory_oversized",
+            "graph": {"required": len(inventory), "healthy": 0, "failed": len(inventory), "max": MAX_DEPENDENCY_INVENTORY},
+        }
+        return management, dependency
 
+    seen_ids = set()
     results = []
-    for spec in inventory[:64]:
+    for spec in inventory:
+        if not isinstance(spec, dict):
+            dependency = {
+                "ok": False,
+                "observed": stamp,
+                "source": "unverified",
+                "device": device,
+                "reason": "invalid_dependency_spec",
+            }
+            return management, dependency
+        dep_id = spec.get("id")
+        if not isinstance(dep_id, str) or not dep_id:
+            dependency = {
+                "ok": False,
+                "observed": stamp,
+                "source": "unverified",
+                "device": device,
+                "reason": "dependency_id_required",
+            }
+            return management, dependency
+        if dep_id in seen_ids:
+            dependency = {
+                "ok": False,
+                "observed": stamp,
+                "source": "unverified",
+                "device": device,
+                "reason": "dependency_id_duplicate",
+            }
+            return management, dependency
+        seen_ids.add(dep_id)
         results.append(_probe_one(spec, now=stamp, default_device=device, runners=runners))
     healthy = [r for r in results if r.get("ok") is True and _finite_fresh(r.get("observed"), now=stamp)]
     failed = [r for r in results if r not in healthy]
@@ -569,28 +725,50 @@ def _authority_evidence(config, *, device="local", now=None, runners=None):
 
 
 def _require_enrollment_if_configured(config, *, target, operation, device_id, resource_id):
-    """Optional runtime enrollment gate when enrollment_database is configured."""
+    """Mandatory production enrollment gate (fail-closed when unconfigured).
+
+    Read-only diagnostics never call this. Missing enrollment DB, release commit,
+    contract digest, or active matching enrollment denies the mutation.
+    """
     cfg = config if isinstance(config, dict) else {}
     db = cfg.get("enrollment_database")
     if not db:
-        return {"allowed": True, "reason": "enrollment_not_configured"}
-    try:
-        from .enrollment_lifecycle import require_execution_enrollment
-    except ImportError:
-        return {"allowed": False, "reason": "enrollment_module_missing"}
-    return require_execution_enrollment(
+        return {"allowed": False, "reason": "enrollment_database_required"}
+    release = cfg.get("release_commit_sha")
+    contract = cfg.get("contract_sha256")
+    if not isinstance(release, str) or not _GIT_SHA.fullmatch(release):
+        return {"allowed": False, "reason": "release_commit_sha_required"}
+    if not isinstance(contract, str) or not _SHA256.fullmatch(contract):
+        return {"allowed": False, "reason": "contract_sha256_required"}
+    # Prefer flattened globals first (upgrade flattener replaces package imports).
+    require_fn = globals().get("require_execution_enrollment")
+    if require_fn is None:
+        try:
+            from .enrollment_lifecycle import require_execution_enrollment as require_fn
+        except ImportError:
+            return {"allowed": False, "reason": "enrollment_module_missing"}
+    result = require_fn(
         db,
         target=str(cfg.get("enrollment_target") or target),
         version=str(cfg.get("enrollment_version") or "v1"),
         resource_id=str(resource_id),
         operation=str(operation),
         device_id=str(device_id),
-        release_commit_sha=cfg.get("release_commit_sha"),
-        contract_sha256=cfg.get("contract_sha256"),
+        release_commit_sha=release,
+        contract_sha256=contract,
     )
+    if result.get("allowed") is not True:
+        return result
+    artifact = result.get("artifact_sha256")
+    if not isinstance(artifact, str) or not _SHA256.fullmatch(artifact):
+        return {"allowed": False, "reason": "artifact_digest_required", "enrollment_id": result.get("enrollment_id")}
+    expected_artifact = cfg.get("artifact_sha256")
+    if expected_artifact is not None and expected_artifact != artifact:
+        return {"allowed": False, "reason": "artifact_digest_mismatch", "enrollment_id": result.get("enrollment_id")}
+    return result
 
 
-def production_service_write(config,device,unit,action,dispatch,before,ssh,*,forward=False):
+def production_service_write(config,device,unit,action,dispatch,before,ssh,*,forward=False,verify=None):
     if config.get("device_fencing")!="host-helper-v1":
         return False
     # BUG-223: forward recovery tokens authorize start only — never restart.
@@ -659,8 +837,19 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         # Lost/uncertain external response must never report verified success.
         return False
     mutation=_typed_from_helper(helper_raw if helper_raw is not None else applied, before=before, dispatched=dispatched)
+    independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
+        claim, verify=verify, fence_token=token, applied=applied
+    )
     final=_finalize_production_write(
-        claim, applied=applied, fence_token=token, dispatched=dispatched, mutation=mutation
+        claim,
+        applied=applied,
+        fence_token=token,
+        dispatched=dispatched,
+        mutation=mutation,
+        independent_verified=independent_verified,
+        verification=verification,
+        learning_event=learning_event,
+        jira_events=jira_events,
     )
     if not isinstance(final, dict) or final.get("status") != "ok":
         return False
@@ -774,8 +963,32 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None,o
         after=after,
         dispatched=dispatched,
     )
+    independent_verified = False
+    verification = None
+    learning_event = None
+    jira_events = None
+    if (
+        applied is True
+        and isinstance(after, dict)
+        and after.get("Id") == ident
+        and after.get("State") == "running"
+    ):
+        independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
+            claim,
+            verify=lambda: after,
+            fence_token=token,
+            applied=True,
+        )
     final=_finalize_production_write(
-        claim, applied=applied, fence_token=token, dispatched=dispatched, mutation=mutation
+        claim,
+        applied=applied,
+        fence_token=token,
+        dispatched=dispatched,
+        mutation=mutation,
+        independent_verified=independent_verified,
+        verification=verification,
+        learning_event=learning_event,
+        jira_events=jira_events,
     )
     if not isinstance(final, dict) or final.get("status") != "ok":
         return False
@@ -789,6 +1002,11 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}",resource) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
     target="maintenance:"+hashlib.sha256((kind+":"+device+":"+resource).encode()).hexdigest()
+    enrolled=_require_enrollment_if_configured(
+        config, target=target, operation="apply", device_id=device, resource_id=resource
+    )
+    if enrolled.get("allowed") is not True:
+        return False
     token=production_dispatch_token(target,dispatch)
     command="sudo -n /usr/local/sbin/infraops-device-write "+kind+" "+resource+" apply "+str(token)+" "+dispatch+" ready"
     if executor_stop_active():

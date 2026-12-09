@@ -21,6 +21,12 @@ def _require_helper():
     if helper is None:
         raise unittest.SkipTest("device_write_helper requires fcntl (Linux)")
 
+
+def _enrollment_ok(*_args, **_kwargs):
+    """Unit-test enrollment double — Phase XXI worker/verified tests use real enrollment."""
+    return {"allowed": True, "reason": "ok", "artifact_sha256": "a" * 64, "enrollment_id": 1}
+
+
 class ProductionHostFlows(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -90,6 +96,8 @@ class ProductionHostFlows(unittest.TestCase):
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
         ),patch.object(
+            adapter,"_require_enrollment_if_configured",side_effect=_enrollment_ok
+        ),patch.object(
             adapter,"_claim_before_production_write",return_value=claim
         ),patch.object(
             adapter,"_finalize_production_write",return_value={"status":"ok"}
@@ -105,9 +113,22 @@ class ProductionHostFlows(unittest.TestCase):
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
         ),patch.object(
+            adapter,"_require_enrollment_if_configured",side_effect=_enrollment_ok
+        ),patch.object(
             adapter,"_claim_before_production_write",
             return_value={"status":"rejected","reason":"missing_reservation","writes":0},
         ),patch.object(adapter,"executor_stop_active",return_value=False):
+            self.assertFalse(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+            ))
+        ssh.assert_not_called()
+
+    def test_service_write_requires_enrollment_database(self):
+        """PR21-AUD-001: missing enrollment config denies production writes."""
+        config={"device_fencing":"host-helper-v1","dependencies_declared_empty":True}
+        ssh=Mock(return_value=(0,"applied"))
+        with patch.object(adapter,"executor_stop_active",return_value=False):
             self.assertFalse(adapter.production_service_write(
                 config,"dns1",self.unit,"start","a"*64,
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
@@ -121,6 +142,8 @@ class ProductionHostFlows(unittest.TestCase):
         finalize=Mock(return_value={"status":"ok"})
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_require_enrollment_if_configured",side_effect=_enrollment_ok
         ),patch.object(
             adapter,"_claim_before_production_write",return_value=claim
         ),patch.object(
@@ -144,6 +167,8 @@ class ProductionHostFlows(unittest.TestCase):
         claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_require_enrollment_if_configured",side_effect=_enrollment_ok
         ),patch.object(
             adapter,"_claim_before_production_write",return_value=claim
         ),patch.object(
@@ -217,6 +242,134 @@ class ProductionHostFlows(unittest.TestCase):
         _management, dependency = adapter._authority_evidence(cfg, device="dns1", now=now)
         self.assertIs(dependency.get("ok"), False)
 
+    def test_empty_dependencies_require_declared_empty(self):
+        """PR21-AUD-003: empty list alone is not a trusted no-deps contract."""
+        now = time.time()
+        management, dependency = adapter._authority_evidence(
+            {
+                "management": {
+                    "device": "app1",
+                    "protocol": "systemd",
+                    "endpoint": "app.service",
+                    "expected": {"ActiveState": "active"},
+                },
+                "dependencies": [],
+                "authority_probe_runner": lambda spec: {
+                    "ok": True,
+                    "observed": now,
+                    "source": "local_reader",
+                    "ActiveState": "active",
+                    "Id": "app.service",
+                },
+            },
+            device="app1",
+            now=now,
+        )
+        self.assertIs(management.get("independent"), True)
+        self.assertIs(dependency.get("ok"), False)
+        self.assertEqual(dependency.get("reason"), "dependency_inventory_empty_undeclared")
+
+        _m, declared = adapter._authority_evidence(
+            {
+                "management": {
+                    "device": "app1",
+                    "protocol": "systemd",
+                    "endpoint": "app.service",
+                    "expected": {"ActiveState": "active"},
+                },
+                "dependencies": [],
+                "dependencies_declared_empty": True,
+                "authority_probe_runner": lambda spec: {
+                    "ok": True,
+                    "observed": now,
+                    "source": "local_reader",
+                    "ActiveState": "active",
+                    "Id": "app.service",
+                },
+            },
+            device="app1",
+            now=now,
+        )
+        self.assertIs(declared.get("ok"), True)
+
+    def test_oversized_dependency_inventory_rejected(self):
+        """PR21-AUD-004: silent [:64] truncate removed — dep 65 unhealthy denies authorization."""
+        now = time.time()
+
+        def probe(spec):
+            if spec.get("id") == "dep-65":
+                return {"ok": False, "observed": now, "source": "trusted_probe", "reachable": False}
+            return {
+                "ok": True,
+                "healthy": True,
+                "observed": now,
+                "source": "trusted_probe",
+                "reachable": True,
+                "matched": True,
+                "ActiveState": "active",
+                "Id": spec.get("endpoint"),
+            }
+
+        inventory = [
+            {"id": f"dep-{i}", "device": "peer", "protocol": "tcp", "endpoint": f"127.0.0.1:{10000+i}"}
+            for i in range(1, 66)
+        ]
+        _management, dependency = adapter._authority_evidence(
+            {
+                "management": {
+                    "device": "app1",
+                    "protocol": "systemd",
+                    "endpoint": "app.service",
+                    "expected": {"ActiveState": "active"},
+                },
+                "dependencies": inventory,
+                "authority_probe_runner": probe,
+            },
+            device="app1",
+            now=now,
+        )
+        self.assertIs(dependency.get("ok"), False)
+        self.assertEqual(dependency.get("reason"), "dependency_inventory_oversized")
+
+    def test_tcp_management_requires_management_plane(self):
+        """Management independence is not bare TCP reachability."""
+        now = time.time()
+
+        def probe(spec):
+            return {
+                "ok": True,
+                "reachable": True,
+                "observed": now,
+                "source": "trusted_probe",
+                "matched": True,
+                "device_identity": "ccr2004",
+            }
+
+        bare = {
+            "management": {
+                "device": "ccr2004",
+                "protocol": "tcp",
+                "endpoint": "192.168.7.1:22",
+            },
+            "dependencies": [],
+            "dependencies_declared_empty": True,
+            "authority_probe_runner": probe,
+        }
+        management, _dep = adapter._authority_evidence(bare, device="ccr2004", now=now)
+        self.assertIs(management.get("independent"), False)
+        self.assertEqual(management.get("reason"), "management_plane_evidence_required")
+
+        plane = {
+            **bare,
+            "management": {
+                **bare["management"],
+                "management_plane": True,
+                "expected_identity": "ccr2004",
+            },
+        }
+        management, _dep = adapter._authority_evidence(plane, device="ccr2004", now=now)
+        self.assertIs(management.get("independent"), True)
+
     def test_docker_write_requires_observed_before_state(self):
         claim = {"status": "claimed", "dispatch": "b" * 64, "executor_id": "test-exec"}
         observed = {
@@ -232,6 +385,8 @@ class ProductionHostFlows(unittest.TestCase):
             "_load_authorize_transport_write",
             return_value=lambda **kwargs: {"allowed": True, "reason": "ok"},
         ), patch.object(
+            adapter, "_require_enrollment_if_configured", side_effect=_enrollment_ok
+        ), patch.object(
             adapter, "_claim_before_production_write", return_value=claim
         ), patch.object(
             adapter, "_finalize_production_write", return_value={"status": "ok"}
@@ -246,7 +401,7 @@ class ProductionHostFlows(unittest.TestCase):
             adapter.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": "applied\n"})()
         ):
             ok = adapter.production_docker_write(
-                "loki", "c" * 64, "b" * 64, config={"dependencies": []}, observe=lambda _i: observed
+                "loki", "c" * 64, "b" * 64, config={"dependencies_declared_empty": True, "dependencies": []}, observe=lambda _i: observed
             )
             self.assertTrue(ok)
             # Already running is not applicable for start.
@@ -256,7 +411,7 @@ class ProductionHostFlows(unittest.TestCase):
                     "loki",
                     "c" * 64,
                     "b" * 64,
-                    config={"dependencies": []},
+                    config={"dependencies_declared_empty": True, "dependencies": []},
                     observe=lambda _i: observed_running,
                 )
             )
@@ -304,6 +459,8 @@ class ProductionHostFlows(unittest.TestCase):
                 claim={"status":"claimed","dispatch":dispatch,"executor_id":"test-exec"}
                 with patch.object(adapter,"production_dispatch_token",return_value=i),patch.object(
                     adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+                ),patch.object(
+                    adapter,"_require_enrollment_if_configured",side_effect=_enrollment_ok
                 ),patch.object(
                     adapter,"_claim_before_production_write",return_value=claim
                 ),patch.object(

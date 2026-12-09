@@ -1,10 +1,14 @@
-"""Phase XX: continuous worker as sole driver of one production service write.
+"""Phase XX/XXI: continuous worker as sole driver — uncertainty quarantine regression.
 
 Drives recovery only through ``resolver_service_tick`` → ``device_rpc(full_auto_*)``
 → ``full_auto_service_dispatch`` → ``production_service_write``. The test never
 calls ``production_service_write`` / ``decide`` directly.
 
-Live NUC remains out of scope (no deploy). PRODUCTION_* registries stay empty.
+Authority is real (no ``allowed=True`` bypass). Enrollment is mandatory.
+Helper reports applied but independent observe stays unhealthy → quarantined.
+
+Successful verified recovery is covered by ``tests.test_phase21_verified_recovery_e2e``.
+Live NUC remains out of scope. PRODUCTION_* registries stay empty.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from resolver.infrastructure_knowledge import repair_runbook_classification
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 from resolver.service_recovery import service_operation_identity, service_recovery_proposal
+import resolver.enrollment_lifecycle as enroll
 import resolver.full_auto_service as full_auto
 import resolver.production_device_adapters as adapters
 from resolver.executor_guard import executor_dispatch_fence
@@ -76,13 +81,57 @@ class Phase20ContinuousWorkerE2ETests(unittest.TestCase):
         )
         self.assertTrue(f.env["resolver_move"]("alert-1", 1, "resolving", "ready for service tick"))
 
-        # Executor side: real full_auto_service_dispatch with host-helper fencing.
         exe_tmp = tempfile.TemporaryDirectory()
         self.addCleanup(exe_tmp.cleanup)
         base = Path(exe_tmp.name)
+        os.chmod(base, 0o700)
         key = base / "rollback.key"
         key.write_bytes(Fernet.generate_key())
         key.chmod(0o600)
+
+        enroll_db = str((base / "enroll.sqlite").resolve())
+        release = "d" * 40
+        artifact = "e" * 64
+        digest = enroll.computed_contract_digest("systemd-enrolled-start", "v1")
+        now = time.time()
+        accept = base / "accept.json"
+        accept.write_text(
+            json.dumps(
+                {
+                    "accepted": True,
+                    "target": "systemd-enrolled-start",
+                    "contract_version": "v1",
+                    "release_commit_sha": release,
+                    "artifact_sha256": artifact,
+                    "device_id": "dns1",
+                    "resource_id": "dns.service",
+                    "operation": "start",
+                    "operator": "ops@example.com",
+                    "accepted_at": now - 5,
+                    "expires_at": now + 3600,
+                    "test_evidence": {
+                        "verified": True,
+                        "suite": "phase20-worker",
+                        "observed_at": now - 1,
+                        "operator": "ops@example.com",
+                    },
+                    "contract_sha256": digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(accept, 0o600)
+        enrolled = enroll.enroll(
+            enrollment_database=enroll_db,
+            acceptance_path=str(accept.resolve()),
+            expected_release_commit_sha=release,
+            expected_artifact_sha256=artifact,
+            expected_device_id="dns1",
+            expected_resource_id="dns.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(enrolled.get("status"), "enrolled", enrolled)
 
         config = {
             "type": "ssh",
@@ -90,11 +139,44 @@ class Phase20ContinuousWorkerE2ETests(unittest.TestCase):
             "independent_health_enrolled": True,
             "management_independent": True,
             "device_fencing": "host-helper-v1",
+            "enrollment_database": enroll_db,
+            "enrollment_target": "systemd-enrolled-start",
+            "enrollment_version": "v1",
+            "release_commit_sha": release,
+            "contract_sha256": digest,
+            "artifact_sha256": artifact,
+            "management": {
+                "device": "dns1",
+                "protocol": "systemd",
+                "endpoint": "dns.service",
+                "expected": {"ActiveState": "active"},
+                "recovery_may_disrupt": False,
+            },
+            "dependencies": [
+                {
+                    "id": "dns-peer",
+                    "device": "dns2",
+                    "protocol": "tcp",
+                    "endpoint": "10.0.0.53:53",
+                }
+            ],
+            "authority_probe_runner": lambda spec: {
+                "ok": True,
+                "healthy": True,
+                "independent": True,
+                "observed": now,
+                "source": "local_reader" if spec.get("protocol") == "systemd" else "trusted_probe",
+                "ActiveState": "active",
+                "Id": "dns.service",
+                "reachable": True,
+                "matched": True,
+            },
         }
+        # Helper applies, but unit never becomes independently healthy → quarantine.
         before = {"ActiveState": "failed", "InvocationID": "inv-old"}
-        after = {"ActiveState": "active", "InvocationID": "inv-new"}
-        state_seq = [before, before, before, after]
-        state = Mock(side_effect=lambda _cfg=None: state_seq.pop(0) if state_seq else after)
+        after_unhealthy = {"ActiveState": "failed", "InvocationID": "inv-new"}
+        state_seq = [before, before, before, after_unhealthy, after_unhealthy, after_unhealthy]
+        state = Mock(side_effect=lambda _cfg=None: state_seq.pop(0) if state_seq else after_unhealthy)
         mutations = []
 
         def ssh(_cfg, command):
@@ -145,17 +227,18 @@ class Phase20ContinuousWorkerE2ETests(unittest.TestCase):
 
         with patch.dict(os.environ, env, clear=False), patch.object(
             adapters, "executor_stop_active", return_value=False
-        ), patch.object(
-            adapters,
-            "_load_authorize_transport_write",
-            return_value=lambda **kwargs: {"allowed": True, "reason": "ok"},
-        ), patch.object(
-            adapters,
-            "_authority_evidence",
-            return_value=(
-                {"independent": True, "ok": True, "reason": "test"},
-                {"ok": True, "reason": "test"},
-            ),
+        ), patch(
+            "resolver.recovery_authority.unified_executor_stop_active", return_value=False
+        ), patch(
+            "resolver.recovery_authority.trusted_agent_database", return_value=True
+        ), patch(
+            "resolver.execution_admission.unified_executor_stop_active", return_value=False
+        ), patch(
+            "resolver.execution_admission.trusted_agent_database", return_value=True
+        ), patch(
+            "resolver.production_device_adapters.trusted_agent_database", return_value=True
+        ), patch(
+            "resolver.executor_guard.trusted_agent_database", return_value=True
         ):
             # Sole driver: one service tick (never call production_service_write here).
             f.env["resolver_service_tick"](f.case(), target, settings)
@@ -165,8 +248,7 @@ class Phase20ContinuousWorkerE2ETests(unittest.TestCase):
         self.assertIn("infraops-device-write", mutations[0])
         self.assertIn("dns.service", mutations[0])
 
-        # Without independent_verified, production finalize must quarantine — not
-        # silently resolve. Worker still owned the sole write.
+        # Applied without independent healthy observe must quarantine.
         self.assertEqual(case["phase"], "quarantined", case.get("detail"))
 
         with sqlite3.connect(f.db) as db:

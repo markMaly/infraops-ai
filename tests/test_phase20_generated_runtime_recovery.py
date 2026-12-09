@@ -111,6 +111,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
                 "recovery_may_disrupt": False,
             },
             "dependencies": [],
+            "dependencies_declared_empty": True,
             "authority_probe_runner": lambda spec: {
                 "ok": True,
                 "healthy": True,
@@ -123,6 +124,49 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         }
         cfg.update(extra)
         return cfg
+
+    def _enroll_service(self, mod, enroll_db: Path, *, device: str, unit: str, release: str, artifact: str):
+        digest = mod.computed_contract_digest("systemd-enrolled-start", "v1")
+        now = time.time()
+        accept = self.base / f"accept-{device}.json"
+        accept.write_text(
+            json.dumps(
+                {
+                    "accepted": True,
+                    "target": "systemd-enrolled-start",
+                    "contract_version": "v1",
+                    "release_commit_sha": release,
+                    "artifact_sha256": artifact,
+                    "device_id": device,
+                    "resource_id": unit,
+                    "operation": "start",
+                    "operator": "ops@example.com",
+                    "accepted_at": now - 5,
+                    "expires_at": now + 3600,
+                    "test_evidence": {
+                        "verified": True,
+                        "suite": "phase20",
+                        "observed_at": now - 1,
+                        "operator": "ops@example.com",
+                    },
+                    "contract_sha256": digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(accept, 0o600)
+        enrolled = mod.enroll(
+            enrollment_database=str(enroll_db),
+            acceptance_path=str(accept.resolve()),
+            expected_release_commit_sha=release,
+            expected_artifact_sha256=artifact,
+            expected_device_id=device,
+            expected_resource_id=unit,
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(enrolled.get("status"), "enrolled", enrolled)
+        return digest
 
     def test_generated_authority_evidence_not_config_flag(self):
         mod = self._generate_module()
@@ -191,7 +235,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
                 "loki",
                 "a" * 64,
                 "b" * 64,
-                config={"dependencies": []},
+                config={"dependencies": [], "dependencies_declared_empty": True},
                 observe=lambda _i: observed,
             )
         )
@@ -214,8 +258,14 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         from test_v237_production_artifact_acceptance import _private_db
 
         db = _private_db(self.base, "agent.sqlite")
+        enroll_db = _private_db(self.base, "enroll.sqlite")
         dispatch = "d" * 64
         unit = "app.service"
+        release = "1" * 40
+        artifact = "2" * 64
+        digest = self._enroll_service(
+            mod, enroll_db, device="app1", unit=unit, release=release, artifact=artifact
+        )
         self._seed_reservation(db, dispatch=dispatch, target="service:app1")
         mod.ensure_execution_schema(db)
         mutations = []
@@ -224,7 +274,16 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
             mutations.append(command)
             return (0, "applied")
 
-        cfg = self._authority_cfg(device="app1", unit=unit)
+        cfg = self._authority_cfg(
+            device="app1",
+            unit=unit,
+            enrollment_database=str(enroll_db),
+            enrollment_target="systemd-enrolled-start",
+            enrollment_version="v1",
+            release_commit_sha=release,
+            contract_sha256=digest,
+            artifact_sha256=artifact,
+        )
         env = {
             "INFRAOPS_AGENT_STOP_DATABASE": str(db),
             "INFRAOPS_AGENT_DATABASE_UID": str(os.geteuid()),
@@ -396,8 +455,52 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         from test_v237_production_artifact_acceptance import _private_db
 
         db = _private_db(self.base, "agent.sqlite")
+        enroll_db = _private_db(self.base, "enroll-docker.sqlite")
         dispatch = "f" * 64
         ident = "a" * 64
+        release = "3" * 40
+        artifact = "4" * 64
+        # Docker enrollment uses resource_id=container id via production_docker_write.
+        digest = mod.computed_contract_digest("systemd-enrolled-start", "v1")
+        now = time.time()
+        accept = self.base / "accept-docker.json"
+        accept.write_text(
+            json.dumps(
+                {
+                    "accepted": True,
+                    "target": "systemd-enrolled-start",
+                    "contract_version": "v1",
+                    "release_commit_sha": release,
+                    "artifact_sha256": artifact,
+                    "device_id": "loki",
+                    "resource_id": ident,
+                    "operation": "start",
+                    "operator": "ops@example.com",
+                    "accepted_at": now - 5,
+                    "expires_at": now + 3600,
+                    "test_evidence": {
+                        "verified": True,
+                        "suite": "phase20-docker",
+                        "observed_at": now - 1,
+                        "operator": "ops@example.com",
+                    },
+                    "contract_sha256": digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(accept, 0o600)
+        enrolled = mod.enroll(
+            enrollment_database=str(enroll_db),
+            acceptance_path=str(accept.resolve()),
+            expected_release_commit_sha=release,
+            expected_artifact_sha256=artifact,
+            expected_device_id="loki",
+            expected_resource_id=ident,
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(enrolled.get("status"), "enrolled", enrolled)
         self._seed_reservation(db, dispatch=dispatch, target="docker:loki", fence_token=13)
         mod.ensure_execution_schema(db)
 
@@ -413,7 +516,16 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         def observe(_cid):
             return dict(state)
 
-        cfg = self._authority_cfg(device="loki", unit="loki.service")
+        cfg = self._authority_cfg(
+            device="loki",
+            unit="loki.service",
+            enrollment_database=str(enroll_db),
+            enrollment_target="systemd-enrolled-start",
+            enrollment_version="v1",
+            release_commit_sha=release,
+            contract_sha256=digest,
+            artifact_sha256=artifact,
+        )
         env = {
             "INFRAOPS_AGENT_STOP_DATABASE": str(db),
             "INFRAOPS_AGENT_DATABASE_UID": str(os.geteuid()),

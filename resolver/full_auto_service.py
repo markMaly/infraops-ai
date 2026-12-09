@@ -78,6 +78,14 @@ def full_auto_service_dispatch(q,*,forward=False):
                                     or os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")!="1"
                                     or device not in os.environ.get("INFRAOPS_FORWARD_ACCEPTED_SERVICES","").split(",")))
                     or os.environ.get("INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE")!="1")
+        def verify():
+            state=enrolled_service_state(config)
+            return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
+        def independent_observe():
+            state=enrolled_service_state(config)
+            if state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID"):
+                return state
+            return {"ok": False, "ActiveState": state.get("ActiveState"), "InvocationID": state.get("InvocationID")}
         def apply():
             if enrolled_devices().get(device)!=config or enrolled_service_state(config)!=before or stop():
                 return False
@@ -91,12 +99,11 @@ def full_auto_service_dispatch(q,*,forward=False):
             if not admitted():
                 return False
             if forward or production_fence_required() or config.get("device_fencing") is not None:
-                return production_service_write(config,device,unit,"start",dispatch,before,enrolled_ssh,forward=forward)
+                return production_service_write(
+                    config,device,unit,"start",dispatch,before,enrolled_ssh,forward=forward,verify=independent_observe
+                )
             code,_=enrolled_ssh(config,"sudo -n /usr/bin/systemctl start "+unit)
             return code==0
-        def verify():
-            state=enrolled_service_state(config)
-            return state.get("ActiveState")=="active" and bool(state.get("InvocationID")) and state["InvocationID"]!=before.get("InvocationID")
         status=execute_repair_transaction(path,dispatch,"full",{"kind":"write","rollback_tested":False},checks,apply,verify,stop=stop,admission=lambda: not stop() and admitted(),application_verification_required=True,snapshot_store=snapshot_store,snapshot=snapshot)
         if status=="blocked":
             record_blocked_without_write(path,dispatch)

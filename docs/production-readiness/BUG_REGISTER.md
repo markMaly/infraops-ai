@@ -53,8 +53,14 @@
 | PR20-AUD-003 | P0 | Fixed (software) | Docker | Fabricated before_state exited | `observe_docker_container` |
 | PR20-AUD-004 | P0 | Fixed (software) | Mutations | Bool-only helper results | Typed mutation detail |
 | PR20-AUD-005 | P0 | Fixed (software) | Flatten | `_load_execution_admission` NameError | globals()-first loader |
-| PR20-AUD-006 | P0 | Fixed (software) | Enrollment | Write path skipped enrollment | Optional enrollment gate |
-| PR20-WORKER | P0 | Fixed (hermetic) | Auto worker | Continuous detect→recover E2E | `test_phase20_continuous_worker_e2e.py`; live NUC still NO-GO |
+| PR20-AUD-006 | P0 | Fixed (software) | Enrollment | Write path skipped enrollment | Superseded by PR21 mandatory enrollment |
+| PR20-WORKER | P0 | Fixed (hermetic) | Auto worker | Continuous detect→recover E2E | Quarantine regression; live NUC still NO-GO |
 | PR20-AUD-009 | P1 | Fixed (software) | Readiness | Manual PID-only process identity | `--discover-processes` fail-closed /proc scan |
 | PR20-AUD-010 | P1 | Fixed (software) | UI metrics | No /ready recovery panel | Production Readiness `/ready` metrics |
 | PR20-MODE1 | P0 | Open / NO-GO | Rollback | Mode 1 production enrollment | Registries remain empty by policy |
+| PR21-AUD-001/002 | P0 | Fixed (software) | Enrollment | Missing enrollment still permitted writes | Mandatory fail-closed enrollment gate |
+| PR21-AUD-003 | P0 | Fixed (software) | Dependencies | Empty inventory silent OK | `dependencies_declared_empty` required |
+| PR21-AUD-004 | P0 | Fixed (software) | Dependencies | Silent `inventory[:64]` truncate | Oversized inventory rejected |
+| PR21-MGMT | P0 | Fixed (software) | Management | TCP/HTTP alone ⇒ independent | Management-plane + identity required |
+| PR21-AUD-005 | P0 | Fixed (software) | Authority | Worker mocked `allowed=True` | Real authorize; vendor SSH only doubled |
+| PR21-AUD-006 | P0 | Fixed (hermetic) | Verified recovery | Stopped at quarantine | `test_phase21_verified_recovery_e2e.py` |

@@ -1,9 +1,10 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XX software CONDITIONAL — hermetic worker E2E + readiness discovery + UI /ready metrics; live NUC / Mode 1 / physical NO-GO**  
-**Phase XX audited HEAD: `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`**  
-**Software tip CI green: `7323ea732b0e18e91dddd6761c1b0a85eb3903b8` (13/13) — Phase XX CI-safe closeout; readiness/UI at `1a7f4d5`; standing by for human acceptance (no merge/deploy)**  
+**Software RC status: Phase XXI in progress — mandatory enrollment + real authority + hermetic verified_automatic_repair; live NUC / Mode 1 / physical NO-GO**  
+**Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`**  
+**M6.9 Stability run `48380513245`: success on audited tip**  
+**See `PHASE21_STATUS.md` for tip after push; no merge/deploy**  
 **Phase XX status: see `PHASE20_STATUS.md`**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
