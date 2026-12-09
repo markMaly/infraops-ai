@@ -1,15 +1,16 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XVIII CONDITIONAL GO (closure evidence + NUC prep; tip CI pending after PR18 fixes)**  
-**Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`**  
+**Software RC status: Phase XX in progress — authority/docker/typed/enrollment P0 fixed; continuous worker E2E incomplete**  
+**Phase XX audited HEAD: `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`**  
 **Software tip: see latest commit on branch; do not treat docs as SHA pin**  
+**Phase XX status: see `PHASE20_STATUS.md`**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
-**Phase XVII status: see `PHASE17_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
-**Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h; run `48360429504` success = smoke only)  
+**Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h)  
 **Branch:** `fix/bug-201-202-forward-quarantine`  
-**Automatic recovery Mode 1: NO-GO** (production registries empty; isolated enrollment only)
+**Automatic recovery Mode 1: NO-GO** (production registries empty; physical unaccepted)  
+**Automatic recovery (isolated enrolled software write-path): CONDITIONAL** — see Phase XX generated-runtime tests
 
 ### Phase XVIII software gate decisions
 

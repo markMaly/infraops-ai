@@ -48,3 +48,11 @@
 | PR18-JIRA-001 | P1 | Fixed (software) | WireMock Jira | Reopen mapping identical to resolve | transition id 11 vs 31 bodyPatterns |
 | PR18-JIRA-LIVE | P1 | Open (external) | Jira | Live SaaS adapter acceptance | Isolated WireMock ≠ production Jira |
 | PR18-72H | P1 | Open (external) | Stability | 72h soak not run | Procedure only; M6.9 smoke ≠ 72h |
+| PR20-AUD-001 | P0 | Fixed (software) | Authority | Unconditional dependency ok=False | Inventory probes in `_authority_evidence` |
+| PR20-AUD-002 | P0 | Fixed (software) | Authority | management_independent config flag | Actual management probe |
+| PR20-AUD-003 | P0 | Fixed (software) | Docker | Fabricated before_state exited | `observe_docker_container` |
+| PR20-AUD-004 | P0 | Fixed (software) | Mutations | Bool-only helper results | Typed mutation detail |
+| PR20-AUD-005 | P0 | Fixed (software) | Flatten | `_load_execution_admission` NameError | globals()-first loader |
+| PR20-AUD-006 | P0 | Fixed (software) | Enrollment | Write path skipped enrollment | Optional enrollment gate |
+| PR20-WORKER | P0 | Open | Auto worker | Continuous detect→recover E2E | Generated mutation proof only so far |
+| PR20-MODE1 | P0 | Open | Rollback | Mode 1 production enrollment | Registries remain empty |

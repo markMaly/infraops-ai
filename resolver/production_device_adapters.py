@@ -33,25 +33,28 @@ def production_fence_required():
 
 
 def _load_authorize_transport_write():
+    # Prefer flattened globals first: upgrade flatteners replace package-relative
+    # imports with ``pass``, which must not leave a dangling name reference.
+    fn = globals().get("authorize_transport_write")
+    if fn is not None:
+        return fn
     try:
         from .recovery_authority import authorize_transport_write as fn
-    except ImportError:
-        fn = globals().get("authorize_transport_write")
-    if fn is None:
-        raise RuntimeError("recovery_authority_missing")
+    except ImportError as exc:
+        raise RuntimeError("recovery_authority_missing") from exc
     return fn
 
 
 def _load_execution_admission():
-    try:
-        from . import execution_admission as mod
-        return mod.claim_execution, mod.finalize_execution
-    except ImportError:
-        claim = globals().get("claim_execution")
-        finalize = globals().get("finalize_execution")
-        if claim is None or finalize is None:
-            raise RuntimeError("execution_admission_missing")
+    claim = globals().get("claim_execution")
+    finalize = globals().get("finalize_execution")
+    if claim is not None and finalize is not None:
         return claim, finalize
+    try:
+        from . import execution_admission as admission
+        return admission.claim_execution, admission.finalize_execution
+    except ImportError as exc:
+        raise RuntimeError("execution_admission_missing") from exc
 
 
 def _reservation_for_dispatch(dispatch, target):
