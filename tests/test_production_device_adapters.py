@@ -1,6 +1,7 @@
 import importlib.util
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
@@ -129,7 +130,13 @@ class ProductionHostFlows(unittest.TestCase):
                 config,"dns1",self.unit,"start","a"*64,
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
             ))
-        finalize.assert_called_once_with(claim, applied=True, fence_token=9, dispatched=True)
+        finalize.assert_called_once()
+        _args, kwargs = finalize.call_args
+        self.assertEqual(_args[0], claim)
+        self.assertEqual(kwargs.get("applied"), True)
+        self.assertEqual(kwargs.get("fence_token"), 9)
+        self.assertEqual(kwargs.get("dispatched"), True)
+        self.assertEqual(kwargs.get("mutation", {}).get("outcome"), "confirmed_applied")
 
     def test_service_write_finalize_reject_after_apply_is_not_success(self):
         config={"device_fencing":"host-helper-v1"}
@@ -148,11 +155,111 @@ class ProductionHostFlows(unittest.TestCase):
             ))
         ssh.assert_called_once()
 
-    def test_authority_evidence_never_fabricates_dependency_ok(self):
-        management, dependency = adapter._authority_evidence({"management_independent": True}, device="dns1")
-        self.assertTrue(management["independent"])
+    def test_authority_evidence_never_fabricates_from_config_flags(self):
+        """Phase XX: config booleans are not observation evidence."""
+        management, dependency = adapter._authority_evidence(
+            {"management_independent": True}, device="dns1"
+        )
+        self.assertIs(management.get("independent"), False)
+        self.assertEqual(management.get("reason"), "management_probe_required")
         self.assertIs(dependency.get("ok"), False)
-        self.assertEqual(dependency.get("reason"), "dependency_probe_required")
+        self.assertEqual(dependency.get("reason"), "dependency_inventory_required")
+
+    def test_authority_evidence_requires_real_probes(self):
+        now = 1_700_000_000.0
+
+        def probe(spec):
+            return {
+                "ok": True,
+                "healthy": True,
+                "independent": True,
+                "observed": now,
+                "source": "trusted_probe",
+                "reachable": True,
+                "ActiveState": "active",
+                "State": "running",
+                "Id": spec.get("container_id") or spec.get("endpoint"),
+                "matched": True,
+            }
+
+        cfg = {
+            "management": {
+                "device": "dns1",
+                "protocol": "systemd",
+                "endpoint": "dns.service",
+                "expected": {"ActiveState": "active"},
+                "recovery_may_disrupt": False,
+            },
+            "dependencies": [
+                {
+                    "id": "peer-dns",
+                    "device": "dns2",
+                    "protocol": "tcp",
+                    "endpoint": "127.0.0.1:5353",
+                    "expected": {},
+                }
+            ],
+            "authority_probe_runner": probe,
+        }
+        management, dependency = adapter._authority_evidence(cfg, device="dns1", now=now)
+        self.assertIs(management.get("independent"), True)
+        self.assertEqual(management.get("source"), "trusted_probe")
+        self.assertIs(dependency.get("ok"), True)
+        self.assertEqual(dependency.get("graph", {}).get("healthy"), 1)
+
+        # Failed dependency blocks.
+        def bad_probe(spec):
+            if spec.get("id") == "peer-dns":
+                return {"ok": False, "observed": now, "source": "trusted_probe"}
+            return probe(spec)
+
+        cfg["authority_probe_runner"] = bad_probe
+        _management, dependency = adapter._authority_evidence(cfg, device="dns1", now=now)
+        self.assertIs(dependency.get("ok"), False)
+
+    def test_docker_write_requires_observed_before_state(self):
+        claim = {"status": "claimed", "dispatch": "b" * 64, "executor_id": "test-exec"}
+        observed = {
+            "Id": "c" * 64,
+            "State": "exited",
+            "StartedAt": "2020-01-01T00:00:00Z",
+            "RestartPolicy": "unless-stopped",
+            "Health": "none",
+            "Name": "loki",
+        }
+        with patch.object(adapter, "production_dispatch_token", return_value=9), patch.object(
+            adapter,
+            "_load_authorize_transport_write",
+            return_value=lambda **kwargs: {"allowed": True, "reason": "ok"},
+        ), patch.object(
+            adapter, "_claim_before_production_write", return_value=claim
+        ), patch.object(
+            adapter, "_finalize_production_write", return_value={"status": "ok"}
+        ), patch.object(
+            adapter, "executor_stop_active", return_value=False
+        ), patch.object(
+            adapter, "_authority_evidence", return_value=(
+                {"independent": True, "observed": time.time(), "source": "local_reader", "device": "loki"},
+                {"ok": True, "observed": time.time(), "source": "local_reader", "device": "loki"},
+            )
+        ), patch.object(
+            adapter.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": "applied\n"})()
+        ):
+            ok = adapter.production_docker_write(
+                "loki", "c" * 64, "b" * 64, config={"dependencies": []}, observe=lambda _i: observed
+            )
+            self.assertTrue(ok)
+            # Already running is not applicable for start.
+            observed_running = {**observed, "State": "running"}
+            self.assertFalse(
+                adapter.production_docker_write(
+                    "loki",
+                    "c" * 64,
+                    "b" * 64,
+                    config={"dependencies": []},
+                    observe=lambda _i: observed_running,
+                )
+            )
     def test_unenrolled_service_never_calls_ssh(self):
         ssh=Mock()
         self.assertFalse(adapter.production_service_write({},"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
