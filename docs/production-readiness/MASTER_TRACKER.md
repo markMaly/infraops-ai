@@ -2,8 +2,9 @@
 
 Branch: `fix/bug-201-202-forward-quarantine`  
 Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`  
+Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-08 (Phase VI continuation)
+Updated: 2026-12-09 (Phase VIII — direct NUC deployability; no permanent staging)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|

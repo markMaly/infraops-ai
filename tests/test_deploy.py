@@ -75,10 +75,10 @@ class DeploymentTests(unittest.TestCase):
 		path.chmod(0o600)
 
 	def test_explicit_route_and_no_downgrades(self):
-		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35'])
+		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35', '2.36'])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
-		for value in ('2.36', '2.20', 'unknown'):
+		for value in ('2.37', '2.20', 'unknown'):
 			with self.assertRaises(ValueError):
 				DEPLOY.upgrade_route(MANIFEST, value)
 
