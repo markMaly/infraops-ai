@@ -96,6 +96,53 @@ jobs:
             tests.test_upgrade_v237_write_path \
             -v
 
+  v237-generated-runtime-recovery:
+    # PR21-AUD-007: mandatory full-runtime worker recovery — generated app.py +
+    # executor.py processes, inbox ingest, durable verified resolution, exactly
+    # one hermetic mutation. Separate from artifact startup acceptance.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - name: Prepare mandatory generated-runtime fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+      - name: Run generated app+executor continuous worker recovery
+        env:
+          INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_GENERATED_RUNTIME_EVIDENCE: '${{ runner.temp }}/generated-runtime-evidence.json'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          python -B -m unittest \
+            test_phase21_generated_runtime_worker_e2e.Phase21GeneratedRuntimeWorkerE2E \
+            -v
+          test -s "${INFRAOPS_GENERATED_RUNTIME_EVIDENCE}"
+          python -B -c "
+          import json, pathlib, sys
+          evidence = json.loads(pathlib.Path('${INFRAOPS_GENERATED_RUNTIME_EVIDENCE}').read_text())
+          assert evidence.get('outcome') == 'resolved', evidence
+          assert evidence.get('mutation_count') == 1, evidence
+          assert evidence.get('pids', {}).get('app'), evidence
+          assert evidence.get('pids', {}).get('executor'), evidence
+          print('generated-runtime-evidence-ok', evidence.get('agent_sha256', '')[:12], evidence.get('executor_sha256', '')[:12])
+          "
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-runtime-recovery-evidence
+          path: ${{ runner.temp }}/generated-runtime-evidence.json
+          if-no-files-found: ignore
+
   sandbox-integration:
     runs-on: ubuntu-latest
     steps:

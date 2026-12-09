@@ -66,3 +66,5 @@
 | PR21-AUD-006 | P0 | Fixed (hermetic) | Verified recovery | Stopped at quarantine | `test_phase21_verified_recovery_e2e.py` |
 | PR21-MEM | P1 | Fixed (software) | Incident Memory | verified_repair not persisted on finalize | `resolver_outcomes` + `resolver_memory` on verified_automatic_repair |
 | PR21-DEG | P1 | Fixed (software) | Forward reconcile | degraded-after-claim starved | Include degraded + repair prior reconciliation rows |
+| PR21-AUD-007 | P0 | Fixed (hermetic) | Generated runtime worker | No dual-process automatic recovery proof | `test_phase21_generated_runtime_worker_e2e.py` + CI `v237-generated-runtime-recovery` |
+| PR21-AUD-008 | P0 | Open / NO-GO | Mode 1 rollback | Trusted runtime registration of rollback contracts | Registries remain empty by policy |

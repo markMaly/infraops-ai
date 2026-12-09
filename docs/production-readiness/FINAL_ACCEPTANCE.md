@@ -1,17 +1,18 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XXI in progress — mandatory enrollment + real authority + hermetic verified_automatic_repair; live NUC / Mode 1 / physical NO-GO**  
+**Software RC status: Phase XXI in progress — mandatory enrollment + real authority + hermetic verified_automatic_repair + generated-runtime continuous worker (AUD-007); live NUC / Mode 1 / physical NO-GO**  
 **Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`**  
 **M6.9 Stability run `48380513245`: success on audited tip**  
-**Software tip: `2b32b766fada3595438e0a68d9861ff981dbe7af` — see `PHASE21_STATUS.md`; no merge/deploy**  
+**Prior green tip: `436a4254076c3fd93c32c2220023f5537e0c9920` — see `PHASE21_STATUS.md`; no merge/deploy**  
 **Phase XX status: see `PHASE20_STATUS.md`**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h)  
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Automatic recovery Mode 1: NO-GO** (production registries empty; physical unaccepted)  
-**Automatic recovery (isolated enrolled software write-path): CONDITIONAL** — see Phase XX generated-runtime tests
+**Automatic recovery (isolated enrolled software write-path): CONDITIONAL** — Phase XXI hermetic verified path + PR21-AUD-007 generated `app.py`/`executor.py` worker CI  
+**Generated-runtime continuous worker (CI): CONDITIONAL GO** — mandatory job `v237-generated-runtime-recovery`
 
 ### Phase XVIII software gate decisions
 

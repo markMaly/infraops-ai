@@ -12,9 +12,12 @@
 | Production installation readiness | Preflight GO + verified backup + successful install/readiness |
 | Read-only capability acceptance | Observe/monitor without mutation |
 | Automatic recovery acceptance | Per-operation Mode 1/2 after enrollment evidence |
+| Generated-runtime CI acceptance | Mandatory `v237-generated-runtime-recovery` (Phase XXI AUD-007) proves dual-process worker recovery in isolation — **not** NUC deploy authority |
 | Per-adapter physical write acceptance | Explicit hardware evidence; default blocked |
 | Rollback acceptance | Application-version rollback ≠ infrastructure rollback |
 | Extended stability | 72h evidence; not invented from short CI jobs |
+
+Phase XXI: hermetic CI may set `INFRAOPS_AGENT_DATABASE` / inbox / propose-sock / HTTP port / `INFRAOPS_EXECUTOR_BASE` / `INFRAOPS_SSH_BIN`. Production NUC paths stay the signed defaults. Do not treat CI green as deploy authorization.
 
 ## One-command style operator flow (software install only)
 

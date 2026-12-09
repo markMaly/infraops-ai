@@ -6,10 +6,13 @@ Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`
 Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
 Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`  
-Updated: 2026-12-09 (Phase XVIII — final RC audit + NUC deploy prep; Mode 1/merge/deploy NO-GO)
+Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
+Updated: 2026-12-09 (Phase XXI — AUD-007 generated-runtime worker; Mode 1/merge/deploy NO-GO)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PR21-AUD-007 | P0 | Generated app+executor continuous worker recovery | Implemented | Done | Pending tip CI | v237 + runtime E2E + CI job | pending | Pending | fixtures | — | Resolver CI |
+| GP1.0 | PR21-AUD-008 | P0 | Mode 1 trusted rollback registration | Open | — | NO-GO | registries empty | — | — | — | policy | Keep empty |
 | GP1.0 | PR18-AUD-001 | P0 | Closure ack requires execution claim + journal | Implemented | Done | Pending tip CI | `staging/agent_entrypoint.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR18-NUC-001 | P0 | NUC inventory host/stop/claims schema 2 | Implemented | Done | Pending tip CI | `scripts/nuc_discovery.py` | pending | Pending | — | live SSH | Operator |
 | GP1.0 | PR18-JIRA-001 | P1 | WireMock reopen vs resolve transition ids | Implemented | Done | Pending tip CI | wiremock mappings | pending | Pending | — | live Jira | Staging CI |

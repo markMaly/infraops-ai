@@ -21,6 +21,8 @@
 | Phase X V2.37 artifact AST/runtime | `test_v237_artifact_ast_runtime` | Generated app/executor | Added |
 | Phase X deployment gates | `test_deployment_gates` | Unified software install | Added |
 | Deploy rollback fixtures | `test_m610_rollback_validation` | Isolated temp deploy | Required |
+| Phase XXI generated-runtime worker | `test_phase21_generated_runtime_worker_e2e` | Dual OS processes; inbox→verified resolve; 1 mutation | Required (mandatory CI job `v237-generated-runtime-recovery`) |
+| Phase XXI verified recovery | `test_phase21_verified_recovery_e2e` | Authority + enrollment → verified_automatic_repair | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.
 

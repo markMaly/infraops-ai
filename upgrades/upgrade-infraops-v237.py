@@ -16,6 +16,20 @@ def once(source, old, new):
     return source.replace(old, new, 1)
 
 
+def once_if_present(source, old, new):
+    """Apply a unique replacement when the anchor exists; no-op when absent.
+
+    Used for hermetic/process-isolation overrides that appear only in the full
+    upgrade-chain artifacts, not in minimal unit-test fixtures.
+    """
+    count = source.count(old)
+    if count == 0:
+        return source
+    if count != 1:
+        raise ValueError("Ambiguous upgrade anchor: " + old[:80])
+    return source.replace(old, new, 1)
+
+
 def flatten_module(block):
     """Drop package-relative imports, including multi-line ``from .x import (`` blocks."""
     out = []
@@ -142,6 +156,106 @@ def _infraops_startup_claim_reconciliation():
 '''
 
 
+PROPOSE_SOCK_CONNECT = "s.connect('/run/infraops-executor/propose.sock')"
+PROPOSE_SOCK_CONNECT_ENV = (
+    "s.connect((os.environ.get('INFRAOPS_EXECUTOR_PROPOSE_SOCK') "
+    "or '/run/infraops-executor/propose.sock'))"
+)
+
+EXECUTOR_MAIN = '''
+if "entries" not in globals():
+    entries = {}
+
+
+def _infraops_propose_sock_path():
+    configured = os.environ.get("INFRAOPS_EXECUTOR_PROPOSE_SOCK") or "/run/infraops-executor/propose.sock"
+    if not isinstance(configured, str) or not configured.startswith("/") or len(configured) > 4096:
+        raise SystemExit("Invalid INFRAOPS_EXECUTOR_PROPOSE_SOCK")
+    return configured
+
+
+def _infraops_executor_serve():
+    import socket as _socket
+    path = _infraops_propose_sock_path()
+    parent = Path(path).parent
+    parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        if Path(path).is_socket() or Path(path).exists():
+            Path(path).unlink()
+    except FileNotFoundError:
+        pass
+    server = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    server.bind(path)
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+    server.listen(32)
+    print("executor_listening " + path, flush=True)
+    while True:
+        conn, _addr = server.accept()
+        with conn:
+            try:
+                raw = conn.makefile("rb").readline(1048576)
+                if not raw:
+                    continue
+                request = json.loads(raw.decode())
+                try:
+                    result = dispatch(request)
+                    if result is None:
+                        result = {"error": "unsupported_operation"}
+                except Exception as exc:
+                    result = {"error": type(exc).__name__ + ":" + str(exc)[:500]}
+                try:
+                    log_path = os.environ.get("INFRAOPS_EXECUTOR_RPC_LOG")
+                    if isinstance(log_path, str) and log_path.startswith("/") and len(log_path) <= 4096:
+                        meta = {
+                            "request": request,
+                            "result": result,
+                            "admitted": bool(executor_rpc_admitted(request.get("_ui"))),
+                            "multi_quarantine": bool(executor_multi_quarantine_active()),
+                            "fencing": os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING"),
+                            "stop_db": os.environ.get("INFRAOPS_AGENT_STOP_DATABASE"),
+                        }
+                        try:
+                            _dbp = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE") or "")
+                            meta["trusted_db"] = bool(trusted_agent_database(_dbp))
+                            if meta["trusted_db"]:
+                                with closing(sqlite3.connect(_dbp.as_uri() + "?mode=ro", uri=True, timeout=1)) as _db:
+                                    meta["forward_q"] = bool(forward_recovery_quarantine(_db))
+                                    meta["distributed_q"] = bool(distributed_coordination_quarantine(_db))
+                                    _has_multi = _db.execute(
+                                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'"
+                                    ).fetchone()
+                                    meta["multi_gate"] = bool(
+                                        _has_multi
+                                        and _db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone()
+                                    )
+                                    meta["tables"] = [
+                                        r[0]
+                                        for r in _db.execute(
+                                            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+                                        ).fetchall()
+                                    ]
+                        except Exception as trust_exc:
+                            meta["trusted_db_error"] = type(trust_exc).__name__ + ":" + str(trust_exc)[:200]
+                        with open(log_path, "a", encoding="utf-8") as log:
+                            log.write(json.dumps(meta, default=str)[:5000] + "\\n")
+                except Exception:
+                    pass
+                conn.sendall((json.dumps(result, default=str) + "\\n").encode())
+            except Exception as exc:
+                try:
+                    conn.sendall((json.dumps({"error": type(exc).__name__}) + "\\n").encode())
+                except Exception:
+                    pass
+
+
+if __name__ == "__main__":
+    _infraops_executor_serve()
+'''
+
+
 def patch_agent(source):
     if '"version":"2.36"' in source:
         source = once(source, '"version":"2.36"', '"version":"2.37"')
@@ -149,6 +263,30 @@ def patch_agent(source):
         source = once(source, '"version":"2.35"', '"version":"2.37"')
     else:
         raise ValueError("Expected version 2.35 or 2.36 to bump")
+    # PR21-AUD-007: hermetic/process isolation overrides (production defaults unchanged).
+    # Full chain artifacts carry these anchors; minimal unit fixtures do not.
+    source = once_if_present(
+        source,
+        "DB='/data/history.db'",
+        "DB=(os.environ.get('INFRAOPS_AGENT_DATABASE') or '/data/history.db')",
+    )
+    source = once_if_present(
+        source,
+        "INBOX=Path('/data/incidents-inbox')",
+        "INBOX=Path(os.environ.get('INFRAOPS_INCIDENTS_INBOX') or '/data/incidents-inbox')",
+    )
+    source = once_if_present(
+        source,
+        "def valid(self): return self.headers.get('Host') in ('localhost:8090','127.0.0.1:8090')",
+        "def valid(self):\n"
+        "        port=os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090'\n"
+        "        return self.headers.get('Host') in ('localhost:'+port,'127.0.0.1:'+port,'localhost:8090','127.0.0.1:8090')",
+    )
+    sock_hits = source.count(PROPOSE_SOCK_CONNECT)
+    if sock_hits == 2:
+        source = source.replace(PROPOSE_SOCK_CONNECT, PROPOSE_SOCK_CONNECT_ENV)
+    elif sock_hits != 0:
+        raise ValueError("Expected two propose.sock connects (or none in fixtures)")
     marker = "class Handler("
     if source.count(marker) != 1:
         raise ValueError("Missing Handler class")
@@ -167,6 +305,12 @@ def patch_agent(source):
                 "httpd.serve_forever()",
                 "_infraops_startup_claim_reconciliation()\nhttpd.serve_forever()",
             )
+        elif source.count("ThreadingHTTPServer(('0.0.0.0',8090),Handler)") == 1:
+            source = once(
+                source,
+                "ThreadingHTTPServer(('0.0.0.0',8090),Handler)",
+                "_infraops_startup_claim_reconciliation()\nThreadingHTTPServer(('0.0.0.0',int(os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090')),Handler)",
+            )
         elif source.count("ThreadingHTTPServer((") == 1:
             source = once(
                 source,
@@ -181,6 +325,12 @@ def patch_agent(source):
             )
         else:
             raise ValueError("Missing unique HTTP serve_forever hook for startup reconciliation")
+    elif source.count("ThreadingHTTPServer(('0.0.0.0',8090),Handler)") == 1:
+        source = once(
+            source,
+            "ThreadingHTTPServer(('0.0.0.0',8090),Handler)",
+            "ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090')),Handler)",
+        )
     compile(source, "app.py", "exec")
     return source
 
@@ -194,6 +344,33 @@ def patch_executor(source):
         else:
             raise ValueError("Missing decide() anchor")
     source = once(source, anchor, _safety_modules() + "\n" + anchor)
+    # Hermetic/process isolation: absolute executor home for snapshot store trust.
+    # Production default remains Path('.') (or deploy layout); override must be absolute.
+    source = once_if_present(
+        source,
+        "BASE = Path('.')",
+        "BASE=(Path(os.environ['INFRAOPS_EXECUTOR_BASE']).resolve() if isinstance(os.environ.get('INFRAOPS_EXECUTOR_BASE'),str) and os.environ.get('INFRAOPS_EXECUTOR_BASE','').startswith('/') and len(os.environ.get('INFRAOPS_EXECUTOR_BASE',''))<=4096 else Path('.'))",
+    )
+    ssh_anchor = (
+        "    try:\n"
+        "        result = subprocess.run(\n"
+        "            ['/usr/bin/ssh', '-F', str(BASE / 'ssh-v222.conf'), '-o', 'BatchMode=yes',\n"
+        "             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o',\n"
+        "             'ClearAllForwardings=yes', '-o', 'RequestTTY=no', '--', alias, command],\n"
+    )
+    ssh_repl = (
+        "    try:\n"
+        "        ssh_bin = os.environ.get('INFRAOPS_SSH_BIN') or '/usr/bin/ssh'\n"
+        "        if not isinstance(ssh_bin, str) or not ssh_bin.startswith('/') or len(ssh_bin) > 4096:\n"
+        "            raise ValueError('Invalid INFRAOPS_SSH_BIN')\n"
+        "        result = subprocess.run(\n"
+        "            [ssh_bin, '-F', str(BASE / 'ssh-v222.conf'), '-o', 'BatchMode=yes',\n"
+        "             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o',\n"
+        "             'ClearAllForwardings=yes', '-o', 'RequestTTY=no', '--', alias, command],\n"
+    )
+    source = once_if_present(source, ssh_anchor, ssh_repl)
+    if "def _infraops_executor_serve(" not in source:
+        source = source.rstrip() + "\n" + EXECUTOR_MAIN
     compile(source, "executor.py", "exec")
     return source
 

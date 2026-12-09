@@ -23,6 +23,8 @@ Phase XV: independent verifier observations (not transport copies), authoritativ
 
 Phase XVII–XVIII: staging close ack consumes structured verification dicts **and** consistent execution claim/journal terminals; tip `4c19850` baseline CI green. Production write column remains **NO-GO** / enrollment-gated; empty `PRODUCTION_*` registries intentional. Stubs are not completed adapters. NUC deploy commands prepared only — not executed.
 
+Phase XXI: hermetic generated-runtime continuous worker (AUD-007) proves enrolled systemd start via dual OS processes in CI. Live Technitium/Ubuntu/Docker production writes remain enrollment-gated / NO-GO until operator acceptance. Mode 1 rollback registries stay empty.
+
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
 | MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |

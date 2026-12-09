@@ -1,9 +1,9 @@
 # Runtime wiring matrix
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Updated through Phase XVIII (final RC audit; audited HEAD `4c19850`).
+Updated through Phase XXI (AUD-007 generated-runtime continuous worker; prior audited HEAD `8efd01e`).
 
-**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Phase XV also embeds `software_recovery_ledger`, `software_rollback_contracts`, and `enrollment_lifecycle` into the v237 safety pack. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). Verified finals require independent verification evidence. v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS).
+**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Phase XV also embeds `software_recovery_ledger`, `software_rollback_contracts`, and `enrollment_lifecycle` into the v237 safety pack. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). Verified finals require independent verification evidence. v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS). Phase XXI hermetic CI may override DB/inbox/propose-sock/HTTP-port/`INFRAOPS_EXECUTOR_BASE`/`INFRAOPS_SSH_BIN` without changing production defaults.
 
 | Module | Classification | Runtime entrypoint | Worker | Notes |
 |--------|----------------|--------------------|--------|-------|
@@ -34,3 +34,6 @@ Updated through Phase XVIII (final RC audit; audited HEAD `4c19850`).
 | `PRODUCTION_MULTI_STEP_PLANS` | Lab only | empty production registry | N/A | Intentional |
 | `resolver/software_rollback_contracts.py` | Software-complete, unenrolled | CI/lab contract exercises only | N/A | AUD-010; registries stay empty |
 | `/ready` (v2.37 artifact) | Runtime integrated | flattened `app.py` | N/A | version, stop, claims, recovery_mode, deployed_release |
+| Generated `app.py` incident_worker | Runtime integrated | flattened upgrade-chain artifact | continuous | PR21-AUD-007: inbox ingest → resolver_service_tick → executor RPC |
+| Generated `executor.py` propose.sock | Runtime integrated | flattened upgrade-chain artifact | N/A | Full-auto service dispatch + fence; hermetic sock path override |
+| `v237-generated-runtime-recovery` CI | CI-only acceptance | dual OS processes | mandatory | Separates full-runtime recovery from artifact startup (11) tests |

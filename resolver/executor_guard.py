@@ -100,8 +100,20 @@ def distributed_coordination_quarantine(db):
     """
     if physical_candidate_quarantine(db):
         return True
-    from .dns_peer_protection import quarantine as dns_quarantine
-    if dns_quarantine(db):
+    # Flatten-safe: upgrade chain replaces `from .x import` with `pass`. Never call
+    # a shadowed globals()["quarantine"] from another embedded module.
+    dns_peer_quarantine = None
+    try:
+        from .dns_peer_protection import quarantine as dns_peer_quarantine
+    except ImportError:
+        dns_peer_quarantine = None
+    if dns_peer_quarantine is not None:
+        if dns_peer_quarantine(db):
+            return True
+    elif db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dns_recovery_reservation'"
+    ).fetchone():
+        # DNS ledger present but helper stripped — fail closed.
         return True
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_coordination_claims'").fetchone():
         return False
