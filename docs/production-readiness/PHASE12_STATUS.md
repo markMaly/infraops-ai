@@ -2,7 +2,8 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Baseline (CI green 11/11):** `7ecaa49eb90430ea4fc5ff015ba20bec24832330`  
-**Tip (CI green 13/13):** `c66c131b33c14ad7f5315b87d3a805b1aefa5b45`  
+**Acceptance tip (CI green 13/13):** `c66c131b33c14ad7f5315b87d3a805b1aefa5b45`  
+**Follow-up tip (CI green 13/13):** `268bf4b2f805b61200c9ae3368c1ac505719d3fc`  
 **Feature freeze:** physical writes NO-GO · merge/deploy not executed  
 **Updated:** 2026-12-09 Europe/Bratislava
 
@@ -12,6 +13,7 @@
 |----|------|--------|
 | Baseline CI | Tip `7ecaa49` terminal green 11/11 | Recorded |
 | Tip CI | Tip `c66c131` terminal green 13/13 (incl. `v237-artifact-acceptance`) | Recorded |
+| Follow-up CI | Tip `268bf4b` terminal green 13/13 (tests/docs/coverage) | Recorded |
 | Tip `f5c6d0f` CI | Artifact job failed (root-owned secret); fixed on `c66c131` | Closed |
 | PR12-AUD-001 | Emergency Stop must not mask readiness failures | Fixed |
 | PR12-AUD-002/003 | Agent+executor required; exact `/proc` cmdline | Fixed |
