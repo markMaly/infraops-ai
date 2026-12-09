@@ -1,7 +1,9 @@
 # Runtime wiring matrix
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Updated during Phase III.
+Updated during Phase VIII (production flatten packaging).
+
+**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36 embeds `recovery_authority` and `execution_admission` into those binaries.
 
 | Module | Classification | Runtime entrypoint | Worker | Notes |
 |--------|----------------|--------------------|--------|-------|

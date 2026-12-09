@@ -1,11 +1,11 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase VII feature freeze)**  
-**Phase VII audited baseline: `e144ca693a2a7ab12bf4724ef5c6c282a9f44cfc`**  
-**Phase VII candidate SHA: `200be68de5029fe7b5261654e7fe823fdc8a6442`**  
-**Phase VII status: see `PHASE7_STATUS.md`**  
-**CI on candidate: Resolver PASS `48237479615`; Security PASS `48237479798`; Staging PASS `48237479684`; M6.9 PASS `48237479689`**  
+**Software RC status: CONTINUING on PR #3 (Phase VIII — direct NUC deployability)**  
+**Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`**  
+**Phase VIII status: see `PHASE8_STATUS.md`**  
+**Phase VII green software candidate: `200be68de5029fe7b5261654e7fe823fdc8a6442`**  
+**Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 

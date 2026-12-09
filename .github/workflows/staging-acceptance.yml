@@ -192,6 +192,10 @@ jobs:
             tests.test_crash_checkpoints \
             tests.test_independent_verify_false_positive \
             tests.test_staging_backup_restore \
+            tests.test_m610_deployment_readiness \
+            tests.test_release_authorization \
+            tests.test_production_readiness \
+            tests.test_upgrade_v236_safety_modules \
             tests.test_ubuntu_host_adapter \
             tests.test_ubuntu_self_heal_worker \
             tests.test_m69_collect_once \

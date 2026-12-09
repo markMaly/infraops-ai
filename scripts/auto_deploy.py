@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Deploy signed origin/main revisions from a dedicated root-owned checkout."""
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -11,6 +10,11 @@ import sys
 import tempfile
 
 import deploy
+
+try:
+    import fcntl
+except ImportError:  # Windows unit-test import surface; runtime deploy is Linux-only.
+    fcntl = None
 
 
 def root_owned(path):
@@ -31,7 +35,12 @@ def verify_signed_revision(repo,signers,commit):
 
 def open_poll_lock(path):
     """Reject non-regular, shared or replaced lock objects before acquiring flock."""
-    fd = os.open(path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
+    if fcntl is None:
+        raise RuntimeError("auto_deploy_requires_linux_fcntl")
+    flags = os.O_CREAT | os.O_NONBLOCK | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
     try:
         info = os.fstat(fd)
         current = path.lstat()
@@ -50,12 +59,20 @@ def main():
     parser.add_argument('--repo', required=True, type=Path)
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--signers', required=True, type=Path)
+    parser.add_argument(
+        '--authorization',
+        required=True,
+        type=Path,
+        help='Private release authorization file bound to the exact candidate SHA',
+    )
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run as root from a dedicated checkout')
     for path in (Path(__file__).absolute(), Path(deploy.__file__).absolute(), Path(deploy.__file__).absolute().with_name('sqlite_backup.py'),
-                 args.repo / '.git' / 'config', args.config, args.signers):
+                 Path(deploy.__file__).absolute().with_name('release_authorization.py'),
+                 args.repo / '.git' / 'config', args.config, args.signers, args.authorization):
         root_owned(path)
+    import release_authorization
     config = deploy.load_config(args.config)
     state_path = Path(config['state_path'])
     root_owned(state_path)
@@ -82,6 +99,13 @@ def main():
                             'refs/remotes/origin/main^{commit}').decode().strip()
         deploy.require_no_pending(config)
         verify_signed_revision(args.repo,args.signers,commit)
+        auth = release_authorization.verify_candidate_authorized(args.authorization, commit)
+        if auth.get('authorized') is not True:
+            raise PermissionError('release_authorization_required:' + str(auth.get('reason')))
+        if auth.get('scope') != 'software_install_only':
+            raise PermissionError('release_scope_not_software_install')
+        if auth.get('physical_writes') is not False:
+            raise PermissionError('physical_writes_forbidden_in_auto_deploy')
         # All later Git reads must use the same constrained environment.
         deploy.git=deploy.signed_git
         apply_lock = Path(str(state_path) + '.lock')

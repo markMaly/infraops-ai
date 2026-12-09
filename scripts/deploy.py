@@ -720,6 +720,8 @@ def main():
 	parser.add_argument('--config', type=Path)
 	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
 	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
+	parser.add_argument('--authorization', type=Path, help='Optional private release authorization bound to exact SHA')
+	parser.add_argument('--preflight-only', action='store_true', help='Run readiness diagnostics and exit')
 	parser.add_argument('--example-config', action='store_true')
 	args = parser.parse_args()
 	if args.example_config:
@@ -731,12 +733,35 @@ def main():
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
 	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
+	if args.preflight_only:
+		try:
+			import m610_deployment_readiness as readiness
+		except ImportError:
+			from scripts import m610_deployment_readiness as readiness
+		candidate = plan['commit']
+		if not re.fullmatch(r'[0-9a-f]{40}', candidate):
+			raise ValueError('Preflight requires a 40-character Git SHA1 candidate')
+		report = readiness.readiness(
+			args.repo,
+			args.config,
+			candidate,
+			authorization_path=args.authorization,
+		)
+		print(json.dumps(report, indent=2))
+		raise SystemExit(0 if report.get('decision') == 'GO' else 1)
 	if not plan['pending']:
 		print('Already deployed; no changes.')
 		return
 	if not args.apply:
 		print('PREVIEW ONLY. No candidate code, service commands or deployment writes executed.')
 		return
+	if args.authorization is not None:
+		import release_authorization
+		if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
+			raise ValueError('Authorization requires a 40-character Git SHA1 candidate')
+		auth = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
+		if auth.get('authorized') is not True:
+			raise PermissionError('release_authorization_required:' + str(auth.get('reason')))
 	if sys.platform != 'linux' or not sys.stdin.isatty():
 		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
 	if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:

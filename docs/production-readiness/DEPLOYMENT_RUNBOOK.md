@@ -1,26 +1,123 @@
-# Deployment runbook (staging / RC only)
+# Deployment runbook — direct production NUC (no permanent staging)
+
+**Host:** existing Intel NUC `192.168.7.25` (Ubuntu 24.04)  
+**PR policy:** Keep changes on PR #3. Do **not** merge to `main` and do **not** run production deploy without separate operator authorization.  
+**CI:** Use GitHub Actions temporary containers for isolated acceptance. No dedicated staging VM is required.
+
+## Acceptance layers (do not conflate)
+
+| Layer | Meaning |
+|-------|---------|
+| Software release readiness | Green CI + signed candidate + packaged modules |
+| Production installation readiness | Preflight GO + verified backup + successful install/readiness |
+| Read-only capability acceptance | Observe/monitor without mutation |
+| Automatic recovery acceptance | Per-operation Mode 1/2 after enrollment evidence |
+| Per-adapter physical write acceptance | Explicit hardware evidence; default blocked |
+| Rollback acceptance | Application-version rollback ≠ infrastructure rollback |
+| Extended stability | 72h evidence; not invented from short CI jobs |
+
+## One-command style operator flow (software install only)
+
+Paths below match the existing signed auto-deploy layout. Adjust only if the NUC inventory differs.
+
+### 0) Select exact candidate SHA
+
+```bash
+cd /opt/infraops-auto
+git fetch --no-tags origin
+CANDIDATE=$(git rev-parse --verify origin/main^{commit})
+echo "$CANDIDATE"
+```
+
+Do not deploy an unsigned or unauthorized SHA.
+
+### 1) Write release authorization (exact SHA)
+
+```bash
+python3 -B /opt/infraops-auto/scripts/release_authorization.py write \
+  --path /root/infraops-release-authorization.json \
+  --commit "$CANDIDATE" \
+  --operator "operator@$(hostname)" \
+  --scope software_install_only \
+  --force
+```
+
+`physical_writes` is always false in this file. Green CI alone is not authorization.
+
+### 2) Read-only preflight
+
+```bash
+python3 -B /opt/infraops-auto/scripts/m610_deployment_readiness.py \
+  --repo /opt/infraops-auto \
+  --config /root/infraops-deploy.json \
+  --candidate "$CANDIDATE" \
+  --authorization /root/infraops-release-authorization.json
+```
+
+Abort unless `decision=GO`. Preflight is read-only.
+
+Optional wrapper:
+
+```bash
+python3 -B /opt/infraops-auto/scripts/deploy.py \
+  --repo /opt/infraops-auto \
+  --config /root/infraops-deploy.json \
+  --ref "$CANDIDATE" \
+  --authorization /root/infraops-release-authorization.json \
+  --preflight-only
+```
+
+### 3) Manual signed apply (interactive; preferred for first RC)
+
+```bash
+python3 -B /opt/infraops-auto/scripts/deploy.py \
+  --repo /opt/infraops-auto \
+  --config /root/infraops-deploy.json \
+  --ref "$CANDIDATE" \
+  --authorization /root/infraops-release-authorization.json \
+  --apply
+```
+
+Type exactly: `DEPLOY <full-sha>`
+
+This path performs verified SQLite online backup, quiescence, install, health check, and fail-closed pending-marker handling.
+
+### 4) Timer-driven apply (only after authorization file is present)
+
+Unit: `deploy/systemd/infraops-auto-deploy.service`  
+Requires `--authorization /root/infraops-release-authorization.json`.
+
+```bash
+systemctl start infraops-auto-deploy.service
+journalctl -u infraops-auto-deploy.service -b --no-pager
+```
+
+### 5) Post-deploy readiness (not /health alone)
+
+```bash
+python3 -B /opt/infraops-auto/scripts/production_readiness.py \
+  --health-url http://127.0.0.1:8090/health \
+  --expected-version 2.36 \
+  --expected-commit "$CANDIDATE" \
+  --state-path /var/lib/infraops-deploy/state.json \
+  --database /REPLACE/host-visible/history.db
+```
+
+Add `--ready-url` when the installed agent exposes `/ready`.
+
+## Application rollback
+
+Distinct from infrastructure recovery rollback.
+
+1. Keep Emergency Stop engaged if execution state is unknown.
+2. Inspect `/var/lib/infraops-deploy/state.json.pending` and backup directory recorded there.
+3. If candidate startup was attempted, do **not** blindly restore older SQLite over newer ledgers.
+4. Restore previous `app.py` / `executor.py` from the checksummed backup only when DB compatibility is proven.
+5. Re-run `production_readiness.py` and confirm no unresolved execution claims.
 
 ## Hard rules
 
-- Do **not** merge PR #3 to `main` without explicit operator approval (main may auto-deploy to production NUC).
-- Do **not** enable production write adapters, rollback registry entries, or Malachov writes.
-- Prefer observe-only / read-only acceptance first.
-
-## Staging checklist
-
-1. Deploy branch artifact to an isolated host (not production NUC).
-2. Configure secrets via operator config / encrypted credential store only.
-3. Run schema migration against a restored anonymized snapshot; verify AUTOINCREMENT high-water marks.
-4. Confirm Emergency Stop file + UI stop both deny writes.
-5. Enable collectors (`m69`) and scrape Prometheus; validate Grafana `m69-stability` panels.
-6. Rotate forward bindings to `dns-redundancy-v2` in staging only.
-7. Exercise `release-forward` and `release-dns` against synthetic ledgers (never against live DNS history without stop/quiescence).
-8. Record CI green SHA identical to deployed artifact.
-
-## Startup checks
-
-- SQLite integrity / WAL readable
-- Executor stop inactive only when intentionally resumed
-- Worker heartbeats present
-- No unexpected quarantine claims
-- Jira outbox not replaying historical intents
+- Do not merge PR #3 to `main` without explicit operator approval (main may auto-deploy).
+- Do not enable production write adapters, rollback registry entries, or Malachov writes without acceptance.
+- Do not require a permanent staging server; keep CI isolation tests.
+- Do not treat Mode observe-only as a permanent second install — use it as a safety fallback on the same NUC.
