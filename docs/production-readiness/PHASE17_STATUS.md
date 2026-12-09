@@ -2,7 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `d79758c1714cfbc2ae3eec26df064b1ffa4bea30`  
-**Repair tip:** `a64b29d5b6e148b3a1a3dfce2488173d08628a52`  
+**Repair tip:** `e7267d3b82eec3fbe1179153fa57afe7a2165a7f` (includes `a64b29d` close_incident fix)  
 **Feature freeze:** no new features · no merge · no deploy · no physical  
 **Updated:** 2026-12-09 Europe/Bratislava
 
