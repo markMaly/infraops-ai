@@ -404,6 +404,7 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
                 )
             env = os.environ.copy()
             env["PYTHONPATH"] = ""  # strip development resolver package
+            env["PYTHONUNBUFFERED"] = "1"
             env["OPENAI_MODEL"] = "gpt-test"
             env["INFRAOPS_AGENT_STOP_DATABASE"] = str(stop_db)
             env["INFRAOPS_AGENT_DATABASE_UID"] = str(os.geteuid())
@@ -413,41 +414,60 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
             err_path = base / "app.stderr"
             with err_path.open("w", encoding="utf-8") as err_file:
                 proc = subprocess.Popen(
-                    [sys.executable, "-B", str(app_path)],
+                    [sys.executable, "-uB", str(app_path)],
                     cwd=str(base),
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=err_file,
                     text=True,
+                    bufsize=1,
                 )
                 try:
-                    # Production app binds 0.0.0.0:8090 and prints startup_reconciliation.
+                    # Reconcile prints before bind; health must not short-circuit
+                    # before that line is drained (CI race: twin green / empty buf).
                     port = 8090
                     deadline = time.time() + 45
                     buf = ""
                     saw_recon = False
+                    health_body = None
+
+                    def _drain_stdout():
+                        nonlocal buf, saw_recon
+                        while True:
+                            ready, _, _ = select.select([proc.stdout], [], [], 0)
+                            if not ready:
+                                return
+                            chunk = proc.stdout.readline()
+                            if not chunk:
+                                return
+                            buf += chunk
+                            if chunk.startswith("startup_reconciliation"):
+                                saw_recon = True
+
                     while time.time() < deadline:
                         if proc.poll() is not None:
+                            _drain_stdout()
                             break
-                        ready, _, _ = select.select([proc.stdout], [], [], 0.5)
-                        if ready:
-                            chunk = proc.stdout.readline()
-                            if chunk:
-                                buf += chunk
-                                if chunk.startswith("startup_reconciliation"):
-                                    saw_recon = True
-                        # Probe as soon as the listener may be up.
-                        try:
-                            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                            health = opener.open(f"http://127.0.0.1:{port}/health", timeout=2)
-                            if health.status == 200:
-                                health_body = json.loads(health.read().decode())
-                                break
-                        except Exception:
-                            health_body = None
-                            continue
+                        _drain_stdout()
+                        if health_body is None:
+                            try:
+                                opener = urllib.request.build_opener(
+                                    urllib.request.ProxyHandler({})
+                                )
+                                health = opener.open(
+                                    f"http://127.0.0.1:{port}/health", timeout=2
+                                )
+                                if health.status == 200:
+                                    health_body = json.loads(health.read().decode())
+                            except Exception:
+                                health_body = None
+                        if health_body is not None and saw_recon:
+                            break
+                        # Block briefly for more stdout without racing past recon.
+                        select.select([proc.stdout], [], [], 0.2)
+                        _drain_stdout()
                     else:
-                        health_body = None
+                        _drain_stdout()
 
                     err_text = err_path.read_text(encoding="utf-8")[:3000] if err_path.is_file() else ""
                     self.assertIsNotNone(
