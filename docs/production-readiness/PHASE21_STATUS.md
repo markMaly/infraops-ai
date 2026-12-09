@@ -10,7 +10,8 @@
 | Field | Value |
 |-------|-------|
 | **CI-green tip (base of this closeout)** | `a8f08f748580aa8172c8fdacef4b6a5c859d7f11` |
-| **CI** | **15/15** success on branch head at that SHA |
+| **Closeout docs tip** | `3dce06cfe3bca67d7f462e5fd0bce940d8e06190` (coverage gaps + 72h procedure + evidence STOP; await CI) |
+| **CI** | **15/15** success on `a8f08f7`; closeout tip pending CI |
 | **Prior green** | `8547be3` (multi-step/typed/crash/Jira/Memory) · `3f96da5` (verify/Mode1–3) · `22af9a1` (AUD-007) |
 | **Audited kickoff HEAD** | `8efd01e17f49daf48fcc040dad6a00362809ac9e` |
 | **M6.9 Stability** | run `48380513245` **success** on audited tip — **≠ 72h soak** |
