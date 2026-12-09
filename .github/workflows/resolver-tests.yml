@@ -63,10 +63,13 @@ jobs:
       - name: Prepare mandatory artifact fixtures
         run: |
           set -euo pipefail
+          # Fixture must be readable by the non-root unittest process (PR12-AUD-006).
           sudo mkdir -p /run/secrets /data
           echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
+          test -r /run/secrets/openai
       - name: Run V2.37 production artifact acceptance
         env:
           INFRAOPS_REQUIRE_ARTIFACT_CI: '1'

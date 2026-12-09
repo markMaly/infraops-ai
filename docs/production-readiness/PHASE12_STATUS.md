@@ -10,6 +10,7 @@
 | ID | Item | Status |
 |----|------|--------|
 | Baseline CI | Tip `7ecaa49` terminal green | Recorded |
+| Tip `f5c6d0f` CI | `v237-artifact-acceptance` failed (root-owned `/run/secrets/openai` 600) | Fix pending push |
 | PR12-AUD-001 | Emergency Stop must not mask readiness failures | Fixed |
 | PR12-AUD-002/003 | Agent+executor required; exact `/proc` cmdline | Fixed |
 | PR12-AUD-004 | Trusted artifact paths/owners/links + stable hash | Fixed |
