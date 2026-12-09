@@ -16,13 +16,22 @@ class WorkerMetricsTests(unittest.TestCase):
             "incident": {"status": "ok", "supervision": {"status": "responsive"}},
             "jira": {"status": "ok", "supervision": {"status": "stalled_or_unobservable"}},
             "dns_worker": {"status": "terminated"},
+            "Bad-Name": {"status": "ok", "supervision": {"status": "responsive"}},
         }
-        result = worker_monitoring_metrics(health, {"jira": {"count": 3, "error_category": "secret-value"}})
+        result = worker_monitoring_metrics(
+            health,
+            {
+                "jira": {"count": 3, "error_category": "secret-value"},
+                "dns_worker": {"count": "bad"},
+            },
+        )
         self.assertIn('infraops_worker_responsive{worker="incident"} 1', result)
         self.assertIn('infraops_worker_responsive{worker="jira"} 0', result)
         self.assertIn('infraops_worker_responsive{worker="dns_worker"} 0', result)
         self.assertIn('infraops_worker_failures_total{worker="jira"} 3', result)
         self.assertNotIn("secret-value", result)
+        self.assertNotIn("Bad-Name", result)
+        self.assertNotIn('infraops_worker_failures_total{worker="dns_worker"}', result)
 
     def test_sanitize_strips_sensitive_and_non_scalars(self):
         cleaned = sanitize_fields(
