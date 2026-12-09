@@ -51,6 +51,34 @@ jobs:
           name: resolver-coverage
           path: coverage.xml
 
+  v237-artifact-acceptance:
+    # PR12-AUD-006: mandatory generated artifact job — must not silently skip.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - name: Prepare mandatory artifact fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+      - name: Run V2.37 production artifact acceptance
+        env:
+          INFRAOPS_REQUIRE_ARTIFACT_CI: '1'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          python -B -m unittest \
+            tests.test_v237_production_artifact_acceptance \
+            tests.test_v237_artifact_ast_runtime \
+            tests.test_upgrade_v237_write_path \
+            -v
+
   sandbox-integration:
     runs-on: ubuntu-latest
     steps:

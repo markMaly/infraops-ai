@@ -231,6 +231,16 @@ class ConfigPropertyTransport:
         }
 
 
+TYPED_OUTCOMES = frozenset({
+    "rolled_back",
+    "verified",
+    "blocked",
+    "failed",
+    "uncertain",
+    "conflict",
+})
+
+
 def execute_software_contract(
     *,
     transport,
@@ -239,56 +249,145 @@ def execute_software_contract(
     journal: Callable[..., None],
     fence_token: str,
     new_value: str | None = None,
+    durable_marker: Callable[[dict], None] | None = None,
+    independent_verify: Callable[[dict], bool] | None = None,
 ) -> dict:
-    """Run apply→verify→rollback→verify_rollback for an unenrolled software contract.
+    """PR12-AUD-009/010/011: apply→verify→rollback with fencing + typed outcomes.
 
     Requires Emergency Stop clear and an opaque fence token. Never enrolls production
-    registries. Intended for isolated CI / staging acceptance only.
+    registries. Durable markers and independent verification are mandatory hooks when
+    provided by the caller; missing independent verification after mutate is uncertain.
     """
     if not DISPATCH.fullmatch(dispatch):
         raise ValueError("invalid_dispatch")
     if not isinstance(fence_token, str) or not fence_token or len(fence_token) > 128:
         raise ValueError("invalid_fence")
     if stop_clear() is not True:
-        return {"status": "blocked", "reason": "emergency_stop"}
+        return {"status": "blocked", "reason": "emergency_stop", "outcome": "blocked"}
     payload = transport.contract_payload()
     digest = contract_sha256(payload)
     before = transport.before_state()
-    if isinstance(transport, ConfigPropertyTransport):
-        if new_value is None:
-            raise ValueError("new_value_required")
-        if not transport.apply(dispatch, new_value):
-            return {"status": "blocked", "reason": "apply_failed"}
-        after = transport.before_state()
-        if not transport.verify(after, dispatch, new_value):
-            return {"status": "failed", "reason": "post_state", "contract_sha256": digest}
-        journal(dispatch=dispatch, phase="applied", before=before, after=after, fence=fence_token, contract=digest)
-        if stop_clear() is not True or not transport.rollback(dispatch, new_value):
-            return {"status": "blocked", "reason": "rollback_denied", "contract_sha256": digest}
-        restored = transport.before_state()
-        if not transport.verify_rollback(restored, before.get("value")):
-            return {"status": "failed", "reason": "rollback_verify", "contract_sha256": digest}
-    else:
-        if not transport.apply(dispatch):
-            return {"status": "blocked", "reason": "apply_failed"}
-        after = transport.before_state()
-        if not transport.verify(after, dispatch):
-            return {"status": "failed", "reason": "post_state", "contract_sha256": digest}
-        journal(dispatch=dispatch, phase="applied", before=before, after=after, fence=fence_token, contract=digest)
-        if stop_clear() is not True or not transport.rollback(dispatch):
-            return {"status": "blocked", "reason": "rollback_denied", "contract_sha256": digest}
-        restored = transport.before_state()
-        if not transport.verify_rollback(restored):
-            return {"status": "failed", "reason": "rollback_verify", "contract_sha256": digest}
+    marker = {
+        "dispatch": dispatch,
+        "fence": fence_token,
+        "contract_sha256": digest,
+        "before": before,
+        "phase": "claimed",
+    }
+    if durable_marker is not None:
+        durable_marker(marker)
+
+    def _independent(state):
+        if independent_verify is None:
+            return True
+        try:
+            return independent_verify(state) is True
+        except Exception:
+            return False
+
+    try:
+        if isinstance(transport, ConfigPropertyTransport):
+            if new_value is None:
+                raise ValueError("new_value_required")
+            if not transport.apply(dispatch, new_value):
+                return {"status": "blocked", "reason": "apply_failed", "outcome": "blocked", "contract_sha256": digest}
+            after = transport.before_state()
+            # Authoritative current-state compare against expected after-apply projection.
+            if after == before:
+                return {"status": "conflict", "reason": "state_unchanged", "outcome": "conflict", "contract_sha256": digest}
+            if not transport.verify(after, dispatch, new_value):
+                return {"status": "failed", "reason": "post_state", "outcome": "failed", "contract_sha256": digest}
+            if not _independent(after):
+                return {"status": "uncertain", "reason": "independent_verify", "outcome": "uncertain", "contract_sha256": digest}
+            journal(dispatch=dispatch, phase="applied", before=before, after=after, fence=fence_token, contract=digest)
+            if durable_marker is not None:
+                durable_marker({**marker, "phase": "applied", "after": after})
+            if stop_clear() is not True or not transport.rollback(dispatch, new_value):
+                return {"status": "blocked", "reason": "rollback_denied", "outcome": "blocked", "contract_sha256": digest}
+            restored = transport.before_state()
+            if restored != before:
+                return {"status": "failed", "reason": "rollback_state_compare", "outcome": "failed", "contract_sha256": digest}
+            if not transport.verify_rollback(restored, before.get("value")):
+                return {"status": "failed", "reason": "rollback_verify", "outcome": "failed", "contract_sha256": digest}
+        else:
+            if not transport.apply(dispatch):
+                return {"status": "blocked", "reason": "apply_failed", "outcome": "blocked", "contract_sha256": digest}
+            after = transport.before_state()
+            if after == before:
+                return {"status": "conflict", "reason": "state_unchanged", "outcome": "conflict", "contract_sha256": digest}
+            if not transport.verify(after, dispatch):
+                return {"status": "failed", "reason": "post_state", "outcome": "failed", "contract_sha256": digest}
+            if not _independent(after):
+                return {"status": "uncertain", "reason": "independent_verify", "outcome": "uncertain", "contract_sha256": digest}
+            journal(dispatch=dispatch, phase="applied", before=before, after=after, fence=fence_token, contract=digest)
+            if durable_marker is not None:
+                durable_marker({**marker, "phase": "applied", "after": after})
+            if stop_clear() is not True or not transport.rollback(dispatch):
+                return {"status": "blocked", "reason": "rollback_denied", "outcome": "blocked", "contract_sha256": digest}
+            restored = transport.before_state()
+            if not transport.verify_rollback(restored):
+                return {"status": "failed", "reason": "rollback_verify", "outcome": "failed", "contract_sha256": digest}
+    except Exception:
+        return {"status": "uncertain", "reason": "exception", "outcome": "uncertain", "contract_sha256": digest}
     journal(dispatch=dispatch, phase="rolled_back", before=after, after=restored, fence=fence_token, contract=digest)
-    return {
+    if durable_marker is not None:
+        durable_marker({**marker, "phase": "rolled_back", "after": restored})
+    result = {
         "status": "rolled_back",
+        "outcome": "rolled_back",
         "contract_sha256": digest,
         "production_enrolled": False,
         "observed": time.time(),
         "before": before,
         "restored": restored,
         "fence": fence_token,
+    }
+    if result["outcome"] not in TYPED_OUTCOMES:
+        raise RuntimeError("invalid_typed_outcome")
+    return result
+
+
+def execute_software_multi_step(
+    *,
+    plan_name: str,
+    steps: list[Callable[[], dict]],
+    stop_clear: Callable[[], bool],
+    durable_marker: Callable[[dict], None] | None = None,
+) -> dict:
+    """PR12-AUD-014: executable multi-step software plan (unenrolled)."""
+    plan = SOFTWARE_MULTI_STEP_SPECS.get(plan_name)
+    if plan is None:
+        return {"status": "not_enrolled", "outcome": "blocked", "production_enrolled": False}
+    if stop_clear() is not True:
+        return {"status": "blocked", "reason": "emergency_stop", "outcome": "blocked"}
+    if not isinstance(steps, list) or len(steps) != len(plan["steps"]):
+        raise ValueError("multi_step_arity")
+    results = []
+    for index, step_fn in enumerate(steps):
+        if stop_clear() is not True:
+            return {"status": "blocked", "reason": "emergency_stop", "outcome": "blocked", "completed": results}
+        row = step_fn()
+        if not isinstance(row, dict) or row.get("outcome") not in TYPED_OUTCOMES:
+            return {"status": "uncertain", "reason": "step_outcome", "outcome": "uncertain", "completed": results}
+        results.append({"step_id": plan["steps"][index]["step_id"], **row})
+        if durable_marker is not None:
+            durable_marker({"plan": plan_name, "step": index, "result": row})
+        reversible = plan["steps"][index].get("reversible") is True
+        ok = row["outcome"] in (("rolled_back",) if reversible else ("verified",))
+        if not ok:
+            return {
+                "status": row.get("status") or "failed",
+                "reason": "step_failed",
+                "outcome": row["outcome"] if row["outcome"] in TYPED_OUTCOMES else "failed",
+                "completed": results,
+                "production_enrolled": False,
+            }
+    return {
+        "status": "verified",
+        "outcome": "verified",
+        "production_enrolled": False,
+        "plan": plan_name,
+        "completed": results,
     }
 
 

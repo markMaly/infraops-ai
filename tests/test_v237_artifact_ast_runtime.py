@@ -122,8 +122,9 @@ class V237ArtifactAstRuntimeTests(unittest.TestCase):
         # Compile/exec only the safety prefix through finalize helpers is heavy;
         # instead compile full executor and assert symbols resolve in ns.
         compile(executor, "executor.py", "exec")
-        # Import flattened symbols by executing in a throwaway module after
-        # injecting package-free stubs for relative imports already stripped.
+        # Phase XII: do not inject claim/finalize stubs into globals — only stdlib.
+        self.assertNotIn("claim_execution", ns)
+        self.assertNotIn("finalize_execution", ns)
         mod = types.ModuleType("infraops_generated_executor_v237")
         mod.__dict__.update(ns)
         # PR11-AUD-004: no soft-fail — NameError/ImportError/missing globals fail acceptance.
@@ -136,6 +137,11 @@ class V237ArtifactAstRuntimeTests(unittest.TestCase):
             "require_write_authority",
         ):
             self.assertTrue(callable(getattr(mod, critical, None)), critical)
+        # Real generated entrypoint symbol must exist without test harness injection.
+        self.assertTrue(
+            callable(getattr(mod, "decide", None)) or callable(getattr(mod, "main", None)),
+            "generated executor missing real entrypoint",
+        )
 
     def test_partial_safety_ledger_not_recreated(self):
         from resolver.execution_admission import ensure_execution_schema

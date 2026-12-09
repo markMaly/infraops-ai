@@ -58,6 +58,7 @@ MANDATORY_BY_SCOPE = {
         "unresolved_execution_claims",
         "stop_state_valid",
         "installed_artifact_hashes",
+        "running_process_identity",
     ),
     # Explicit software-install acceptance: engaged stop is allowed.
     "software_install": (
@@ -108,12 +109,41 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def verify_trusted_artifact_path(path: Path) -> Path:
+    """PR12-AUD-004: absolute regular file, trusted owner, no symlink/hardlink drift."""
+    import stat as statmod
+
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError("artifact_path_not_absolute")
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ValueError("artifact_missing") from exc
+    if statmod.S_ISLNK(info.st_mode):
+        raise ValueError("artifact_symlink_forbidden")
+    if not statmod.S_ISREG(info.st_mode):
+        raise ValueError("artifact_not_regular_file")
+    if info.st_nlink != 1:
+        raise ValueError("artifact_hardlink_forbidden")
+    uid = os.geteuid()
+    if info.st_uid not in (0, uid):
+        raise ValueError("artifact_untrusted_owner")
+    if info.st_mode & 0o022:
+        raise ValueError("artifact_writable_by_others")
+    return path
+
+
 def verify_installed_artifact_hashes(
     *,
     artifact_paths: dict[str, str],
     expected_hashes: dict[str, str],
 ) -> dict:
-    """Compare live installed files to expected digests from trusted deployment state."""
+    """Compare live installed files to expected digests from trusted deployment state.
+
+    PR12-AUD-004: paths must be trusted (absolute, regular, owner, no unsafe links)
+    and the digest must be stable across a re-hash while verification runs.
+    """
     if not isinstance(artifact_paths, dict) or not artifact_paths:
         raise ValueError("artifact_paths_required")
     if not isinstance(expected_hashes, dict) or not expected_hashes:
@@ -127,30 +157,48 @@ def verify_installed_artifact_hashes(
         expected = expected_hashes[key]
         if not isinstance(expected, str) or not HEX64.fullmatch(expected):
             raise ValueError(f"invalid_expected_hash:{key}")
-        path = Path(artifact_paths[key])
-        if not path.is_absolute() or not path.is_file():
-            raise ValueError(f"artifact_missing:{key}")
+        path = verify_trusted_artifact_path(Path(artifact_paths[key]))
+        before = path.lstat()
         found = file_sha256(path)
+        after = path.lstat()
+        if (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size) != (
+            after.st_dev,
+            after.st_ino,
+            after.st_mtime_ns,
+            after.st_size,
+        ):
+            raise ValueError(f"artifact_identity_changed:{key}")
+        found_again = file_sha256(path)
+        if found != found_again:
+            raise ValueError(f"artifact_hash_unstable:{key}")
         if found != expected:
             raise ValueError(f"artifact_hash_mismatch:{key}")
         observed[key] = found
-    return {"hashes": observed}
+    return {"hashes": observed, "trusted_paths": True}
 
 
 def read_process_identity(pid: int) -> dict:
-    """Linux /proc identity for a running service process."""
+    """Linux /proc identity for a running service process (exact cmdline bytes)."""
     if type(pid) is not int or pid <= 0:
         raise ValueError("invalid_pid")
     base = Path("/proc") / str(pid)
     if not base.is_dir():
         raise ValueError("process_not_found")
-    cmdline = (base / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
-    if not cmdline or len(cmdline) > 8192:
+    raw = (base / "cmdline").read_bytes()
+    if not raw or len(raw) > 8192:
         raise ValueError("cmdline_unreadable")
+    # Preserve exact /proc cmdline (NUL-separated). Also expose a display form.
+    cmdline_exact = raw.rstrip(b"\x00")
+    cmdline_display = raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
     exe = os.readlink(base / "exe")
     if not exe or len(exe) > 4096:
         raise ValueError("exe_unreadable")
-    return {"pid": pid, "cmdline": cmdline, "exe": exe}
+    return {
+        "pid": pid,
+        "cmdline": cmdline_display,
+        "cmdline_exact": cmdline_exact,
+        "exe": exe,
+    }
 
 
 def verify_running_process_identity(
@@ -158,30 +206,43 @@ def verify_running_process_identity(
     process_specs: list[dict],
     identity_reader=read_process_identity,
 ) -> dict:
-    """Require running processes match expected exe path and cmdline markers."""
+    """PR12-AUD-002/003: require agent+executor with exact /proc cmdline identity."""
     if not isinstance(process_specs, list) or not 1 <= len(process_specs) <= 8:
         raise ValueError("process_specs_required")
+    roles = []
     rows = []
     for spec in process_specs:
         if not isinstance(spec, dict):
             raise ValueError("invalid_process_spec")
+        role = spec.get("role")
+        if role not in ("agent", "executor"):
+            raise ValueError("process_role_required")
+        if role in roles:
+            raise ValueError("duplicate_process_role")
+        roles.append(role)
         pid = spec.get("pid")
         expected_exe = spec.get("exe")
-        markers = spec.get("cmdline_markers") or []
+        expected_cmdline = spec.get("cmdline_exact")
         if not isinstance(expected_exe, str) or not expected_exe.startswith("/") or len(expected_exe) > 4096:
             raise ValueError("expected_exe_required")
-        if not isinstance(markers, list) or not markers or len(markers) > 16:
-            raise ValueError("cmdline_markers_required")
+        if not isinstance(expected_cmdline, (bytes, bytearray)) or not expected_cmdline or len(expected_cmdline) > 8192:
+            # Allow JSON/CLI string form using NUL escapes via list of argv parts.
+            parts = spec.get("cmdline_argv")
+            if isinstance(parts, list) and parts and len(parts) <= 64 and all(isinstance(p, str) and p for p in parts):
+                expected_cmdline = "\x00".join(parts).encode("utf-8")
+            else:
+                raise ValueError("cmdline_exact_required")
         observed = identity_reader(pid)
         if observed.get("exe") != expected_exe and os.path.realpath(observed.get("exe") or "") != os.path.realpath(
             expected_exe
         ):
             raise ValueError("exe_mismatch")
-        cmdline = observed.get("cmdline") or ""
-        for marker in markers:
-            if not isinstance(marker, str) or marker not in cmdline:
-                raise ValueError("cmdline_marker_missing")
-        rows.append(observed)
+        found_cmd = observed.get("cmdline_exact")
+        if found_cmd != bytes(expected_cmdline):
+            raise ValueError("cmdline_exact_mismatch")
+        rows.append({"role": role, **{k: v for k, v in observed.items() if k != "cmdline_exact"}, "cmdline_exact_ok": True})
+    if set(roles) != {"agent", "executor"}:
+        raise ValueError("agent_and_executor_required")
     return {"processes": rows}
 
 
@@ -357,19 +418,58 @@ def evaluate(
                 checks["ready_endpoint"] = {"status": "FAIL", "error": "stop_not_bool"}
                 checks["stop_state_valid"] = {"status": "FAIL", "error": "stop_not_bool"}
             elif scope in ("software_install", "post_install") and runtime_stop is True:
-                # Engaged stop is a valid observed state for software install only.
-                checks["ready_endpoint"] = {
-                    "status": "PASS",
-                    "ready": ready.get("ready"),
-                    "unified_stop_active": True,
-                    "note": "stop_engaged_compatible_with_software_install",
-                }
-                checks["emergency_stop_clear"] = {"status": "FAIL", "source": "ready"}
-                checks["stop_state_valid"] = {"status": "PASS", "emergency_stop": True}
+                # PR12-AUD-001: engaged stop is compatible with install, but must
+                # never mask untrusted DB, unresolved claims, or inconsistent ready.
+                trusted = ready.get("trusted_database")
+                unresolved = ready.get("unresolved_claims")
+                if type(trusted) is not bool:
+                    checks["ready_endpoint"] = {"status": "FAIL", "error": "trusted_database_not_bool"}
+                    checks["stop_state_valid"] = {"status": "FAIL", "error": "ready_payload_incomplete"}
+                elif trusted is not True:
+                    checks["ready_endpoint"] = {"status": "FAIL", "error": "untrusted_database"}
+                    checks["stop_state_valid"] = {"status": "PASS", "emergency_stop": True}
+                elif type(unresolved) is not int or unresolved < 0:
+                    checks["ready_endpoint"] = {"status": "FAIL", "error": "unresolved_claims_invalid"}
+                    checks["stop_state_valid"] = {"status": "PASS", "emergency_stop": True}
+                elif unresolved > 0:
+                    checks["ready_endpoint"] = {
+                        "status": "FAIL",
+                        "error": "unresolved_claims",
+                        "count": unresolved,
+                    }
+                    checks["stop_state_valid"] = {"status": "PASS", "emergency_stop": True}
+                elif ready.get("ready") is True:
+                    checks["ready_endpoint"] = {"status": "FAIL", "error": "stop_ready_inconsistent"}
+                    checks["stop_state_valid"] = {"status": "FAIL", "error": "stop_ready_inconsistent"}
+                else:
+                    checks["ready_endpoint"] = {
+                        "status": "PASS",
+                        "ready": False,
+                        "unified_stop_active": True,
+                        "trusted_database": True,
+                        "unresolved_claims": unresolved,
+                        "note": "stop_engaged_compatible_with_software_install",
+                    }
+                    checks["emergency_stop_clear"] = {"status": "FAIL", "source": "ready"}
+                    checks["stop_state_valid"] = {"status": "PASS", "emergency_stop": True}
             elif ready.get("ready") is not True or rcode != 200:
                 checks["ready_endpoint"] = {"status": "FAIL", "error": rerr or f"http_{rcode}"}
             else:
-                checks["ready_endpoint"] = {"status": "PASS"}
+                # Even on ready=True, refuse incomplete identity fields when present-required.
+                trusted = ready.get("trusted_database")
+                unresolved = ready.get("unresolved_claims")
+                if trusted is not None and trusted is not True:
+                    checks["ready_endpoint"] = {"status": "FAIL", "error": "untrusted_database"}
+                elif unresolved is not None and (type(unresolved) is not int or unresolved < 0):
+                    checks["ready_endpoint"] = {"status": "FAIL", "error": "unresolved_claims_invalid"}
+                elif type(unresolved) is int and unresolved > 0:
+                    checks["ready_endpoint"] = {
+                        "status": "FAIL",
+                        "error": "unresolved_claims",
+                        "count": unresolved,
+                    }
+                else:
+                    checks["ready_endpoint"] = {"status": "PASS"}
                 if runtime_stop is False:
                     checks["emergency_stop_clear"] = {"status": "PASS"}
                     checks["stop_state_valid"] = {"status": "PASS", "emergency_stop": False}

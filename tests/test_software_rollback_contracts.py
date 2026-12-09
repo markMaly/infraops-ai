@@ -138,6 +138,56 @@ class SoftwareRollbackContractTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "blocked")
         self.assertEqual(result["reason"], "emergency_stop")
+        self.assertEqual(result["outcome"], "blocked")
+
+    def test_durable_marker_and_independent_verify(self):
+        state = {"ActiveState": "inactive", "InvocationID": "inv-0", "started_by": None}
+        markers = []
+
+        def read():
+            return dict(state)
+
+        def start(dispatch):
+            state.update({"ActiveState": "active", "InvocationID": "inv-1", "started_by": dispatch})
+            return True
+
+        def stop(dispatch):
+            state.update({"ActiveState": "inactive", "InvocationID": "inv-stop", "started_by": None})
+            return True
+
+        transport = contracts.SystemdStartTransport(
+            "infraops-agent.service",
+            read_state=read,
+            start=start,
+            stop_if_ours=stop,
+        )
+        result = contracts.execute_software_contract(
+            transport=transport,
+            dispatch="f" * 64,
+            stop_clear=lambda: True,
+            journal=lambda **kwargs: None,
+            fence_token="fence-durable",
+            durable_marker=markers.append,
+            independent_verify=lambda after: after.get("ActiveState") == "active",
+        )
+        self.assertEqual(result["outcome"], "rolled_back")
+        self.assertGreaterEqual(len(markers), 2)
+        self.assertEqual(markers[0]["phase"], "claimed")
+
+    def test_multi_step_unenrolled_executable(self):
+        def observe():
+            return {"status": "verified", "outcome": "verified"}
+
+        def mutate():
+            return {"status": "rolled_back", "outcome": "rolled_back"}
+
+        result = contracts.execute_software_multi_step(
+            plan_name="dns-then-app-start-v1",
+            steps=[observe, mutate],
+            stop_clear=lambda: True,
+        )
+        self.assertEqual(result["status"], "verified")
+        self.assertFalse(result["production_enrolled"])
 
 
 if __name__ == "__main__":

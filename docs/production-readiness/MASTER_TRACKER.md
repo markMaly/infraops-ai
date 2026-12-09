@@ -5,10 +5,14 @@ Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`
 Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
 Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-09 (Phase X — V2.37 production readiness gates)
+Updated: 2026-12-09 (Phase XII — runtime integrity; baseline `7ecaa49` CI green)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PR12-BASE | P0 | Phase XII baseline CI green | Documented | N/A | Tip `7ecaa49` 11/11 | PHASE12_STATUS | `7ecaa49` | PASS | — | — | Keep |
+| GP1.0 | PR12-AUD-001 | P0 | Stop must not mask readiness failures | Implemented | Done | Pending tip CI | `production_readiness.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR12-AUD-002 | P0 | Exact agent+executor process identity | Implemented | Done | Pending tip CI | readiness + deploy | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR12-AUD-006 | P0 | Mandatory artifact CI job | Implemented | Done | Pending tip CI | resolver-tests.yml | pending | Pending | fixtures | — | Resolver CI |
 | GP1.0 | PX-SIG-001 | P0 | Signature verifier never PASS on False | Implemented | Done | Tip `2b3164d` CI green | `m610_deployment_readiness.py` | `2b3164d` | PASS `48250791249` | signers file | — | Keep |
 | GP1.0 | PX-CLI-001 | P0 | Preflight CLI real verify_signature | Implemented | Done | Tip `2b3164d` CI green | readiness + deploy CLIs | `2b3164d` | PASS | — | — | Keep |
 | GP1.0 | PX-PRD-001 | P0 | NOT_CONFIGURED must not production GO | Implemented | Done | Tip `2b3164d` CI green | `production_readiness.py` | `2b3164d` | PASS | — | — | Keep |

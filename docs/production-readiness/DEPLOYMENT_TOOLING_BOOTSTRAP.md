@@ -76,3 +76,24 @@ Operator rule: the path passed to `--signers` in manual preflight **must match**
 | Release authorization | `/root/infraops-release-authorization.json` |
 | Allowed signers (canonical) | `/etc/infraops-allowed-signers` |
 | Deploy state | `/var/lib/infraops-deploy/state.json` |
+
+## Inventory before editing deploy config (no placeholders)
+
+```bash
+python3 -B /opt/infraops-auto/scripts/nuc_discovery.py | tee /root/infraops-nuc-inventory.json
+python3 -B /opt/infraops-auto/scripts/deploy.py --example-config > /tmp/infraops-deploy.example.json
+# Copy only discovered absolute paths into /root/infraops-deploy.json.
+# Required process_identity.agent/executor.unit values must match enrolled systemd units.
+```
+
+Manual apply always includes `--signers`:
+
+```bash
+python3 -B /opt/infraops-auto/scripts/deploy.py \
+  --repo /opt/infraops-auto \
+  --config /root/infraops-deploy.json \
+  --ref "$CANDIDATE" \
+  --authorization /root/infraops-release-authorization.json \
+  --signers /etc/infraops-allowed-signers \
+  --apply
+```

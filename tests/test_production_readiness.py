@@ -15,7 +15,12 @@ from scripts import production_readiness as ready
 
 class _Handler(BaseHTTPRequestHandler):
     health = {"status": "ok", "version": "2.37"}
-    ready_payload = {"ready": True, "unified_stop_active": False}
+    ready_payload = {
+        "ready": True,
+        "unified_stop_active": False,
+        "trusted_database": True,
+        "unresolved_claims": 0,
+    }
 
     def log_message(self, *args):
         return
@@ -43,7 +48,12 @@ class ProductionReadinessTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         _Handler.health = {"status": "ok", "version": "2.37"}
-        _Handler.ready_payload = {"ready": True, "unified_stop_active": False}
+        _Handler.ready_payload = {
+            "ready": True,
+            "unified_stop_active": False,
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
 
     def _db(self, folder, *, stop=False, ledgers=True):
         path = Path(folder) / "history.db"
@@ -74,24 +84,28 @@ class ProductionReadinessTests(unittest.TestCase):
         paths = {"agent_path": str(agent.resolve()), "executor_path": str(executor.resolve())}
         specs = [
             {
+                "role": "agent",
                 "pid": 4242,
                 "exe": "/usr/bin/python3",
-                "cmdline_markers": ["app.py"],
+                "cmdline_argv": ["/usr/bin/python3", str(agent.resolve())],
             },
             {
+                "role": "executor",
                 "pid": 4243,
                 "exe": "/usr/bin/python3",
-                "cmdline_markers": ["executor.py"],
+                "cmdline_argv": ["/usr/bin/python3", str(executor.resolve())],
             },
         ]
 
         def reader(pid):
             for spec in specs:
                 if spec["pid"] == pid:
+                    exact = "\x00".join(spec["cmdline_argv"]).encode("utf-8")
                     return {
                         "pid": pid,
                         "exe": spec["exe"],
-                        "cmdline": f"/usr/bin/python3 {spec['cmdline_markers'][0]}",
+                        "cmdline": " ".join(spec["cmdline_argv"]),
+                        "cmdline_exact": exact,
                     }
             raise ValueError("process_not_found")
 
@@ -170,7 +184,12 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertIn("resolver_settings", report["failed"])
 
     def test_engaged_stop_compatible_with_software_install(self):
-        _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
+        _Handler.ready_payload = {
+            "ready": False,
+            "unified_stop_active": True,
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
         with tempfile.TemporaryDirectory() as folder:
             paths, hashes, specs, reader = self._artifacts(folder)
             state = Path(folder) / "state.json"
@@ -198,7 +217,12 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertFalse(report["physical_writes_authorized"])
 
     def test_engaged_stop_blocks_recovery_execution_scope(self):
-        _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
+        _Handler.ready_payload = {
+            "ready": False,
+            "unified_stop_active": True,
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
@@ -216,7 +240,12 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertIn("emergency_stop_clear", report["failed"])
 
     def test_engaged_stop_blocks_production_scope(self):
-        _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
+        _Handler.ready_payload = {
+            "ready": False,
+            "unified_stop_active": True,
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")
@@ -315,7 +344,12 @@ class ProductionReadinessTests(unittest.TestCase):
             paths, hashes, specs, reader = self._artifacts(folder)
 
             def stale_reader(pid):
-                return {"pid": pid, "exe": "/usr/bin/python3", "cmdline": "python3 old-app.py"}
+                return {
+                    "pid": pid,
+                    "exe": "/usr/bin/python3",
+                    "cmdline": "python3 old-app.py",
+                    "cmdline_exact": b"python3\x00old-app.py",
+                }
 
             state = Path(folder) / "state.json"
             state.write_text(
@@ -339,6 +373,65 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(report["decision"], "NO_GO")
         self.assertIn("running_process_identity", report["failed"])
 
+    def test_stop_does_not_mask_unresolved_claims(self):
+        """PR12-AUD-001: engaged stop must not hide readiness failures."""
+        _Handler.ready_payload = {
+            "ready": False,
+            "unified_stop_active": True,
+            "trusted_database": True,
+            "unresolved_claims": 3,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
+            state = Path(folder) / "state.json"
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
+            db = self._db(folder, stop=True)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="software_install",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=reader,
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("ready_endpoint", report["failed"])
+        self.assertEqual(report["checks"]["ready_endpoint"].get("error"), "unresolved_claims")
+
+    def test_missing_executor_role_fails_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
+            specs = [specs[0]]  # agent only
+            state = Path(folder) / "state.json"
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=reader,
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("running_process_identity", report["failed"])
+
     def test_version_mismatch_no_go(self):
         report = ready.evaluate(
             health_url=self.base + "/health",
@@ -350,7 +443,12 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertIn("version", report["failed"])
 
     def test_stop_observation_conflict_no_go(self):
-        _Handler.ready_payload = {"ready": True, "unified_stop_active": False}
+        _Handler.ready_payload = {
+            "ready": True,
+            "unified_stop_active": False,
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")

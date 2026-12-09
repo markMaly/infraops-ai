@@ -105,13 +105,25 @@ python3 -B /opt/infraops-auto/scripts/production_readiness.py \
   --expected-version 2.37 \
   --expected-commit "$CANDIDATE" \
   --state-path /var/lib/infraops-deploy/state.json \
-  --database /REPLACE/host-visible/history.db \
-  --agent-path /REPLACE/installed/app.py \
-  --executor-path /REPLACE/installed/executor.py \
-  --process-spec '{"pid":REPLACE,"exe":"/usr/bin/python3","cmdline_markers":["app.py"]}' \
-  --process-spec '{"pid":REPLACE,"exe":"/usr/bin/python3","cmdline_markers":["executor.py"]}' \
+  --database "$(jq -r '.database_paths[0]' /root/infraops-deploy.json)" \
+  --agent-path "$(jq -r '.agent_path' /root/infraops-deploy.json)" \
+  --executor-path "$(jq -r '.executor_path' /root/infraops-deploy.json)" \
+  --process-spec "$(python3 - <<'PY'
+import json,subprocess
+from pathlib import Path
+cfg=json.loads(Path('/root/infraops-deploy.json').read_text())
+for role in ('agent','executor'):
+    unit=cfg['process_identity'][role]['unit']
+    raw=subprocess.check_output(['systemctl','show',f'--property=MainPID','--',unit],text=True)
+    pid=int(raw.strip().split('=',1)[1])
+    cmdline=Path(f'/proc/{pid}/cmdline').read_bytes().rstrip(b'\\x00').split(b'\\x00')
+    print(json.dumps({'role':role,'pid':pid,'exe':'/usr/bin/python3','cmdline_argv':[p.decode() for p in cmdline]}))
+PY
+)" \
   --scope production
 ```
+
+Discover inventory first: `python3 -B /opt/infraops-auto/scripts/nuc_discovery.py`.
 
 `NOT_CONFIGURED` mandatory checks never produce production `GO`. `/ready` is required for production scope. AUD-009 requires installed artifact digests + running process identity (HTTP 200 alone is insufficient).
 

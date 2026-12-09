@@ -25,17 +25,26 @@ import urllib.request
 
 
 EXAMPLE = {
-	'database_paths': ['/REPLACE/host-visible/history.db'],
-	'executor_ledger_paths': ['/REPLACE/executor/audit/operations.jsonl'],
-	'quiescence_targets': [{'kind':'docker','id':'REPLACE-container-id'}, {'kind':'systemd','id':'REPLACE-executor.service'}],
-	'agent_path': '/REPLACE/installed/app.py',
-	'executor_path': '/REPLACE/installed/executor.py',
+	# Fill from: python3 -B scripts/nuc_discovery.py  (read-only inventory)
+	'database_paths': ['/var/lib/infraops/history.db'],
+	'executor_ledger_paths': ['/var/lib/infraops-executor/audit/operations.jsonl'],
+	'quiescence_targets': [
+		{'kind': 'systemd', 'id': 'infraops-agent.service'},
+		{'kind': 'systemd', 'id': 'infraops-executor.service'},
+	],
+	'agent_path': '/opt/infraops/app.py',
+	'executor_path': '/opt/infraops/executor.py',
 	'state_path': '/var/lib/infraops-deploy/state.json',
 	'backup_root': '/var/lib/infraops-deploy/backups',
-	'command_cwd': '/REPLACE/service-directory',
-	'stop_commands': [['systemctl', 'stop', 'REPLACE-agent.service'], ['systemctl', 'stop', 'REPLACE-executor.service']],
-	'start_commands': [['systemctl', 'start', 'REPLACE-executor.service'], ['systemctl', 'start', 'REPLACE-agent.service']],
+	'command_cwd': '/opt/infraops',
+	'stop_commands': [['systemctl', 'stop', 'infraops-agent.service'], ['systemctl', 'stop', 'infraops-executor.service']],
+	'start_commands': [['systemctl', 'start', 'infraops-executor.service'], ['systemctl', 'start', 'infraops-agent.service']],
 	'health_url': 'http://127.0.0.1:8090/health',
+	# PR12-AUD-005: map roles to enrolled systemd units for post-install process identity.
+	'process_identity': {
+		'agent': {'kind': 'systemd', 'unit': 'infraops-agent.service'},
+		'executor': {'kind': 'systemd', 'unit': 'infraops-executor.service'},
+	},
 }
 
 
@@ -171,6 +180,15 @@ def load_config(path):
 	validate_database_paths(config)
 	validate_executor_ledgers(config)
 	validate_quiescence_targets(config)
+	identity = config.get('process_identity')
+	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
+		raise ValueError('process_identity must define agent and executor')
+	for role, row in identity.items():
+		if not isinstance(row, dict) or row.get('kind') != 'systemd':
+			raise ValueError('process_identity entries must be systemd units')
+		unit = row.get('unit')
+		if not isinstance(unit, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service', unit) or 'REPLACE' in unit:
+			raise ValueError(f'Configure an actual process_identity.{role}.unit')
 	return config
 
 
@@ -472,13 +490,59 @@ def check_health(config, version, attempts=30):
 	raise RuntimeError(f'Health/version check failed for {version}')
 
 
-def check_production_readiness(config, version, commit, *, state_file=None, expected_hashes=None):
+def _systemd_main_pid(unit):
+	raw = run(['/usr/bin/systemctl', 'show', '--property=MainPID,ActiveState', '--', unit], timeout=8).decode()
+	fields = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+	if fields.get('ActiveState') != 'active':
+		raise RuntimeError('process_unit_not_active:' + unit)
+	pid = int(fields.get('MainPID') or '0')
+	if pid <= 0:
+		raise RuntimeError('process_pid_unavailable:' + unit)
+	return pid
+
+
+def collect_process_specs(config, *, identity_reader=None):
+	"""PR12-AUD-005: build agent+executor process specs from live enrolled units."""
+	spec = importlib.util.spec_from_file_location(
+		'infraops_production_readiness',
+		Path(__file__).resolve().with_name('production_readiness.py'),
+	)
+	mod = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(mod)
+	reader = identity_reader or mod.read_process_identity
+	identity = config.get('process_identity')
+	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
+		raise ValueError('process_identity_agent_executor_required')
+	rows = []
+	for role in ('agent', 'executor'):
+		row = identity[role]
+		if not isinstance(row, dict) or row.get('kind') != 'systemd':
+			raise ValueError('process_identity_systemd_required')
+		unit = row.get('unit')
+		if not isinstance(unit, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service', unit):
+			raise ValueError('process_identity_unit_invalid')
+		pid = _systemd_main_pid(unit)
+		observed = reader(pid)
+		artifact = config['agent_path' if role == 'agent' else 'executor_path']
+		# Exact cmdline must include the enrolled installed artifact path.
+		exact = observed.get('cmdline_exact')
+		if not isinstance(exact, (bytes, bytearray)) or artifact.encode() not in exact:
+			raise RuntimeError('process_cmdline_missing_artifact:' + role)
+		rows.append({
+			'role': role,
+			'pid': pid,
+			'exe': observed.get('exe'),
+			'cmdline_exact': bytes(exact),
+		})
+	return rows
+
+
+def check_production_readiness(config, version, commit, *, state_file=None, expected_hashes=None, process_specs=None):
 	"""Require production_readiness GO after /health version match.
 
 	Pending deploy markers remain until install() returns successfully, so this
-	gate checks live health/ready/database + installed artifact digests (AUD-009).
-	Operator post-deploy commands re-check commit + pending clearance + process
-	identity via scripts/production_readiness.py.
+	gate checks live health/ready/database + installed artifact digests + process
+	identity (PR12-AUD-005) before success is persisted by the caller.
 	"""
 	spec = importlib.util.spec_from_file_location(
 		'infraops_production_readiness',
@@ -496,6 +560,8 @@ def check_production_readiness(config, version, commit, *, state_file=None, expe
 		'agent_path': config['agent_path'],
 		'executor_path': config['executor_path'],
 	}
+	if process_specs is None:
+		process_specs = collect_process_specs(config, identity_reader=mod.read_process_identity)
 	report = mod.evaluate(
 		health_url=config['health_url'],
 		ready_url=ready_url,
@@ -506,6 +572,8 @@ def check_production_readiness(config, version, commit, *, state_file=None, expe
 		scope='post_install',
 		artifact_paths=artifact_paths,
 		expected_artifact_hashes=expected_hashes,
+		process_specs=process_specs,
+		process_identity_reader=mod.read_process_identity,
 	)
 	if report.get('decision') != 'GO':
 		raise RuntimeError('Production readiness NO_GO: ' + ','.join(report.get('failed') or ['unknown']))

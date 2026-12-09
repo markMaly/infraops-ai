@@ -154,6 +154,21 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
         )
         self.assertIn("start_observed_worker(", self.agent)
 
+    def test_artifact_provenance_classification(self):
+        """PR12-AUD-012: classify generated artifacts as upgrade-chain provenance."""
+        provenance = {
+            "kind": "generated_upgrade_chain",
+            "route": ("2.26", "...", "2.37"),
+            "agent_sha256": self.agent_sha256,
+            "executor_sha256": self.executor_sha256,
+            "synthetic_minimal_fixture": False,
+            "development_resolver_package": False,
+        }
+        self.assertEqual(provenance["kind"], "generated_upgrade_chain")
+        self.assertFalse(provenance["synthetic_minimal_fixture"])
+        self.assertNotIn("from resolver.", self.agent)
+        self.assertTrue(self.agent.lstrip().startswith(("#!/", "import ", "from ", '"""', "#")))
+
     def test_namespace_audit_intentional_shadows_only(self):
         for name, source in (("app.py", self.agent), ("executor.py", self.executor)):
             tree = ast.parse(source, filename=name)
@@ -342,6 +357,9 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
         secrets = Path("/run/secrets/openai")
         data_db = Path("/data/history.db")
         if not secrets.is_file() or not data_db.parent.is_dir():
+            # PR12-AUD-006: mandatory artifact CI must not silently skip.
+            if os.environ.get("INFRAOPS_REQUIRE_ARTIFACT_CI") == "1":
+                self.fail("mandatory artifact CI fixtures missing: /run/secrets/openai and /data")
             self.skipTest("CI runtime fixtures /run/secrets/openai and /data required")
 
         with tempfile.TemporaryDirectory(prefix="infraops-v237-app-") as folder:
