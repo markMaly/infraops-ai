@@ -307,6 +307,8 @@ def readiness(
             }
             if auth.get("authorized") is not True:
                 raise PermissionError(auth.get("reason") or "unauthorized")
+            if auth.get("scope") != "software_install_only":
+                raise PermissionError("scope_not_software_install")
             if auth.get("physical_writes") is not False:
                 raise PermissionError("physical_writes_not_false")
             result["release_authorized"] = True

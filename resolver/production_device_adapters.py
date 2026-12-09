@@ -172,13 +172,28 @@ def forward_step_token_authorized(target,dispatch):
         return False
 
 def _authority_evidence(config, *, device="local"):
+    """Build management/dependency evidence without fabricating probe success.
+
+    Dependency health must come from a real independent probe; synthesizing
+    ``ok: True`` soft-opened production writes.
+    """
     import time
     now=time.time()
-    source="local_reader" if config.get("management_independent") is True else "trusted_probe"
-    return (
-        {"independent": config.get("management_independent") is True, "observed": now, "source": source, "device": device},
-        {"ok": True, "observed": now, "source": "trusted_probe", "device": device},
-    )
+    independent = config.get("management_independent") is True
+    management = {
+        "independent": independent,
+        "observed": now,
+        "source": "local_reader" if independent else "unverified",
+        "device": device,
+    }
+    dependency = {
+        "ok": False,
+        "observed": now,
+        "source": "unverified",
+        "device": device,
+        "reason": "dependency_probe_required",
+    }
+    return management, dependency
 
 
 def production_service_write(config,device,unit,action,dispatch,before,ssh,*,forward=False):
@@ -240,7 +255,9 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         applied=None
         _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
+    final=_finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
+    if not isinstance(final, dict) or final.get("status") != "ok":
+        return False
     return applied is True
 
 def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
@@ -292,7 +309,9 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
         applied=None
         _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
+    final=_finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
+    if not isinstance(final, dict) or final.get("status") != "ok":
+        return False
     return applied is True
 
 
@@ -350,7 +369,9 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
         applied=None
         _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
+    final=_finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
+    if not isinstance(final, dict) or final.get("status") != "ok":
+        return False
     return applied is True
 
 

@@ -195,6 +195,40 @@ class DeploymentTests(unittest.TestCase):
 				DEPLOY.install(self.config, plan, {})
 			lifecycle.assert_not_called()
 
+	def test_post_write_hash_mismatch_blocks_start(self):
+		plan = self.plan()
+		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
+		real_write = DEPLOY.atomic_write
+		tampered = {'done': False}
+		seen = []
+
+		def write_then_tamper(path, data, metadata=None):
+			real_write(path, data, metadata)
+			agent_path = Path(self.config['agent_path'])
+			executor_path = Path(self.config['executor_path'])
+			# One-shot tamper only for the candidate executor write.
+			if (
+				not tampered['done']
+				and path == executor_path
+				and data == sources['executor_path']
+				and agent_path.read_bytes() == sources['agent_path']
+			):
+				agent_path.write_bytes(b'tampered')
+				tampered['done'] = True
+
+		def track_lifecycle(config, key):
+			seen.append(key)
+
+		with mock.patch.object(DEPLOY, 'lifecycle', side_effect=track_lifecycle), mock.patch.object(
+			DEPLOY, 'atomic_write', side_effect=write_then_tamper
+		), mock.patch.object(DEPLOY, 'check_health'), mock.patch.object(DEPLOY, 'check_production_readiness'):
+			with self.assertRaisesRegex(RuntimeError, 'Candidate hash mismatch'):
+				DEPLOY.install(self.config, plan, sources)
+		self.assertTrue(tampered['done'])
+		self.assertEqual(seen[0], 'stop_commands')
+		# Originals restored after failed candidate write (before start).
+		self.assertEqual(Path(self.config['agent_path']).read_bytes(), agent('2.30'))
+
 	def test_prepare_failure_cannot_stop_services(self):
 		with mock.patch.object(DEPLOY, 'materialize'), mock.patch.object(DEPLOY, 'run', side_effect=RuntimeError('test failure')), mock.patch.object(DEPLOY, 'lifecycle') as lifecycle:
 			with self.assertRaisesRegex(RuntimeError, 'test failure'):
@@ -202,8 +236,29 @@ class DeploymentTests(unittest.TestCase):
 			lifecycle.assert_not_called()
 
 	def test_noninteractive_apply_is_rejected(self):
-		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', ['deploy', '--repo', str(self.repo), '--config', 'unused', '--apply']), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO):
-			with self.assertRaisesRegex(ValueError, 'interactive terminal'):
+		argv = [
+			'deploy', '--repo', str(self.repo), '--config', 'unused', '--apply',
+			'--authorization', '/tmp/auth.json', '--signers', '/tmp/signers',
+		]
+		from scripts import deployment_gates as gates
+		from scripts import auto_deploy
+		from scripts import release_authorization as auth
+		signers = Path('/tmp/signers')
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', argv), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO), mock.patch.object(gates, 'verify_signers_file', return_value=signers), mock.patch.object(auto_deploy, 'verify_signed_revision'), mock.patch.object(auth, 'verify_candidate_authorized', return_value={'authorized': True, 'scope': 'software_install_only', 'physical_writes': False}):
+			# Ensure bare imports inside deploy.main resolve to the patched modules.
+			sys_modules = {
+				'deployment_gates': gates,
+				'auto_deploy': auto_deploy,
+				'release_authorization': auth,
+			}
+			with mock.patch.dict('sys.modules', sys_modules):
+				with self.assertRaisesRegex(ValueError, 'interactive terminal'):
+					DEPLOY.main()
+			prepare.assert_not_called()
+
+	def test_apply_requires_authorization_and_signers(self):
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', ['deploy', '--repo', str(self.repo), '--config', 'unused', '--apply']), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO):
+			with self.assertRaises(SystemExit):
 				DEPLOY.main()
 			prepare.assert_not_called()
 

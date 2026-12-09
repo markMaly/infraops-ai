@@ -89,6 +89,53 @@ class ReleaseAuthorizationTests(unittest.TestCase):
         self.assertFalse(result["authorized"])
         self.assertEqual(result["reason"], "authorization_expired")
 
+    def test_observe_only_never_authorizes_software_install(self):
+        commit = "f" * 40
+        import time
+
+        self.path.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "authorized_commit": commit,
+                    "authorized_by": "op",
+                    "authorized_at": time.time(),
+                    "scope": "observe_only",
+                    "physical_writes": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        if os.name == "posix":
+            os.chmod(self.path, 0o600)
+        result = auth.verify_candidate_authorized(self.path, commit)
+        self.assertFalse(result["authorized"])
+        self.assertEqual(result["reason"], "scope_not_software_install")
+
+    def test_future_timestamp_rejected(self):
+        commit = "1" * 40
+        import time
+
+        now = time.time()
+        self.path.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "authorized_commit": commit,
+                    "authorized_by": "op",
+                    "authorized_at": now + 3600,
+                    "scope": "software_install_only",
+                    "physical_writes": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        if os.name == "posix":
+            os.chmod(self.path, 0o600)
+        result = auth.verify_candidate_authorized(self.path, commit, now=now)
+        self.assertFalse(result["authorized"])
+        self.assertEqual(result["reason"], "authorization_timestamp_in_future")
+
 
 if __name__ == "__main__":
     unittest.main()

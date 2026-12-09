@@ -686,12 +686,19 @@ def install(config, plan, sources):
 			observe_quiescence(config,stopped=True)
 			stop_confirmed=True
 			touched = True
+			candidate_hashes = {key: digest(data) for key, data in sources.items()}
 			for key, data in sources.items():
 				atomic_write(Path(config[key]), data, metadata[key])
+			# Fail closed if live candidate digests drift after write.
+			live = installed_sources(config)
+			for key, expected in candidate_hashes.items():
+				if digest(live[key]) != expected:
+					raise ValueError(f'Candidate hash mismatch after write: {key}')
 			# Persist the boundary before startup: the candidate may migrate the
 			# database or dispatch an external operation even if startup fails.
 			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
 			marker['candidate_start_attempted']=True
+			marker['candidate_hashes']=candidate_hashes
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
@@ -756,8 +763,8 @@ def main():
 	parser.add_argument('--config', type=Path)
 	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
 	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
-	parser.add_argument('--authorization', type=Path, help='Optional private release authorization bound to exact SHA')
-	parser.add_argument('--signers', type=Path, help='SSH allowedSignersFile for trusted signature preflight')
+	parser.add_argument('--authorization', type=Path, help='Private release authorization bound to exact SHA (required for --apply)')
+	parser.add_argument('--signers', type=Path, help='SSH allowedSignersFile (required for --apply)')
 	parser.add_argument('--preflight-only', action='store_true', help='Run readiness diagnostics and exit')
 	parser.add_argument('--example-config', action='store_true')
 	args = parser.parse_args()
@@ -770,6 +777,10 @@ def main():
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
 	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
+	try:
+		import deployment_gates
+	except ImportError:
+		from scripts import deployment_gates
 	if args.preflight_only:
 		try:
 			import m610_deployment_readiness as readiness
@@ -780,11 +791,12 @@ def main():
 			raise ValueError('Preflight requires a 40-character Git SHA1 candidate')
 		verify = None
 		if args.signers is not None:
+			signers = deployment_gates.verify_signers_file(args.signers)
 			try:
 				import auto_deploy
 			except ImportError:
 				from scripts import auto_deploy
-			def verify(candidate_sha, _signers=args.signers, _repo=args.repo):
+			def verify(candidate_sha, _signers=signers, _repo=args.repo):
 				auto_deploy.verify_signed_revision(_repo, _signers, candidate_sha)
 				return True
 		report = readiness.readiness(
@@ -802,13 +814,28 @@ def main():
 	if not args.apply:
 		print('PREVIEW ONLY. No candidate code, service commands or deployment writes executed.')
 		return
-	if args.authorization is not None:
-		import release_authorization
-		if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
-			raise ValueError('Authorization requires a 40-character Git SHA1 candidate')
-		auth = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
-		if auth.get('authorized') is not True:
-			raise PermissionError('release_authorization_required:' + str(auth.get('reason')))
+	if args.authorization is None or args.signers is None:
+		parser.error('--apply requires --authorization and --signers')
+	if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
+		raise ValueError('Apply requires a 40-character Git SHA1 candidate')
+	signers = deployment_gates.verify_signers_file(args.signers)
+	try:
+		import auto_deploy
+	except ImportError:
+		from scripts import auto_deploy
+	auto_deploy.verify_signed_revision(args.repo, signers, plan['commit'])
+	import release_authorization
+	auth = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
+	gates = deployment_gates.evaluate_software_install_gates(
+		signature_ok=True,
+		authorization=auth,
+		preflight_decision='GO',
+		readiness_decision=None,
+	)
+	if gates.get('decision') != 'PREFLIGHT_OK' or auth.get('authorized') is not True:
+		raise PermissionError('release_authorization_required:' + str(auth.get('reason') or gates.get('failed')))
+	if auth.get('scope') != 'software_install_only' or auth.get('physical_writes') is not False:
+		raise PermissionError('release_scope_not_software_install')
 	if sys.platform != 'linux' or not sys.stdin.isatty():
 		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
 	if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:

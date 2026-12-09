@@ -69,10 +69,10 @@ def verify_candidate_authorized(path: Path, candidate: str, *, now: float | None
             "scope": auth["scope"],
             "physical_writes": False,
         }
-    if auth["scope"] == "denied":
+    if auth["scope"] != "software_install_only":
         return {
             "authorized": False,
-            "reason": "scope_denied",
+            "reason": "scope_denied" if auth["scope"] == "denied" else "scope_not_software_install",
             "candidate": candidate,
             "scope": auth["scope"],
             "physical_writes": False,
@@ -100,7 +100,7 @@ def verify_candidate_authorized(path: Path, candidate: str, *, now: float | None
         "authorized": True,
         "reason": "ok",
         "candidate": candidate,
-        "scope": auth["scope"],
+        "scope": "software_install_only",
         "physical_writes": False,
         "authorized_by": auth["authorized_by"],
         "authorized_at": auth["authorized_at"],

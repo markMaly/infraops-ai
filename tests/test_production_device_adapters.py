@@ -130,6 +130,29 @@ class ProductionHostFlows(unittest.TestCase):
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
             ))
         finalize.assert_called_once_with(claim, applied=True, fence_token=9, dispatched=True)
+
+    def test_service_write_finalize_reject_after_apply_is_not_success(self):
+        config={"device_fencing":"host-helper-v1"}
+        ssh=Mock(return_value=(0,"applied"))
+        claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
+        with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
+            adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_claim_before_production_write",return_value=claim
+        ),patch.object(
+            adapter,"_finalize_production_write",return_value={"status":"rejected","reason":"finalize_cas_lost"}
+        ),patch.object(adapter,"executor_stop_active",return_value=False):
+            self.assertFalse(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+            ))
+        ssh.assert_called_once()
+
+    def test_authority_evidence_never_fabricates_dependency_ok(self):
+        management, dependency = adapter._authority_evidence({"management_independent": True}, device="dns1")
+        self.assertTrue(management["independent"])
+        self.assertIs(dependency.get("ok"), False)
+        self.assertEqual(dependency.get("reason"), "dependency_probe_required")
     def test_unenrolled_service_never_calls_ssh(self):
         ssh=Mock()
         self.assertFalse(adapter.production_service_write({},"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
