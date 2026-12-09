@@ -3,11 +3,23 @@
 **Release candidate status: NO-GO for production physical writes**  
 **Software RC status: CONTINUING on PR #3 (Phase VIII — direct NUC deployability)**  
 **Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`**  
+**Software tip (claim/finalize + v2.37): see latest commit on branch; do not treat docs as SHA pin**  
 **Phase VIII status: see `PHASE8_STATUS.md`**  
 **Phase VII green software candidate: `200be68de5029fe7b5261654e7fe823fdc8a6442`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
+
+### Phase VIII follow-up decisions (evidence-based)
+
+| Decision | Result | Evidence |
+|----------|--------|----------|
+| Production write path claim/finalize | Software implemented | `production_device_adapters` + fenced `routeros_access_repair`; tests in CI |
+| Flatten packages tip adapters | Software implemented | manifest `2.37` / `upgrade-infraops-v237.py` |
+| Deploy success beyond `/health` | Software implemented | `deploy.check_production_readiness` + agent `/ready` |
+| Automatic physical recovery Mode 1 | **NO-GO** | Unaccepted physical writes; empty production rollback/multi-step registries |
+| Merge to main / trigger NUC deploy | **NO** | Operator authorization required separately |
+| Permanent staging VM | **NOT REQUIRED** | GitHub Actions isolation retained |
 
 | Capability | Implementation | Unit | Integration | Live | Accepted |
 |------------|----------------|------|-------------|------|----------|
