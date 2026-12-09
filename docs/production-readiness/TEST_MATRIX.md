@@ -25,3 +25,5 @@
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.
 
 Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).
+
+Phase XIV: `tests/test_phase14_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.

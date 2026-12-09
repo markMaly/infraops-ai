@@ -1,15 +1,15 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase X — V2.37 production readiness)**  
-**Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`**  
+**Software RC status: CONTINUING on PR #3 (Phase XIV — recovery/rollback/enrollment functional closure)**  
+**Phase XIV audited HEAD: `1cefce7ba2722d90df49a6f4c9f07f671affc1d4`**  
 **Software tip: see latest commit on branch; do not treat docs as SHA pin**  
-**Phase X status: see `PHASE10_STATUS.md`**  
-**Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`**  
-**Phase VII green software candidate: `200be68de5029fe7b5261654e7fe823fdc8a6442`**  
+**Phase XIV status: see `PHASE14_STATUS.md`**  
+**Phase XII status: see `PHASE12_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED**  
-**Branch:** `fix/bug-201-202-forward-quarantine`
+**Branch:** `fix/bug-201-202-forward-quarantine`  
+**Automatic recovery Mode 1: NO-GO** (production registries empty; isolated enrollment only)
 
 ### Phase X software gate decisions
 

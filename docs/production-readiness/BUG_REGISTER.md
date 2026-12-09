@@ -26,3 +26,8 @@
 | PX-PRD-001 | P0 | Fixed (software) | Post-deploy ready | NOT_CONFIGURED counted as GO | mandatory-by-scope |
 | PX-LED-001 | P0 | Fixed (software) | V2.37 ledgers | Missing ledger skip / partial recreate | readiness + ensure_execution_schema |
 | PX-STOP-001 | P0 | Fixed (software) | Emergency Stop | Missing/invalid could clear via defaults | fail-closed settings load |
+| PR14-OPTMARK | P0 | Fixed (software) | Software recovery | Optional durable_marker callback | mandatory `software_recovery_ledger` |
+| PR14-FAILOPEN | P0 | Fixed (software) | Software recovery | `independent_verify is None → True` | missing verifier blocks |
+| PR14-FENCESTR | P0 | Fixed (software) | Software recovery | Arbitrary fence strings authorized apply | platform_fences int + reservation |
+| PR14-ALWAYS RB | P0 | Fixed (software) | Software recovery | Apply always rolled back | `mode=recovery` vs `rollback_exercise` |
+| PR14-ENROLL | P1 | Fixed (software) | Enrollment | Validate-only; no enroll lifecycle | durable enroll/suspend/revoke store |
