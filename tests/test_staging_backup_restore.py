@@ -54,6 +54,24 @@ class StagingBackupRestoreTests(unittest.TestCase):
         result = restore_backup(backup=bad, destination=self.root / "out.sqlite")
         self.assertEqual(result["status"], "rejected")
 
+    def test_missing_safety_table_rejected(self):
+        incomplete = self.root / "incomplete.sqlite"
+        with sqlite3.connect(incomplete) as db:
+            db.execute("CREATE TABLE recovery_reservations(target TEXT)")
+        check = validate_backup(incomplete)
+        self.assertFalse(check["ok"])
+        self.assertEqual(check.get("reason"), "missing_tables")
+        self.assertIn("jira_outbox", check.get("missing") or [])
+
+    def test_restore_refuses_overwrite_without_flag(self):
+        backup = create_verified_backup(self.db, self.root / "backups")
+        dest = self.root / "exists.sqlite"
+        dest.write_text("keep", encoding="utf-8")
+        result = restore_backup(backup=backup, destination=dest)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(result.get("reason"), "destination_exists")
+        self.assertEqual(dest.read_text(encoding="utf-8"), "keep")
+
 
 if __name__ == "__main__":
     unittest.main()

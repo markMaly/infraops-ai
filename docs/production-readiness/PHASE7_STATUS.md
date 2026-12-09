@@ -2,9 +2,11 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited baseline:** `e144ca693a2a7ab12bf4724ef5c6c282a9f44cfc`  
-**Implementation tip:** see latest branch HEAD (docs commits must not self-embed SHA)  
+**Candidate SHA:** `200be68de5029fe7b5261654e7fe823fdc8a6442`  
+**CI:** Resolver PASS `48237479615`; Security PASS `48237479798`; Staging PASS `48237479684`; M6.9 PASS `48237479689`  
 **Production automatic recovery:** NO-GO  
 **Production observe-only:** NO-GO  
+
 
 ## PR7 audit findings
 
@@ -38,6 +40,16 @@
 Staging acceptance failed because execute-time authority rejected observed before-state
 (missing `InvocationID` contract keys) and management evidence source
 `recovery_target_observe` was not allowlisted. Fixed in follow-up commit.
+
+## Phase VII software verdict (candidate `200be68`)
+
+| Decision | Result |
+|----------|--------|
+| Software release candidate | YES (feature-freeze tip; continue hardening) |
+| Production observe-only | NO-GO |
+| Production automatic recovery | NO-GO |
+| 72-hour stability | NOT STARTED |
+| Remaining software gaps | Full container-kill matrix soak; fuller Jira E2E; runtime call-path evidence; coverage climb |
 
 ## Decisions
 

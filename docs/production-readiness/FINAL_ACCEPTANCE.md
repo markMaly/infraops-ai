@@ -1,11 +1,11 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase VI feature freeze)**  
-**Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`**  
+**Software RC status: CONTINUING on PR #3 (Phase VII feature freeze)**  
+**Phase VII audited baseline: `e144ca693a2a7ab12bf4724ef5c6c282a9f44cfc`**  
+**Phase VII candidate SHA: `200be68de5029fe7b5261654e7fe823fdc8a6442`**  
 **Phase VII status: see `PHASE7_STATUS.md`**  
-**Prior Phase VI green candidate: `a62e3339222ee105ff7997479ac2669efc526404`**  
-**Phase VII work continues on branch tip (mandatory ownership, ledger integrity, transactional outbox, typed mutations)**  
+**CI on candidate: Resolver PASS `48237479615`; Security PASS `48237479798`; Staging PASS `48237479684`; M6.9 PASS `48237479689`**  
 **Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
 
