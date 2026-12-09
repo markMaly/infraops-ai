@@ -22,7 +22,7 @@ Staging `close_incident()` still required scalar `observed_state == "healthy"` a
 
 | Gate | Decision |
 |------|----------|
-| Phase XVII verification contract closure | **CONDITIONAL GO** pending tip CI |
+| Phase XVII verification contract closure | **GO** (software; tip CI 13/13 on `4c19850`) |
 | Phase XV/XVI safety (dict observations, fencing, gates) | **Preserved** |
 | Merge / deploy / physical | **NO** |
 

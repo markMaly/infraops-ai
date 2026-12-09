@@ -20,3 +20,5 @@ Phase XI–XIV note: fail-closed stubs and empty production rollback/multi-step 
 Phase XIV: systemd/Docker/config software contracts now use mandatory durable ledgers, authoritative fencing, typed mutation results, and recovery-vs-rollback-exercise modes (`resolver/software_rollback_contracts.py`, `resolver/software_recovery_ledger.py`). Isolated enrollment store can enroll exact accepted ops without touching `PRODUCTION_*` registries.
 
 Phase XV: independent verifier observations (not transport copies), authoritative ledger transitions, release_commit_sha vs artifact_sha256, revocation history, canonical multi-step digests, runtime enrollment enforcement, and ProductionSystemd/Docker transports (argv-only). Live MikroTik / QNAP / Malachov writes stay NO-GO.
+
+Phase XVII–XVIII: staging close ack consumes structured verification dicts; tip `4c19850` CI green. Production write column remains **NO-GO** / enrollment-gated; empty `PRODUCTION_*` registries intentional. NUC deploy commands prepared only — not executed.

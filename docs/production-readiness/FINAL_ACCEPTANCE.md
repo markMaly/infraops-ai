@@ -1,13 +1,13 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase XV — recovery integrity + enrollment runtime)**  
-**Phase XV audited HEAD: `a4981bba1d804e36f6c6eab08f473e891d2afd04`**  
+**Software RC status: Phase XVIII audit CONDITIONAL GO on PR #3 (CI green; deploy not executed)**  
+**Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`**  
 **Software tip: see latest commit on branch; do not treat docs as SHA pin**  
-**Phase XV status: see `PHASE15_STATUS.md`**  
-**Phase XIV status: see `PHASE14_STATUS.md`**  
+**Phase XVIII status: see `PHASE18_STATUS.md`**  
+**Phase XVII status: see `PHASE17_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
-**Extended stability: NOT STARTED**  
+**Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h)  
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Automatic recovery Mode 1: NO-GO** (production registries empty; isolated enrollment only)
 
