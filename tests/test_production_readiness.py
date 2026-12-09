@@ -1,4 +1,4 @@
-"""Phase X production readiness beyond /health — NOT_CONFIGURED must not GO."""
+"""Phase XI production readiness — SHA/version required; stop vs install split."""
 from __future__ import annotations
 
 import json
@@ -22,7 +22,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/ready"):
             body = json.dumps(self.ready_payload).encode()
-            code = 200 if self.ready_payload.get("ready") is True else 503
+            code = 200 if self.ready_payload.get("ready") is True or self.ready_payload.get("unified_stop_active") is True else 503
+            if self.ready_payload.get("ready") is not True and self.ready_payload.get("unified_stop_active") is True:
+                code = 503
         else:
             body = json.dumps(self.health).encode()
             code = 200
@@ -39,20 +41,23 @@ class ProductionReadinessTests(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        _Handler.health = {"status": "ok", "version": "2.37"}
+        _Handler.ready_payload = {"ready": True, "unified_stop_active": False}
 
-    def _db(self, folder):
+    def _db(self, folder, *, stop=False, ledgers=True):
         path = Path(folder) / "history.db"
         with sqlite3.connect(path) as db:
-            db.execute(
-                "CREATE TABLE recovery_execution_claims(dispatch TEXT PRIMARY KEY, incident TEXT, generation INTEGER, target TEXT, fence_token INTEGER, executor_id TEXT, operation TEXT, before_state TEXT, policy_version TEXT, state TEXT, observed REAL)"
-            )
-            db.execute(
-                "CREATE TABLE recovery_execution_journal(seq INTEGER PRIMARY KEY, dispatch TEXT, state TEXT, observed REAL, detail TEXT)"
-            )
+            if ledgers:
+                db.execute(
+                    "CREATE TABLE recovery_execution_claims(dispatch TEXT PRIMARY KEY, incident TEXT, generation INTEGER, target TEXT, fence_token INTEGER, executor_id TEXT, operation TEXT, before_state TEXT, policy_version TEXT, state TEXT, observed REAL)"
+                )
+                db.execute(
+                    "CREATE TABLE recovery_execution_journal(seq INTEGER PRIMARY KEY, dispatch TEXT, state TEXT, observed REAL, detail TEXT)"
+                )
             db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT)")
             db.execute(
                 "INSERT INTO resolver_settings VALUES (1,?)",
-                (json.dumps({"emergency_stop": False}),),
+                (json.dumps({"emergency_stop": stop}),),
             )
         return path
 
@@ -60,13 +65,127 @@ class ProductionReadinessTests(unittest.TestCase):
         report = ready.evaluate(health_url=self.base + "/health", expected_version="2.37")
         self.assertTrue(report["liveness"])
         self.assertEqual(report["decision"], "NO_GO")
-        self.assertIn("ready_endpoint", report["failed"])
-        self.assertIn("database", report["failed"])
+        self.assertIn("expected_commit_provided", report["failed"])
 
-    def test_version_mismatch_no_go(self):
-        report = ready.evaluate(health_url=self.base + "/health", expected_version="2.35")
+    def test_missing_expected_sha_cannot_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit=None,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+            )
         self.assertEqual(report["decision"], "NO_GO")
-        self.assertIn("version", report["failed"])
+        self.assertIn("expected_commit_provided", report["failed"])
+
+    def test_missing_expected_version_cannot_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version=None,
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("expected_version_provided", report["failed"])
+
+    def test_missing_resolver_settings_cannot_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
+            path = Path(folder) / "history.db"
+            with sqlite3.connect(path) as db:
+                db.execute(
+                    "CREATE TABLE recovery_execution_claims(dispatch TEXT PRIMARY KEY, incident TEXT, generation INTEGER, target TEXT, fence_token INTEGER, executor_id TEXT, operation TEXT, before_state TEXT, policy_version TEXT, state TEXT, observed REAL)"
+                )
+                db.execute(
+                    "CREATE TABLE recovery_execution_journal(seq INTEGER PRIMARY KEY, dispatch TEXT, state TEXT, observed REAL, detail TEXT)"
+                )
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(path),
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("resolver_settings", report["failed"])
+
+    def test_engaged_stop_compatible_with_software_install(self):
+        _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")
+            db = self._db(folder, stop=True)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="software_install",
+            )
+        self.assertEqual(report["decision"], "GO")
+        self.assertTrue(report["software_install_ready"])
+        self.assertFalse(report["recovery_execution_ready"])
+        self.assertFalse(report["physical_writes_authorized"])
+
+    def test_engaged_stop_blocks_recovery_execution_scope(self):
+        _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
+            db = self._db(folder, stop=True)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="recovery_execution",
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("emergency_stop_clear", report["failed"])
+
+    def test_engaged_stop_blocks_production_scope(self):
+        _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")
+            db = self._db(folder, stop=True)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertTrue(
+            "emergency_stop_clear" in report["failed"] or "ready_endpoint" in report["failed"]
+        )
+
+    def test_diagnostic_never_production_go(self):
+        report = ready.evaluate(health_url=self.base + "/health", scope="diagnostic")
+        self.assertTrue(report["liveness"])
+        self.assertEqual(report["decision"], "NO_GO")
 
     def test_pending_marker_blocks(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -102,13 +221,22 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(report["decision"], "GO")
         self.assertFalse(report["physical_writes_authorized"])
 
-    def test_unknown_stop_blocks(self):
-        _Handler.ready_payload = {"ready": True, "unified_stop_active": "maybe"}
-        self.addCleanup(lambda: setattr(_Handler, "ready_payload", {"ready": True, "unified_stop_active": False}))
+    def test_version_mismatch_no_go(self):
+        report = ready.evaluate(
+            health_url=self.base + "/health",
+            expected_version="2.35",
+            expected_commit="a" * 40,
+            scope="production",
+        )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("version", report["failed"])
+
+    def test_stop_observation_conflict_no_go(self):
+        _Handler.ready_payload = {"ready": True, "unified_stop_active": False}
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
-            state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
-            db = self._db(folder)
+            state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")
+            db = self._db(folder, stop=True)
             report = ready.evaluate(
                 health_url=self.base + "/health",
                 ready_url=self.base + "/ready",
@@ -116,9 +244,30 @@ class ProductionReadinessTests(unittest.TestCase):
                 expected_commit="a" * 40,
                 state_path=str(state),
                 database=str(db),
+                scope="software_install",
             )
         self.assertEqual(report["decision"], "NO_GO")
-        self.assertIn("emergency_stop_clear", report["failed"])
+        self.assertIn("stop_state_valid", report["failed"])
+
+    def test_cli_requires_sha_for_production_scope(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "production_readiness.py",
+                "--health-url",
+                self.base + "/health",
+                "--scope",
+                "production",
+                "--expected-version",
+                "2.37",
+            ],
+        ):
+            with self.assertRaises(SystemExit):
+                ready.main()
 
 
 if __name__ == "__main__":

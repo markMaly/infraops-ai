@@ -18,10 +18,14 @@ from contextlib import closing
 
 try:
     from . import deploy
+    from . import deployment_gates
     from . import release_authorization
+    from . import schema_migration_admission as schema_admit
 except ImportError:
     import deploy
+    import deployment_gates
     import release_authorization
+    import schema_migration_admission as schema_admit
 
 MIB = 1024**2
 MANDATORY = (
@@ -39,7 +43,7 @@ MANDATORY = (
     "trusted_signature",
     "release_authorization",
     "active_execution_claims",
-    "v237_safety_ledgers",
+    "schema_migration_admission",
     "emergency_stop_readable",
 )
 
@@ -61,30 +65,25 @@ def capacity():
     }
 
 
-V237_SAFETY_LEDGERS = (
-    "recovery_execution_claims",
-    "recovery_execution_journal",
-)
+V237_SAFETY_LEDGERS = schema_admit.V237_SAFETY_LEDGERS
 
 
-def _unresolved_claims(config, *, require_v237_ledgers=False):
+def _unresolved_claims(config, *, installed_version=None):
+    """Count unresolved claims when the ledger exists. Missing ledgers are handled by schema admission."""
     total = 0
-    saw_database = False
     for path in deploy.validate_database_paths(config):
-        saw_database = True
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            missing = [name for name in V237_SAFETY_LEDGERS if name not in tables]
-            if require_v237_ledgers and missing:
-                raise ValueError("missing_v237_safety_ledger:" + ",".join(missing))
+            if installed_version and schema_admit.version_requires_v237_ledgers(installed_version):
+                missing = [name for name in V237_SAFETY_LEDGERS if name not in tables]
+                if missing:
+                    raise ValueError("missing_v237_safety_ledger:" + ",".join(missing))
             if "recovery_execution_claims" not in tables:
                 continue
             total += db.execute(
                 """SELECT COUNT(*) FROM recovery_execution_claims
                    WHERE state IN ('executing','verifying','quarantined','reconciliation_required')"""
             ).fetchone()[0]
-    if require_v237_ledgers and not saw_database:
-        raise ValueError("missing_v237_safety_ledger:no_databases")
     return total
 
 
@@ -158,11 +157,17 @@ def readiness(
     def host_check():
         info = host()
         result["host"] = info
-        if info.get("architecture") not in ("x86_64", "amd64"):
+        arch = info.get("architecture")
+        if arch not in ("x86_64", "amd64"):
             raise ValueError("Unsupported architecture")
-        if info.get("system") and info["system"] != "Linux":
+        # Empty/missing system must not soft-pass as compatible.
+        if info.get("system") != "Linux":
             raise ValueError("Unsupported operating system")
-        if info["cpu_count"] < 2 or info["memory_available_bytes"] < 1024 * MIB:
+        cpu = info.get("cpu_count")
+        mem = info.get("memory_available_bytes")
+        if type(cpu) is not int or type(mem) is not int:
+            raise ValueError("host_capacity_fields_invalid")
+        if cpu < 2 or mem < 1024 * MIB:
             raise ValueError("Insufficient baseline capacity")
         return info
 
@@ -171,25 +176,31 @@ def readiness(
     def os_check():
         info = result.get("host") or host()
         release = str(info.get("release") or "")
-        system = str(info.get("system") or "")
-        # Ubuntu 24.04 / NUC: Linux kernel 6.x expected; refuse non-Linux.
-        if system and system != "Linux":
+        system = info.get("system")
+        # Ubuntu 24.04 / NUC: exact Linux + kernel 6.x required; refuse soft/empty values.
+        if system != "Linux":
             raise ValueError("unsupported_os")
         if not release:
             raise ValueError("missing_kernel_release")
         major = release.split(".", 1)[0]
         if not major.isdigit() or int(major) < 6:
             raise ValueError("kernel_too_old_for_ubuntu_2404")
-        return {"release": release, "system": system or "Linux", "target": "ubuntu-24.04-nuc"}
+        return {"release": release, "system": "Linux", "target": "ubuntu-24.04-nuc"}
 
     check("os_compatibility", os_check)
 
     def python_check():
         info = result.get("host") or host()
-        major, minor, *_ = (info.get("python_version") or platform.python_version()).split(".")
-        if (int(major), int(minor)) < (3, 11):
+        version = info.get("python_version") or platform.python_version()
+        parts = str(version).split(".")
+        if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            raise ValueError("python_version_unparseable")
+        major, minor = int(parts[0]), int(parts[1])
+        if (major, minor) < (3, 11):
             raise ValueError("python_too_old")
-        return {"python_version": info.get("python_version") or platform.python_version()}
+        if (major, minor) >= (4, 0):
+            raise ValueError("python_major_unsupported")
+        return {"python_version": version}
 
     check("python_version", python_check)
 
@@ -203,7 +214,7 @@ def readiness(
         "executor_ledgers",
         "backup_capacity_lower_bound",
         "active_execution_claims",
-        "v237_safety_ledgers",
+        "schema_migration_admission",
         "emergency_stop_readable",
     )
     if not ok:
@@ -221,6 +232,7 @@ def readiness(
                 "target": plan.get("target"),
                 "pending": plan.get("pending"),
                 "refresh": plan.get("refresh"),
+                "route": plan.get("route"),
             }
             return plan
 
@@ -241,30 +253,42 @@ def readiness(
                     raise ValueError("Insufficient backup capacity")
 
             check("backup_capacity_lower_bound", disk_check)
+            installed = (plan or {}).get("current") if plan_ok else None
             target = (plan or {}).get("target") if plan_ok else None
-            require_v237 = str(target or "") in ("2.37", "2.38", "2.39") or str(target or "").startswith("2.37")
 
             def claims_check():
-                unresolved = _unresolved_claims(config, require_v237_ledgers=require_v237)
+                unresolved = _unresolved_claims(config, installed_version=installed)
                 if unresolved > 0:
                     raise ValueError("unresolved_claims")
                 return {"unresolved": 0}
 
             check("active_execution_claims", claims_check)
 
-            def ledger_contract_check():
-                if not require_v237:
-                    return {"required": False, "target": target}
-                # Re-run with require flag; raises when any V2.37 safety ledger is absent.
-                _unresolved_claims(config, require_v237_ledgers=True)
-                return {"required": True, "target": target, "ledgers": list(V237_SAFETY_LEDGERS)}
+            def schema_admission_check():
+                if not installed or not target:
+                    raise ValueError("upgrade_versions_unavailable")
+                paths = deploy.validate_database_paths(config)
+                admission = schema_admit.admit_upgrade_schema(
+                    installed_version=str(installed),
+                    candidate_version=str(target),
+                    database_paths=paths,
+                    verify_migration_copy=True,
+                )
+                result["schema_admission"] = {
+                    "installed": installed,
+                    "candidate": target,
+                    "authorized_migration": admission.get("authorized_migration"),
+                }
+                if admission.get("decision") != "GO":
+                    raise ValueError("schema_admission_no_go")
+                return admission
 
-            check("v237_safety_ledgers", ledger_contract_check)
+            check("schema_migration_admission", schema_admission_check)
             check("emergency_stop_readable", lambda: _emergency_stop_readable(config))
         else:
             checks["backup_capacity_lower_bound"] = {"status": "NOT_RUN"}
             checks["active_execution_claims"] = {"status": "NOT_RUN"}
-            checks["v237_safety_ledgers"] = {"status": "NOT_RUN"}
+            checks["schema_migration_admission"] = {"status": "NOT_RUN"}
             checks["emergency_stop_readable"] = {"status": "NOT_RUN"}
 
     if verify_signature is not None:
@@ -355,7 +379,8 @@ def main():
     args = parser.parse_args()
     verify = None
     if args.signers is not None:
-        verify = _cli_verify_signature(args.repo, args.signers)
+        signers = deployment_gates.verify_signers_file(args.signers)
+        verify = _cli_verify_signature(args.repo, signers)
     result = readiness(
         args.repo,
         args.config,

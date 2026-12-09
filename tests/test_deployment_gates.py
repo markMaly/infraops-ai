@@ -1,5 +1,7 @@
 """Unified software-install deployment gates."""
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts import deployment_gates as gates
 
@@ -50,6 +52,18 @@ class DeploymentGatesTests(unittest.TestCase):
         )
         self.assertEqual(preflight_only["decision"], "PREFLIGHT_OK")
         self.assertNotEqual(preflight_only["decision"], "GO")
+
+    def test_relative_signers_path_rejected(self):
+        with self.assertRaises(ValueError):
+            gates.verify_signers_file(Path("allowed_signers"))
+
+    def test_absolute_signers_file_accepted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "allowed_signers"
+            path.write_text("signer\n", encoding="utf-8")
+            # verify_signers_file requires absolute path
+            resolved = path.resolve()
+            self.assertEqual(gates.verify_signers_file(resolved), resolved)
 
 
 if __name__ == "__main__":

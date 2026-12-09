@@ -9,11 +9,11 @@ Updated: 2026-12-09 (Phase X — V2.37 production readiness gates)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.0 | PX-SIG-001 | P0 | Signature verifier never PASS on False | Implemented | Done | Pending CI | `m610_deployment_readiness.py` | pending | Pending | signers file | — | Resolver CI |
-| GP1.0 | PX-CLI-001 | P0 | Preflight CLI real verify_signature | Implemented | Done | Pending CI | readiness + deploy CLIs | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PX-PRD-001 | P0 | NOT_CONFIGURED must not production GO | Implemented | Done | Pending CI | `production_readiness.py` | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PX-LED-001 | P0 | V2.37 safety ledger contract | Implemented | Done | Pending CI | readiness + execution_admission | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PX-STOP-001 | P0 | Strict Emergency Stop booleans | Implemented | Done | Pending CI | `runtime.py` settings load | pending | Pending | — | Host soak | Resolver CI |
+| GP1.0 | PX-SIG-001 | P0 | Signature verifier never PASS on False | Implemented | Done | Tip `2b3164d` CI green | `m610_deployment_readiness.py` | `2b3164d` | PASS `48250791249` | signers file | — | Keep |
+| GP1.0 | PX-CLI-001 | P0 | Preflight CLI real verify_signature | Implemented | Done | Tip `2b3164d` CI green | readiness + deploy CLIs | `2b3164d` | PASS | — | — | Keep |
+| GP1.0 | PX-PRD-001 | P0 | NOT_CONFIGURED must not production GO | Implemented | Done | Tip `2b3164d` CI green | `production_readiness.py` | `2b3164d` | PASS | — | — | Keep |
+| GP1.0 | PX-LED-001 | P0 | V2.37 safety ledger + migration admission | Implemented | Done | Follow-up on tip after `2b3164d` | `schema_migration_admission.py` + readiness | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PX-STOP-001 | P0 | Strict Emergency Stop + install/execution split | Implemented | Done | Follow-up on tip after `2b3164d` | readiness scopes | pending | Pending | — | Host soak | Resolver CI |
 | GP1.0 | PR8-AUD-WIRE | P0 | Production write path claim/finalize | Implemented | Done | Pending CI | `production_device_adapters.py`, `execution_admission.py` | pending | Pending | v2.36 package | Physical acceptance | Resolver CI |
 | GP1.0 | PR6-AUD-001 | P0 | Current incident generation at claim | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR6-AUD-002 | P0 | Trust DB before schema mutation | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |

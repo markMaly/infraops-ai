@@ -22,10 +22,26 @@ class DeploymentReadinessTests(unittest.TestCase):
     def api(self, root):
         api = Mock()
         api.load_config.return_value = {"backup_root": str(root), "database_paths": []}
-        api.make_plan.return_value = {"commit": self.sha, "current": "2.35", "target": "2.37", "pending": True}
+        api.make_plan.return_value = {
+            "commit": self.sha,
+            "current": "2.35",
+            "target": "2.37",
+            "pending": True,
+            "route": [{"version": "2.36"}, {"version": "2.37"}],
+        }
         api.database_preflight.return_value = [{"estimated_bytes": 4096}]
         api.validate_executor_ledgers.return_value = [{"estimated_bytes": 2048}]
+        api.validate_database_paths.return_value = []
         return api
+
+    def _schema_ok(self, **kwargs):
+        return {
+            "decision": "GO",
+            "authorized_migration": True,
+            "installed_application_version": kwargs.get("installed_version"),
+            "candidate_application_version": kwargs.get("candidate_version"),
+            "databases": [],
+        }
 
     def test_healthy_diagnostics_without_auth_remain_no_go(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -34,6 +50,10 @@ class DeploymentReadinessTests(unittest.TestCase):
                 readiness, "_unresolved_claims", return_value=0
             ), patch.object(
                 readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ), patch.object(
+                readiness.schema_admit, "admit_upgrade_schema", side_effect=self._schema_ok
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
             ):
                 result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
             self.assertEqual(result["diagnostic_status"], "PASS")
@@ -41,6 +61,7 @@ class DeploymentReadinessTests(unittest.TestCase):
             self.assertEqual(result["decision"], "NO_GO")
             self.assertEqual(result["checks"]["release_authorization"]["status"], "NOT_VERIFIED")
             self.assertEqual(result["checks"]["trusted_signature"]["status"], "NOT_VERIFIED")
+            self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "PASS")
             api.observe_quiescence.assert_called_once_with(api.load_config.return_value, stopped=False)
             api.install.assert_not_called()
             api.lifecycle.assert_not_called()
@@ -66,6 +87,10 @@ class DeploymentReadinessTests(unittest.TestCase):
                     "physical_writes": False,
                     "authorized_by": "op",
                 },
+            ), patch.object(
+                readiness.schema_admit, "admit_upgrade_schema", side_effect=self._schema_ok
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
             ):
                 result = readiness.readiness(
                     ".",
@@ -81,7 +106,7 @@ class DeploymentReadinessTests(unittest.TestCase):
             self.assertFalse(result["physical_writes_authorized"])
             self.assertEqual(result["checks"]["trusted_signature"]["status"], "PASS")
             self.assertEqual(result["checks"]["release_authorization"]["status"], "PASS")
-            self.assertEqual(result["checks"]["v237_safety_ledgers"]["status"], "PASS")
+            self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "PASS")
 
     def test_false_signature_never_passes(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -90,6 +115,10 @@ class DeploymentReadinessTests(unittest.TestCase):
                 readiness, "_unresolved_claims", return_value=0
             ), patch.object(
                 readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ), patch.object(
+                readiness.schema_admit, "admit_upgrade_schema", side_effect=self._schema_ok
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
             ):
                 result = readiness.readiness(
                     ".",
@@ -103,28 +132,52 @@ class DeploymentReadinessTests(unittest.TestCase):
             self.assertEqual(result["decision"], "NO_GO")
             self.assertIn("trusted_signature", result.get("failed_mandatory") or [])
 
-    def test_missing_v237_ledger_is_no_go(self):
+    def test_older_schema_missing_v237_ledgers_can_admit_migration(self):
+        """PR11-AUD-001: pre-2.37 DB missing claim ledgers must not deadlock upgrade."""
         with tempfile.TemporaryDirectory() as folder:
             api = self.api(folder)
-
-            def missing_ledger(config, require_v237_ledgers=False):
-                if require_v237_ledgers:
-                    raise ValueError("missing_v237_safety_ledger:recovery_execution_claims")
-                return 0
-
             with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)), patch.object(
-                readiness, "_unresolved_claims", side_effect=missing_ledger
+                readiness, "_unresolved_claims", return_value=0
+            ), patch.object(
+                readiness, "_emergency_stop_readable", return_value={"emergency_stop": True}
+            ), patch.object(
+                readiness.schema_admit,
+                "admit_upgrade_schema",
+                return_value={
+                    "decision": "GO",
+                    "authorized_migration": True,
+                    "databases": [{"status": "migration_verified"}],
+                },
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
+            ):
+                result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+            self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "PASS")
+            self.assertTrue(result["schema_admission"]["authorized_migration"])
+
+    def test_already_v237_missing_ledger_is_no_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = self.api(folder)
+            api.make_plan.return_value = {
+                "commit": self.sha,
+                "current": "2.37",
+                "target": "2.37",
+                "pending": False,
+                "route": [],
+            }
+            with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)), patch.object(
+                readiness, "_unresolved_claims", return_value=0
             ), patch.object(
                 readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ), patch.object(
+                readiness.schema_admit,
+                "admit_upgrade_schema",
+                side_effect=ValueError("missing_v237_safety_ledger:recovery_execution_claims"),
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(
-                    ".",
-                    Path("config.json"),
-                    self.sha,
-                    api=api,
-                    host=self.host,
-                )
-            self.assertEqual(result["checks"]["v237_safety_ledgers"]["status"], "FAIL")
+                result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+            self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "FAIL")
             self.assertEqual(result["decision"], "NO_GO")
 
     def test_invalid_configuration_skips_dependent_checks(self):
@@ -164,6 +217,63 @@ class DeploymentReadinessTests(unittest.TestCase):
         self.assertEqual(result["checks"]["host_capacity"]["status"], "FAIL")
         self.assertEqual(result["checks"]["upgrade_plan"]["status"], "FAIL")
         self.assertEqual(result["diagnostic_status"], "FAIL")
+
+    def test_empty_system_is_not_compatible(self):
+        api = self.api("/tmp")
+        result = readiness.readiness(
+            ".",
+            Path("config.json"),
+            self.sha,
+            api=api,
+            host=lambda: {**self.host(), "system": ""},
+        )
+        self.assertEqual(result["checks"]["host_capacity"]["status"], "FAIL")
+        self.assertEqual(result["decision"], "NO_GO")
+
+    def test_old_kernel_fails_os_compatibility(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = self.api(folder)
+            with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)), patch.object(
+                readiness, "_unresolved_claims", return_value=0
+            ), patch.object(
+                readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ), patch.object(
+                readiness.schema_admit, "admit_upgrade_schema", side_effect=self._schema_ok
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
+            ):
+                result = readiness.readiness(
+                    ".",
+                    Path("config.json"),
+                    self.sha,
+                    api=api,
+                    host=lambda: {**self.host(), "release": "5.15.0-generic"},
+                )
+        self.assertEqual(result["checks"]["os_compatibility"]["status"], "FAIL")
+        self.assertEqual(result["decision"], "NO_GO")
+        self.assertIn("os_compatibility", result.get("failed_mandatory") or [])
+
+    def test_python_310_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = self.api(folder)
+            with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)), patch.object(
+                readiness, "_unresolved_claims", return_value=0
+            ), patch.object(
+                readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ), patch.object(
+                readiness.schema_admit, "admit_upgrade_schema", side_effect=self._schema_ok
+            ), patch.object(
+                readiness.deploy, "validate_database_paths", return_value=[]
+            ):
+                result = readiness.readiness(
+                    ".",
+                    Path("config.json"),
+                    self.sha,
+                    api=api,
+                    host=lambda: {**self.host(), "python_version": "3.10.12"},
+                )
+        self.assertEqual(result["checks"]["python_version"]["status"], "FAIL")
+        self.assertIn("python_version", result.get("failed_mandatory") or [])
 
     def test_invalid_sha(self):
         with self.assertRaises(ValueError):

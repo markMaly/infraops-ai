@@ -489,11 +489,13 @@ def check_production_readiness(config, version, commit):
 	ready_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/ready', '', ''))
 	databases = config.get('database_paths') or []
 	database = databases[0] if databases else None
+	# post_install: version required; commit optional but pinned when known.
+	expected_commit = commit if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) else None
 	report = mod.evaluate(
 		health_url=config['health_url'],
 		ready_url=ready_url,
 		expected_version=version,
-		expected_commit=None,
+		expected_commit=expected_commit,
 		database=database,
 		state_path=None,
 		scope='post_install',
