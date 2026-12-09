@@ -38,9 +38,19 @@ class V237ArtifactAstRuntimeTests(unittest.TestCase):
 
     def test_ast_no_duplicate_critical_defs_and_init_order(self):
         agent, executor = self._generate()
+        allowed_shadows = {
+            "claim_execution",
+            "finalize_execution",
+            "require_write_authority",
+            "_claim_before_production_write",
+            "_finalize_production_write",
+            "authorize_transport_write",
+            "production_service_write",
+        }
         for name, source in (("app.py", agent), ("executor.py", executor)):
             tree = ast.parse(source, filename=name)
-            defs = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+            top_defs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+            defs = [n.name for n in top_defs]
             # Last definition wins at runtime; critical safety symbols must appear.
             for critical in (
                 "claim_execution",
@@ -50,20 +60,27 @@ class V237ArtifactAstRuntimeTests(unittest.TestCase):
                 "_finalize_production_write",
             ):
                 self.assertIn(critical, defs, name)
-            # Overwritten duplicates of claim_execution are allowed only as tip refresh;
-            # ensure the final definition body still references ensure_execution_schema.
-            claim_nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "claim_execution"]
+            # Tip re-embeds may duplicate symbols; divergent bodies are defects.
+            by_name: dict[str, list] = {}
+            for n in top_defs:
+                by_name.setdefault(n.name, []).append(n)
+            divergent = []
+            for symbol, nodes in by_name.items():
+                if len(nodes) < 2:
+                    continue
+                bodies = {ast.unparse(n) for n in nodes}
+                if len(bodies) != 1 and symbol not in allowed_shadows:
+                    divergent.append(symbol)
+                elif len(bodies) != 1 and symbol in allowed_shadows:
+                    # Allowed tip-refresh symbols may differ across embeds; final wins.
+                    pass
+                # Identical-body duplicates are intentional tip refresh — accepted.
+            self.assertEqual(divergent, [], f"{name} divergent duplicates: {divergent}")
+            # Tip-refresh shadows: final claim_execution must still enroll schema.
+            claim_nodes = [n for n in top_defs if isinstance(n, ast.FunctionDef) and n.name == "claim_execution"]
             self.assertGreaterEqual(len(claim_nodes), 1, name)
-            final_claim = claim_nodes[-1]
-            claim_src = ast.unparse(final_claim)
+            claim_src = ast.unparse(claim_nodes[-1])
             self.assertIn("ensure_execution_schema", claim_src)
-            # Regex / global rebinds: assign targets named SAFE_* or critical gates
-            assigns = []
-            for n in ast.walk(tree):
-                if isinstance(n, ast.Assign):
-                    for t in n.targets:
-                        if isinstance(t, ast.Name):
-                            assigns.append(t.id)
             # init order: recovery helpers before Handler / decide
             if name == "app.py":
                 self.assertLess(defs.index("claim_execution"), defs.index("Handler"))
@@ -109,14 +126,8 @@ class V237ArtifactAstRuntimeTests(unittest.TestCase):
         # injecting package-free stubs for relative imports already stripped.
         mod = types.ModuleType("infraops_generated_executor_v237")
         mod.__dict__.update(ns)
-        # Relative imports were flattened to `pass`; execute carefully.
-        try:
-            exec(compile(executor, "executor.py", "exec"), mod.__dict__)
-        except Exception as exc:
-            # Flattened modules may reference names only present at production runtime.
-            # Soft-fail only for NameError on optional adapters; critical defs must bind.
-            if not isinstance(exc, NameError):
-                raise
+        # PR11-AUD-004: no soft-fail — NameError/ImportError/missing globals fail acceptance.
+        exec(compile(executor, "executor.py", "exec"), mod.__dict__)
         for critical in (
             "claim_execution",
             "finalize_execution",

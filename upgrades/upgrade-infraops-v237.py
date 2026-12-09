@@ -123,20 +123,29 @@ def patch_agent(source):
         if source.count(get_anchor) != 1:
             raise ValueError("Missing do_GET")
         source = once(source, get_anchor, get_anchor + READY_ROUTE)
-    if "_infraops_startup_claim_reconciliation()" not in source:
-        # Hook immediately before HTTP server serve_forever when present.
-        if "httpd.serve_forever()" in source and source.count("httpd.serve_forever()") == 1:
+    # Definition text contains the call substring; require a second occurrence.
+    if source.count("_infraops_startup_claim_reconciliation()") < 2:
+        # Hook immediately before the unique HTTP server construction / serve call.
+        if source.count("httpd.serve_forever()") == 1:
             source = once(
                 source,
                 "httpd.serve_forever()",
                 "_infraops_startup_claim_reconciliation()\nhttpd.serve_forever()",
             )
-        elif "HTTPServer((" in source:
+        elif source.count("ThreadingHTTPServer((") == 1:
+            source = once(
+                source,
+                "ThreadingHTTPServer((",
+                "_infraops_startup_claim_reconciliation()\nThreadingHTTPServer((",
+            )
+        elif source.count("HTTPServer((") == 1:
             source = once(
                 source,
                 "HTTPServer((",
                 "_infraops_startup_claim_reconciliation()\nHTTPServer((",
             )
+        else:
+            raise ValueError("Missing unique HTTP serve_forever hook for startup reconciliation")
     compile(source, "app.py", "exec")
     return source
 

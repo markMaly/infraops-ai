@@ -40,9 +40,25 @@ class UpgradeV237Tests(unittest.TestCase):
         self.assertIn("def claim_execution(", patched_agent)
         self.assertIn("def routeros_access_repair_dispatch(", patched_agent)
         self.assertIn("/ready", patched_agent)
-        self.assertIn("_infraops_startup_claim_reconciliation()", patched_agent)
+        self.assertIn("_infraops_startup_claim_reconciliation()\nhttpd.serve_forever()", patched_agent)
+        self.assertGreaterEqual(patched_agent.count("_infraops_startup_claim_reconciliation()"), 2)
         self.assertIn("def _claim_before_production_write(", patched_exec)
         self.assertIn("def routeros_access_repair_dispatch(", patched_exec)
+
+    def test_patch_hooks_threading_httpserver_startup_reconcile(self):
+        agent = (
+            '{"status":"ok","version":"2.36"}\n'
+            "class Handler(\n):\n"
+            "    def do_GET(self):\n"
+            "        pass\n"
+            "ThreadingHTTPServer(('0.0.0.0',8090),Handler).serve_forever()\n"
+        )
+        patched = self.mod.patch_agent(agent)
+        self.assertIn(
+            "_infraops_startup_claim_reconciliation()\nThreadingHTTPServer((",
+            patched,
+        )
+        self.assertGreaterEqual(patched.count("_infraops_startup_claim_reconciliation()"), 2)
 
 
 if __name__ == "__main__":
