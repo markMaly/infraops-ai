@@ -2,6 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `1cefce7ba2722d90df49a6f4c9f07f671affc1d4`  
+**Tip SHA (CI green 13/13):** `8b781735fef61b270194be4c142da4b6fec559a0`  
 **Feature freeze:** no merge · no deploy · no unaccepted physical ops  
 **Updated:** 2026-12-09 Europe/Bratislava
 
@@ -9,6 +10,14 @@
 
 - CI green on `1cefce7` (13/13) including mandatory artifact acceptance
 - Enrollment lifecycle coverage was 100% of an **incomplete** validate-only API — fixed functionally this phase
+
+## Tip CI
+
+- **Tip:** `8b781735fef61b270194be4c142da4b6fec559a0`
+- **Result:** all 13 checks completed without failures
+- **tests:** https://github.com/markMaly/infraops-ai/actions/runs/48353132152/job/148478880951
+- **v237-artifact-acceptance:** https://github.com/markMaly/infraops-ai/actions/runs/48353132152/job/148478881282
+- Safety gates unchanged: enrollment+worker `--fail-under=95`; readiness+contracts `--fail-under=70`
 
 ## Functional defects closed
 
@@ -55,6 +64,6 @@
 
 | Gate | Decision |
 |------|----------|
-| Software recovery/rollback/enrollment functional closure (code) | **CONDITIONAL GO** pending tip CI |
+| Software recovery/rollback/enrollment functional closure | **CONDITIONAL GO** (tip `8b78173` CI green 13/13) |
 | Automatic recovery Mode 1 in production | **NO_GO** until enrollment + operator acceptance |
 | Merge / deploy / physical | **NO** |

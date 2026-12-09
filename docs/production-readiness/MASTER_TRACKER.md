@@ -5,14 +5,14 @@ Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`
 Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
 Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-09 (Phase XIV — recovery/rollback/enrollment functional closure; audited `1cefce7`)
+Updated: 2026-12-09 (Phase XIV tip CI green on `8b78173`; audited `1cefce7`)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.0 | PR14-DUR | P0 | Mandatory durable recovery markers | Implemented | Done | Pending tip CI | `software_recovery_ledger.py` | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PR14-VER | P0 | Remove fail-open independent verify | Implemented | Done | Pending tip CI | `software_rollback_contracts.py` | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PR14-FENCE | P0 | Authoritative fencing (int tokens) | Implemented | Done | Pending tip CI | contracts + platform_fences | pending | Pending | — | — | Resolver CI |
-| GP1.0 | PR14-ENROLL | P1 | Trusted enrollment lifecycle | Implemented | Done | Pending tip CI | `enrollment_lifecycle.py` | pending | Pending | — | registries empty | Resolver CI |
+| GP1.0 | PR14-DUR | P0 | Mandatory durable recovery markers | Implemented | Done | Tip `8b78173` 13/13 | `software_recovery_ledger.py` | `8b78173` | PASS | — | — | Keep |
+| GP1.0 | PR14-VER | P0 | Remove fail-open independent verify | Implemented | Done | Tip `8b78173` 13/13 | `software_rollback_contracts.py` | `8b78173` | PASS | — | — | Keep |
+| GP1.0 | PR14-FENCE | P0 | Authoritative fencing (int tokens) | Implemented | Done | Tip `8b78173` 13/13 | contracts + platform_fences | `8b78173` | PASS | — | — | Keep |
+| GP1.0 | PR14-ENROLL | P1 | Trusted enrollment lifecycle | Implemented | Done | Tip `8b78173` 13/13 | `enrollment_lifecycle.py` | `8b78173` | PASS | — | registries empty | Keep |
 | GP1.0 | PR12-BASE | P0 | Phase XII baseline CI green | Documented | N/A | Tip `7ecaa49` 11/11 | PHASE12_STATUS | `7ecaa49` | PASS | — | — | Keep |
 | GP1.0 | PR12-TIP | P0 | Phase XII tip CI green | Documented | N/A | Tip `c66c131` 13/13 | PHASE12_STATUS | `c66c131` | PASS | artifact job | — | Keep |
 | GP1.0 | PR12-AUD-001 | P0 | Stop must not mask readiness failures | Implemented | Done | Tip `c66c131` CI green | `production_readiness.py` | `c66c131` | PASS | — | — | Keep |
