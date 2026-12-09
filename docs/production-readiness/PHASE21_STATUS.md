@@ -1,57 +1,80 @@
-# Phase XXI status — Genuine Autonomous Recovery
+# Phase XXI status — Genuine Autonomous Recovery (closeout evidence)
 
-**Branch:** `fix/bug-201-202-forward-quarantine`  
-**Audited HEAD:** `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
-**Prior green tip:** `8547be3af556b5c25597985efd0b5be892bc6f80` (multi-step/typed/crash/Jira/Memory; **15/15** CI)  
-**Software tip:** correlation + readiness UI/metrics + process identity + negatives + adapter priority (see latest push)  
+**Branch:** `fix/bug-201-202-forward-quarantine` (PR #3)  
 **Release:** V2.37  
 **Feature freeze:** no merge · no NUC deploy during development · no unaccepted physical · `PRODUCTION_*` empty until accepted  
-**Updated:** 2026-12-10 00:10 CET (Europe/Bratislava)
+**Updated:** 2026-12-10 00:20 CET (Europe/Bratislava)
 
-## M6.9 Stability
+## Exact software tip
 
-| Run | Conclusion |
-|-----|------------|
-| `48380513245` on audited tip `8efd01e` | **success** (completed) |
+| Field | Value |
+|-------|-------|
+| **CI-green tip (base of this closeout)** | `a8f08f748580aa8172c8fdacef4b6a5c859d7f11` |
+| **CI** | **15/15** success on branch head at that SHA |
+| **Prior green** | `8547be3` (multi-step/typed/crash/Jira/Memory) · `3f96da5` (verify/Mode1–3) · `22af9a1` (AUD-007) |
+| **Audited kickoff HEAD** | `8efd01e17f49daf48fcc040dad6a00362809ac9e` |
+| **M6.9 Stability** | run `48380513245` **success** on audited tip — **≠ 72h soak** |
 
-## Defects / mandate items addressed
+## Artifact hashes (working tree at closeout authorship)
 
-| ID | Item | Status |
-|----|------|--------|
-| PR21-AUD-001..008 | Enrollment, deps, inventory, management, authority, verified repair, Memory, degraded, generated-runtime, Mode 1 | **CONDITIONAL GO** (prior tips) |
-| PR21-VERIFY / Mode 2/3 / multi-step / typed / crash / Jira / Memory reuse | Expanded software proofs | **CONDITIONAL GO** (`8547be3`) |
-| PR21-CORR | Multi-app → one upstream; suppress duplicate restarts | **CONDITIONAL GO** (`multi_app_correlation_plan`) |
-| PR21-UI | Readiness UI + Prometheus; no false auto-recovery claim | **CONDITIONAL GO** |
-| PR21-PROC | Process identity beyond cmdline (UID/exe/cgroup/artifact/generation) | **CONDITIONAL GO** |
-| PR21-NEG | Required negatives (stop/enrollment/quarantine/correlation/adapters) | **CONDITIONAL GO** |
-| PR21-ADAPT | Adapter priority (existing APIs only; physical blocked) | **CONDITIONAL GO** (inventory) |
-| Coverage | Global `--fail-under=70` retained; enrollment+worker `--fail-under=95`; progress includes readiness/root_cause/adapter_priority | Climbing; **do not lower** |
+Recompute after any further commit; pin to the tip SHA under test.
 
-## Acceptance evidence (this tip)
-
-- `tests/test_phase21_correlation.py` — multi-app alerts → one upstream; children defer; `restart_all_downstream=False`
-- `tests/test_phase21_readiness_metrics.py` — `/ready` fields + Prometheus; `auto_recovery_available=0` when ops blocked
-- `tests/test_phase21_process_identity.py` — UID/cgroup/artifact/generation beyond cmdline
-- `tests/test_phase21_negatives.py` — fail-closed paths; zero unauthorized mutations
-- `tests/test_phase21_adapter_priority.py` — systemd→…→MikroTik; no invented endpoints; registries empty
-- UI `readinessPage` surfaces verify pending / enrollment / Jira backlog / ops blocked / auto recovery (never when blocked)
-- Staging `/ready` + `/metrics` via `resolver/readiness_observability.py`; v237 `/ready` payload extended
-- Prior suite: `test_phase21_*.py` (38 hermetic tests locally green before push)
-
-## Still NO-GO (human / deploy)
-
-| Area | Status |
+| Path | SHA256 |
 |------|--------|
-| Live NUC continuous worker / merge / deploy | NO-GO |
-| `PRODUCTION_*` fill | NO-GO (empty by policy) |
-| Live Jira SaaS / physical adapters / MikroTik writes | NO-GO |
-| Repo-wide coverage ≥85% claimed | Open (CI global gate remains 70; climbing) |
-| 72h soak | Procedure only; not executed |
+| `resolver/readiness_observability.py` | `5555542f5607e5b645b68362e0d0f1241dc7f89a8fef28ca1184b74d57b9dec7` |
+| `resolver/adapter_priority.py` | `c02e7f01f8a72b5a5a8f0e29ef6c66716917681aec89f84633c511a6748acbdb` |
+| `resolver/root_cause.py` | `b9d5bd26d8b4abba4339cad662ebda71514174e8cb9652d054fe39c32dd43e84` |
+| `resolver/mode1_runtime_registration.py` | `996b63daeedb8e57b795ad99d0dfbdf051ca3534eb217ebf19e769837301121e` |
+| `scripts/production_readiness.py` | `224aa6e515a10460710d746ef7485b1106478b78a3e955fecb874b1489ac0394` |
+| `upgrades/upgrade-infraops-v237.py` | `7c0f08a526845e90de02f70a9922c1f3c664fd87fd08b296440ff7a73d22d14b` |
 
-## Decisions
+Generated-runtime E2E additionally records per-run app/executor hashes inside the test (must be unique dual-process artifacts).
 
-| Gate | Decision |
+## Mutation counts (hermetic proofs)
+
+| Proof | External mutations |
+|-------|--------------------|
+| Verified recovery E2E / service tick | **exactly 1** `infraops-device-write` |
+| Generated-runtime worker E2E | **exactly 1** mutation |
+| Mode 1 automatic rollback (confirmed failure) | start apply + enrolled rollback stop (counted in Mode 1 suite) |
+| Mode 2 / Mode 3 / negatives (stop, missing enrollment, quarantine) | **0** unauthorized mutations |
+| Correlation plan | **0** authorized mutations (`authorized_mutations=[]`) |
+
+## Mandate checklist
+
+| Item | Decision |
 |------|----------|
-| Hermetic software autonomous-recovery path | **CONDITIONAL GO** |
-| Correlation / UI-metrics / process identity / negatives / adapter priority inventory | **CONDITIONAL GO** |
-| Physical auto recovery / merge / deploy | **NO** |
+| Post-mutation verify + terminal finalize | **CONDITIONAL GO** |
+| AUD-007 generated-runtime continuous worker + CI job | **CONDITIONAL GO** |
+| Mode 1 enrollment rollback (registries empty) | **CONDITIONAL GO** |
+| Mode 2 / Mode 3 | **CONDITIONAL GO** |
+| Multi-step DNS→app enrollment | **CONDITIONAL GO** |
+| Typed mutation audit | **CONDITIONAL GO** |
+| Crash/restart boundaries | **CONDITIONAL GO** |
+| Isolated Jira lifecycle | **CONDITIONAL GO** |
+| Incident Memory reuse | **CONDITIONAL GO** |
+| Root-cause / multi-app correlation | **CONDITIONAL GO** |
+| Readiness UI + Prometheus | **CONDITIONAL GO** |
+| Process identity beyond cmdline | **CONDITIONAL GO** |
+| Negatives suite | **CONDITIONAL GO** |
+| Adapter priority inventory (existing APIs) | **CONDITIONAL GO** |
+| Coverage gates | Global **70** / enrollment+worker **95** retained (**not lowered**); Phase XXI modules climbing (~83% combined on targeted suite; overall suite ~71% last measure — **≥85% overall not claimed**) |
+| 72h soak | **Procedure prepared only** (`STABILITY_72H_PROCEDURE.md`) — **not executed**; no fabricated results |
+| NUC deploy / physical / `PRODUCTION_*` fill / merge | **NO-GO — STOP for human acceptance** |
+
+## Acceptance tests (Phase XXI)
+
+`tests/test_phase21_*.py` — verified recovery, generated runtime, finalize, Mode 1–3, multi-step, typed, crash, Jira, Memory, correlation, readiness metrics, process identity, negatives, adapter priority, coverage gaps.
+
+## Remaining gaps (human / physical)
+
+1. NUC signed deploy of a pinned SHA (commands in `DEPLOYMENT_RUNBOOK.md` — **do not run** without authorization).
+2. Physical adapter acceptance (MikroTik / QNAP / Malachov / hardware).
+3. Filling `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS`.
+4. Live Jira SaaS (hermetic service only so far).
+5. Genuine 72h soak execution and retention of `$OUT` evidence.
+6. Repo-wide statement coverage ≥85% (climb in progress; do not lower CI gates).
+
+## STOP for human acceptance
+
+Software hermetic Phase XXI path is ready for **operator review**. No merge, no deploy, no registry fill, no physical writes from this agent.

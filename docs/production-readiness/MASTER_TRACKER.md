@@ -7,7 +7,7 @@ Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
 Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`  
 Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
-Updated: 2026-12-10 (Phase XXI — correlation/UI/process/adapters; Mode 1/merge/deploy NO-GO)
+Updated: 2026-12-10 (Phase XXI closeout — STOP for human NUC/physical/registry; 72h procedure only)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
@@ -16,7 +16,7 @@ Updated: 2026-12-10 (Phase XXI — correlation/UI/process/adapters; Mode 1/merge
 | GP1.0 | PR21-AUD-008 | P0 | Mode 1 enrollment rollback (registries empty) | Implemented | Done | Tip `3f96da5` 15/15 | mode1_runtime_registration | `3f96da5` | PASS | — | physical | Keep registries empty |
 | GP1.0 | PR21-MODE2/3 | P1 | Mode 2 no rollback / Mode 3 no mutate | Implemented | Done | Tip `3f96da5` 15/15 | mode2/mode3 tests | `3f96da5` | PASS | — | — | Keep |
 | GP1.0 | PR21-MSTEP+ | P0 | Multi-step/typed/crash/Jira/Memory | Implemented | Done | Tip `8547be3` 15/15 | contracts + phase21 tests | `8547be3` | PASS | — | — | Keep |
-| GP1.0 | PR21-CORR/UI | P0 | Correlation + readiness metrics/UI + process identity + adapters | Implemented | Done | Pending tip CI | readiness_observability + root_cause + adapter_priority | pending | Pending | — | physical | Resolver CI |
+| GP1.0 | PR21-CORR/UI | P0 | Correlation + readiness metrics/UI + process identity + adapters | Implemented | Done | Tip `a8f08f7` 15/15 | readiness_observability + root_cause + adapter_priority | `a8f08f7` | PASS | — | physical | Keep |
 | GP1.0 | PR18-AUD-001 | P0 | Closure ack requires execution claim + journal | Implemented | Done | Pending tip CI | `staging/agent_entrypoint.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR18-NUC-001 | P0 | NUC inventory host/stop/claims schema 2 | Implemented | Done | Pending tip CI | `scripts/nuc_discovery.py` | pending | Pending | — | live SSH | Operator |
 | GP1.0 | PR18-JIRA-001 | P1 | WireMock reopen vs resolve transition ids | Implemented | Done | Pending tip CI | wiremock mappings | pending | Pending | — | live Jira | Staging CI |

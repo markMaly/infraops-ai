@@ -160,9 +160,50 @@ Distinct from infrastructure recovery rollback.
 4. Restore previous `app.py` / `executor.py` from the checksummed backup only when DB compatibility is proven.
 5. Re-run `production_readiness.py` and confirm no unresolved execution claims.
 
+## Phase XXI process identity (beyond cmdline)
+
+When building `--process-spec`, include UID / cgroup / artifact digest / deploy generation after discover (Phase XXI). Example fragment per role (operator fills live values; do not invent PIDs):
+
+```bash
+python3 - <<'PY'
+import hashlib, json, os, subprocess
+from pathlib import Path
+cfg=json.loads(Path('/root/infraops-deploy.json').read_text())
+state=json.loads(Path('/var/lib/infraops-deploy/state.json').read_text())
+gen=os.environ.get('INFRAOPS_DEPLOYED_COMMIT') or state.get('commit')
+paths={'agent':cfg['agent_path'],'executor':cfg['executor_path']}
+for role,path in paths.items():
+    unit=cfg['process_identity'][role]['unit']
+    raw=subprocess.check_output(['systemctl','show',f'--property=MainPID','--',unit],text=True)
+    pid=int(raw.strip().split('=',1)[1])
+    cmdline=Path(f'/proc/{pid}/cmdline').read_bytes().rstrip(b'\x00').split(b'\x00')
+    uid=int(Path(f'/proc/{pid}/status').read_text().split('Uid:')[1].split()[0])
+    cgroup=Path(f'/proc/{pid}/cgroup').read_text().splitlines()[0]
+    digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    print(json.dumps({
+        'role':role,'pid':pid,'exe':'/usr/bin/python3','cmdline_argv':[p.decode() for p in cmdline],
+        'uid':uid,'cgroup_contains':'infraops','artifact_path':path,'artifact_sha256':digest,
+        'deploy_generation':gen,
+    }))
+PY
+```
+
+## STOP — human acceptance required
+
+Software Phase XXI hermetic path is CONDITIONAL GO on CI-green tips (see `PHASE21_STATUS.md`). **Do not proceed** without separate human authorization for:
+
+1. Merge of PR #3 to `main`
+2. NUC deploy / signed apply of any candidate SHA
+3. Clearing Emergency Stop for automatic recovery
+4. Filling `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS`
+5. Any physical adapter write (MikroTik / QNAP / Malachov / unaccepted hardware)
+
+Until then: keep registries empty; keep physical blocked; treat CI green as software evidence only.
+
 ## Hard rules
 
 - Do not merge PR #3 to `main` without explicit operator approval (main may auto-deploy).
 - Do not enable production write adapters, rollback registry entries, or Malachov writes without acceptance.
 - Do not require a permanent staging server; keep CI isolation tests.
 - Do not treat Mode observe-only as a permanent second install — use it as a safety fallback on the same NUC.
+- Do not treat M6.9 smoke as 72h soak (`STABILITY_72H_PROCEDURE.md`).
