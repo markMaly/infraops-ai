@@ -2,6 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
+**Software tip:** `1a50a7ca2e986ecc75a3515514e2418ba8386ddf`  
 **Release:** V2.37  
 **Feature freeze:** no merge · no NUC deploy during development · no unaccepted physical · `PRODUCTION_*` empty until accepted  
 **Updated:** 2026-12-09 Europe/Bratislava
