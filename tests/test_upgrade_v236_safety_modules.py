@@ -20,9 +20,10 @@ class UpgradeV236Tests(unittest.TestCase):
 
     def test_manifest_lists_236(self):
         manifest = json.loads((ROOT / "deploy" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["latest"], "2.36")
+        self.assertEqual(manifest["latest"], "2.37")
         versions = {row["version"] for row in manifest["upgrades"]}
         self.assertIn("2.36", versions)
+        self.assertIn("2.37", versions)
 
     def test_patch_embeds_authority_symbols(self):
         agent = '{"status":"ok","version":"2.35"}\nclass Handler(\n):\n    pass\n'
@@ -32,8 +33,11 @@ class UpgradeV236Tests(unittest.TestCase):
         self.assertIn('"version":"2.36"', patched_agent)
         self.assertIn("def require_write_authority(", patched_agent)
         self.assertIn("def claim_execution(", patched_agent)
+        self.assertIn("def _claim_before_production_write(", patched_agent)
+        self.assertIn("def routeros_access_repair_dispatch(", patched_agent)
         self.assertIn("def require_write_authority(", patched_exec)
         self.assertIn("def claim_execution(", patched_exec)
+        self.assertIn("def _claim_before_production_write(", patched_exec)
 
 
 if __name__ == "__main__":

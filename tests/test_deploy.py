@@ -75,10 +75,10 @@ class DeploymentTests(unittest.TestCase):
 		path.chmod(0o600)
 
 	def test_explicit_route_and_no_downgrades(self):
-		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35', '2.36'])
+		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35', '2.36', '2.37'])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
-		for value in ('2.37', '2.20', 'unknown'):
+		for value in ('2.38', '2.20', 'unknown'):
 			with self.assertRaises(ValueError):
 				DEPLOY.upgrade_route(MANIFEST, value)
 
@@ -156,7 +156,7 @@ class DeploymentTests(unittest.TestCase):
 	def test_install_writes_sources_backup_and_ledger(self):
 		plan = self.plan()
 		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
-		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health'):
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health'), mock.patch.object(DEPLOY, 'check_production_readiness'):
 			backup = DEPLOY.install(self.config, plan, sources)
 		self.assertEqual(Path(self.config['agent_path']).read_bytes(), sources['agent_path'])
 		self.assertEqual((backup / 'agent_path.bak').read_bytes(), agent('2.30'))
@@ -173,7 +173,7 @@ class DeploymentTests(unittest.TestCase):
 		before = Path(self.config['state_path']).read_bytes()
 		original = DEPLOY.installed_sources(self.config)
 		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
-		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('bad health')) as health:
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('bad health')) as health, mock.patch.object(DEPLOY, 'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError, 'database compatibility'):
 				DEPLOY.install(self.config, plan, sources)
 		self.assertEqual(DEPLOY.installed_sources(self.config), sources)
@@ -183,7 +183,7 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(Path(self.config['state_path']).read_bytes(), before)
 
 	def test_rollback_failure_is_not_reported_as_success(self):
-		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')), mock.patch.object(DEPLOY, 'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError, 'rollback incomplete'):
 				DEPLOY.install(self.config, self.plan(), {'agent_path': agent('2.31'), 'executor_path': b'x=1\n'})
 
@@ -225,7 +225,7 @@ class DeploymentTests(unittest.TestCase):
 		plan = self.plan()
 		plan['route'] = []
 		original = DEPLOY.installed_sources(self.config)
-		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')), mock.patch.object(DEPLOY, 'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError, 'services untouched'):
 				DEPLOY.install(self.config, plan, original)
 			lifecycle.assert_not_called()
@@ -292,7 +292,7 @@ class DeploymentTests(unittest.TestCase):
 			with self.subTest(remain=remain,health=health):
 				plan=self.plan()
 				original=DEPLOY.installed_sources(self.config)
-				with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health',side_effect=health):
+				with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health',side_effect=health),mock.patch.object(DEPLOY,'check_production_readiness'):
 					if health[0] is None:
 						DEPLOY.install(self.config,plan,original)
 					else:
@@ -314,18 +314,19 @@ class DeploymentTests(unittest.TestCase):
 	def test_partial_initial_stop_keeps_pending_and_never_restarts(self):
 		plan=self.plan()
 		original=DEPLOY.installed_sources(self.config)
-		with mock.patch.object(DEPLOY,'lifecycle',side_effect=RuntimeError('partial stop')) as lifecycle,mock.patch.object(DEPLOY,'check_health') as health:
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=RuntimeError('partial stop')) as lifecycle,mock.patch.object(DEPLOY,'check_health') as health,mock.patch.object(DEPLOY,'check_production_readiness') as ready:
 			with self.assertRaisesRegex(RuntimeError,'initial stop incomplete'):
 				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
 			lifecycle.assert_called_once_with(self.config,'stop_commands')
 			health.assert_not_called()
+			ready.assert_not_called()
 		self.assertTrue(DEPLOY.pending_path(self.config).exists())
 		self.assertEqual(DEPLOY.installed_sources(self.config),original)
 
 	def test_failed_rollback_stop_never_overwrites_or_restarts(self):
 		plan=self.plan()
 		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
-		with mock.patch.object(DEPLOY,'lifecycle',side_effect=[None,None,RuntimeError('stop failed')]) as lifecycle,mock.patch.object(DEPLOY,'check_health',side_effect=RuntimeError('offline')):
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=[None,None,RuntimeError('stop failed')]) as lifecycle,mock.patch.object(DEPLOY,'check_health',side_effect=RuntimeError('offline')),mock.patch.object(DEPLOY,'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError,'rollback incomplete'):
 				DEPLOY.install(self.config,plan,sources)
 		self.assertEqual(DEPLOY.installed_sources(self.config),sources)
@@ -341,7 +342,7 @@ class DeploymentTests(unittest.TestCase):
 			if path==Path(self.config['executor_path']) and data==sources['executor_path']:
 				raise OSError('simulated installation failure')
 			return write(path,data,metadata)
-		with mock.patch.object(DEPLOY,'atomic_write',side_effect=fail_candidate),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'):
+		with mock.patch.object(DEPLOY,'atomic_write',side_effect=fail_candidate),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'),mock.patch.object(DEPLOY,'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError,'original sources restored'):
 				DEPLOY.install(self.config,plan,sources)
 		self.assertEqual(DEPLOY.installed_sources(self.config),original)
@@ -351,7 +352,7 @@ class DeploymentTests(unittest.TestCase):
 	def test_database_backup_failure_prevents_source_replacement(self):
 		plan=self.plan()
 		original=DEPLOY.installed_sources(self.config)
-		with mock.patch.object(DEPLOY,'deployment_database_backup',side_effect=OSError('backup failed')),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'):
+		with mock.patch.object(DEPLOY,'deployment_database_backup',side_effect=OSError('backup failed')),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'),mock.patch.object(DEPLOY,'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError,'backup failed'):
 				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
 		self.assertEqual(DEPLOY.installed_sources(self.config),original)
@@ -409,7 +410,7 @@ class DeploymentTests(unittest.TestCase):
 			self.assertEqual(run.call_args.kwargs['timeout'],60)
 
 	def test_executor_ledger_backup_exact_bytes(self):
-		with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health'):
+		with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health'),mock.patch.object(DEPLOY,'check_production_readiness'):
 			backup=DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
 		row=json.loads((backup/'deployment.json').read_text())['executor_ledger_backups'][0]
 		self.assertEqual((backup/row['file']).read_bytes(),Path(row['source']).read_bytes())

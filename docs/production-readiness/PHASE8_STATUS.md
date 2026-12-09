@@ -20,7 +20,8 @@ No permanent staging server/VM. Isolated acceptance remains in GitHub Actions an
 | Auto-deploy ignores unauthorized main tips | Implemented | `scripts/auto_deploy.py` + systemd unit flag |
 | Deployment preflight can return GO with evidence | Implemented | `scripts/m610_deployment_readiness.py` |
 | Post-deploy readiness beyond /health | Implemented | `scripts/production_readiness.py` |
-| Package Phase VII authority into production upgrade | Implemented | `upgrades/upgrade-infraops-v236.py`, manifest `2.36` |
+| Package Phase VII authority into production upgrade | Implemented | `upgrades/upgrade-infraops-v236.py` + `v237`, manifest `2.37` |
+| Refresh claim/finalize into flatten + `/ready` | Implemented | `upgrade-infraops-v237.py`; deploy calls `production_readiness` |
 | Direct-to-NUC runbook | Implemented | `DEPLOYMENT_RUNBOOK.md` |
 | CI isolation retained | Kept | staging-acceptance workflow (temporary compose) |
 

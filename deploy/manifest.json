@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "latest": "2.36",
+  "latest": "2.37",
   "upgrades": [
     {
       "version": "2.22",
@@ -106,6 +106,13 @@
         "2.35"
       ],
       "script": "upgrades/upgrade-infraops-v236.py"
+    },
+    {
+      "version": "2.37",
+      "from": [
+        "2.36"
+      ],
+      "script": "upgrades/upgrade-infraops-v237.py"
     }
   ]
 }

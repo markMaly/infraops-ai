@@ -472,6 +472,37 @@ def check_health(config, version, attempts=30):
 	raise RuntimeError(f'Health/version check failed for {version}')
 
 
+def check_production_readiness(config, version, commit):
+	"""Require production_readiness GO after /health version match.
+
+	Pending deploy markers remain until install() returns successfully, so this
+	gate checks live health/ready/database only. Operator post-deploy commands
+	re-check commit + pending clearance via scripts/production_readiness.py.
+	"""
+	spec = importlib.util.spec_from_file_location(
+		'infraops_production_readiness',
+		Path(__file__).resolve().with_name('production_readiness.py'),
+	)
+	mod = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(mod)
+	parts = urllib.parse.urlsplit(config['health_url'])
+	ready_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/ready', '', ''))
+	databases = config.get('database_paths') or []
+	database = databases[0] if databases else None
+	report = mod.evaluate(
+		health_url=config['health_url'],
+		ready_url=ready_url,
+		expected_version=version,
+		expected_commit=None,
+		database=database,
+		state_path=None,
+	)
+	if report.get('decision') != 'GO':
+		raise RuntimeError('Production readiness NO_GO: ' + ','.join(report.get('failed') or ['unknown']))
+	report['deploy_commit'] = commit
+	return report
+
+
 def lifecycle(config, key):
 	for argv in config[key]:
 		run(argv, cwd=config['command_cwd'],timeout=60)
@@ -665,6 +696,8 @@ def install(config, plan, sources):
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
 				 'hashes': {key: digest(value) for key, value in sources.items()}, 'backup': str(backup)}
 		atomic_write(state_path, json.dumps(state, indent=2).encode())
+		# Persist state before readiness so deployed_commit evidence is available.
+		check_production_readiness(config, plan['target'], plan['commit'])
 	except Exception as error:
 		failures = []
 		if lifecycle_attempted and not stop_confirmed:

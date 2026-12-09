@@ -46,20 +46,27 @@ def _load(name):
     return flatten_module(path.read_text(encoding="utf-8"))
 
 
+def _write_path_modules():
+    """Always re-embed tip modules so later defs shadow stale flattened copies."""
+    return "\n".join(
+        (
+            _load("recovery_authority"),
+            _load("execution_admission"),
+            _load("production_device_adapters"),
+            _load("routeros_access_repair"),
+        )
+    )
+
+
 def patch_agent(source):
     source = once(source, '"version":"2.35"', '"version":"2.36"')
     marker = "class Handler("
     if source.count(marker) != 1:
         raise ValueError("Missing Handler class")
-    blocks = []
-    if "def require_write_authority(" not in source:
-        blocks.append(_load("recovery_authority"))
-    if "def claim_execution(" not in source:
-        blocks.append(_load("execution_admission"))
+    blocks = [_write_path_modules()]
     if "def evaluate_once(" not in source:
         blocks.append(_load("ubuntu_self_heal_worker"))
-    if blocks:
-        source = once(source, marker, "\n".join(blocks) + "\n" + marker)
+    source = once(source, marker, "\n".join(blocks) + "\n" + marker)
     compile(source, "app.py", "exec")
     return source
 
@@ -72,13 +79,7 @@ def patch_executor(source):
             anchor = alt
         else:
             raise ValueError("Missing decide() anchor")
-    for name, needle in (
-        ("recovery_authority", "def require_write_authority("),
-        ("execution_admission", "def claim_execution("),
-    ):
-        if needle in source:
-            continue
-        source = once(source, anchor, _load(name) + "\n" + anchor)
+    source = once(source, anchor, _write_path_modules() + "\n" + anchor)
     compile(source, "executor.py", "exec")
     return source
 

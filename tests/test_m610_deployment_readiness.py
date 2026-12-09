@@ -22,7 +22,7 @@ class DeploymentReadinessTests(unittest.TestCase):
     def api(self, root):
         api = Mock()
         api.load_config.return_value = {"backup_root": str(root), "database_paths": []}
-        api.make_plan.return_value = {"commit": self.sha, "current": "2.35", "target": "2.36", "pending": True}
+        api.make_plan.return_value = {"commit": self.sha, "current": "2.35", "target": "2.37", "pending": True}
         api.database_preflight.return_value = [{"estimated_bytes": 4096}]
         api.validate_executor_ledgers.return_value = [{"estimated_bytes": 2048}]
         return api

@@ -97,7 +97,7 @@ journalctl -u infraops-auto-deploy.service -b --no-pager
 ```bash
 python3 -B /opt/infraops-auto/scripts/production_readiness.py \
   --health-url http://127.0.0.1:8090/health \
-  --expected-version 2.36 \
+  --expected-version 2.37 \
   --expected-commit "$CANDIDATE" \
   --state-path /var/lib/infraops-deploy/state.json \
   --database /REPLACE/host-visible/history.db
