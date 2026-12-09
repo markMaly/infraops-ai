@@ -1,4 +1,6 @@
-"""Unified software-install deployment gates."""
+"""Unified software-install deployment gates + trusted signers validation."""
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,13 +59,48 @@ class DeploymentGatesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gates.verify_signers_file(Path("allowed_signers"))
 
-    def test_absolute_signers_file_accepted(self):
+    def test_trusted_signers_file_accepted(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "allowed_signers"
+            base = Path(folder)
+            os.chmod(base, 0o700)
+            path = (base / "allowed_signers").resolve()
             path.write_text("signer\n", encoding="utf-8")
-            # verify_signers_file requires absolute path
-            resolved = path.resolve()
-            self.assertEqual(gates.verify_signers_file(resolved), resolved)
+            os.chmod(path, 0o600)
+            self.assertEqual(gates.verify_signers_file(path), path)
+
+    def test_signers_rejects_symlink_hardlink_world_writable_and_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            os.chmod(base, 0o700)
+            real = base / "allowed_signers"
+            real.write_text("signer\n", encoding="utf-8")
+            os.chmod(real, 0o600)
+            link = (base / "link_signers").resolve()
+            # Create absolute symlink path as the argument under test.
+            (base / "link_signers").symlink_to(real)
+            with self.assertRaisesRegex(ValueError, "signers_symlink_forbidden"):
+                gates.verify_signers_file(base / "link_signers")
+
+            hard = base / "hard_signers"
+            os.link(real, hard)
+            with self.assertRaisesRegex(ValueError, "signers_hardlink_forbidden"):
+                gates.verify_signers_file(hard.resolve())
+
+            open_file = base / "open_signers"
+            open_file.write_text("signer\n", encoding="utf-8")
+            os.chmod(open_file, 0o666)
+            with self.assertRaisesRegex(ValueError, "signers_writable_by_others"):
+                gates.verify_signers_file(open_file.resolve())
+
+            missing = (base / "missing_signers").resolve()
+            with self.assertRaisesRegex(ValueError, "signers_file_required"):
+                gates.verify_signers_file(missing)
+
+            empty = base / "empty_signers"
+            empty.write_text("", encoding="utf-8")
+            os.chmod(empty, 0o600)
+            with self.assertRaisesRegex(ValueError, "signers_invalid_size"):
+                gates.verify_signers_file(empty.resolve())
 
 
 if __name__ == "__main__":

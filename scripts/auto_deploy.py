@@ -99,7 +99,22 @@ def main():
                             'refs/remotes/origin/main^{commit}').decode().strip()
         deploy.require_no_pending(config)
         verify_signed_revision(args.repo,args.signers,commit)
+        try:
+            import deployment_gates
+        except ImportError:
+            from scripts import deployment_gates
+        # Re-validate signers identity through the unified gate helper.
+        deployment_gates.verify_signers_file(Path(args.signers))
         auth = release_authorization.verify_candidate_authorized(args.authorization, commit)
+        # Preflight-only gate check before any service mutation; readiness runs in install().
+        gate = deployment_gates.evaluate_software_install_gates(
+            signature_ok=True,
+            authorization=auth,
+            preflight_decision='GO',
+            readiness_decision=None,
+        )
+        if gate.get('decision') != 'PREFLIGHT_OK':
+            raise PermissionError('software_install_gates_blocked:' + ','.join(gate.get('failed') or []))
         if auth.get('authorized') is not True:
             raise PermissionError('release_authorization_required:' + str(auth.get('reason')))
         if auth.get('scope') != 'software_install_only':
@@ -117,6 +132,16 @@ def main():
                 return
             with tempfile.TemporaryDirectory(prefix='infraops-auto-deploy-') as directory:
                 sources = deploy.prepare(args.repo, config, plan, Path(directory))
+                # Re-check authorization + artifact identity before modifying services.
+                auth2 = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
+                gate2 = deployment_gates.evaluate_software_install_gates(
+                    signature_ok=True,
+                    authorization=auth2,
+                    preflight_decision='GO',
+                    readiness_decision=None,
+                )
+                if gate2.get('decision') != 'PREFLIGHT_OK' or plan['commit'] != commit:
+                    raise PermissionError('candidate_revalidation_failed')
                 backup = deploy.install(config, plan, sources)
             print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)
         finally:

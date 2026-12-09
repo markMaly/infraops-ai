@@ -6,6 +6,8 @@ separate acceptance decision and are never authorized here.
 """
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 REQUIRED_SOFTWARE_GATES = (
@@ -70,7 +72,59 @@ def evaluate_software_install_gates(
 
 
 def verify_signers_file(path: Path) -> Path:
+    """Fail-closed validation of an SSH allowedSignersFile (PR11-AUD-007)."""
     path = Path(path)
-    if not path.is_absolute() or not path.is_file():
+    if not path.is_absolute():
         raise ValueError("signers_file_required")
-    return path
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ValueError("signers_file_required") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError("signers_symlink_forbidden")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("signers_not_regular_file")
+    if info.st_nlink != 1:
+        raise ValueError("signers_hardlink_forbidden")
+    if info.st_size <= 0 or info.st_size > 1024 * 1024:
+        raise ValueError("signers_invalid_size")
+    if info.st_mode & 0o022:
+        raise ValueError("signers_writable_by_others")
+    uid = os.geteuid()
+    if info.st_uid not in (0, uid):
+        raise ValueError("signers_untrusted_owner")
+    # Ancestors must not allow untrusted rename/replacement of the signers file.
+    for parent in path.parents:
+        try:
+            parent_info = parent.lstat()
+        except OSError as exc:
+            raise ValueError("signers_untrusted_parent") from exc
+        if stat.S_ISLNK(parent_info.st_mode):
+            raise ValueError("signers_symlink_parent_forbidden")
+        if not stat.S_ISDIR(parent_info.st_mode):
+            raise ValueError("signers_untrusted_parent")
+        if parent_info.st_uid not in (0, uid):
+            raise ValueError("signers_untrusted_parent_owner")
+        if parent_info.st_mode & 0o022 and not (
+            parent_info.st_uid == 0 and parent_info.st_mode & stat.S_ISVTX
+        ):
+            raise ValueError("signers_writable_parent")
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("signers_file_required") from exc
+    # Allow canonicalization of ancestor mount points (e.g. /tmp → /private/tmp),
+    # but reject when resolution lands on a different inode (symlink file/traversal).
+    resolved_info = resolved.lstat()
+    if (resolved_info.st_dev, resolved_info.st_ino) != (info.st_dev, info.st_ino):
+        raise ValueError("signers_symlink_traversal")
+    # Stable identity while verification is performed.
+    after = path.lstat()
+    if (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size) != (
+        after.st_dev,
+        after.st_ino,
+        after.st_mtime_ns,
+        after.st_size,
+    ):
+        raise ValueError("signers_identity_changed")
+    return resolved

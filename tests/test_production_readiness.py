@@ -269,6 +269,86 @@ class ProductionReadinessTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 ready.main()
 
+    def test_decode_and_db_edge_failures(self):
+        status, body, err = ready._decode_json_body(b"[]", status=200)
+        self.assertIsNone(body)
+        self.assertEqual(err, "invalid_body")
+        status, body, err = ready._decode_json_body(b"{", status=200)
+        self.assertEqual(err, "invalid_json")
+        status, body, err = ready._decode_json_body(b"x" * 65536, status=200)
+        self.assertEqual(err, "response_too_large")
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing.db"
+            snap = ready._db_snapshot(missing)
+            self.assertFalse(snap["ok"])
+            self.assertEqual(snap["reason"], "missing")
+            path = Path(folder) / "bad.db"
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT)")
+                db.execute("INSERT INTO resolver_settings VALUES (1,'not-json')")
+            snap = ready._db_snapshot(path, require_v237_ledgers=False)
+            self.assertFalse(snap["ok"])
+            self.assertEqual(snap["reason"], "resolver_settings_invalid_json")
+
+    def test_unresolved_claims_and_state_commit_mismatch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "b" * 40, "version": "2.37"}), encoding="utf-8")
+            db = self._db(folder)
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "INSERT INTO recovery_execution_claims VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    ("c" * 64, "INC", 1, "t", 1, "e", "start", "{}", "1", "executing", 1.0),
+                )
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertTrue(
+            "unresolved_execution_claims" in report["failed"]
+            or "deployed_commit" in report["failed"]
+        )
+
+    def test_post_install_invalid_commit_and_invalid_scope(self):
+        with self.assertRaisesRegex(ValueError, "invalid_readiness_scope"):
+            ready.evaluate(health_url=self.base + "/health", scope="not-a-scope")
+        report = ready.evaluate(
+            health_url=self.base + "/health",
+            ready_url=self.base + "/ready",
+            expected_version="2.37",
+            expected_commit="not-a-sha",
+            scope="post_install",
+        )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertEqual(
+            report["checks"]["expected_commit_provided"]["status"],
+            "FAIL",
+        )
+
+    def test_ready_stop_not_bool_fails(self):
+        _Handler.ready_payload = {"ready": True, "unified_stop_active": "nope"}
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="software_install",
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("ready_endpoint", report["failed"])
+
 
 if __name__ == "__main__":
     unittest.main()
