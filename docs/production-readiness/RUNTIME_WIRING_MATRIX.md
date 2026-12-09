@@ -1,9 +1,9 @@
 # Runtime wiring matrix
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Updated during Phase VIII (production claim/finalize write-path bridge).
+Updated during Phase X (V2.37 production readiness gates).
 
-**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). v2.37 also adds `/ready` and startup claim reconciliation.
+**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS).
 
 | Module | Classification | Runtime entrypoint | Worker | Notes |
 |--------|----------------|--------------------|--------|-------|

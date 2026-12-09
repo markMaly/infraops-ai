@@ -204,9 +204,11 @@ def routeros_access_repair_dispatch(q):
                     return False
             if stop() or unified_executor_stop_active() is not False:
                 if claim is not None:
-                    _finalize_production_write(claim, applied=False, fence_token=token)
+                    _finalize_production_write(claim, applied=False, fence_token=token, dispatched=False)
                 return False
+            dispatched=False
             try:
+                dispatched=True
                 if fenced:
                     result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
                     applied=access_fenced_receipt(result,dispatch) is True
@@ -215,10 +217,10 @@ def routeros_access_repair_dispatch(q):
                     applied=(result.get("exit_code")==0 and result.get("timed_out") is False)
             except Exception:
                 if claim is not None:
-                    _finalize_production_write(claim, applied=None, fence_token=token)
+                    _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
                 raise
             if claim is not None:
-                _finalize_production_write(claim, applied=applied, fence_token=token)
+                _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
             return applied is True
         def verify():
             current=routeros_link_dispatch(query)

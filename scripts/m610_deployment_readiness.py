@@ -39,6 +39,7 @@ MANDATORY = (
     "trusted_signature",
     "release_authorization",
     "active_execution_claims",
+    "v237_safety_ledgers",
     "emergency_stop_readable",
 )
 
@@ -60,17 +61,30 @@ def capacity():
     }
 
 
-def _unresolved_claims(config):
+V237_SAFETY_LEDGERS = (
+    "recovery_execution_claims",
+    "recovery_execution_journal",
+)
+
+
+def _unresolved_claims(config, *, require_v237_ledgers=False):
     total = 0
+    saw_database = False
     for path in deploy.validate_database_paths(config):
+        saw_database = True
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            missing = [name for name in V237_SAFETY_LEDGERS if name not in tables]
+            if require_v237_ledgers and missing:
+                raise ValueError("missing_v237_safety_ledger:" + ",".join(missing))
             if "recovery_execution_claims" not in tables:
                 continue
             total += db.execute(
                 """SELECT COUNT(*) FROM recovery_execution_claims
                    WHERE state IN ('executing','verifying','quarantined','reconciliation_required')"""
             ).fetchone()[0]
+    if require_v237_ledgers and not saw_database:
+        raise ValueError("missing_v237_safety_ledger:no_databases")
     return total
 
 
@@ -87,8 +101,24 @@ def _emergency_stop_readable(config):
             settings = json.loads(rows[0][0])
             if not isinstance(settings, dict) or "emergency_stop" not in settings:
                 raise ValueError("emergency_stop_missing")
-            return {"emergency_stop": settings.get("emergency_stop") is True}
+            stop = settings.get("emergency_stop")
+            if type(stop) is not bool:
+                raise ValueError("emergency_stop_not_bool")
+            return {"emergency_stop": stop is True}
     raise ValueError("resolver_settings_unavailable")
+
+
+def _require_signature(verify_signature, candidate):
+    """Exact True required. False/None/other must never PASS."""
+    if verify_signature is None:
+        raise ValueError("signature_verifier_missing")
+    try:
+        ok = verify_signature(candidate)
+    except Exception:
+        raise
+    if ok is not True:
+        raise ValueError("signature_untrusted")
+    return {"verified": True}
 
 
 def readiness(
@@ -141,10 +171,16 @@ def readiness(
     def os_check():
         info = result.get("host") or host()
         release = str(info.get("release") or "")
-        # Ubuntu 24.04 reports kernel 6.x; do not hardcode marketing strings.
+        system = str(info.get("system") or "")
+        # Ubuntu 24.04 / NUC: Linux kernel 6.x expected; refuse non-Linux.
+        if system and system != "Linux":
+            raise ValueError("unsupported_os")
         if not release:
             raise ValueError("missing_kernel_release")
-        return {"release": release}
+        major = release.split(".", 1)[0]
+        if not major.isdigit() or int(major) < 6:
+            raise ValueError("kernel_too_old_for_ubuntu_2404")
+        return {"release": release, "system": system or "Linux", "target": "ubuntu-24.04-nuc"}
 
     check("os_compatibility", os_check)
 
@@ -167,6 +203,7 @@ def readiness(
         "executor_ledgers",
         "backup_capacity_lower_bound",
         "active_execution_claims",
+        "v237_safety_ledgers",
         "emergency_stop_readable",
     )
     if not ok:
@@ -187,7 +224,7 @@ def readiness(
             }
             return plan
 
-        check("upgrade_plan", plan_check)
+        plan_ok, plan = check("upgrade_plan", plan_check)
         check("lifecycle_executables", lambda: api.preflight_lifecycle(config))
         check("target_identity", lambda: api.observe_quiescence(config, stopped=False))
         db_ok, databases = check("database_integrity", lambda: api.database_preflight(config))
@@ -204,21 +241,34 @@ def readiness(
                     raise ValueError("Insufficient backup capacity")
 
             check("backup_capacity_lower_bound", disk_check)
+            target = (plan or {}).get("target") if plan_ok else None
+            require_v237 = str(target or "") in ("2.37", "2.38", "2.39") or str(target or "").startswith("2.37")
+
             def claims_check():
-                unresolved = _unresolved_claims(config)
+                unresolved = _unresolved_claims(config, require_v237_ledgers=require_v237)
                 if unresolved > 0:
                     raise ValueError("unresolved_claims")
                 return {"unresolved": 0}
 
             check("active_execution_claims", claims_check)
+
+            def ledger_contract_check():
+                if not require_v237:
+                    return {"required": False, "target": target}
+                # Re-run with require flag; raises when any V2.37 safety ledger is absent.
+                _unresolved_claims(config, require_v237_ledgers=True)
+                return {"required": True, "target": target, "ledgers": list(V237_SAFETY_LEDGERS)}
+
+            check("v237_safety_ledgers", ledger_contract_check)
             check("emergency_stop_readable", lambda: _emergency_stop_readable(config))
         else:
             checks["backup_capacity_lower_bound"] = {"status": "NOT_RUN"}
             checks["active_execution_claims"] = {"status": "NOT_RUN"}
+            checks["v237_safety_ledgers"] = {"status": "NOT_RUN"}
             checks["emergency_stop_readable"] = {"status": "NOT_RUN"}
 
     if verify_signature is not None:
-        check("trusted_signature", lambda: verify_signature(candidate) or True)
+        check("trusted_signature", lambda: _require_signature(verify_signature, candidate))
     else:
         checks["trusted_signature"] = {"status": "NOT_VERIFIED"}
 
@@ -276,19 +326,42 @@ def readiness(
     return result
 
 
+def _cli_verify_signature(repo, signers):
+    """Bind readiness to the same signed-revision verifier used by auto_deploy."""
+    try:
+        from . import auto_deploy
+    except ImportError:
+        import auto_deploy
+
+    def verify(candidate):
+        auto_deploy.verify_signed_revision(repo, signers, candidate)
+        return True
+
+    return verify
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--authorization", type=Path)
+    parser.add_argument(
+        "--signers",
+        type=Path,
+        help="SSH allowedSignersFile; required for production GO (trusted_signature)",
+    )
     parser.add_argument("--json", action="store_true", help="Machine-readable only")
     args = parser.parse_args()
+    verify = None
+    if args.signers is not None:
+        verify = _cli_verify_signature(args.repo, args.signers)
     result = readiness(
         args.repo,
         args.config,
         args.candidate,
         authorization_path=args.authorization,
+        verify_signature=verify,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     if not args.json:

@@ -496,6 +496,7 @@ def check_production_readiness(config, version, commit):
 		expected_commit=None,
 		database=database,
 		state_path=None,
+		scope='post_install',
 	)
 	if report.get('decision') != 'GO':
 		raise RuntimeError('Production readiness NO_GO: ' + ','.join(report.get('failed') or ['unknown']))
@@ -754,6 +755,7 @@ def main():
 	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
 	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
 	parser.add_argument('--authorization', type=Path, help='Optional private release authorization bound to exact SHA')
+	parser.add_argument('--signers', type=Path, help='SSH allowedSignersFile for trusted signature preflight')
 	parser.add_argument('--preflight-only', action='store_true', help='Run readiness diagnostics and exit')
 	parser.add_argument('--example-config', action='store_true')
 	args = parser.parse_args()
@@ -774,11 +776,21 @@ def main():
 		candidate = plan['commit']
 		if not re.fullmatch(r'[0-9a-f]{40}', candidate):
 			raise ValueError('Preflight requires a 40-character Git SHA1 candidate')
+		verify = None
+		if args.signers is not None:
+			try:
+				import auto_deploy
+			except ImportError:
+				from scripts import auto_deploy
+			def verify(candidate_sha, _signers=args.signers, _repo=args.repo):
+				auto_deploy.verify_signed_revision(_repo, _signers, candidate_sha)
+				return True
 		report = readiness.readiness(
 			args.repo,
 			args.config,
 			candidate,
 			authorization_path=args.authorization,
+			verify_signature=verify,
 		)
 		print(json.dumps(report, indent=2))
 		raise SystemExit(0 if report.get('decision') == 'GO' else 1)

@@ -129,7 +129,7 @@ class ProductionHostFlows(unittest.TestCase):
                 config,"dns1",self.unit,"start","a"*64,
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
             ))
-        finalize.assert_called_once_with(claim, applied=True, fence_token=9)
+        finalize.assert_called_once_with(claim, applied=True, fence_token=9, dispatched=True)
     def test_unenrolled_service_never_calls_ssh(self):
         ssh=Mock()
         self.assertFalse(adapter.production_service_write({},"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))

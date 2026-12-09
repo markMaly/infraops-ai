@@ -3,11 +3,17 @@
 Branch: `fix/bug-201-202-forward-quarantine`  
 Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`  
 Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
+Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-09 (Phase VIII — production claim/finalize write-path bridge)
+Updated: 2026-12-09 (Phase X — V2.37 production readiness gates)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PX-SIG-001 | P0 | Signature verifier never PASS on False | Implemented | Done | Pending CI | `m610_deployment_readiness.py` | pending | Pending | signers file | — | Resolver CI |
+| GP1.0 | PX-CLI-001 | P0 | Preflight CLI real verify_signature | Implemented | Done | Pending CI | readiness + deploy CLIs | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PX-PRD-001 | P0 | NOT_CONFIGURED must not production GO | Implemented | Done | Pending CI | `production_readiness.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PX-LED-001 | P0 | V2.37 safety ledger contract | Implemented | Done | Pending CI | readiness + execution_admission | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PX-STOP-001 | P0 | Strict Emergency Stop booleans | Implemented | Done | Pending CI | `runtime.py` settings load | pending | Pending | — | Host soak | Resolver CI |
 | GP1.0 | PR8-AUD-WIRE | P0 | Production write path claim/finalize | Implemented | Done | Pending CI | `production_device_adapters.py`, `execution_admission.py` | pending | Pending | v2.36 package | Physical acceptance | Resolver CI |
 | GP1.0 | PR6-AUD-001 | P0 | Current incident generation at claim | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR6-AUD-002 | P0 | Trust DB before schema mutation | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |

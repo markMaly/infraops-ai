@@ -21,3 +21,8 @@
 | BL-MAL | P0 | Open (external) | Malachov | Remote writes NO-GO | Observation HMAC only |
 | BUG-230 | P1 | Partial | Multi-site keys | PoE/port ledgers not fully site-scoped | Existing backlog |
 | AUD-027 | P2 | Partial | Crash matrix | Deeper interrupt matrix open | Existing backlog |
+| PX-SIG-001 | P0 | Fixed (software) | Deploy readiness | `verify_signature or True` PASSed False | `_require_signature` exact True |
+| PX-CLI-001 | P0 | Fixed (software) | Deploy readiness | Preflight omitted signature verifier | `--signers` CLI wiring |
+| PX-PRD-001 | P0 | Fixed (software) | Post-deploy ready | NOT_CONFIGURED counted as GO | mandatory-by-scope |
+| PX-LED-001 | P0 | Fixed (software) | V2.37 ledgers | Missing ledger skip / partial recreate | readiness + ensure_execution_schema |
+| PX-STOP-001 | P0 | Fixed (software) | Emergency Stop | Missing/invalid could clear via defaults | fail-closed settings load |

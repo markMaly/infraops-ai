@@ -1,14 +1,26 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase VIII — direct NUC deployability)**  
+**Software RC status: CONTINUING on PR #3 (Phase X — V2.37 production readiness)**  
+**Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`**  
+**Software tip: see latest commit on branch; do not treat docs as SHA pin**  
+**Phase X status: see `PHASE10_STATUS.md`**  
 **Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`**  
-**Software tip (claim/finalize + v2.37): see latest commit on branch; do not treat docs as SHA pin**  
-**Phase VIII status: see `PHASE8_STATUS.md`**  
 **Phase VII green software candidate: `200be68de5029fe7b5261654e7fe823fdc8a6442`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`
+
+### Phase X software gate decisions
+
+| Decision | Result | Evidence |
+|----------|--------|----------|
+| Signature False never PASS | Fixed | `test_false_signature_never_passes` |
+| Preflight requires signers for GO | Fixed | `--signers` → `verify_signed_revision` |
+| NOT_CONFIGURED ≠ production GO | Fixed | scope mandatory maps |
+| Missing V2.37 safety ledger | NO_GO | `v237_safety_ledgers` |
+| Automatic physical recovery | **NO-GO** | Empty production rollback/multi-step registries |
+| Software install operator deploy | **Not executed** | Commands documented only |
 
 ### Phase VIII follow-up decisions (evidence-based)
 

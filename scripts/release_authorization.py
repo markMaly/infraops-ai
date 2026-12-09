@@ -17,6 +17,8 @@ from pathlib import Path
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 SCOPES = frozenset({"software_install_only", "observe_only", "denied"})
+# Authorizations older than this are rejected for software install (P1 hardening).
+MAX_AUTHORIZATION_AGE_SECONDS = 7 * 24 * 3600
 
 
 def _private_file(path: Path) -> None:
@@ -54,7 +56,7 @@ def load_authorization(path: Path) -> dict:
     return payload
 
 
-def verify_candidate_authorized(path: Path, candidate: str) -> dict:
+def verify_candidate_authorized(path: Path, candidate: str, *, now: float | None = None) -> dict:
     if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
         raise ValueError("candidate_sha_required")
     auth = load_authorization(path)
@@ -74,6 +76,25 @@ def verify_candidate_authorized(path: Path, candidate: str) -> dict:
             "candidate": candidate,
             "scope": auth["scope"],
             "physical_writes": False,
+        }
+    stamp = float(auth["authorized_at"])
+    clock = time.time() if now is None else float(now)
+    if clock + 60 < stamp:
+        return {
+            "authorized": False,
+            "reason": "authorization_timestamp_in_future",
+            "candidate": candidate,
+            "scope": auth["scope"],
+            "physical_writes": False,
+        }
+    if clock - stamp > MAX_AUTHORIZATION_AGE_SECONDS:
+        return {
+            "authorized": False,
+            "reason": "authorization_expired",
+            "candidate": candidate,
+            "scope": auth["scope"],
+            "physical_writes": False,
+            "age_seconds": clock - stamp,
         }
     return {
         "authorized": True,

@@ -34,13 +34,15 @@ class ReleaseAuthorizationTests(unittest.TestCase):
         commit = "b" * 40
         auth.write_authorization(self.path, commit=commit, operator="op", scope="denied", force=True)
         # rewrite with denied after force
+        import time
+
         self.path.write_text(
             json.dumps(
                 {
                     "schema": 1,
                     "authorized_commit": commit,
                     "authorized_by": "op",
-                    "authorized_at": 1,
+                    "authorized_at": time.time(),
                     "scope": "denied",
                     "physical_writes": False,
                 }
@@ -74,6 +76,18 @@ class ReleaseAuthorizationTests(unittest.TestCase):
             os.chmod(self.path, 0o600)
         with self.assertRaises(ValueError):
             auth.load_authorization(self.path)
+
+    def test_expired_authorization_rejected(self):
+        commit = "e" * 40
+        auth.write_authorization(self.path, commit=commit, operator="op")
+        payload = json.loads(self.path.read_text(encoding="utf-8"))
+        payload["authorized_at"] = 1
+        self.path.write_text(json.dumps(payload), encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(self.path, 0o600)
+        result = auth.verify_candidate_authorized(self.path, commit, now=10**9)
+        self.assertFalse(result["authorized"])
+        self.assertEqual(result["reason"], "authorization_expired")
 
 
 if __name__ == "__main__":

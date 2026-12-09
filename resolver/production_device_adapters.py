@@ -68,14 +68,22 @@ def _claim_before_production_write(*, dispatch, target, fence_token, operation, 
     )
 
 
-def _finalize_production_write(claim, *, applied, fence_token):
+def _finalize_production_write(claim, *, applied, fence_token, dispatched=False):
+    """Finalize after a production write attempt.
+
+    Once an external dispatch may have mutated the target, uncertain evidence
+    (None or unverified False) must quarantine — never silently resolve as a
+    clean failure.
+    """
     _claim_execution, finalize_execution = _load_execution_admission()
     if not isinstance(claim, dict) or claim.get("status") != "claimed":
         return {"status": "skipped"}
     database = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", ""))
-    outcome = "verified_automatic_repair" if applied is True else "failed"
-    # Bool False after an attempted write is ambiguous for remote SSH; quarantine.
-    if applied is None:
+    if applied is True:
+        outcome = "verified_automatic_repair"
+    elif applied is False and dispatched is not True:
+        outcome = "failed"
+    else:
         outcome = "ambiguous_mutation"
     return finalize_execution(
         database,
@@ -83,7 +91,7 @@ def _finalize_production_write(claim, *, applied, fence_token):
         outcome=outcome,
         executor_id=claim["executor_id"],
         fence_token=fence_token,
-        detail={"applied": applied, "source": "production_device_adapters"},
+        detail={"applied": applied, "dispatched": dispatched is True, "source": "production_device_adapters"},
     )
 
 def production_dispatch_token(target,dispatch,*,forward_only=False):
@@ -220,17 +228,19 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     if claim.get("status")!="claimed":
         return False
     applied=None
+    dispatched=False
     try:
         if executor_stop_active():
             applied=False
         else:
+            dispatched=True
             code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
             applied=(code==0 and raw=="applied")
     except Exception:
         applied=None
-        _finalize_production_write(claim, applied=None, fence_token=token)
+        _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    _finalize_production_write(claim, applied=applied, fence_token=token)
+    _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
     return applied is True
 
 def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
@@ -270,17 +280,19 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
     if claim.get("status")!="claimed":
         return False
     applied=None
+    dispatched=False
     try:
         if executor_stop_active():
             applied=False
         else:
+            dispatched=True
             result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
             applied=(result.returncode==0 and result.stdout.strip()=="applied")
     except Exception:
         applied=None
-        _finalize_production_write(claim, applied=None, fence_token=token)
+        _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    _finalize_production_write(claim, applied=applied, fence_token=token)
+    _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
     return applied is True
 
 
@@ -326,17 +338,19 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     if claim.get("status")!="claimed":
         return False
     applied=None
+    dispatched=False
     try:
         if executor_stop_active():
             applied=False
         else:
+            dispatched=True
             code,raw=ssh(config,command)
             applied=(code==0 and raw=="applied")
     except Exception:
         applied=None
-        _finalize_production_write(claim, applied=None, fence_token=token)
+        _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    _finalize_production_write(claim, applied=applied, fence_token=token)
+    _finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
     return applied is True
 
 

@@ -51,10 +51,11 @@ python3 -B /opt/infraops-auto/scripts/m610_deployment_readiness.py \
   --repo /opt/infraops-auto \
   --config /root/infraops-deploy.json \
   --candidate "$CANDIDATE" \
-  --authorization /root/infraops-release-authorization.json
+  --authorization /root/infraops-release-authorization.json \
+  --signers /root/infraops-allowed-signers
 ```
 
-Abort unless `decision=GO`. Preflight is read-only.
+Abort unless `decision=GO`. Preflight is read-only. Without `--signers`, `trusted_signature` stays `NOT_VERIFIED` and decision remains `NO_GO`.
 
 Optional wrapper:
 
@@ -64,6 +65,7 @@ python3 -B /opt/infraops-auto/scripts/deploy.py \
   --config /root/infraops-deploy.json \
   --ref "$CANDIDATE" \
   --authorization /root/infraops-release-authorization.json \
+  --signers /root/infraops-allowed-signers \
   --preflight-only
 ```
 
@@ -97,13 +99,15 @@ journalctl -u infraops-auto-deploy.service -b --no-pager
 ```bash
 python3 -B /opt/infraops-auto/scripts/production_readiness.py \
   --health-url http://127.0.0.1:8090/health \
+  --ready-url http://127.0.0.1:8090/ready \
   --expected-version 2.37 \
   --expected-commit "$CANDIDATE" \
   --state-path /var/lib/infraops-deploy/state.json \
-  --database /REPLACE/host-visible/history.db
+  --database /REPLACE/host-visible/history.db \
+  --scope production
 ```
 
-Add `--ready-url` when the installed agent exposes `/ready`.
+`NOT_CONFIGURED` mandatory checks never produce production `GO`. `/ready` is required for production scope.
 
 ## Application rollback
 

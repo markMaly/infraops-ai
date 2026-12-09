@@ -238,10 +238,35 @@ def resolver_offline_recovery_pending(db=None):
 	return db.execute('SELECT 1 FROM offline_recovery_manifest WHERE requires_operator_review IS NOT 0 LIMIT 1').fetchone() is not None
 
 
+def _resolver_settings_from_row(row):
+	"""Merge defaults but never silently clear Emergency Stop.
+
+	Missing or non-boolean emergency_stop is treated as engaged (True).
+	"""
+	raw = {}
+	if row:
+		try:
+			parsed = json.loads(row[0])
+		except Exception:
+			parsed = None
+		if isinstance(parsed, dict):
+			raw = parsed
+	settings = {**RESOLVER_DEFAULTS, **raw}
+	if type(raw.get('emergency_stop')) is not bool:
+		settings['emergency_stop'] = True
+	if type(raw.get('auto_mode')) is not str or raw.get('auto_mode') not in ('safe', 'full'):
+		# Invalid auto_mode must not unlock full autonomy.
+		if 'auto_mode' not in raw:
+			settings['auto_mode'] = RESOLVER_DEFAULTS['auto_mode']
+		else:
+			settings['auto_mode'] = 'safe'
+	return settings
+
+
 def resolver_settings():
 	with resolver_database.connect(DB) as db:
 		row = db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
-		settings={**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
+		settings = _resolver_settings_from_row(row)
 		if resolver_offline_recovery_pending(db):
 			settings.update(emergency_stop=True,auto_mode='safe')
 	return settings
@@ -289,12 +314,16 @@ def resolver_config(body=None):
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
 			row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
-			current_settings={**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
+			current_settings=_resolver_settings_from_row(row)
 			# Preserve fields omitted by legacy clients using the current committed
 			# settings, not the pre-transaction validation snapshot.
 			for key in RESOLVER_DEFAULTS:
 				if key not in provided:
 					body[key]=current_settings[key]
+			# Refuse transitions that would clear stop unless the operator sent an exact False.
+			if current_settings.get('emergency_stop') is True and body.get('emergency_stop') is not True:
+				if provided.get('emergency_stop') is not False:
+					raise ValueError('Emergency stop clear requires exact boolean false')
 			if resolver_offline_recovery_pending(db):
 				if body['emergency_stop'] is not True or body['auto_mode']!='safe':
 					raise ValueError('Offline recovery review required before enabling repair')

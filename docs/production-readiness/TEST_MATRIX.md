@@ -13,4 +13,10 @@
 | Live integration | Physical adapters | Requires isolated lab | BLOCKED without enrollment |
 | 72h soak | M6.9 orchestrator | Real wall-clock only | Prepared; not simulated |
 
-Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: raise critical recovery modules toward 95% with additional regressions after green baseline.
+| Phase X signature fail-closed | `test_m610_deployment_readiness` | False signature FAIL | Added |
+| Phase X production scope | `test_production_readiness` | NOT_CONFIGURED ≠ GO | Added |
+| Phase X V2.37 artifact AST/runtime | `test_v237_artifact_ast_runtime` | Generated app/executor | Added |
+| Phase X deployment gates | `test_deployment_gates` | Unified software install | Added |
+| Deploy rollback fixtures | `test_m610_rollback_validation` | Isolated temp deploy | Required |
+
+Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.

@@ -74,6 +74,7 @@ def unified_agent_stop_active(database=None):
         if len(rows)!=1:
             return True
         settings=json.loads(rows[0][0])
+        # Exact False clears stop. Missing/invalid/unknown keeps stop engaged.
         return not isinstance(settings,dict) or settings.get("emergency_stop") is not False
     except Exception:
         return True

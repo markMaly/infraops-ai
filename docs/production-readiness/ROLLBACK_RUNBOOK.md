@@ -2,7 +2,7 @@
 
 ## Software / deployment rollback
 
-1. Assert Emergency Stop on executor host.
+1. Assert Emergency Stop on executor host (exact boolean True; unknown/invalid must remain engaged).
 2. Mask writer units per `docs/operator-quarantine-release.md`.
 3. Restore verified pre-upgrade SQLite snapshot + executor ledgers from backup manifest.
 4. Redeploy previous signed candidate only if database compatibility was proven.

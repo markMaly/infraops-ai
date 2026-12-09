@@ -81,6 +81,51 @@ class DeploymentReadinessTests(unittest.TestCase):
             self.assertFalse(result["physical_writes_authorized"])
             self.assertEqual(result["checks"]["trusted_signature"]["status"], "PASS")
             self.assertEqual(result["checks"]["release_authorization"]["status"], "PASS")
+            self.assertEqual(result["checks"]["v237_safety_ledgers"]["status"], "PASS")
+
+    def test_false_signature_never_passes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = self.api(folder)
+            with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)), patch.object(
+                readiness, "_unresolved_claims", return_value=0
+            ), patch.object(
+                readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ):
+                result = readiness.readiness(
+                    ".",
+                    Path("config.json"),
+                    self.sha,
+                    api=api,
+                    host=self.host,
+                    verify_signature=lambda _c: False,
+                )
+            self.assertEqual(result["checks"]["trusted_signature"]["status"], "FAIL")
+            self.assertEqual(result["decision"], "NO_GO")
+            self.assertIn("trusted_signature", result.get("failed_mandatory") or [])
+
+    def test_missing_v237_ledger_is_no_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = self.api(folder)
+
+            def missing_ledger(config, require_v237_ledgers=False):
+                if require_v237_ledgers:
+                    raise ValueError("missing_v237_safety_ledger:recovery_execution_claims")
+                return 0
+
+            with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)), patch.object(
+                readiness, "_unresolved_claims", side_effect=missing_ledger
+            ), patch.object(
+                readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
+            ):
+                result = readiness.readiness(
+                    ".",
+                    Path("config.json"),
+                    self.sha,
+                    api=api,
+                    host=self.host,
+                )
+            self.assertEqual(result["checks"]["v237_safety_ledgers"]["status"], "FAIL")
+            self.assertEqual(result["decision"], "NO_GO")
 
     def test_invalid_configuration_skips_dependent_checks(self):
         api = self.api("/tmp")

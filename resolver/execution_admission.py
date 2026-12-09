@@ -199,35 +199,52 @@ def _trusted_existing_database(path):
 
 
 def ensure_execution_schema(database):
-    """Create claim tables only on an already-trusted existing database."""
+    """Require or enroll V2.37 claim ledgers on a trusted database.
+
+    Never recreate a partially missing safety ledger (dropped history). First
+    enrollment may create both tables together when neither exists yet.
+    """
     path = Path(database)
     if not _trusted_existing_database(path):
         raise PermissionError("untrusted_or_missing_database")
+    required = ("recovery_execution_claims", "recovery_execution_journal")
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS recovery_execution_claims(
-                dispatch TEXT PRIMARY KEY,
-                incident TEXT NOT NULL,
-                generation INTEGER NOT NULL,
-                target TEXT NOT NULL,
-                fence_token INTEGER NOT NULL,
-                executor_id TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                before_state TEXT NOT NULL,
-                policy_version TEXT NOT NULL,
-                state TEXT NOT NULL,
-                observed REAL NOT NULL
-            )"""
-        )
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS recovery_execution_journal(
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                dispatch TEXT NOT NULL,
-                state TEXT NOT NULL,
-                observed REAL NOT NULL,
-                detail TEXT
-            )"""
-        )
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        present = [name for name in required if name in names]
+        missing = [name for name in required if name not in names]
+        if present and missing:
+            raise RuntimeError("missing_safety_ledger:" + ",".join(missing))
+        if missing:
+            # Both absent: first enrollment. IF NOT EXISTS only here so concurrent
+            # first claims do not race; partial drops still fail above.
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS recovery_execution_claims(
+                    dispatch TEXT PRIMARY KEY,
+                    incident TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    target TEXT NOT NULL,
+                    fence_token INTEGER NOT NULL,
+                    executor_id TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    before_state TEXT NOT NULL,
+                    policy_version TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    observed REAL NOT NULL
+                )"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS recovery_execution_journal(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dispatch TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    observed REAL NOT NULL,
+                    detail TEXT
+                )"""
+            )
+            names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            still_missing = [name for name in required if name not in names]
+            if still_missing:
+                raise RuntimeError("missing_safety_ledger:" + ",".join(still_missing))
     return path
 
 

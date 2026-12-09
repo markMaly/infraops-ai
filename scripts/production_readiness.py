@@ -2,7 +2,7 @@
 """Post-deploy production readiness beyond HTTP /health version checks.
 
 Read-only. Never authorizes physical recovery writes. Distinguishes process
-liveness from deployment readiness.
+liveness from deployment readiness. NOT_CONFIGURED mandatory checks never GO.
 """
 from __future__ import annotations
 
@@ -18,6 +18,30 @@ from contextlib import closing
 from pathlib import Path
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
+
+# Scope → checks that must PASS (never NOT_CONFIGURED / NOT_RUN) for GO.
+MANDATORY_BY_SCOPE = {
+    "production": (
+        "health",
+        "version",
+        "ready_endpoint",
+        "emergency_stop_clear",
+        "deployed_commit",
+        "pending_marker",
+        "database",
+        "unresolved_execution_claims",
+    ),
+    # Used by deploy.install immediately after restart: state file may still be
+    # pending until install() clears it; commit check is deferred to operators.
+    "post_install": (
+        "health",
+        "version",
+        "ready_endpoint",
+        "emergency_stop_clear",
+        "database",
+        "unresolved_execution_claims",
+    ),
+}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -54,12 +78,14 @@ def _db_snapshot(database: Path) -> dict:
             if integrity is None or integrity[0] != "ok":
                 return {"ok": False, "reason": "integrity"}
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for required in ("recovery_execution_claims", "recovery_execution_journal"):
+                if required not in tables:
+                    return {"ok": False, "reason": "missing_v237_safety_ledger", "missing": required}
             unresolved = 0
-            if "recovery_execution_claims" in tables:
-                unresolved = db.execute(
-                    """SELECT COUNT(*) FROM recovery_execution_claims
-                       WHERE state IN ('executing','verifying','quarantined','reconciliation_required')"""
-                ).fetchone()[0]
+            unresolved = db.execute(
+                """SELECT COUNT(*) FROM recovery_execution_claims
+                   WHERE state IN ('executing','verifying','quarantined','reconciliation_required')"""
+            ).fetchone()[0]
             pending_jira = 0
             if "jira_outbox" in tables:
                 pending_jira = db.execute(
@@ -67,10 +93,13 @@ def _db_snapshot(database: Path) -> dict:
                 ).fetchone()[0]
             stop = None
             if "resolver_settings" in tables:
-                row = db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
-                if row:
-                    settings = json.loads(row[0])
-                    stop = settings.get("emergency_stop") if isinstance(settings, dict) else None
+                rows = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+                if len(rows) != 1:
+                    return {"ok": False, "reason": "ambiguous_resolver_settings"}
+                settings = json.loads(rows[0][0])
+                if not isinstance(settings, dict) or type(settings.get("emergency_stop")) is not bool:
+                    return {"ok": False, "reason": "emergency_stop_not_bool"}
+                stop = settings.get("emergency_stop")
             return {
                 "ok": True,
                 "unresolved_claims": int(unresolved),
@@ -89,7 +118,10 @@ def evaluate(
     expected_commit: str | None = None,
     database: str | None = None,
     state_path: str | None = None,
+    scope: str = "production",
 ) -> dict:
+    if scope not in MANDATORY_BY_SCOPE:
+        raise ValueError("invalid_readiness_scope")
     result = {
         "observed": time.time(),
         "decision": "NO_GO",
@@ -97,6 +129,7 @@ def evaluate(
         "physical_writes_authorized": False,
         "liveness": False,
         "ready": False,
+        "scope": scope,
         "checks": {},
     }
     checks = result["checks"]
@@ -118,12 +151,17 @@ def evaluate(
             checks["ready_endpoint"] = {"status": "FAIL", "error": rerr or f"http_{rcode}"}
         else:
             checks["ready_endpoint"] = {"status": "PASS"}
-            if ready.get("unified_stop_active") is True:
+            stop = ready.get("unified_stop_active")
+            if stop is True:
                 checks["emergency_stop_clear"] = {"status": "FAIL"}
-            else:
+            elif stop is False:
                 checks["emergency_stop_clear"] = {"status": "PASS"}
+            else:
+                # Unknown/invalid stop evidence blocks mutations and readiness.
+                checks["emergency_stop_clear"] = {"status": "FAIL", "error": "stop_not_bool"}
     else:
         checks["ready_endpoint"] = {"status": "NOT_CONFIGURED"}
+        checks["emergency_stop_clear"] = {"status": "NOT_CONFIGURED"}
 
     if state_path:
         path = Path(state_path)
@@ -143,13 +181,16 @@ def evaluate(
                 checks["pending_marker"] = {"status": "PASS"}
         except Exception as exc:
             checks["deployed_commit"] = {"status": "FAIL", "error": type(exc).__name__}
+            checks.setdefault("pending_marker", {"status": "FAIL", "error": type(exc).__name__})
     else:
         checks["deployed_commit"] = {"status": "NOT_CONFIGURED"}
+        checks["pending_marker"] = {"status": "NOT_CONFIGURED"}
 
     if database:
         snap = _db_snapshot(Path(database))
         if snap.get("ok") is not True:
             checks["database"] = {"status": "FAIL", "detail": snap}
+            checks["unresolved_execution_claims"] = {"status": "FAIL", "detail": snap}
         else:
             checks["database"] = {"status": "PASS", "detail": snap}
             if snap.get("unresolved_claims", 0) > 0:
@@ -159,17 +200,23 @@ def evaluate(
                 }
             else:
                 checks["unresolved_execution_claims"] = {"status": "PASS"}
+            if snap.get("emergency_stop") is True:
+                checks["emergency_stop_clear"] = {"status": "FAIL", "source": "database"}
+            elif snap.get("emergency_stop") is False and checks.get("emergency_stop_clear", {}).get("status") == "NOT_CONFIGURED":
+                checks["emergency_stop_clear"] = {"status": "PASS", "source": "database"}
     else:
         checks["database"] = {"status": "NOT_CONFIGURED"}
+        checks["unresolved_execution_claims"] = {"status": "NOT_CONFIGURED"}
 
-    mandatory = [
-        name
-        for name, row in checks.items()
-        if row.get("status") not in ("PASS", "NOT_CONFIGURED")
-    ]
-    result["ready"] = result["liveness"] is True and not mandatory
+    mandatory_names = MANDATORY_BY_SCOPE[scope]
+    failed = []
+    for name in mandatory_names:
+        row = checks.get(name) or {"status": "NOT_CONFIGURED"}
+        if row.get("status") != "PASS":
+            failed.append(name)
+    result["ready"] = result["liveness"] is True and not failed
     result["decision"] = "GO" if result["ready"] else "NO_GO"
-    result["failed"] = mandatory
+    result["failed"] = failed
     return result
 
 
@@ -181,6 +228,7 @@ def main() -> int:
     parser.add_argument("--expected-commit", default="")
     parser.add_argument("--database", default="")
     parser.add_argument("--state-path", default="")
+    parser.add_argument("--scope", default="production", choices=sorted(MANDATORY_BY_SCOPE))
     args = parser.parse_args()
     if args.expected_commit and not SHA.fullmatch(args.expected_commit):
         parser.error("expected-commit must be a 40-char SHA")
@@ -191,6 +239,7 @@ def main() -> int:
         expected_commit=args.expected_commit or None,
         database=args.database or None,
         state_path=args.state_path or None,
+        scope=args.scope,
     )
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report.get("decision") == "GO" else 1

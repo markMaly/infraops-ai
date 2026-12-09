@@ -14,3 +14,5 @@
 | Starlink/Teltonika/Multi-WAN | Advisory + probes | Controller helper candidate | NO-GO | Independent probes | Lab |
 | Fibaro/Smart Home | Health adapters | Noncritical QA helper | Safety-blocked actions | Checker not supplied | Lab |
 | Malachov remote | HMAC observations | Writes disabled | NO-GO | Anti-replay ingest | Write authority absent |
+
+Phase X note: fail-closed stubs and empty production rollback/multi-step registries remain intentional. Stub presence is not adapter completion.
