@@ -4,7 +4,7 @@
 **Software RC status: Phase XXI in progress — mandatory enrollment + real authority + hermetic verified_automatic_repair; live NUC / Mode 1 / physical NO-GO**  
 **Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`**  
 **M6.9 Stability run `48380513245`: success on audited tip**  
-**Software tip: see `PHASE21_STATUS.md` (Incident Memory + degraded reconcile); no merge/deploy**  
+**Software tip: `2b32b766fada3595438e0a68d9861ff981dbe7af` — see `PHASE21_STATUS.md`; no merge/deploy**  
 **Phase XX status: see `PHASE20_STATUS.md`**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  

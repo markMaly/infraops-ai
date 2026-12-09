@@ -2,7 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
-**Software tip:** pending commit (Incident Memory + degraded reconcile)  
+**Software tip:** `2b32b766fada3595438e0a68d9861ff981dbe7af` (Incident Memory + degraded reconcile)  
 **Release:** V2.37  
 **Feature freeze:** no merge · no NUC deploy during development · no unaccepted physical · `PRODUCTION_*` empty until accepted  
 **Updated:** 2026-12-09 Europe/Bratislava
