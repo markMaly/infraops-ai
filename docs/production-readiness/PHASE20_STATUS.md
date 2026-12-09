@@ -2,7 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD (Phase XVIII baseline):** `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`  
-**Evidence tip:** `e13eadb47e698b2c9b1ab14068d9e72e18fb91b7` (generated-runtime expansion; later docs-only commits may follow)  
+**Evidence tip:** continuous-worker E2E + generated-runtime expansion (see branch HEAD; pin after CI)  
 **Release:** V2.37  
 **Feature freeze:** no merge · no deploy · no unaccepted physical  
 **Updated:** 2026-12-09 Europe/Bratislava
@@ -54,11 +54,20 @@ All **13/13** checks green on `f04f5e19365d469254f652625123e7cb6b015cc4` (branch
 - Isolated `production_docker_write` with observed exited→running + typed journal  
 - Assert `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS` remain `{}`
 
+### Continuous worker E2E (hermetic)
+
+`tests/test_phase20_continuous_worker_e2e.py`:
+
+- Sole driver `resolver_service_tick` → `device_rpc(full_auto_service_start)` → `full_auto_service_dispatch` → `production_service_write`
+- Exactly one helper mutation; execution claim + journal `mutation.outcome=confirmed_applied`
+- Case/reservation quarantine until independent verification (no silent resolve)
+- `PRODUCTION_*` registries remain empty
+
 ## Still incomplete (honest)
 
 | Area | Status |
 |------|--------|
-| Continuous automatic worker end-to-end as sole live driver (detect→recover on NUC) | Incomplete — isolated write-path + generated proofs green; live NUC not run (no deploy) |
+| Continuous automatic worker end-to-end as sole live driver (detect→recover on NUC) | Hermetic E2E green (`tests/test_phase20_continuous_worker_e2e.py`: `resolver_service_tick` sole driver → one claim/mutation; quarantined until independent verify). Live NUC still not run (no deploy) |
 | Mode 1 automatic rollback integration | Software contracts exist; production Mode 1 enrollment still empty by policy |
 | Production multi-step DNS→app plan enrollment | Lab engine exists; production registry remains empty |
 | Live Jira SaaS | WireMock only |
@@ -72,7 +81,7 @@ All **13/13** checks green on `f04f5e19365d469254f652625123e7cb6b015cc4` (branch
 | Gate | Decision |
 |------|----------|
 | Software install readiness | **CONDITIONAL GO** (tip `f04f5e1` CI green; evidence tip `e13eadb` CI pending) |
-| Automatic recovery (enrolled isolated software) | **CONDITIONAL GO** (generated write-path + enrollment gate + Docker observed-before proofs) |
+| Automatic recovery (enrolled isolated software) | **CONDITIONAL GO** (generated write-path + enrollment gate + Docker observed-before + hermetic worker-tick E2E) |
 | Automatic recovery Mode 1 production-wide | **NO-GO** (registries empty; physical unaccepted) |
 | Merge / deploy / physical | **NO** |
 
