@@ -15,6 +15,8 @@
 | Fibaro/Smart Home | Health adapters | Noncritical QA helper | Safety-blocked actions | Checker not supplied | Lab |
 | Malachov remote | HMAC observations | Writes disabled | NO-GO | Anti-replay ingest | Write authority absent |
 
-Phase XI note: fail-closed stubs and empty production rollback/multi-step registries remain intentional. Stub presence is not adapter completion.
+Phase XI/XII note: fail-closed stubs and empty production rollback/multi-step registries remain intentional. Stub presence is not adapter completion.
 
-Software rollback contracts for systemd / Docker / reversible app-config exist in `resolver/software_rollback_contracts.py` (unenrolled). `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS` stay `{}` until acceptance + enrollment.
+Software rollback contracts for systemd / Docker / reversible app-config exist in `resolver/software_rollback_contracts.py` (unenrolled). Enrollment lifecycle (`resolver/enrollment_lifecycle.py`) evaluates acceptance artifacts but **never** mutates registries. `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS` stay `{}` until acceptance + manual enrollment.
+
+Worker monitoring metrics remain sanitized (no secret/exception leakage). Live MikroTik / QNAP / Malachov writes stay NO-GO.

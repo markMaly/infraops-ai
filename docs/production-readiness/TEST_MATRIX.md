@@ -23,3 +23,5 @@
 | Deploy rollback fixtures | `test_m610_rollback_validation` | Isolated temp deploy | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.
+
+Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).

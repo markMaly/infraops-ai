@@ -189,6 +189,70 @@ class SoftwareRollbackContractTests(unittest.TestCase):
         self.assertEqual(result["status"], "verified")
         self.assertFalse(result["production_enrolled"])
 
+    def test_conflict_when_state_unchanged(self):
+        state = {"ActiveState": "inactive", "InvocationID": "inv-0", "started_by": None}
+
+        transport = contracts.SystemdStartTransport(
+            "infraops-agent.service",
+            read_state=lambda: dict(state),
+            start=lambda _d: True,  # claims success but does not mutate
+            stop_if_ours=lambda _d: True,
+        )
+        result = contracts.execute_software_contract(
+            transport=transport,
+            dispatch="a" * 64,
+            stop_clear=lambda: True,
+            journal=lambda **kwargs: None,
+            fence_token="fence-conflict",
+        )
+        self.assertEqual(result["outcome"], "conflict")
+        self.assertEqual(result["reason"], "state_unchanged")
+
+    def test_uncertain_when_independent_verify_fails(self):
+        state = {"ActiveState": "inactive", "InvocationID": "inv-0", "started_by": None}
+
+        def start(dispatch):
+            state.update({"ActiveState": "active", "InvocationID": "inv-1", "started_by": dispatch})
+            return True
+
+        def stop(_dispatch):
+            state.update({"ActiveState": "inactive", "InvocationID": "inv-stop", "started_by": None})
+            return True
+
+        transport = contracts.SystemdStartTransport(
+            "infraops-agent.service",
+            read_state=lambda: dict(state),
+            start=start,
+            stop_if_ours=stop,
+        )
+        result = contracts.execute_software_contract(
+            transport=transport,
+            dispatch="b" * 64,
+            stop_clear=lambda: True,
+            journal=lambda **kwargs: None,
+            fence_token="fence-uncertain",
+            independent_verify=lambda _after: False,
+        )
+        self.assertEqual(result["outcome"], "uncertain")
+        self.assertEqual(result["reason"], "independent_verify")
+
+    def test_multi_step_unknown_plan_not_enrolled(self):
+        result = contracts.execute_software_multi_step(
+            plan_name="not-a-plan",
+            steps=[],
+            stop_clear=lambda: True,
+        )
+        self.assertEqual(result["status"], "not_enrolled")
+        self.assertFalse(result["production_enrolled"])
+
+    def test_multi_step_stop_blocks(self):
+        result = contracts.execute_software_multi_step(
+            plan_name="dns-then-app-start-v1",
+            steps=[lambda: {"status": "verified", "outcome": "verified"}, lambda: {"status": "rolled_back", "outcome": "rolled_back"}],
+            stop_clear=lambda: False,
+        )
+        self.assertEqual(result["outcome"], "blocked")
+
 
 if __name__ == "__main__":
     unittest.main()

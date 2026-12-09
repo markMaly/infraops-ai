@@ -522,6 +522,31 @@ class DeploymentTests(unittest.TestCase):
 		self.assertEqual(DEPLOY.installed_sources(self.config),original)
 		self.assertTrue(DEPLOY.pending_path(self.config).exists())
 
+	def test_collect_process_specs_requires_agent_and_executor(self):
+		cfg = dict(self.config)
+		cfg['process_identity'] = {
+			'agent': {'kind': 'systemd', 'unit': 'infraops-agent.service'},
+			'executor': {'kind': 'systemd', 'unit': 'infraops-executor.service'},
+		}
+		agent_path = cfg['agent_path']
+		executor_path = cfg['executor_path']
+
+		def fake_pid(unit):
+			return {'infraops-agent.service': 1001, 'infraops-executor.service': 1002}[unit]
+
+		def reader(pid):
+			if pid == 1001:
+				exact = f'/usr/bin/python3\x00{agent_path}'.encode()
+				return {'pid': pid, 'exe': '/usr/bin/python3', 'cmdline_exact': exact}
+			exact = f'/usr/bin/python3\x00{executor_path}'.encode()
+			return {'pid': pid, 'exe': '/usr/bin/python3', 'cmdline_exact': exact}
+
+		with mock.patch.object(DEPLOY, '_systemd_main_pid', side_effect=fake_pid):
+			rows = DEPLOY.collect_process_specs(cfg, identity_reader=reader)
+		self.assertEqual({row['role'] for row in rows}, {'agent', 'executor'})
+		with self.assertRaisesRegex(ValueError, 'process_identity_agent_executor_required'):
+			DEPLOY.collect_process_specs({'process_identity': {'agent': cfg['process_identity']['agent']}}, identity_reader=reader)
+
 
 if __name__ == '__main__':
 	unittest.main()

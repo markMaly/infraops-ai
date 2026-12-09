@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import threading
@@ -548,7 +549,12 @@ class ProductionReadinessTests(unittest.TestCase):
         )
 
     def test_ready_stop_not_bool_fails(self):
-        _Handler.ready_payload = {"ready": True, "unified_stop_active": "nope"}
+        _Handler.ready_payload = {
+            "ready": True,
+            "unified_stop_active": "nope",
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"commit": "a" * 40}), encoding="utf-8")
@@ -564,6 +570,60 @@ class ProductionReadinessTests(unittest.TestCase):
             )
         self.assertEqual(report["decision"], "NO_GO")
         self.assertIn("ready_endpoint", report["failed"])
+
+    def test_trusted_artifact_rejects_symlink_and_world_writable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            real = base / "app.py"
+            real.write_bytes(b"app\n")
+            link = base / "linked-app.py"
+            link.symlink_to(real)
+            # absolute() keeps the symlink path; resolve() would follow it.
+            with self.assertRaisesRegex(ValueError, "artifact_symlink_forbidden"):
+                ready.verify_trusted_artifact_path(link.absolute())
+            # Relative path rejected.
+            with self.assertRaisesRegex(ValueError, "artifact_path_not_absolute"):
+                ready.verify_trusted_artifact_path(Path("relative.py"))
+            # World-writable bits rejected when present.
+            agent = base / "writable.py"
+            agent.write_bytes(b"x\n")
+            os.chmod(agent, 0o666)
+            with self.assertRaisesRegex(ValueError, "artifact_writable_by_others"):
+                ready.verify_trusted_artifact_path(agent.resolve())
+            missing = base / "missing.py"
+            with self.assertRaisesRegex(ValueError, "artifact_missing"):
+                ready.verify_trusted_artifact_path(missing.absolute())
+
+    def test_stop_does_not_mask_untrusted_database(self):
+        _Handler.ready_payload = {
+            "ready": False,
+            "unified_stop_active": True,
+            "trusted_database": False,
+            "unresolved_claims": 0,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
+            state = Path(folder) / "state.json"
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
+            db = self._db(folder, stop=True)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="software_install",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=reader,
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertEqual(report["checks"]["ready_endpoint"].get("error"), "untrusted_database")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,18 @@ jobs:
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing
       - if: always()
+        name: Phase XII safety-critical coverage
+        # Global gate stays --fail-under=70. Track runtime-integrity modules separately:
+        # enrollment + worker diagnostics aim ≥95%; readiness/contracts report progress toward ≥85%.
+        run: |
+          set -euo pipefail
+          coverage report -m --fail-under=95 \
+            --include='resolver/enrollment_lifecycle.py,resolver/worker_diagnostics.py' \
+            | tee safety-critical-coverage.txt
+          coverage report -m --fail-under=70 \
+            --include='scripts/production_readiness.py,resolver/software_rollback_contracts.py' \
+            | tee -a safety-critical-coverage.txt
+      - if: always()
         name: Branch coverage report
         run: coverage report --fail-under=0 | tee branch-coverage.txt
       - if: always()
@@ -43,7 +55,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: resolver-branch-coverage
-          path: branch-coverage.txt
+          path: |
+            branch-coverage.txt
+            safety-critical-coverage.txt
           if-no-files-found: ignore
       - if: always()
         uses: actions/upload-artifact@v4
