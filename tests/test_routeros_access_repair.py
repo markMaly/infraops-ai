@@ -104,6 +104,13 @@ class AccessRepairTests(unittest.TestCase):
         p=patch.object(mod,"production_dispatch_token",return_value=42)
         p.start()
         self.addCleanup(p.stop)
+        claim={"status":"claimed","dispatch":self.q["dispatch_id"],"executor_id":"test-exec"}
+        p=patch.object(mod,"_claim_before_production_write",return_value=claim)
+        p.start()
+        self.addCleanup(p.stop)
+        p=patch.object(mod,"_finalize_production_write",return_value={"status":"ok"})
+        p.start()
+        self.addCleanup(p.stop)
         receipt=mod.BASE/"receipt.txt"
         receipt.write_text("infraops-applied:"+self.q["dispatch_id"]+"\n")
         receipt.chmod(0o600)
@@ -123,6 +130,16 @@ class AccessRepairTests(unittest.TestCase):
         self.assertIn("fence quarantined",command)
         self.assertIn("infraops-fence-ether5",command)
         self.assertIn("infraops-applied:"+self.q["dispatch_id"],command)
+
+    def test_fenced_missing_execution_claim_never_writes(self):
+        self.fenced_config()
+        with patch.object(
+            mod,
+            "_claim_before_production_write",
+            return_value={"status":"rejected","reason":"missing_reservation","writes":0},
+        ):
+            self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"blocked")
+        self.write.assert_not_called()
 
     def test_fenced_wrong_receipt_quarantines(self):
         receipt=self.fenced_config()

@@ -10,7 +10,12 @@ import time
 from pathlib import Path
 from contextlib import closing
 from .executor_guard import executor_dispatch_fence
-from .production_device_adapters import production_fence_required,production_dispatch_token
+from .production_device_adapters import (
+    production_fence_required,
+    production_dispatch_token,
+    _claim_before_production_write,
+    _finalize_production_write,
+)
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification,record_blocked_without_write
 from .rollback_snapshot_store import production_snapshot_store
 from .rollback_engine import capture_rollback
@@ -189,11 +194,37 @@ def routeros_access_repair_dispatch(q):
                 return False
             if stop() or unified_executor_stop_active() is not False:
                 return False
+            claim=None
             if fenced:
-                result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
-                return access_fenced_receipt(result,dispatch)
-            result=routeros_cli_run(config,command)
-            return result.get("exit_code")==0 and result.get("timed_out") is False
+                if type(token) is not int:
+                    return False
+                claim=_claim_before_production_write(
+                    dispatch=dispatch,
+                    target=target,
+                    fence_token=token,
+                    operation="access_enable",
+                    before_state={"disabled":True,"object_id":before.get("object_id"),"interface":port},
+                )
+                if claim.get("status")!="claimed":
+                    return False
+            if stop() or unified_executor_stop_active() is not False:
+                if claim is not None:
+                    _finalize_production_write(claim, applied=False, fence_token=token)
+                return False
+            try:
+                if fenced:
+                    result=routeros_cli_run(config,access_fenced_command(identity,port,before["object_id"],token,dispatch))
+                    applied=access_fenced_receipt(result,dispatch) is True
+                else:
+                    result=routeros_cli_run(config,command)
+                    applied=(result.get("exit_code")==0 and result.get("timed_out") is False)
+            except Exception:
+                if claim is not None:
+                    _finalize_production_write(claim, applied=None, fence_token=token)
+                raise
+            if claim is not None:
+                _finalize_production_write(claim, applied=applied, fence_token=token)
+            return applied is True
         def verify():
             current=routeros_link_dispatch(query)
             return current.get("status")=="observed" and current.get("object_id")==before["object_id"] and current.get("disabled") is False

@@ -39,6 +39,7 @@ Production installs flatten resolver modules into `app.py` / `executor.py` via u
 | Production reservation state is `claimed` | `claim_execution` accepts `admitted` **or** `claimed` |
 | Fence lives in reservation history | Materialize `platform_fences` from history token when missing |
 | Flattened import of authority | `_load_authorize_transport_write` / `_load_execution_admission` resolve package or globals |
+| RouterOS fenced access enable | `routeros_access_repair` claim/finalize before CLI when fencing required |
 
 ## Still open (software)
 
