@@ -18,7 +18,8 @@
 | M6.9 smoke / monitoring-rules | success |
 | M6.9 extended | skipped (workflow_dispatch-only; correct) |
 
-**Result:** 13/13 terminal without failures on `4c19850`.
+**Result:** 13/13 terminal without failures on audited `4c19850`.  
+**Docs tip CI:** 13/13 success on `7b64b37`.
 
 ## Final RC audit (software)
 
