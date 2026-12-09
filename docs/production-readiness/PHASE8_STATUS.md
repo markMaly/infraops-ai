@@ -2,8 +2,8 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD at start:** `2787de3be8a73610c16f770abae49a38dc3e70d3`  
-**Candidate SHA:** tip of PR #3 (includes claim/finalize bridge + v2.37)  
-**Prior green CI reference:** `12546b1` Resolver/Staging/Security/M6.9 PASS; tip CI must be re-verified after each push  
+**Candidate SHA:** `5459d06f0e84f5ca1aeb4abf9acdcc0e780dfdb7`  
+**CI (exact tip):** Resolver PASS `48243492833`; Staging PASS `48243493062`; Security PASS `48243492823`; M6.9 PASS `48243492801`  
 **Production automatic recovery:** NO-GO  
 **Production observe-only long-term install:** not required  
 **Physical writes:** blocked / unaccepted  
