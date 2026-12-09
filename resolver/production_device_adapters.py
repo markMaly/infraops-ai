@@ -10,6 +10,82 @@ from .executor_guard import trusted_agent_database,forward_recovery_quarantine,d
 def production_fence_required():
     return os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1"
 
+
+def _load_authorize_transport_write():
+    try:
+        from .recovery_authority import authorize_transport_write as fn
+    except ImportError:
+        fn = globals().get("authorize_transport_write")
+    if fn is None:
+        raise RuntimeError("recovery_authority_missing")
+    return fn
+
+
+def _load_execution_admission():
+    try:
+        from . import execution_admission as mod
+        return mod.claim_execution, mod.finalize_execution
+    except ImportError:
+        claim = globals().get("claim_execution")
+        finalize = globals().get("finalize_execution")
+        if claim is None or finalize is None:
+            raise RuntimeError("execution_admission_missing")
+        return claim, finalize
+
+
+def _reservation_for_dispatch(dispatch, target):
+    path = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", ""))
+    if not trusted_agent_database(path):
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        row = db.execute(
+            """SELECT incident,generation,state FROM recovery_reservations
+               WHERE dispatch=? AND target=?""",
+            (dispatch, target),
+        ).fetchone()
+    if row is None:
+        return None
+    return {"incident": row[0], "generation": row[1], "state": row[2], "database": str(path)}
+
+
+def _claim_before_production_write(*, dispatch, target, fence_token, operation, before_state):
+    """Mandatory execution ownership on the production write path (Phase VIII)."""
+    claim_execution, _finalize = _load_execution_admission()
+    meta = _reservation_for_dispatch(dispatch, target)
+    if meta is None:
+        return {"status": "rejected", "reason": "missing_reservation", "writes": 0}
+    executor_id = os.environ.get("INFRAOPS_EXECUTOR_ID") or f"production-executor:{os.getpid()}"
+    return claim_execution(
+        meta["database"],
+        dispatch=dispatch,
+        incident=meta["incident"],
+        generation=meta["generation"],
+        target=target,
+        fence_token=fence_token,
+        operation=operation,
+        before_state=before_state,
+        executor_id=executor_id,
+    )
+
+
+def _finalize_production_write(claim, *, applied, fence_token):
+    _claim_execution, finalize_execution = _load_execution_admission()
+    if not isinstance(claim, dict) or claim.get("status") != "claimed":
+        return {"status": "skipped"}
+    database = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", ""))
+    outcome = "verified_automatic_repair" if applied is True else "failed"
+    # Bool False after an attempted write is ambiguous for remote SSH; quarantine.
+    if applied is None:
+        outcome = "ambiguous_mutation"
+    return finalize_execution(
+        database,
+        dispatch=claim["dispatch"],
+        outcome=outcome,
+        executor_id=claim["executor_id"],
+        fence_token=fence_token,
+        detail={"applied": applied, "source": "production_device_adapters"},
+    )
+
 def production_dispatch_token(target,dispatch,*,forward_only=False):
     """Read the exact durable claimed history event; never mint a token from RPC.
 
@@ -109,18 +185,19 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     # Empty InvocationID must never fence a write; identity must be a non-empty bounded token.
     if state not in ("active","inactive","failed") or not isinstance(invocation,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}",invocation):
         return False
-    token=production_dispatch_token("service:"+device,dispatch,forward_only=forward)
+    target="service:"+device
+    token=production_dispatch_token(target,dispatch,forward_only=forward)
     # Immediate pre-write Emergency Stop and unified authority boundary.
     if executor_stop_active():
         return False
-    from .recovery_authority import authorize_transport_write
+    authorize_transport_write=_load_authorize_transport_write()
     management,dependency=_authority_evidence(config, device=device)
     path_id="systemd.service_start" if action=="start" else "systemd.service_restart"
     decision=authorize_transport_write(
         path_id=path_id,
         operation_class="automatic",
         dispatch=dispatch,
-        target="service:"+device,
+        target=target,
         before_state=before,
         operation=action,
         platform_fence_token=token,
@@ -133,24 +210,46 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         return False
     if executor_stop_active():
         return False
-    code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
-    return code==0 and raw=="applied"
+    claim=_claim_before_production_write(
+        dispatch=dispatch,
+        target=target,
+        fence_token=token,
+        operation=action,
+        before_state=before,
+    )
+    if claim.get("status")!="claimed":
+        return False
+    applied=None
+    try:
+        if executor_stop_active():
+            applied=False
+        else:
+            code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
+            applied=(code==0 and raw=="applied")
+    except Exception:
+        applied=None
+        _finalize_production_write(claim, applied=None, fence_token=token)
+        return False
+    _finalize_production_write(claim, applied=applied, fence_token=token)
+    return applied is True
 
 def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
     if not re.fullmatch(r"[a-f0-9]{64}",ident) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
-    token=production_dispatch_token("docker:"+service,dispatch,forward_only=forward)
+    target="docker:"+service
+    token=production_dispatch_token(target,dispatch,forward_only=forward)
     if executor_stop_active():
         return False
-    from .recovery_authority import authorize_transport_write
+    authorize_transport_write=_load_authorize_transport_write()
     cfg=config if isinstance(config,dict) else {"management_independent":True,"allow_auto_start":True}
     management,dependency=_authority_evidence(cfg, device=service)
+    before_state={"Id":ident,"State":"exited"}
     decision=authorize_transport_write(
         path_id="docker.container_start",
         operation_class="automatic",
         dispatch=dispatch,
-        target="docker:"+service,
-        before_state={"Id":ident,"State":"exited"},
+        target=target,
+        before_state=before_state,
         operation="start",
         platform_fence_token=token,
         management_evidence=management,
@@ -161,8 +260,28 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None):
         return False
     if executor_stop_active():
         return False
-    result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
-    return result.returncode==0 and result.stdout.strip()=="applied"
+    claim=_claim_before_production_write(
+        dispatch=dispatch,
+        target=target,
+        fence_token=token,
+        operation="start",
+        before_state=before_state,
+    )
+    if claim.get("status")!="claimed":
+        return False
+    applied=None
+    try:
+        if executor_stop_active():
+            applied=False
+        else:
+            result=subprocess.run(["/usr/bin/sudo","-n","/usr/local/sbin/infraops-device-write","docker",ident,"start",str(token),dispatch,ident+":exited"],capture_output=True,text=True,timeout=40)
+            applied=(result.returncode==0 and result.stdout.strip()=="applied")
+    except Exception:
+        applied=None
+        _finalize_production_write(claim, applied=None, fence_token=token)
+        return False
+    _finalize_production_write(claim, applied=applied, fence_token=token)
+    return applied is True
 
 
 def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
@@ -176,16 +295,17 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     command="sudo -n /usr/local/sbin/infraops-device-write "+kind+" "+resource+" apply "+str(token)+" "+dispatch+" ready"
     if executor_stop_active():
         return False
-    from .recovery_authority import authorize_transport_write
+    authorize_transport_write=_load_authorize_transport_write()
     path_map={"plex":"plex.enrolled_maintenance","fibaro":"smarthome.fibaro_maintenance"}
     path_id=path_map.get(kind,"qnap.enrolled_maintenance")
+    before_state={"resource":resource,"ready":True}
     management,dependency=_authority_evidence({**config,"allow_auto_maintenance":True}, device=device)
     decision=authorize_transport_write(
         path_id=path_id,
         operation_class="automatic",
         dispatch=dispatch,
         target=target,
-        before_state={"resource":resource,"ready":True},
+        before_state=before_state,
         operation="apply",
         platform_fence_token=token,
         management_evidence=management,
@@ -196,8 +316,28 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
         return False
     if executor_stop_active():
         return False
-    code,raw=ssh(config,command)
-    return code==0 and raw=="applied"
+    claim=_claim_before_production_write(
+        dispatch=dispatch,
+        target=target,
+        fence_token=token,
+        operation="apply",
+        before_state=before_state,
+    )
+    if claim.get("status")!="claimed":
+        return False
+    applied=None
+    try:
+        if executor_stop_active():
+            applied=False
+        else:
+            code,raw=ssh(config,command)
+            applied=(code==0 and raw=="applied")
+    except Exception:
+        applied=None
+        _finalize_production_write(claim, applied=None, fence_token=token)
+        return False
+    _finalize_production_write(claim, applied=applied, fence_token=token)
+    return applied is True
 
 
 # Fixed capability contracts for physical recovery paths. These are not

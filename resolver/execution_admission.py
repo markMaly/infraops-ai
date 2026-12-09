@@ -344,7 +344,8 @@ def claim_execution(
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": "missing_reservation", "writes": 0}
             res_target, res_incident, res_generation, res_state = row
-            if res_state != "admitted":
+            # Staging uses admitted; production ledger uses claimed after history fencing.
+            if res_state not in ("admitted", "claimed"):
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": f"not_admitted:{res_state}", "writes": 0}
             if res_target != target or res_incident != incident or res_generation != generation:
@@ -352,6 +353,50 @@ def claim_execution(
                 return {"status": "rejected", "reason": "reservation_mismatch", "writes": 0}
 
             # Fence must be active, exact, and the current max token for the target.
+            # Production may only have recovery_reservation_history; materialize platform_fences.
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_fences'"
+            ).fetchone() is None:
+                db.execute(
+                    """CREATE TABLE platform_fences(
+                        token INTEGER PRIMARY KEY, dispatch TEXT NOT NULL, target TEXT NOT NULL,
+                        owner TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL,
+                        incident TEXT NOT NULL, generation INTEGER NOT NULL
+                    )"""
+                )
+            if db.execute(
+                """SELECT 1 FROM platform_fences
+                   WHERE dispatch=? AND target=? AND incident=? AND generation=? AND token=?""",
+                (dispatch, target, incident, generation, fence_token),
+            ).fetchone() is None:
+                hist = None
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+                ).fetchone():
+                    hist = db.execute(
+                        """SELECT 1 FROM recovery_reservation_history
+                           WHERE seq=? AND dispatch=? AND target=? AND incident=? AND generation=?
+                             AND state='claimed'""",
+                        (fence_token, dispatch, target, incident, generation),
+                    ).fetchone()
+                if hist is None:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "stale_or_missing_fence", "writes": 0}
+                db.execute(
+                    """INSERT INTO platform_fences
+                       (token,dispatch,target,owner,scope,state,incident,generation)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (
+                        fence_token,
+                        dispatch,
+                        target,
+                        "production-history",
+                        "single_target",
+                        "active",
+                        incident,
+                        generation,
+                    ),
+                )
             fence = db.execute(
                 """SELECT token,owner,scope,state FROM platform_fences
                    WHERE dispatch=? AND target=? AND incident=? AND generation=?
@@ -411,7 +456,7 @@ def claim_execution(
             changed = db.execute(
                 """UPDATE recovery_reservations
                    SET state='executing'
-                   WHERE dispatch=? AND state='admitted'
+                   WHERE dispatch=? AND state IN ('admitted','claimed')
                      AND incident=? AND generation=? AND target=?""",
                 (dispatch, incident, generation, target),
             ).rowcount

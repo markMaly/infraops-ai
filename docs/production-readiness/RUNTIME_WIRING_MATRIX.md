@@ -1,14 +1,15 @@
 # Runtime wiring matrix
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Updated during Phase VIII (production flatten packaging).
+Updated during Phase VIII (production claim/finalize write-path bridge).
 
-**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36 embeds `recovery_authority` and `execution_admission` into those binaries.
+**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36 embeds `recovery_authority` and `execution_admission` into those binaries. Production `full_auto_*` → `production_*_write` now claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens).
 
 | Module | Classification | Runtime entrypoint | Worker | Notes |
 |--------|----------------|--------------------|--------|-------|
 | `resolver/recovery_authority.py` | Runtime integrated | `production_device_adapters` transport writes; staging `/v1/authority/inventory` | N/A | Enforced at final write boundary |
-| `resolver/production_device_adapters.py` | Runtime integrated | service/docker/maintenance writes | executor | Calls `authorize_transport_write` |
+| `resolver/production_device_adapters.py` | Runtime integrated | service/docker/maintenance writes | executor | `authorize_transport_write` → `claim_execution` → mutate → `finalize_execution` |
+| `resolver/execution_admission.py` | Runtime integrated | production adapters + staging agent | executor | Accepts `admitted`/`claimed`; materializes fences from history |
 | `resolver/dns_operator_release.py` | Runtime integrated | `reconciliation_cli release-dns` | N/A | Lab CLI; production needs enrolled verifier |
 | `resolver/ai_backend_health.py` | Runtime integrated | `ai_backend_health_worker` | optional | Enabled by env flag |
 | `resolver/cross_site_dr.py` | Runtime integrated | `cross_site_dr_worker` | optional | Attestation verifier enrolled by dir |

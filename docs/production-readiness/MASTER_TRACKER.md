@@ -4,10 +4,11 @@ Branch: `fix/bug-201-202-forward-quarantine`
 Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`  
 Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-09 (Phase VIII — direct NUC deployability; no permanent staging)
+Updated: 2026-12-09 (Phase VIII — production claim/finalize write-path bridge)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PR8-AUD-WIRE | P0 | Production write path claim/finalize | Implemented | Done | Pending CI | `production_device_adapters.py`, `execution_admission.py` | pending | Pending | v2.36 package | Physical acceptance | Resolver CI |
 | GP1.0 | PR6-AUD-001 | P0 | Current incident generation at claim | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR6-AUD-002 | P0 | Trust DB before schema mutation | Implemented | Done | Pending CI | `execution_admission.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR6-AUD-003 | P0 | Ambiguous external mutation class | Implemented | Done | Pending CI | `lab_multi_step.py` | pending | Pending | — | — | Resolver CI |

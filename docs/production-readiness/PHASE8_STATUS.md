@@ -29,6 +29,17 @@ No permanent staging server/VM. Isolated acceptance remains in GitHub Actions an
 Production installs flatten resolver modules into `app.py` / `executor.py` via upgrades.  
 `production_device_adapters` calls `authorize_transport_write`, but **v2.35 did not embed `recovery_authority` / `execution_admission`**. Relative imports are stripped during flatten, so those names must exist in the flattened globals. v2.36 embeds them.
 
+## Follow-up from production runtime audit
+
+[Explore the repo…](6ec9a7c1-0946-47a9-b4eb-5a9398d416b6) confirmed packaging alone is insufficient: production `full_auto_*` → `production_*_write` never called `claim_execution` / `finalize_execution`.
+
+| Gap | Fix |
+|-----|-----|
+| No claim/finalize on production write path | `production_device_adapters` now claims before SSH/helper write and finalizes after |
+| Production reservation state is `claimed` | `claim_execution` accepts `admitted` **or** `claimed` |
+| Fence lives in reservation history | Materialize `platform_fences` from history token when missing |
+| Flattened import of authority | `_load_authorize_transport_write` / `_load_execution_admission` resolve package or globals |
+
 ## Still open (software)
 
 - Full adapter completion matrix for every vendor listed in Phase VIII §15–18

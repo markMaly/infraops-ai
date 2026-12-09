@@ -6,9 +6,19 @@ from pathlib import Path
 from unittest.mock import Mock,patch
 from resolver import production_device_adapters as adapter
 
-spec=importlib.util.spec_from_file_location("device_write_helper",Path(__file__).resolve().parents[1]/"scripts/device_write_helper.py")
-helper=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(helper)
+try:
+    spec=importlib.util.spec_from_file_location("device_write_helper",Path(__file__).resolve().parents[1]/"scripts/device_write_helper.py")
+    helper=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+except ModuleNotFoundError as exc:  # fcntl is Linux-only; CI runs helper tests there
+    if getattr(exc, "name", None) != "fcntl":
+        raise
+    helper=None
+
+
+def _require_helper():
+    if helper is None:
+        raise unittest.SkipTest("device_write_helper requires fcntl (Linux)")
 
 class ProductionHostFlows(unittest.TestCase):
     def setUp(self):
@@ -29,6 +39,7 @@ class ProductionHostFlows(unittest.TestCase):
         self.state="active:"+self.new
         return ""
     def execute(self,token=1,dispatch="a"*64,expected=None,run=None,stop=lambda:False):
+        _require_helper()
         return helper.execute(self.db,self.policy,"systemd",self.unit,"start",token,dispatch,expected or "failed:"+self.old,run=run or self.run_command,stop=stop)
     def test_completed_and_duplicate_after_restart(self):
         self.assertEqual(self.execute(),"applied")
@@ -66,6 +77,7 @@ class ProductionHostFlows(unittest.TestCase):
         self.assertEqual(self.execute(stop=stop),"blocked")
         self.assertEqual(self.calls,[])
     def test_service_transport_to_real_helper_logic(self):
+        _require_helper()
         config={"device_fencing":"host-helper-v1"}
         def ssh(cfg,command):
             self.assertEqual(cfg,config)
@@ -73,15 +85,57 @@ class ProductionHostFlows(unittest.TestCase):
             self.assertEqual(prefix,"/usr/local/sbin/infraops-device-write")
             result=helper.execute(self.db,self.policy,kind,target,action,int(token),dispatch,expected,run=self.run_command)
             return (0 if result=="applied" else 1,result)
-        with patch.object(adapter,"production_dispatch_token",return_value=9),patch("resolver.recovery_authority.authorize_transport_write",return_value={"allowed":True,"reason":"ok"}),patch("resolver.executor_guard.unified_executor_stop_active",return_value=False):
+        claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
+        with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
+            adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_claim_before_production_write",return_value=claim
+        ),patch.object(
+            adapter,"_finalize_production_write",return_value={"status":"ok"}
+        ),patch.object(adapter,"executor_stop_active",return_value=False):
             self.assertTrue(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
             self.assertFalse(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
         self.assertEqual(len(self.calls),1)
+
+    def test_service_write_requires_claim_before_ssh(self):
+        """Production path must claim ownership; missing claim never reaches SSH."""
+        config={"device_fencing":"host-helper-v1"}
+        ssh=Mock(return_value=(0,"applied"))
+        with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
+            adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_claim_before_production_write",
+            return_value={"status":"rejected","reason":"missing_reservation","writes":0},
+        ),patch.object(adapter,"executor_stop_active",return_value=False):
+            self.assertFalse(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+            ))
+        ssh.assert_not_called()
+
+    def test_service_write_finalizes_after_applied(self):
+        config={"device_fencing":"host-helper-v1"}
+        ssh=Mock(return_value=(0,"applied"))
+        claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
+        finalize=Mock(return_value={"status":"ok"})
+        with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
+            adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_claim_before_production_write",return_value=claim
+        ),patch.object(
+            adapter,"_finalize_production_write",finalize
+        ),patch.object(adapter,"executor_stop_active",return_value=False):
+            self.assertTrue(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+            ))
+        finalize.assert_called_once_with(claim, applied=True, fence_token=9)
     def test_unenrolled_service_never_calls_ssh(self):
         ssh=Mock()
         self.assertFalse(adapter.production_service_write({},"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
         ssh.assert_not_called()
     def test_docker_fixed_identity_and_no_replay(self):
+        _require_helper()
         ident="c"*64
         policy={"docker":{ident:["start"]}}
         calls=[]
@@ -96,6 +150,7 @@ class ProductionHostFlows(unittest.TestCase):
 
 
     def test_all_maintenance_transports_and_duplicate_protection(self):
+        _require_helper()
         for i,kind in enumerate(("plex","fibaro","wan","certificate"),1):
             with self.subTest(kind=kind):
                 resource="test-resource"
@@ -116,12 +171,20 @@ class ProductionHostFlows(unittest.TestCase):
                     return (0 if result=="applied" else 1,result)
                 config={"device_fencing":"host-helper-v1"}
                 dispatch=format(i,"064x")
-                with patch.object(adapter,"production_dispatch_token",return_value=i),patch("resolver.recovery_authority.authorize_transport_write",return_value={"allowed":True,"reason":"ok"}),patch("resolver.executor_guard.unified_executor_stop_active",return_value=False):
+                claim={"status":"claimed","dispatch":dispatch,"executor_id":"test-exec"}
+                with patch.object(adapter,"production_dispatch_token",return_value=i),patch.object(
+                    adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+                ),patch.object(
+                    adapter,"_claim_before_production_write",return_value=claim
+                ),patch.object(
+                    adapter,"_finalize_production_write",return_value={"status":"ok"}
+                ),patch.object(adapter,"executor_stop_active",return_value=False):
                     self.assertTrue(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
                     self.assertFalse(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
                 self.assertEqual(calls,[[executable,"apply",resource]])
 
     def test_maintenance_unconfirmed_result_quarantines(self):
+        _require_helper()
         resource="test"
         policy={"plex":{resource:["apply"]}}
         run=Mock(side_effect=["ready","ready","unknown"])
@@ -137,6 +200,7 @@ class ProductionHostFlows(unittest.TestCase):
 
 
     def test_docker_cli_success_without_running_state_quarantines(self):
+        _require_helper()
         ident="c"*64
         policy={"docker":{ident:["start"]}}
         run=Mock(side_effect=[ident+":exited",ident+":exited","",ident+":exited"])
