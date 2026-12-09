@@ -6,6 +6,8 @@ sys.path for the embedded safety symbols, then proves:
 - Docker before-state must be observed
 - enrolled isolated recovery can complete one external mutation via the
   production write path with typed mutation persistence
+- optional enrollment gate blocks until local acceptance enrolls
+- PRODUCTION_* registries stay empty (no Mode 1 / multi-step fill)
 
 Full continuous worker E2E against live NUC remains operator-gated (no deploy).
 """
@@ -17,6 +19,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -47,6 +50,79 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         mod = type(self)._load_executor(self.executor_src)
         self.addCleanup(lambda: sys.modules.pop(mod.__name__, None))
         return mod
+
+    def _seed_reservation(
+        self,
+        db: Path,
+        *,
+        dispatch: str,
+        target: str,
+        incident: str = "INC-P20",
+        fence_token: int = 9,
+    ):
+        with sqlite3.connect(db) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE recovery_reservations(
+                    target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT);
+                CREATE TABLE recovery_reservation_history(
+                    seq INTEGER PRIMARY KEY, target TEXT, incident TEXT, generation INTEGER,
+                    dispatch TEXT, state TEXT, observed REAL);
+                CREATE TABLE resolver_cases(
+                    id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER,
+                    operation TEXT);
+                CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE platform_fences(
+                    token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT,
+                    scope TEXT, state TEXT, incident TEXT, generation INTEGER);
+                """
+            )
+            conn.execute(
+                "INSERT INTO resolver_settings VALUES (1,?)",
+                (json.dumps({"emergency_stop": False, "auto_mode": "full"}),),
+            )
+            conn.execute(
+                "INSERT INTO recovery_reservations VALUES (?,?,?,?,?)",
+                (target, incident, 1, dispatch, "claimed"),
+            )
+            conn.execute(
+                "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+                (target, incident, 1, dispatch, "claimed", 1000.0),
+            )
+            conn.execute(
+                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?)",
+                (incident, 1, "dispatching", "firing", 1, None),
+            )
+            conn.execute(
+                "INSERT INTO platform_fences VALUES (?,?,?,?,?,?,?,?)",
+                (fence_token, dispatch, target, "executor", "write", "active", incident, 1),
+            )
+
+    def _authority_cfg(self, *, device: str, unit: str | None = None, now: float | None = None, **extra):
+        stamp = time.time() if now is None else now
+        endpoint = unit or f"{device}.service"
+        cfg = {
+            "device_fencing": "host-helper-v1",
+            "management": {
+                "device": device,
+                "protocol": "systemd",
+                "endpoint": endpoint,
+                "expected": {"ActiveState": "active"},
+                "recovery_may_disrupt": False,
+            },
+            "dependencies": [],
+            "authority_probe_runner": lambda spec: {
+                "ok": True,
+                "healthy": True,
+                "independent": True,
+                "observed": stamp,
+                "source": "local_reader",
+                "ActiveState": "active",
+                "Id": endpoint,
+            },
+        }
+        cfg.update(extra)
+        return cfg
 
     def test_generated_authority_evidence_not_config_flag(self):
         mod = self._generate_module()
@@ -120,51 +196,27 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
             )
         )
 
+    def test_production_registries_remain_empty(self):
+        """Mode 1 / multi-step production registries stay empty until operator acceptance."""
+        from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+        from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+
+        self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
+        self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
+        mod = self._generate_module()
+        # Flattened enrollment pack must not invent production adapters.
+        self.assertEqual(getattr(mod, "PRODUCTION_ROLLBACK_ADAPTERS", {}), {})
+        self.assertEqual(getattr(mod, "PRODUCTION_MULTI_STEP_PLANS", {}), {})
+
     def test_isolated_service_write_one_mutation_with_typed_outcome(self):
-        """One enrolled isolated recovery mutation through generated production_service_write."""
+        """Autonomous recovery sequence: reservation → claim → one typed mutation (no decide RPC)."""
         mod = self._generate_module()
         from test_v237_production_artifact_acceptance import _private_db
 
         db = _private_db(self.base, "agent.sqlite")
         dispatch = "d" * 64
         unit = "app.service"
-        with sqlite3.connect(db) as conn:
-            conn.executescript(
-                """
-                CREATE TABLE recovery_reservations(
-                    target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT);
-                CREATE TABLE recovery_reservation_history(
-                    seq INTEGER PRIMARY KEY, target TEXT, incident TEXT, generation INTEGER,
-                    dispatch TEXT, state TEXT, observed REAL);
-                CREATE TABLE resolver_cases(
-                    id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER,
-                    operation TEXT);
-                CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-                CREATE TABLE platform_fences(
-                    token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT,
-                    scope TEXT, state TEXT, incident TEXT, generation INTEGER);
-                """
-            )
-            conn.execute(
-                "INSERT INTO resolver_settings VALUES (1,?)",
-                (json.dumps({"emergency_stop": False, "auto_mode": "full"}),),
-            )
-            conn.execute(
-                "INSERT INTO recovery_reservations VALUES (?,?,?,?,?)",
-                ("service:app1", "INC-P20", 1, dispatch, "claimed"),
-            )
-            conn.execute(
-                "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
-                ("service:app1", "INC-P20", 1, dispatch, "claimed", 1000.0),
-            )
-            conn.execute(
-                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?)",
-                ("INC-P20", 1, "dispatching", "firing", 1, None),
-            )
-            conn.execute(
-                "INSERT INTO platform_fences VALUES (?,?,?,?,?,?,?,?)",
-                (9, dispatch, "service:app1", "executor", "write", "active", "INC-P20", 1),
-            )
+        self._seed_reservation(db, dispatch=dispatch, target="service:app1")
         mod.ensure_execution_schema(db)
         mutations = []
 
@@ -172,27 +224,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
             mutations.append(command)
             return (0, "applied")
 
-        now = time.time()
-        cfg = {
-            "device_fencing": "host-helper-v1",
-            "management": {
-                "device": "app1",
-                "protocol": "systemd",
-                "endpoint": unit,
-                "expected": {"ActiveState": "active"},
-                "recovery_may_disrupt": False,
-            },
-            "dependencies": [],
-            "authority_probe_runner": lambda spec: {
-                "ok": True,
-                "healthy": True,
-                "independent": True,
-                "observed": now,
-                "source": "local_reader",
-                "ActiveState": "active",
-                "Id": unit,
-            },
-        }
+        cfg = self._authority_cfg(device="app1", unit=unit)
         env = {
             "INFRAOPS_AGENT_STOP_DATABASE": str(db),
             "INFRAOPS_AGENT_DATABASE_UID": str(os.geteuid()),
@@ -236,6 +268,194 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         detail = json.loads(journal[1])
         self.assertEqual(detail.get("mutation", {}).get("outcome"), "confirmed_applied")
         self.assertEqual(detail.get("source"), "production_device_adapters")
+
+    def test_enrollment_gate_blocks_until_local_enroll(self):
+        """enrollment_database gate: empty enroll DB blocks; local enroll permits one write."""
+        mod = self._generate_module()
+        from test_v237_production_artifact_acceptance import _private_db
+
+        db = _private_db(self.base, "agent.sqlite")
+        enroll_db = _private_db(self.base, "enroll.sqlite")
+        dispatch = "e" * 64
+        unit = "app.service"
+        self._seed_reservation(db, dispatch=dispatch, target="service:app1", fence_token=11)
+        mod.ensure_execution_schema(db)
+
+        digest = mod.computed_contract_digest("systemd-enrolled-start", "v1")
+        self.assertIsInstance(digest, str)
+        release = "1" * 40
+        artifact = "2" * 64
+        now = time.time()
+        accept = self.base / "accept.json"
+        accept.write_text(
+            json.dumps(
+                {
+                    "accepted": True,
+                    "target": "systemd-enrolled-start",
+                    "contract_version": "v1",
+                    "release_commit_sha": release,
+                    "artifact_sha256": artifact,
+                    "device_id": "app1",
+                    "resource_id": unit,
+                    "operation": "start",
+                    "operator": "ops@example.com",
+                    "accepted_at": now - 5,
+                    "expires_at": now + 3600,
+                    "test_evidence": {
+                        "verified": True,
+                        "suite": "phase20",
+                        "observed_at": now - 1,
+                        "operator": "ops@example.com",
+                    },
+                    "contract_sha256": digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(accept, 0o600)
+
+        mutations = []
+
+        def ssh(_cfg, command):
+            mutations.append(command)
+            return (0, "applied")
+
+        cfg = self._authority_cfg(
+            device="app1",
+            unit=unit,
+            enrollment_database=str(enroll_db),
+            enrollment_target="systemd-enrolled-start",
+            enrollment_version="v1",
+            release_commit_sha=release,
+            contract_sha256=digest,
+        )
+        env = {
+            "INFRAOPS_AGENT_STOP_DATABASE": str(db),
+            "INFRAOPS_AGENT_DATABASE_UID": str(os.geteuid()),
+            "INFRAOPS_EXECUTOR_ID": "phase20-enroll:1",
+            "INFRAOPS_EXECUTOR_STOP_FILE": str(self.base / "absent-stop"),
+            "INFRAOPS_DEPLOYMENT": "test",
+        }
+        patches = (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(mod, "executor_stop_active", return_value=False),
+            mock.patch.object(mod, "production_dispatch_token", return_value=11),
+            mock.patch.object(
+                mod,
+                "_load_authorize_transport_write",
+                return_value=lambda **kwargs: {"allowed": True, "reason": "ok"},
+            ),
+        )
+        with patches[0], patches[1], patches[2], patches[3]:
+            # Gate configured but not enrolled → no mutation.
+            blocked = mod.production_service_write(
+                cfg,
+                "app1",
+                unit,
+                "start",
+                dispatch,
+                {"ActiveState": "failed", "InvocationID": "inv-pre"},
+                ssh,
+            )
+            self.assertFalse(blocked)
+            self.assertEqual(mutations, [])
+
+            enrolled = mod.enroll(
+                enrollment_database=str(enroll_db),
+                acceptance_path=str(accept.resolve()),
+                expected_release_commit_sha=release,
+                expected_artifact_sha256=artifact,
+                expected_device_id="app1",
+                expected_resource_id=unit,
+                expected_operation="start",
+                expected_contract_version="v1",
+            )
+            self.assertEqual(enrolled.get("status"), "enrolled")
+            # Registries must stay empty even after local software enrollment.
+            from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+            from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+
+            self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
+            self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
+
+            ok = mod.production_service_write(
+                cfg,
+                "app1",
+                unit,
+                "start",
+                dispatch,
+                {"ActiveState": "failed", "InvocationID": "inv-pre"},
+                ssh,
+            )
+        self.assertTrue(ok)
+        self.assertEqual(len(mutations), 1)
+
+    def test_isolated_docker_write_observed_before_state_typed(self):
+        """Docker start requires observed exited before-state; typed confirmed_applied journal."""
+        mod = self._generate_module()
+        from test_v237_production_artifact_acceptance import _private_db
+
+        db = _private_db(self.base, "agent.sqlite")
+        dispatch = "f" * 64
+        ident = "a" * 64
+        self._seed_reservation(db, dispatch=dispatch, target="docker:loki", fence_token=13)
+        mod.ensure_execution_schema(db)
+
+        state = {
+            "Id": ident,
+            "State": "exited",
+            "StartedAt": "t0",
+            "RestartPolicy": "no",
+            "Health": "none",
+            "Name": "loki",
+        }
+
+        def observe(_cid):
+            return dict(state)
+
+        cfg = self._authority_cfg(device="loki", unit="loki.service")
+        env = {
+            "INFRAOPS_AGENT_STOP_DATABASE": str(db),
+            "INFRAOPS_AGENT_DATABASE_UID": str(os.geteuid()),
+            "INFRAOPS_EXECUTOR_ID": "phase20-docker:1",
+            "INFRAOPS_EXECUTOR_STOP_FILE": str(self.base / "absent-stop"),
+            "INFRAOPS_DEPLOYMENT": "test",
+        }
+        helper = types.SimpleNamespace(returncode=0, stdout="applied\n", stderr="")
+
+        def fake_run(argv, **kwargs):
+            self.assertIn("docker", argv)
+            self.assertIn(ident, argv)
+            state["State"] = "running"
+            state["StartedAt"] = "t1"
+            return helper
+
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+            mod, "executor_stop_active", return_value=False
+        ), mock.patch.object(
+            mod, "production_dispatch_token", return_value=13
+        ), mock.patch.object(
+            mod,
+            "_load_authorize_transport_write",
+            return_value=lambda **kwargs: {"allowed": True, "reason": "ok"},
+        ), mock.patch.object(mod.subprocess, "run", side_effect=fake_run):
+            ok = mod.production_docker_write(
+                "loki",
+                ident,
+                dispatch,
+                config=cfg,
+                observe=observe,
+            )
+        self.assertTrue(ok)
+        with sqlite3.connect(db) as conn:
+            journal = conn.execute(
+                "SELECT detail FROM recovery_execution_journal WHERE dispatch=? ORDER BY seq DESC LIMIT 1",
+                (dispatch,),
+            ).fetchone()
+        self.assertIsNotNone(journal)
+        detail = json.loads(journal[0])
+        self.assertEqual(detail.get("mutation", {}).get("outcome"), "confirmed_applied")
+        self.assertEqual(detail.get("mutation", {}).get("observed", {}).get("State"), "running")
 
 
 if __name__ == "__main__":

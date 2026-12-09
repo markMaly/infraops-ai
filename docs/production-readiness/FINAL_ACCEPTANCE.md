@@ -1,9 +1,9 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XX in progress — authority/docker/typed/enrollment P0 fixed; continuous worker E2E incomplete**  
+**Software RC status: Phase XX in progress — authority/docker/typed/enrollment + generated-runtime proofs; live NUC worker E2E not run**  
 **Phase XX audited HEAD: `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`**  
-**Software tip: see latest commit on branch; do not treat docs as SHA pin**  
+**Software tip CI green: `f04f5e19365d469254f652625123e7cb6b015cc4` (13/13); later docs/tests tips supersede — see branch**  
 **Phase XX status: see `PHASE20_STATUS.md`**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
