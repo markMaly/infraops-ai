@@ -198,15 +198,32 @@ def _trusted_existing_database(path):
     return trusted_agent_database(path) is True
 
 
+def _commit_open_transaction(db):
+    """Commit only when a transaction is open; never swallow real COMMIT failures.
+
+    Under BEGIN IMMEDIATE, SQLite may keep DDL transactional. Returning success
+    after a failed COMMIT lets closing() roll back newly created ledgers.
+    """
+    if not db.in_transaction:
+        return
+    try:
+        db.execute("COMMIT")
+    except sqlite3.OperationalError as exc:
+        message = str(exc).lower()
+        if "no transaction is active" in message:
+            return
+        raise
+
+
 def ensure_execution_schema(database):
     """Require or enroll V2.37 claim ledgers on a trusted database.
 
     Never recreate a partially missing safety ledger (dropped history). First
     enrollment may create both tables together when neither exists yet.
 
-    SQLite DDL auto-commits, so concurrent first enrollment can briefly observe
-    claims present and journal missing. Retry that transient window; fail only
-    when the partial ledger remains after the wait.
+    Concurrent first enrollment uses BEGIN IMMEDIATE so peers typically block
+    rather than observing a partial ledger. A short retry still covers any
+    environment where DDL commits early; fail only when the partial remains.
     """
     path = Path(database)
     if not _trusted_existing_database(path):
@@ -232,12 +249,13 @@ def ensure_execution_schema(database):
                     observed REAL NOT NULL,
                     detail TEXT
                 )"""
-    # Peer CREATE TABLE is typically sub-ms; keep partial-drop tests fast.
+    # Keep partial-drop detection fast; bound each BEGIN wait to remaining budget.
     deadline = time.monotonic() + 0.25
     last_missing = None
     while True:
-        with closing(sqlite3.connect(path, timeout=5)) as db:
-            db.execute("PRAGMA busy_timeout=5000")
+        remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+        with closing(sqlite3.connect(path, timeout=max(0.05, remaining_ms / 1000.0))) as db:
+            db.execute(f"PRAGMA busy_timeout={remaining_ms}")
             try:
                 db.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError:
@@ -253,14 +271,14 @@ def ensure_execution_schema(database):
                 present = [name for name in required if name in names]
                 missing = [name for name in required if name not in names]
                 if not missing:
-                    db.execute("COMMIT")
+                    _commit_open_transaction(db)
                     return path
                 if present and missing:
                     # Transient during concurrent first enrollment, or stable partial drop.
                     last_missing = missing
-                    db.execute("COMMIT")
+                    _commit_open_transaction(db)
                 else:
-                    # Both absent: first enrollment. Each CREATE may auto-commit.
+                    # Both absent: first enrollment inside one immediate transaction.
                     db.execute(claims_ddl)
                     db.execute(journal_ddl)
                     names = {
@@ -271,19 +289,14 @@ def ensure_execution_schema(database):
                     }
                     still_missing = [name for name in required if name not in names]
                     if not still_missing:
-                        try:
-                            db.execute("COMMIT")
-                        except sqlite3.OperationalError:
-                            pass
+                        _commit_open_transaction(db)
                         return path
                     last_missing = still_missing
-                    try:
-                        db.execute("COMMIT")
-                    except sqlite3.OperationalError:
-                        pass
+                    _commit_open_transaction(db)
             except Exception:
                 try:
-                    db.execute("ROLLBACK")
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
                 raise
@@ -373,6 +386,9 @@ def claim_execution(
         if message.startswith("missing_safety_ledger"):
             return {"status": "rejected", "reason": "missing_safety_ledger", "writes": 0}
         raise
+    except sqlite3.OperationalError:
+        # Lock contention during concurrent first enrollment must not kill workers.
+        return {"status": "rejected", "reason": "database_locked", "writes": 0}
 
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -657,6 +673,8 @@ def finalize_execution(
         if message.startswith("missing_safety_ledger"):
             return {"status": "rejected", "reason": "missing_safety_ledger"}
         raise
+    except sqlite3.OperationalError:
+        return {"status": "rejected", "reason": "database_locked"}
 
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.execute("BEGIN IMMEDIATE")

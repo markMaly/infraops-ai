@@ -218,7 +218,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(statuses.count("rejected"), 3)
 
     def test_concurrent_first_enrollment_schema_race(self):
-        """SQLite DDL auto-commits; concurrent ensure must not raise partial-ledger."""
+        """Concurrent ensure must not raise partial-ledger under first enrollment."""
         errors = []
         barrier = threading.Barrier(8)
 
@@ -236,6 +236,23 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("recovery_execution_claims", names)
         self.assertIn("recovery_execution_journal", names)
+
+    def test_claim_rejects_stable_partial_ledger(self):
+        """Partial safety ledger must reject claim without crashing the worker."""
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                """CREATE TABLE recovery_execution_claims(
+                    dispatch TEXT PRIMARY KEY, incident TEXT, generation INTEGER, target TEXT,
+                    fence_token INTEGER, executor_id TEXT, operation TEXT, before_state TEXT,
+                    policy_version TEXT, state TEXT, observed REAL)"""
+            )
+        result = self._claim()
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(result["reason"], "missing_safety_ledger")
+        self.assertEqual(result["writes"], 0)
+        with sqlite3.connect(self.db) as db:
+            names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertNotIn("recovery_execution_journal", names)
 
     def test_finalize_rejects_arbitrary_terminal_and_requires_executor(self):
         self.assertEqual(self._claim()["status"], "claimed")
