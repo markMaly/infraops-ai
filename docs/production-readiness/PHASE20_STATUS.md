@@ -4,6 +4,7 @@
 **Audited HEAD (Phase XVIII baseline):** `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`  
 **Evidence tip:** `d01fa305e4d1a52e2ce3b6acb89fb1a26ee3614b` (hermetic worker E2E; **13/13 CI green**)  
 **Follow-on tip:** `1a7f4d597a4f92576d083cf91f6d1e12f8c33e38` (readiness discovery + UI recovery metrics)  
+**Branch HEAD (CI green):** `7323ea732b0e18e91dddd6761c1b0a85eb3903b8` (**13/13**) — Phase XX CI-safe closeout complete; standing by for human acceptance  
 **Release:** V2.37  
 **Feature freeze:** no merge · no deploy · no unaccepted physical  
 **Updated:** 2026-12-09 Europe/Bratislava
@@ -24,6 +25,7 @@
 | `79db81b` (Phase XVIII) | Resolver/security/staging/M6.9 smoke green |
 | `f04f5e1` | **13/13** (schema race + artifact recon wait + Bugbot hardening) |
 | `d01fa30` | **13/13** (hermetic continuous worker E2E) |
+| `7323ea7` | **13/13** (readiness discovery + UI metrics tip pin) |
 
 ## Defects closed (this phase)
 
