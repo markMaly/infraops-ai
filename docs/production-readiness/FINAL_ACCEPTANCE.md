@@ -1,15 +1,27 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XVIII audit CONDITIONAL GO on PR #3 (CI green; deploy not executed)**  
+**Software RC status: Phase XVIII CONDITIONAL GO (closure evidence + NUC prep; tip CI pending after PR18 fixes)**  
 **Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`**  
 **Software tip: see latest commit on branch; do not treat docs as SHA pin**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Phase XVII status: see `PHASE17_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
-**Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h)  
+**Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h; run `48360429504` success = smoke only)  
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Automatic recovery Mode 1: NO-GO** (production registries empty; isolated enrollment only)
+
+### Phase XVIII software gate decisions
+
+| Decision | Result | Evidence |
+|----------|--------|----------|
+| Tip `4c19850` mandatory CI | PASS | Resolver/staging/security/M6.9 smoke runs cited in `PHASE18_STATUS.md` |
+| Closure ack requires execution claim + journal | Fixed (software) | `close_incident` + `test_incident_closure_ack` |
+| observed_state dict / expected_state scalar | Documented + enforced | Phase XVII/XVIII contract |
+| NUC inventory schema 2 | Implemented (software) | `scripts/nuc_discovery.py` — results not fabricated |
+| WireMock resolve vs reopen | Fixed (software) | transition id `31` vs `11` |
+| Software install operator deploy | **Not executed** | Commands only |
+| Automatic physical recovery | **NO-GO** | Empty production registries |
 
 ### Phase X software gate decisions
 

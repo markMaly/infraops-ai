@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,3 +31,21 @@ class NucDiscoveryTests(unittest.TestCase):
             raise TimeoutError
         self.assertEqual(module.inspect_container("grafana",fail)["status"],"unavailable")
         self.assertEqual(module.inspect_unit("docker.service",fail)["status"],"unavailable")
+
+    def test_host_inventory_schema_and_no_secret_leak(self):
+        def run(argv):
+            if argv[:2] == ["/bin/df", "-B1"]:
+                return "Size Avail Mounted\n1000 500 /\n"
+            if argv[:3] == ["/usr/bin/git", "-C", "/opt/infraops-auto"]:
+                if "rev-parse" in argv:
+                    return "a" * 40 + "\n"
+                return "\n"
+            raise TimeoutError(argv)
+        payload = module.host_inventory(run=run)
+        self.assertIn("os_release", payload)
+        self.assertIn("architecture", payload)
+        self.assertIn("python_version", payload)
+        self.assertIn("mem_total_kb", payload)
+        self.assertIn("emergency_stop", payload)
+        self.assertIn("pending_marker", payload)
+        self.assertNotRegex(json.dumps(payload), r"(?i)(password|api[_-]?key|token=)")

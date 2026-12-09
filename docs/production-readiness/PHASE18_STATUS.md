@@ -1,154 +1,127 @@
 # Phase XVIII status — Final RC Audit and Direct NUC Deployment Prep
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
-**Audited HEAD:** `4c19850566b90b83a3682fa70e9b070530d1d1de`  
-**Docs tip:** `3d3294b927fbc6576e79831237ec2ed5b4b58f84`  
+**Audited HEAD (baseline):** `4c19850566b90b83a3682fa70e9b070530d1d1de`  
+**Release:** V2.37  
 **Feature freeze:** no new features · no merge · no deploy · no physical  
 **Updated:** 2026-12-09 Europe/Bratislava
 
-## CI on audited tip
+## Verified baseline (audited tip `4c19850`)
 
-| Check | Conclusion |
-|-------|------------|
-| tests | success |
-| staging | success |
-| v237-artifact-acceptance | success |
-| sandbox-integration | success |
-| source-security / dependency-audit | success |
-| M6.9 smoke / monitoring-rules | success |
-| M6.9 extended | skipped (workflow_dispatch-only; correct) |
+| Metric | Value |
+|--------|-------|
+| Commits / files / +lines (PR aggregate at audit) | 399 / 577 / 47,207 |
+| Main tests | 2178 ran · 2176 passed · 0 failed · **2 skipped** |
+| Mandatory artifact acceptance | 11/11 PASS |
+| Statement / combined coverage | 74.1% / 71% |
+| Enrollment+worker / readiness+contracts | 96% / 73% |
 
-**Result:** 13/13 terminal without failures on audited `4c19850`.  
-**Docs tip CI:** 13/13 success on `7b64b37`.
+### CI evidence on `4c19850`
 
-## Final RC audit (software)
+| Workflow | Run | Conclusion |
+|----------|-----|------------|
+| Resolver tests | [48360429618](https://github.com/markMaly/infraops-ai/actions/runs/48360429618) | **success** |
+| Release security audit | [48360429496](https://github.com/markMaly/infraops-ai/actions/runs/48360429496) | **success** |
+| Staging acceptance | [48360429541](https://github.com/markMaly/infraops-ai/actions/runs/48360429541) | **success** |
+| M6.9 Stability | [48360429504](https://github.com/markMaly/infraops-ai/actions/runs/48360429504) | **success** (smoke + monitoring-rules; `extended` skipped — workflow_dispatch-only) |
+
+M6.9 smoke ≠ 72h soak. Full 72h **not completed**.
+
+### Exact two skipped tests (main suite)
+
+| Test | Reason |
+|------|--------|
+| `tests/test_dns_zone_sync_review.py` | `@unittest.skipUnless(find_spec("dns"))` — dnspython optional |
+| `tests/test_long_soak.py` | `@unittest.skipUnless(INFRAOPS_SOAK_SECONDS)` — explicit long-soak opt-in; CI smoke uses separate M6.9 job |
+
+Mandatory artifact job sets `INFRAOPS_REQUIRE_ARTIFACT_CI=1` and **must not** silent-skip.
+
+## Confirmed software defect closed in Phase XVIII
+
+| ID | Defect | Fix |
+|----|--------|-----|
+| PR18-AUD-001 | `close_incident` validated reservation + verification but **not** execution claim / journal consistency | Require `recovery_execution_claims.state=resolved` matching incident/generation/target/dispatch + terminal journal `resolved` with `outcome=verified_automatic_repair`; reject corrupted/inconsistent evidence |
+| PR18-AUD-002 | Evidence contract ambiguity (dict vs scalar) | Document + enforce: `observed_state` = structured dict; `expected_state` = scalar `"healthy"` |
+| PR18-NUC-001 | Inventory omitted host/platform/pending/stop/claim projections | Expand `scripts/nuc_discovery.py` schema 2 (no secrets) |
+| PR18-JIRA-001 | WireMock reopen ≡ transition (no id discrimination) | Distinct bodyPatterns for transition id `11` (reopen) vs `31` (resolve) |
+
+## Verification evidence contract (ack-only)
+
+Closure acknowledgement is **read-only and idempotent**. It never transitions case phase, never writes Jira/learning.
+
+Required consistent terminals:
+
+1. `resolver_cases` generation + `phase=resolved`
+2. Matching `recovery_reservations` (`completed`, peer reservations completed/denied)
+3. `recovery_execution_claims` (`resolved`, same incident/generation/target/dispatch)
+4. `recovery_execution_journal` latest `resolved` detail with `verified_automatic_repair`
+5. Single `recovery_verification` row: structured healthy `observed_state`, scalar `expected_state="healthy"`, `outcome=passed`, `source=staging_http_probe`
+6. Resource identity (`verification.resource == reservation.target`)
+7. Dispatch identity (SHA-256)
+
+## Authority / rollback / multi-step / enrollment (audit)
 
 | Area | Result |
 |------|--------|
-| Verification (`close_incident` / independent observe) | PASS — structured dict evidence; scalar `"healthy"` rejected |
-| Authority / fencing / enrollment | PASS — registries empty; enrollment does not mutate `PRODUCTION_*` |
-| Rollback / multi-step | PASS — production registries empty; lab gated `INFRAOPS_STAGING=1` |
-| Jira isolation | PASS — HTTP outbox; generation-bound; no fabricated tickets |
-| Adapter matrix honesty | PASS — no false production-write claims |
-| Coverage gates | PASS — global 70; enrollment+worker 95; readiness+contracts 70 (unchanged) |
-| M6.9 vs 72h | PASS — smoke ≠ 72h; procedure docs forbid conflation |
-| Mandatory CI skips | PASS — artifact job requires fixtures; extended opt-in only |
+| Staging `execute_recovery` authority path | Wired: authority → claim → mutate → independent verify → finalize |
+| v237 safety embed | Reaches production write authority boundary via adapters; registries empty |
+| Software rollback contracts | Verified repairs stay applied; rollback only confirmed failure; uncertain → reconciliation; revoked enrollment blocks |
+| Lab multi-step DNS→app | Staging-gated; synthetic fence rejected |
+| Enrollment lifecycle | Isolated store; `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS` remain `{}` |
+| Jira | HTTP outbox + WireMock lifecycle improved; `jira=null` still **not** full live acceptance |
 
-**Confirmed defects requiring code fix:** **none**.
+## Adapter capability honesty (operator estate)
 
-### Residual (documented, not active write openers)
-
-- `production_device_adapters._authority_evidence` may mark `management.independent` from a caller config flag while dependency stays fail-closed (`ok: False` until real probe). Writes remain blocked; do not treat as production-write readiness.
+See `ADAPTER_MATRIX.md`. Summary: read/monitor widely implemented; **production writes / Mode 1 auto-recovery remain NO-GO** for MikroTik/QNAP/Malachov/physical; systemd/Docker/config software contracts enrollment-gated; stubs ≠ completed adapters.
 
 ## Decisions
 
 | Gate | Decision |
 |------|----------|
-| Software RC audit at `4c19850` | **CONDITIONAL GO** (CI green; registries empty; no physical) |
+| Software installation readiness (CI + contracts) | **CONDITIONAL GO** pending tip CI after Phase XVIII fix |
 | Automatic recovery Mode 1 | **NO-GO** |
+| Live hardware / physical writes | **NO-GO** |
 | Merge to `main` | **NO** |
-| NUC deploy / physical writes | **NO** (commands prepared only) |
-| 72h soak | **NOT RUN** (procedure only) |
+| NUC deploy this assignment | **NO** (commands prepared only) |
+| 72h stability | **NOT RUN** |
 
-## NUC inventory + deploy commands (DO NOT RUN in this phase)
-
-Host context from runbook: Intel NUC `192.168.7.25` · checkout `/opt/infraops-auto` · config `/root/infraops-deploy.json` · signers `/etc/infraops-allowed-signers`.
-
-### A) Read-only inventory
+## NUC read-only inventory (SSH; do not invent results)
 
 ```bash
-python3 -B /opt/infraops-auto/scripts/nuc_discovery.py | tee /root/infraops-nuc-inventory.json
-systemctl cat infraops-auto-deploy.service | sed -n 's/.*--signers //p'
-ls -la /etc/infraops-allowed-signers /root/infraops-allowed-signers 2>/dev/null || true
-test ! -e /var/lib/infraops-deploy/state.json.pending && echo 'no pending marker'
-cd /opt/infraops-auto && git rev-parse HEAD && git status --porcelain
+ssh operator@192.168.7.25 'python3 -B /opt/infraops-auto/scripts/nuc_discovery.py' | tee /root/infraops-nuc-inventory.json
 ```
 
-### B) Select candidate + write software-only authorization (operator)
+Discovers (schema 2): Ubuntu/os-release, arch, Python, memory, disk, checkout HEAD, signers path existence, deploy config path projections, timer/unit states, process identities (argv redacted), pending marker, Emergency Stop boolean readability, DB claim/reservation counts — **never** secrets.
 
-```bash
-cd /opt/infraops-auto
-git fetch --no-tags origin
-CANDIDATE=$(git rev-parse --verify origin/fix/bug-201-202-forward-quarantine^{commit})
-# Prefer exact audited SHA when authorized:
-# CANDIDATE=4c19850566b90b83a3682fa70e9b070530d1d1de
-echo "$CANDIDATE"
+## Direct production deploy commands (DO NOT RUN here)
 
-python3 -B /opt/infraops-auto/scripts/release_authorization.py write \
-  --path /root/infraops-release-authorization.json \
-  --commit "$CANDIDATE" \
-  --operator "operator@$(hostname)" \
-  --scope software_install_only \
-  --force
-```
+Follow `DEPLOYMENT_RUNBOOK.md` + `DEPLOYMENT_TOOLING_BOOTSTRAP.md`. Ordered summary:
 
-`physical_writes` must remain false. Green CI alone is not authorization.
+1. Inventory (above)  
+2. Stop auto-deploy timer before tooling bootstrap: `systemctl stop infraops-auto-deploy.timer infraops-auto-deploy.service`  
+3. Verify signers path matches unit (`/etc/infraops-allowed-signers`)  
+4. `git fetch` + pin `CANDIDATE` to authorized SHA  
+5. `release_authorization.py write --scope software_install_only` (`physical_writes=false`)  
+6. `m610_deployment_readiness.py` / `deploy.py --preflight-only` → require `decision=GO`  
+7. Interactive `deploy.py --apply` (type `DEPLOY <full-sha>`) — verified backup + install  
+8. `production_readiness.py` post-install (artifact digests + process identity; `/ready` required)  
+9. Recovery operation acceptance remains separate from software install  
 
-### C) Read-only preflight
+## Application rollback
 
-```bash
-python3 -B /opt/infraops-auto/scripts/m610_deployment_readiness.py \
-  --repo /opt/infraops-auto \
-  --config /root/infraops-deploy.json \
-  --candidate "$CANDIDATE" \
-  --authorization /root/infraops-release-authorization.json \
-  --signers /etc/infraops-allowed-signers
+See `ROLLBACK_RUNBOOK.md`. Preserve ledgers; never blind-overwrite newer safety DB; engaged Emergency Stop compatible with software install but must not be auto-cleared.
 
-# Optional wrapper:
-python3 -B /opt/infraops-auto/scripts/deploy.py \
-  --repo /opt/infraops-auto \
-  --config /root/infraops-deploy.json \
-  --ref "$CANDIDATE" \
-  --authorization /root/infraops-release-authorization.json \
-  --signers /etc/infraops-allowed-signers \
-  --preflight-only
-```
+## Coverage gates (unchanged)
 
-Abort unless `decision=GO`.
+- Global `--fail-under=70`
+- Enrollment + worker `--fail-under=95`
+- Readiness + contracts `--fail-under=70`
+- Aim: ≥85% statements / ≥95% safety-critical (progress, not claimed)
 
-### D) Manual signed apply (interactive — not authorized here)
+## Explicitly not claimed
 
-```bash
-python3 -B /opt/infraops-auto/scripts/deploy.py \
-  --repo /opt/infraops-auto \
-  --config /root/infraops-deploy.json \
-  --ref "$CANDIDATE" \
-  --authorization /root/infraops-release-authorization.json \
-  --signers /etc/infraops-allowed-signers \
-  --apply
-# Type exactly: DEPLOY <full-sha>
-```
-
-### E) Post-deploy readiness (after an authorized apply)
-
-```bash
-python3 -B /opt/infraops-auto/scripts/production_readiness.py \
-  --health-url http://127.0.0.1:8090/health \
-  --ready-url http://127.0.0.1:8090/ready \
-  --expected-version 2.37 \
-  --expected-commit "$CANDIDATE" \
-  --state-path /var/lib/infraops-deploy/state.json \
-  --database "$(jq -r '.database_paths[0]' /root/infraops-deploy.json)" \
-  --agent-path "$(jq -r '.agent_path' /root/infraops-deploy.json)" \
-  --executor-path "$(jq -r '.executor_path' /root/infraops-deploy.json)" \
-  --scope production
-```
-
-### F) Application rollback outline (≠ recovery adapters)
-
-1. Keep Emergency Stop engaged if execution state is unknown.  
-2. Inspect `/var/lib/infraops-deploy/state.json.pending` and recorded backup dir.  
-3. Do **not** restore older SQLite over newer ledgers blindly.  
-4. Restore previous `app.py` / `executor.py` from checksummed backup only when DB compatibility is proven.  
-5. Re-run `production_readiness.py`; confirm no unresolved execution claims.  
-6. Production recovery rollback registries remain empty — observe-only escalation.
-
-### G) 72h soak (procedure only — not evidence)
-
-See `STABILITY_72H_PROCEDURE.md`. M6.9 CI smoke/extended are **not** 72h evidence.
-
-## Sources
-
-- `scripts/nuc_discovery.py`, `deploy.py`, `m610_deployment_readiness.py`, `production_readiness.py`, `release_authorization.py`
-- `docs/production-readiness/DEPLOYMENT_RUNBOOK.md`, `DEPLOYMENT_TOOLING_BOOTSTRAP.md`, `ROLLBACK_RUNBOOK.md`
-- Store audit: `/cursor/stores/self/internal/phase18-rc-audit.md`
+- Live NUC inventory results  
+- Live Jira SaaS acceptance  
+- 72h soak PASS  
+- Non-empty production rollback/multi-step registries  
+- Merge / deploy / physical ops  

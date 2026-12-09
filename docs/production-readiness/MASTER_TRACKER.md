@@ -5,11 +5,15 @@ Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`
 Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
 Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`  
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
-Updated: 2026-12-09 (Phase XV — recovery integrity + enrollment runtime; audited `a4981bb`; Phase XIV tip CI green on `8b78173`)
+Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`  
+Updated: 2026-12-09 (Phase XVIII — final RC audit + NUC deploy prep; Mode 1/merge/deploy NO-GO)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.0 | PR15-CORE | P0 | Independent verify, ledger FSM, enrollment runtime | Implemented | Done | Pending tip CI | contracts/ledger/enrollment/admission | pending | Pending | — | live enroll | Resolver CI |
+| GP1.0 | PR18-AUD-001 | P0 | Closure ack requires execution claim + journal | Implemented | Done | Pending tip CI | `staging/agent_entrypoint.py` | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR18-NUC-001 | P0 | NUC inventory host/stop/claims schema 2 | Implemented | Done | Pending tip CI | `scripts/nuc_discovery.py` | pending | Pending | — | live SSH | Operator |
+| GP1.0 | PR18-JIRA-001 | P1 | WireMock reopen vs resolve transition ids | Implemented | Done | Pending tip CI | wiremock mappings | pending | Pending | — | live Jira | Staging CI |
+| GP1.0 | PR15-CORE | P0 | Independent verify, ledger FSM, enrollment runtime | Implemented | Done | Tip `4c19850` CI green | contracts/ledger/enrollment/admission | `4c19850` | PASS | — | live enroll | Keep |
 | GP1.0 | PR14-DUR | P0 | Mandatory durable recovery markers | Implemented | Done | Tip `8b78173` 13/13 | `software_recovery_ledger.py` | `8b78173` | PASS | — | — | Keep |
 | GP1.0 | PR14-VER | P0 | Remove fail-open independent verify | Implemented | Done | Tip `8b78173` 13/13 | `software_rollback_contracts.py` | `8b78173` | PASS | — | — | Keep |
 | GP1.0 | PR14-FENCE | P0 | Authoritative fencing (int tokens) | Implemented | Done | Tip `8b78173` 13/13 | contracts + platform_fences | `8b78173` | PASS | — | — | Keep |

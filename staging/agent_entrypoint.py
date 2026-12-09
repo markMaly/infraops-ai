@@ -1066,7 +1066,14 @@ def execute_recovery(payload):
 
 
 def close_incident(payload):
-    """Read back an already completed lab recovery; never manufacture closure."""
+    """Read back an already completed lab recovery; never manufacture closure.
+
+    Phase XVIII evidence contract (ack-only, read-only, idempotent):
+    - ``observed_state``: JSON object / dict with ``classification`` + ``healthy``
+    - ``expected_state``: scalar string ``\"healthy\"`` (not a dict)
+    Requires consistent terminal evidence across reservation, execution claim,
+    execution journal, verification, incident generation, resource, and dispatch.
+    """
     import math
     incident = payload.get("incident")
     requested_generation = payload.get("generation")
@@ -1098,6 +1105,48 @@ def close_incident(payload):
         ):
             return {"status": "rejected", "reason": "unresolved_reservation"}
         target = matches[0][0]
+        # Phase XVIII: require authoritative execution claim (not reservation alone).
+        exec_claim = db.execute(
+            """SELECT incident,generation,target,state,fence_token,operation
+               FROM recovery_execution_claims WHERE dispatch=?""",
+            (dispatch,),
+        ).fetchone()
+        if exec_claim is None:
+            return {"status": "rejected", "reason": "missing_execution_claim"}
+        claim_incident, claim_generation, claim_target, claim_state, fence_token, operation = exec_claim
+        if (
+            claim_incident != incident
+            or claim_generation != generation
+            or claim_target != target
+            or claim_state != "resolved"
+            or type(fence_token) is not int
+            or fence_token < 1
+            or not isinstance(operation, str)
+            or not operation
+        ):
+            return {"status": "rejected", "reason": "inconsistent_execution_claim"}
+        journal = db.execute(
+            """SELECT state,detail FROM recovery_execution_journal
+               WHERE dispatch=? AND state=? ORDER BY seq DESC LIMIT 1""",
+            (dispatch, "resolved"),
+        ).fetchone()
+        if journal is None:
+            return {"status": "rejected", "reason": "missing_execution_journal"}
+        journal_state, journal_detail_raw = journal
+        journal_detail = None
+        if isinstance(journal_detail_raw, dict):
+            journal_detail = journal_detail_raw
+        elif isinstance(journal_detail_raw, str) and journal_detail_raw:
+            try:
+                parsed_detail = json.loads(journal_detail_raw)
+            except (TypeError, json.JSONDecodeError):
+                parsed_detail = None
+            if isinstance(parsed_detail, dict):
+                journal_detail = parsed_detail
+        if journal_state != "resolved" or not isinstance(journal_detail, dict):
+            return {"status": "rejected", "reason": "inconsistent_execution_journal"}
+        if journal_detail.get("outcome") not in (None, "verified_automatic_repair"):
+            return {"status": "rejected", "reason": "inconsistent_execution_journal"}
         evidence = db.execute(
             """SELECT resource,generation,source,observed,observed_state,expected_state,outcome
                FROM recovery_verification WHERE dispatch=?""", (dispatch,)
@@ -1105,8 +1154,8 @@ def close_incident(payload):
         if len(evidence) != 1:
             return {"status": "rejected", "reason": "missing_verification"}
         resource, verified_generation, source, stamp, observed_raw, expected, outcome = evidence[0]
-        # Phase XVII: observed_state is canonical structured evidence (JSON dict),
-        # not a scalar "healthy" classification string.
+        # Phase XVII/XVIII: observed_state is structured JSON dict; expected_state
+        # remains the scalar contract string "healthy".
         observed_state = None
         if isinstance(observed_raw, dict):
             observed_state = observed_raw
@@ -1135,6 +1184,9 @@ def close_incident(payload):
             "generation": generation,
             "phase": phase,
             "jira": jira,
+            "dispatch": dispatch,
+            "resource": target,
+            "claim_state": claim_state,
         }
 
 

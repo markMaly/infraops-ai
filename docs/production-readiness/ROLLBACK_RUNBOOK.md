@@ -2,11 +2,16 @@
 
 ## Software / deployment rollback
 
-1. Assert Emergency Stop on executor host (exact boolean True; unknown/invalid must remain engaged).
+Phase XVIII: application rollback ≠ recovery-adapter rollback. Preserve authoritative recovery history.
+
+1. Assert Emergency Stop on executor host (exact boolean True; unknown/invalid must remain engaged). Do **not** auto-clear stop.
 2. Mask writer units per `docs/operator-quarantine-release.md`.
-3. Restore verified pre-upgrade SQLite snapshot + executor ledgers from backup manifest.
-4. Redeploy previous signed candidate only if database compatibility was proven.
-5. Do not auto-replay historical dispatches after restore.
+3. Inspect `/var/lib/infraops-deploy/state.json.pending` and recorded backup directory before any restore.
+4. Restore verified pre-upgrade SQLite snapshot + executor ledgers from backup manifest only when DB compatibility is proven.
+5. Never blindly overwrite newer safety ledgers with older snapshots when execution claims are unresolved.
+6. Redeploy previous signed candidate only after artifact digest + process identity checks.
+7. Re-run `production_readiness.py`; retain quarantine where execution state is uncertain.
+8. Do not auto-replay historical dispatches after restore.
 
 ## Recovery operation rollback
 

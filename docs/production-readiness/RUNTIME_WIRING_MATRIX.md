@@ -1,7 +1,7 @@
 # Runtime wiring matrix
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Updated during Phase X (V2.37 production readiness gates).
+Updated through Phase XVIII (final RC audit; audited HEAD `4c19850`).
 
 **Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Phase XV also embeds `software_recovery_ledger`, `software_rollback_contracts`, and `enrollment_lifecycle` into the v237 safety pack. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). Verified finals require independent verification evidence. v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS).
 
@@ -22,7 +22,8 @@ Updated during Phase X (V2.37 production readiness gates).
 | `resolver/routeros_access_repair.py` | Runtime integrated | access enable apply | executor | Authority before CLI write |
 | `resolver/wan_autonomous_healing.py` | Runtime integrated | `wan_autonomous_collect` worker | optional | Composes Starlink/Teltonika libs |
 | `resolver/remote_site_agent.py` | Runtime integrated | observation ingest | remote | `write_authority_enrolled=True` rejected |
-| `staging/agent_entrypoint.py` | Runtime integrated | Docker CMD | staging heartbeats | Functional staging agent |
+| `staging/agent_entrypoint.py` | Runtime integrated | Docker CMD | staging heartbeats | Functional staging agent; Phase XVIII close ack requires claim+journal |
+| `scripts/nuc_discovery.py` | Operator tooling | SSH inventory | N/A | Read-only schema 2; no secrets; not enrollment |
 | `resolver/lab_rollback_adapters.py` | Lab only | staging acceptance / unit tests | N/A | Executable; not production |
 | `resolver/lab_multi_step.py` | Lab only | staging acceptance / unit tests | N/A | DNS→app harness |
 | `scripts/m69_collect_once.py` | Runtime integrated | soak collector unit | timer/CI | Host evidence when configured |

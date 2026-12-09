@@ -42,3 +42,9 @@
 | PR15-AUD-009 | P1 | Fixed (software) | Contract digest | Steps excluded from digest | canonical payload with steps |
 | PR15-AUD-010 | P0 | Fixed (software) | Enrollment runtime | DB row unused at execute | `require_execution_enrollment` |
 | PR15-AUD-011 | P1 | Fixed (software) | Transports | Callback-only systemd/docker | Production*Transport argv runners |
+| PR18-AUD-001 | P0 | Fixed (software) | Closure ack | Reservation-only close without execution claim | `close_incident` claim+journal gates |
+| PR18-AUD-002 | P0 | Fixed (software) | Evidence contract | Ambiguous observed/expected shapes | dict observed_state; scalar expected_state |
+| PR18-NUC-001 | P1 | Fixed (software) | NUC inventory | Missing host/stop/pending/claim projections | `nuc_discovery.py` schema 2 |
+| PR18-JIRA-001 | P1 | Fixed (software) | WireMock Jira | Reopen mapping identical to resolve | transition id 11 vs 31 bodyPatterns |
+| PR18-JIRA-LIVE | P1 | Open (external) | Jira | Live SaaS adapter acceptance | Isolated WireMock ≠ production Jira |
+| PR18-72H | P1 | Open (external) | Stability | 72h soak not run | Procedure only; M6.9 smoke ≠ 72h |

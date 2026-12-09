@@ -29,3 +29,7 @@ Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%,
 Phase XIV: `tests/test_phase14_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.
 
 Phase XV: `tests/test_phase15_recovery_integrity.py` must fail against transport-as-independent-evidence, fabricated timestamps, false no-op verify, synthetic multi-step fences, revoked enrollment replay, and `applied=True`-only verified finals.
+
+Phase XVIII: `tests/test_incident_closure_ack.py` must reject missing/inconsistent execution claims/journals and dict `expected_state`. `tests/test_nuc_discovery.py` covers schema 2 host inventory without secret leakage.
+
+Skipped in main suite (exactly two when dnspython absent / soak unset): `test_dns_zone_sync_review` (optional dnspython), `test_long_soak` (requires `INFRAOPS_SOAK_SECONDS`). M6.9 CI smoke is separate from 72h.

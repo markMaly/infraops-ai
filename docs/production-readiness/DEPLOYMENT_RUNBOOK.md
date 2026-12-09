@@ -123,7 +123,11 @@ PY
   --scope production
 ```
 
-Discover inventory first: `python3 -B /opt/infraops-auto/scripts/nuc_discovery.py`.
+Discover inventory first (Phase XVIII schema 2; no secrets; do not invent results):
+
+```bash
+ssh operator@192.168.7.25 'python3 -B /opt/infraops-auto/scripts/nuc_discovery.py' | tee /root/infraops-nuc-inventory.json
+```
 
 `NOT_CONFIGURED` mandatory checks never produce production `GO`. `/ready` is required for production scope. AUD-009 requires installed artifact digests + running process identity (HTTP 200 alone is insufficient).
 

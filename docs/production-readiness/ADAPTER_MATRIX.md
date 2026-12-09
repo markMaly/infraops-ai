@@ -21,4 +21,19 @@ Phase XIV: systemd/Docker/config software contracts now use mandatory durable le
 
 Phase XV: independent verifier observations (not transport copies), authoritative ledger transitions, release_commit_sha vs artifact_sha256, revocation history, canonical multi-step digests, runtime enrollment enforcement, and ProductionSystemd/Docker transports (argv-only). Live MikroTik / QNAP / Malachov writes stay NO-GO.
 
-Phase XVII–XVIII: staging close ack consumes structured verification dicts; tip `4c19850` CI green. Production write column remains **NO-GO** / enrollment-gated; empty `PRODUCTION_*` registries intentional. NUC deploy commands prepared only — not executed.
+Phase XVII–XVIII: staging close ack consumes structured verification dicts **and** consistent execution claim/journal terminals; tip `4c19850` baseline CI green. Production write column remains **NO-GO** / enrollment-gated; empty `PRODUCTION_*` registries intentional. Stubs are not completed adapters. NUC deploy commands prepared only — not executed.
+
+| Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
+|----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
+| MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |
+| Technitium DNS1/DNS2 | Yes | Lab | Yes | Start + release | Structured | Lab | Wired | Partial | Lab then prod |
+| Ubuntu/Systemd | Yes | Host | Contract | Fenced start | Application | Software contracts | Wired | Partial | Staging soak |
+| Docker | Yes | Helper | Yes | Fenced start | Application | Software contracts | Wired | Partial | Staging |
+| Grafana / Prometheus | Yes | Local | Watchdog | Enrolled start | Probes | Lab/software | Wired | Yes | Staging |
+| QNAP / Plex | Partial | TBD | Partial | Helper candidate | Partial | NO | Partial | Partial | **Required** |
+| Cloudflare Tunnel | Yes | Docker | Partial | Start | Public probe | Lab | Wired | Partial | Staging |
+| Zyxel NWA210AX v2 | Advisory | TBD | Partial | Topology PoE only | Collection | NO | Partial | Partial | Lab |
+| Starlink / Teltonika 5G | Advisory | Indep. WAN | Partial | Helper candidate | Probes | NO | Partial | Partial | Lab |
+| Fibaro HC3 / Homebridge | Partial | TBD | Partial | Restricted | Checker TBD | NO | Partial | Partial | Lab |
+| Raspberry Pi / custom APIs | Partial | Varies | Partial | Varies | Varies | NO | Partial | Partial | Per API |
+| Malachov remote | HMAC observe | HMAC | Yes | Writes disabled | Anti-replay | NO | Observe only | Partial | Write authority absent |
