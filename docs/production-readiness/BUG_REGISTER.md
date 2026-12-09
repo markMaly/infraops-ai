@@ -67,4 +67,7 @@
 | PR21-MEM | P1 | Fixed (software) | Incident Memory | verified_repair not persisted on finalize | `resolver_outcomes` + `resolver_memory` on verified_automatic_repair |
 | PR21-DEG | P1 | Fixed (software) | Forward reconcile | degraded-after-claim starved | Include degraded + repair prior reconciliation rows |
 | PR21-AUD-007 | P0 | Fixed (hermetic) | Generated runtime worker | No dual-process automatic recovery proof | `test_phase21_generated_runtime_worker_e2e.py` + CI `v237-generated-runtime-recovery` |
-| PR21-AUD-008 | P0 | Open / NO-GO | Mode 1 rollback | Trusted runtime registration of rollback contracts | Registries remain empty by policy |
+| PR21-VERIFY | P0 | Fixed (software) | Post-mutation verify | Applied bool success without verify; no verifying claim | `mark_execution_verifying` + verified-only production write return |
+| PR21-AUD-008 | P0 | Fixed (hermetic) | Mode 1 rollback | Trusted enrollment registration (not PRODUCTION_* fill) | `mode1_runtime_registration` + `test_phase21_mode1_runtime_rollback.py` |
+| PR21-MODE2 | P1 | Fixed (hermetic) | Mode 2 | Auto recover without auto rollback unproven | `test_phase21_mode2_mode3.py` |
+| PR21-MODE3 | P1 | Fixed (hermetic) | Mode 3 | Observe-only no-mutation unproven | `test_phase21_mode2_mode3.py` |

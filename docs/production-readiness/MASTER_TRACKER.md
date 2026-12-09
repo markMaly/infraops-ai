@@ -11,8 +11,10 @@ Updated: 2026-12-09 (Phase XXI — AUD-007 generated-runtime worker; Mode 1/merg
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.0 | PR21-AUD-007 | P0 | Generated app+executor continuous worker recovery | Implemented | Done | Pending tip CI | v237 + runtime E2E + CI job | pending | Pending | fixtures | — | Resolver CI |
-| GP1.0 | PR21-AUD-008 | P0 | Mode 1 trusted rollback registration | Open | — | NO-GO | registries empty | — | — | — | policy | Keep empty |
+| GP1.0 | PR21-AUD-007 | P0 | Generated app+executor continuous worker recovery | Implemented | Done | Tip `22af9a1` 15/15 | v237 + runtime E2E + CI job | `22af9a1` | PASS | fixtures | — | Keep |
+| GP1.0 | PR21-VERIFY | P0 | Post-mutation verifying + verified-only success | Implemented | Done | Pending tip CI | admission + adapters | pending | Pending | — | — | Resolver CI |
+| GP1.0 | PR21-AUD-008 | P0 | Mode 1 enrollment rollback (registries empty) | Implemented | Done | Pending tip CI | mode1_runtime_registration | pending | Pending | — | physical | Keep registries empty |
+| GP1.0 | PR21-MODE2/3 | P1 | Mode 2 no rollback / Mode 3 no mutate | Implemented | Done | Pending tip CI | mode2/mode3 tests | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR18-AUD-001 | P0 | Closure ack requires execution claim + journal | Implemented | Done | Pending tip CI | `staging/agent_entrypoint.py` | pending | Pending | — | — | Resolver CI |
 | GP1.0 | PR18-NUC-001 | P0 | NUC inventory host/stop/claims schema 2 | Implemented | Done | Pending tip CI | `scripts/nuc_discovery.py` | pending | Pending | — | live SSH | Operator |
 | GP1.0 | PR18-JIRA-001 | P1 | WireMock reopen vs resolve transition ids | Implemented | Done | Pending tip CI | wiremock mappings | pending | Pending | — | live Jira | Staging CI |

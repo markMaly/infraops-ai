@@ -63,6 +63,43 @@ def _load_execution_admission():
         raise RuntimeError("execution_admission_missing") from exc
 
 
+def _load_mark_execution_verifying():
+    mark = globals().get("mark_execution_verifying")
+    if mark is not None:
+        return mark
+    try:
+        from .execution_admission import mark_execution_verifying as mark
+    except ImportError as exc:
+        raise RuntimeError("execution_admission_missing") from exc
+    return mark
+
+
+def _production_write_verified(final):
+    """True only for durable verified_automatic_repair — never applied-alone."""
+    return (
+        isinstance(final, dict)
+        and final.get("status") == "ok"
+        and final.get("outcome") == "verified_automatic_repair"
+    )
+
+
+def _mark_claim_verifying(claim, *, fence_token, mutation):
+    """Durable verification-pending transition after confirmed apply."""
+    if not isinstance(claim, dict) or claim.get("status") != "claimed":
+        return {"status": "skipped"}
+    if not isinstance(mutation, dict) or mutation.get("outcome") != "confirmed_applied":
+        return {"status": "skipped"}
+    mark = _load_mark_execution_verifying()
+    database = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", ""))
+    return mark(
+        database,
+        dispatch=claim["dispatch"],
+        executor_id=claim["executor_id"],
+        fence_token=fence_token,
+        detail={"mutation": mutation, "source": "production_device_adapters"},
+    )
+
+
 def _reservation_for_dispatch(dispatch, target):
     path = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", ""))
     if not trusted_agent_database(path):
@@ -837,6 +874,8 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         # Lost/uncertain external response must never report verified success.
         return False
     mutation=_typed_from_helper(helper_raw if helper_raw is not None else applied, before=before, dispatched=dispatched)
+    if applied is True and mutation.get("outcome") == "confirmed_applied":
+        _mark_claim_verifying(claim, fence_token=token, mutation=mutation)
     independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
         claim, verify=verify, fence_token=token, applied=applied
     )
@@ -851,9 +890,8 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         learning_event=learning_event,
         jira_events=jira_events,
     )
-    if not isinstance(final, dict) or final.get("status") != "ok":
-        return False
-    return mutation.get("outcome") == "confirmed_applied"
+    # Applied-alone is never API success; only verified_automatic_repair is.
+    return _production_write_verified(final)
 
 def production_docker_write(service,ident,dispatch,*,forward=False,config=None,observe=None):
     if not re.fullmatch(r"[a-f0-9]{64}",ident) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
@@ -963,19 +1001,28 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None,o
         after=after,
         dispatched=dispatched,
     )
+    if applied is True and mutation.get("outcome") == "confirmed_applied":
+        _mark_claim_verifying(claim, fence_token=token, mutation=mutation)
     independent_verified = False
     verification = None
     learning_event = None
     jira_events = None
-    if (
-        applied is True
-        and isinstance(after, dict)
-        and after.get("Id") == ident
-        and after.get("State") == "running"
-    ):
+    if applied is True:
+        # Fresh observation — never reuse the post-mutate transport copy as evidence.
+        def _docker_independent_observe():
+            try:
+                observed = observer(ident)
+            except Exception as exc:
+                return {"ok": False, "reason": f"observe_error:{type(exc).__name__}"}
+            if not isinstance(observed, dict) or observed.get("Id") != ident:
+                return {"ok": False, "reason": "identity_mismatch", "observed_state": observed if isinstance(observed, dict) else {}}
+            if observed.get("State") != "running":
+                return {"ok": False, "reason": "not_running", "observed_state": observed}
+            return {"ok": True, "observed_state": observed}
+
         independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
             claim,
-            verify=lambda: after,
+            verify=_docker_independent_observe,
             fence_token=token,
             applied=True,
         )
@@ -990,9 +1037,7 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None,o
         learning_event=learning_event,
         jira_events=jira_events,
     )
-    if not isinstance(final, dict) or final.get("status") != "ok":
-        return False
-    return mutation.get("outcome") == "confirmed_applied"
+    return _production_write_verified(final)
 
 
 def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
@@ -1054,10 +1099,19 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
         applied=None
         _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
         return False
-    final=_finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
-    if not isinstance(final, dict) or final.get("status") != "ok":
-        return False
-    return applied is True
+    mutation=_typed_from_helper(applied, before=before_state, dispatched=dispatched)
+    if applied is True and mutation.get("outcome") == "confirmed_applied":
+        _mark_claim_verifying(claim, fence_token=token, mutation=mutation)
+    # Maintenance path has no independent verifier wired yet — finalize as
+    # ambiguous when applied, and never report API success without verify.
+    final=_finalize_production_write(
+        claim,
+        applied=applied,
+        fence_token=token,
+        dispatched=dispatched,
+        mutation=mutation,
+    )
+    return _production_write_verified(final)
 
 
 # Fixed capability contracts for physical recovery paths. These are not

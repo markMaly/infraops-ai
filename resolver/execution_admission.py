@@ -145,6 +145,7 @@ UNRESOLVED_RESERVATION_STATES = frozenset(
     {
         "admitted",
         "executing",
+        "verifying",
         "claimed",
         "uncertain",
         "quarantined",
@@ -614,6 +615,155 @@ def claim_execution(
     }
 
 
+def mark_execution_verifying(
+    database,
+    *,
+    dispatch,
+    executor_id,
+    fence_token=None,
+    detail=None,
+    now=None,
+):
+    """CAS claim executing → verifying after confirmed apply, before independent observe.
+
+    Fence stays active. Terminal finalize still owns release. Visible to later
+    ticks / startup reconcile as verification-pending ownership.
+    """
+    path = Path(database)
+    if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
+        return {"status": "rejected", "reason": "invalid_dispatch"}
+    if not isinstance(executor_id, str) or not 0 < len(executor_id) <= 128:
+        return {"status": "rejected", "reason": "executor_id_required"}
+    stamp = time.time() if now is None else now
+    if not _finite_nonneg(stamp):
+        return {"status": "rejected", "reason": "invalid_clock"}
+    if not _trusted_existing_database(path):
+        return {"status": "rejected", "reason": "untrusted_database"}
+    try:
+        ensure_execution_schema(path)
+    except PermissionError:
+        return {"status": "rejected", "reason": "untrusted_database"}
+    except RuntimeError as exc:
+        message = str(exc)
+        if message.startswith("missing_safety_ledger"):
+            return {"status": "rejected", "reason": "missing_safety_ledger"}
+        raise
+    except sqlite3.OperationalError:
+        return {"status": "rejected", "reason": "database_locked"}
+
+    payload = detail if isinstance(detail, dict) else {}
+    blob = json.dumps(
+        {
+            **payload,
+            "phase": "verification_pending",
+            "executor_id": executor_id,
+            "fence_token": fence_token,
+        },
+        sort_keys=True,
+        allow_nan=False,
+        default=str,
+    )
+    with closing(sqlite3.connect(path, timeout=5)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            claim = db.execute(
+                """SELECT state,incident,generation,target,executor_id,fence_token
+                   FROM recovery_execution_claims WHERE dispatch=?""",
+                (dispatch,),
+            ).fetchone()
+            if claim is None:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "missing_claim"}
+            prior, incident, generation, target, claim_executor, claim_fence = claim
+            if prior == "verifying":
+                if claim_executor != executor_id:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "executor_mismatch"}
+                if fence_token is not None and claim_fence != fence_token:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "fence_token_mismatch"}
+                db.execute("ROLLBACK")
+                return {
+                    "status": "ok",
+                    "dispatch": dispatch,
+                    "state": "verifying",
+                    "idempotent": True,
+                }
+            if prior != "executing":
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": f"claim_state:{prior}"}
+            if claim_executor != executor_id:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "executor_mismatch"}
+            if fence_token is not None and claim_fence != fence_token:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "fence_token_mismatch"}
+            # Fence must still be active for this claim — never verify under released fence.
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_fences'"
+            ).fetchone():
+                fence = db.execute(
+                    """SELECT state FROM platform_fences
+                       WHERE dispatch=? AND target=? AND token=? AND state='active'""",
+                    (dispatch, target, claim_fence),
+                ).fetchone()
+                if fence is None:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "fence_not_active"}
+            changed = db.execute(
+                """UPDATE recovery_execution_claims
+                   SET state='verifying', observed=?
+                   WHERE dispatch=? AND state='executing' AND executor_id=?""",
+                (stamp, dispatch, executor_id),
+            ).rowcount
+            if changed != 1:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "cas_lost"}
+            db.execute(
+                """UPDATE recovery_reservations
+                   SET state='verifying'
+                   WHERE dispatch=? AND state='executing'
+                     AND incident=? AND generation=? AND target=?""",
+                (dispatch, incident, generation, target),
+            )
+            db.execute(
+                """INSERT INTO recovery_execution_journal(dispatch,state,observed,detail)
+                   VALUES (?,?,?,?)""",
+                (dispatch, "verifying", stamp, blob),
+            )
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+            ).fetchone():
+                db.execute(
+                    """INSERT INTO recovery_reservation_history
+                       (target,incident,generation,dispatch,state,observed)
+                       VALUES (?,?,?,?,?,?)""",
+                    (target, incident, generation, dispatch, "verifying", stamp),
+                )
+            db.execute(
+                """UPDATE resolver_cases SET phase=?
+                   WHERE id=? AND generation=? AND phase='executing'""",
+                ("verifying", incident, generation),
+            )
+            db.commit()
+        except Exception:
+            try:
+                db.execute("ROLLBACK")
+            except Exception:
+                pass
+            return {"status": "rejected", "reason": "verifying_exception"}
+    return {
+        "status": "ok",
+        "dispatch": dispatch,
+        "state": "verifying",
+        "incident": incident,
+        "generation": generation,
+        "target": target,
+        "fence_token": claim_fence,
+        "idempotent": False,
+    }
+
+
 def finalize_execution(
     database,
     *,
@@ -761,9 +911,10 @@ def finalize_execution(
                     json.dumps(detail_blob, sort_keys=True, allow_nan=False),
                 ),
             )
+            # Reservation may still be executing, or already verifying after post-mutation mark.
             res_changed = db.execute(
                 """UPDATE recovery_reservations SET state=?
-                   WHERE dispatch=? AND state='executing'
+                   WHERE dispatch=? AND state IN ('executing','verifying')
                      AND incident=? AND generation=? AND target=?""",
                 (reservation_state, dispatch, incident, generation, target),
             ).rowcount

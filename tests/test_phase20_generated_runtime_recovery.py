@@ -310,7 +310,8 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
                 {"ActiveState": "failed", "InvocationID": "inv-pre"},
                 ssh,
             )
-        self.assertTrue(ok)
+        # Applied without independent verify is not API success.
+        self.assertFalse(ok)
         self.assertEqual(len(mutations), 1)
         with sqlite3.connect(db) as conn:
             claim = conn.execute(
@@ -322,11 +323,13 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
                 (dispatch,),
             ).fetchone()
         self.assertIsNotNone(claim)
+        self.assertEqual(claim[0], "quarantined")
         # Without independent_verified, terminal is quarantined/ambiguous — not silent success wipe.
         self.assertIsNotNone(journal)
         detail = json.loads(journal[1])
         self.assertEqual(detail.get("mutation", {}).get("outcome"), "confirmed_applied")
         self.assertEqual(detail.get("source"), "production_device_adapters")
+        self.assertEqual(detail.get("outcome"), "ambiguous_mutation")
 
     def test_enrollment_gate_blocks_until_local_enroll(self):
         """enrollment_database gate: empty enroll DB blocks; local enroll permits one write."""
@@ -445,6 +448,15 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
                 dispatch,
                 {"ActiveState": "failed", "InvocationID": "inv-pre"},
                 ssh,
+                verify=lambda: {
+                    "ActiveState": "active",
+                    "InvocationID": "inv-post",
+                    "ok": True,
+                    "observed_state": {
+                        "ActiveState": "active",
+                        "InvocationID": "inv-post",
+                    },
+                },
             )
         self.assertTrue(ok)
         self.assertEqual(len(mutations), 1)

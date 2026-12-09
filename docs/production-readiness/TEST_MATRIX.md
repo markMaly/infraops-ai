@@ -23,6 +23,9 @@
 | Deploy rollback fixtures | `test_m610_rollback_validation` | Isolated temp deploy | Required |
 | Phase XXI generated-runtime worker | `test_phase21_generated_runtime_worker_e2e` | Dual OS processes; inbox→verified resolve; 1 mutation | Required (mandatory CI job `v237-generated-runtime-recovery`) |
 | Phase XXI verified recovery | `test_phase21_verified_recovery_e2e` | Authority + enrollment → verified_automatic_repair | Required |
+| Phase XXI post-mutation finalize | `test_phase21_post_mutation_finalize` | verifying claim; fence release only on verified | Required |
+| Phase XXI Mode 1 enrollment rollback | `test_phase21_mode1_runtime_rollback` | Enroll start+rollback; auto rollback; registries empty | Required |
+| Phase XXI Mode 2 / Mode 3 | `test_phase21_mode2_mode3` | No auto-rollback; observe blocks mutations | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.
 

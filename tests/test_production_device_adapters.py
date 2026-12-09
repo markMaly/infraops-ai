@@ -93,6 +93,10 @@ class ProductionHostFlows(unittest.TestCase):
             result=helper.execute(self.db,self.policy,kind,target,action,int(token),dispatch,expected,run=self.run_command)
             return (0 if result=="applied" else 1,result)
         claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
+        def finalize(_claim, **kwargs):
+            if kwargs.get("applied") is True and kwargs.get("independent_verified") is True:
+                return {"status":"ok","outcome":"verified_automatic_repair"}
+            return {"status":"ok","outcome":"failed"}
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
         ),patch.object(
@@ -100,10 +104,21 @@ class ProductionHostFlows(unittest.TestCase):
         ),patch.object(
             adapter,"_claim_before_production_write",return_value=claim
         ),patch.object(
-            adapter,"_finalize_production_write",return_value={"status":"ok"}
+            adapter,"_finalize_production_write",side_effect=finalize,
+        ),patch.object(
+            adapter,"_mark_claim_verifying",return_value={"status":"ok"},
         ),patch.object(adapter,"executor_stop_active",return_value=False):
-            self.assertTrue(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
-            self.assertFalse(adapter.production_service_write(config,"dns1",self.unit,"start","a"*64,{"ActiveState":"failed","InvocationID":self.old},ssh))
+            self.assertTrue(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+                verify=lambda: {"ActiveState":"active","InvocationID":"inv-new"},
+            ))
+            # Helper duplicate protection — second start is not applied.
+            self.assertFalse(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+                verify=lambda: {"ActiveState":"active","InvocationID":"inv-new"},
+            ))
         self.assertEqual(len(self.calls),1)
 
     def test_service_write_requires_claim_before_ssh(self):
@@ -139,7 +154,7 @@ class ProductionHostFlows(unittest.TestCase):
         config={"device_fencing":"host-helper-v1"}
         ssh=Mock(return_value=(0,"applied"))
         claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
-        finalize=Mock(return_value={"status":"ok"})
+        finalize=Mock(return_value={"status":"ok","outcome":"verified_automatic_repair"})
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
         ),patch.object(
@@ -148,10 +163,13 @@ class ProductionHostFlows(unittest.TestCase):
             adapter,"_claim_before_production_write",return_value=claim
         ),patch.object(
             adapter,"_finalize_production_write",finalize
+        ),patch.object(
+            adapter,"_mark_claim_verifying",return_value={"status":"ok"},
         ),patch.object(adapter,"executor_stop_active",return_value=False):
             self.assertTrue(adapter.production_service_write(
                 config,"dns1",self.unit,"start","a"*64,
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
+                verify=lambda: {"ActiveState":"active","InvocationID":"inv-new"},
             ))
         finalize.assert_called_once()
         _args, kwargs = finalize.call_args
@@ -160,6 +178,31 @@ class ProductionHostFlows(unittest.TestCase):
         self.assertEqual(kwargs.get("fence_token"), 9)
         self.assertEqual(kwargs.get("dispatched"), True)
         self.assertEqual(kwargs.get("mutation", {}).get("outcome"), "confirmed_applied")
+        self.assertIs(kwargs.get("independent_verified"), True)
+
+    def test_service_write_applied_without_verify_is_not_success(self):
+        """PR21 post-mutation: confirmed_applied alone must not return True."""
+        config={"device_fencing":"host-helper-v1"}
+        ssh=Mock(return_value=(0,"applied"))
+        claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
+        finalize=Mock(return_value={"status":"ok","outcome":"ambiguous_mutation"})
+        with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
+            adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
+        ),patch.object(
+            adapter,"_require_enrollment_if_configured",side_effect=_enrollment_ok
+        ),patch.object(
+            adapter,"_claim_before_production_write",return_value=claim
+        ),patch.object(
+            adapter,"_finalize_production_write",finalize
+        ),patch.object(
+            adapter,"_mark_claim_verifying",return_value={"status":"ok"},
+        ),patch.object(adapter,"executor_stop_active",return_value=False):
+            self.assertFalse(adapter.production_service_write(
+                config,"dns1",self.unit,"start","a"*64,
+                {"ActiveState":"failed","InvocationID":self.old},ssh,
+            ))
+        finalize.assert_called_once()
+        self.assertIs(finalize.call_args.kwargs.get("independent_verified"), False)
 
     def test_service_write_finalize_reject_after_apply_is_not_success(self):
         config={"device_fencing":"host-helper-v1"}
@@ -389,7 +432,10 @@ class ProductionHostFlows(unittest.TestCase):
         ), patch.object(
             adapter, "_claim_before_production_write", return_value=claim
         ), patch.object(
-            adapter, "_finalize_production_write", return_value={"status": "ok"}
+            adapter, "_finalize_production_write",
+            return_value={"status": "ok", "outcome": "verified_automatic_repair"},
+        ), patch.object(
+            adapter, "_mark_claim_verifying", return_value={"status": "ok"},
         ), patch.object(
             adapter, "executor_stop_active", return_value=False
         ), patch.object(
@@ -398,10 +444,14 @@ class ProductionHostFlows(unittest.TestCase):
                 {"ok": True, "observed": time.time(), "source": "local_reader", "device": "loki"},
             )
         ), patch.object(
-            adapter.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": "applied\n"})()
+            adapter.subprocess, "run",
+            side_effect=lambda *a, **k: (
+                observed.__setitem__("State", "running"),
+                type("R", (), {"returncode": 0, "stdout": "applied\n"})(),
+            )[1],
         ):
             ok = adapter.production_docker_write(
-                "loki", "c" * 64, "b" * 64, config={"dependencies_declared_empty": True, "dependencies": []}, observe=lambda _i: observed
+                "loki", "c" * 64, "b" * 64, config={"dependencies_declared_empty": True, "dependencies": []}, observe=lambda _i: dict(observed)
             )
             self.assertTrue(ok)
             # Already running is not applicable for start.
@@ -464,9 +514,13 @@ class ProductionHostFlows(unittest.TestCase):
                 ),patch.object(
                     adapter,"_claim_before_production_write",return_value=claim
                 ),patch.object(
-                    adapter,"_finalize_production_write",return_value={"status":"ok"}
+                    adapter,"_finalize_production_write",
+                    return_value={"status":"ok","outcome":"ambiguous_mutation"},
+                ),patch.object(
+                    adapter,"_mark_claim_verifying",return_value={"status":"ok"},
                 ),patch.object(adapter,"executor_stop_active",return_value=False):
-                    self.assertTrue(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
+                    # Maintenance has no independent verifier — applied ≠ verified success.
+                    self.assertFalse(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
                     self.assertFalse(adapter.production_maintenance_write(config,"host",kind,resource,dispatch,ssh))
                 self.assertEqual(calls,[[executable,"apply",resource]])
 

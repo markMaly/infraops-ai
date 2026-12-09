@@ -16,7 +16,9 @@ Phase XVIII: application rollback ≠ recovery-adapter rollback. Preserve author
 ## Recovery operation rollback
 
 - Production rollback adapters remain empty (`PRODUCTION_ROLLBACK_ADAPTERS={}`).
-- Phase XXI AUD-008: Mode 1 automatic rollback stays **NO-GO** until trusted runtime registration of accepted isolated contracts (no source edit to enable).
+- Phase XXI AUD-008: Mode 1 **software** automatic rollback is enrollment-gated via `resolver/mode1_runtime_registration.py` (start + `rollback_operation` separately enrolled). Never fill `PRODUCTION_*` to enable.
+- Physical / production-wide Mode 1 remains **NO-GO**.
+- Uncertain independent verify must not auto-rollback — reconcile only.
 - Do not invent platform rollback. Use observe-only escalation + operator procedure.
 - Forward/DNS quarantine release never authorizes replay of prior writes.
 

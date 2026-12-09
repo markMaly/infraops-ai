@@ -37,3 +37,7 @@ Updated through Phase XXI (AUD-007 generated-runtime continuous worker; prior au
 | Generated `app.py` incident_worker | Runtime integrated | flattened upgrade-chain artifact | continuous | PR21-AUD-007: inbox ingest → resolver_service_tick → executor RPC |
 | Generated `executor.py` propose.sock | Runtime integrated | flattened upgrade-chain artifact | N/A | Full-auto service dispatch + fence; hermetic sock path override |
 | `v237-generated-runtime-recovery` CI | CI-only acceptance | dual OS processes | mandatory | Separates full-runtime recovery from artifact startup (11) tests |
+| `mark_execution_verifying` | Runtime integrated | production write after confirmed apply | executor | Verification-pending claim; fence stays active |
+| `mode1_runtime_registration` | Runtime integrated (software) | enrollment DB acceptance | N/A | Mode 1 without filling `PRODUCTION_*` |
+| Mode 2 (`rollback_on_failure=False`) | Runtime integrated | software contracts | N/A | Confirmed failure → no automatic stop |
+| Mode 3 (observe / stop / missing verifier) | Runtime integrated | software contracts | N/A | Zero mutations |

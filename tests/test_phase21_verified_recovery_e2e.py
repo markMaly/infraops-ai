@@ -329,7 +329,8 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
                 ssh,
                 # No verify → cannot reach verified_automatic_repair.
             )
-        self.assertTrue(ok)
+        # Applied alone is not API success; fence stays, claim quarantined.
+        self.assertFalse(ok)
         self.assertEqual(len(mutations), 1)
         with sqlite3.connect(self.db) as db:
             claim = db.execute(
@@ -337,12 +338,20 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
                 (self.dispatch,),
             ).fetchone()
             journal = db.execute(
-                """SELECT detail FROM recovery_execution_journal
-                   WHERE dispatch=? ORDER BY seq DESC LIMIT 1""",
+                """SELECT state,detail FROM recovery_execution_journal
+                   WHERE dispatch=? ORDER BY seq ASC""",
                 (self.dispatch,),
+            ).fetchall()
+            fence = db.execute(
+                "SELECT state FROM platform_fences WHERE token=?",
+                (9,),
             ).fetchone()
         self.assertEqual(claim[0], "quarantined")
-        detail = json.loads(journal[0])
+        self.assertEqual(fence[0], "active")
+        states = [row[0] for row in journal]
+        self.assertIn("executing", states)
+        self.assertIn("verifying", states)
+        detail = json.loads(journal[-1][1])
         self.assertEqual(detail.get("outcome"), "ambiguous_mutation")
         self.assertIs(detail.get("independent_verified"), False)
 

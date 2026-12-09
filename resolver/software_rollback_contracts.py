@@ -827,6 +827,25 @@ def execute_software_contract(
                 "reason": enrolled.get("reason") or "enrollment_denied",
                 "outcome": "blocked",
             }
+        # Mode 1 automatic rollback requires a separately enrolled rollback_operation.
+        # Never infer rollback authority from start enrollment alone.
+        if rollback_on_failure and spec is not None:
+            rb = enroll.require_execution_enrollment(
+                enrollment_database,
+                target=contract_target,
+                version=version,
+                resource_id=target,
+                operation=spec.rollback_operation,
+                device_id=device_id,
+                release_commit_sha=release_commit_sha,
+                contract_sha256=digest,
+            )
+            if rb.get("allowed") is not True:
+                return {
+                    "status": "blocked",
+                    "reason": "mode1_rollback_not_enrolled:" + str(rb.get("reason") or "denied"),
+                    "outcome": "blocked",
+                }
 
     fence, fence_reason = validate_authoritative_fence(
         database=fence_database,

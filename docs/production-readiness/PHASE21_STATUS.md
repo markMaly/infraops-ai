@@ -2,11 +2,11 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
-**Prior green tip:** `436a4254076c3fd93c32c2220023f5537e0c9920` (Incident Memory + degraded reconcile)  
-**Software tip:** PR21-AUD-007 generated-runtime worker recovery (see latest push)  
+**Prior green tip:** `22af9a18526366b3fa93e49196afa51216d36fd8` (AUD-007 generated-runtime; **15/15** CI)  
+**Software tip:** post-mutation verify + terminal finalization + Mode 1 enrollment rollback + Mode 2/3 proofs (see latest push)  
 **Release:** V2.37  
 **Feature freeze:** no merge · no NUC deploy during development · no unaccepted physical · `PRODUCTION_*` empty until accepted  
-**Updated:** 2026-12-09 23:25 CET (Europe/Bratislava)
+**Updated:** 2026-12-09 23:40 CET (Europe/Bratislava)
 
 ## M6.9 Stability
 
@@ -27,26 +27,29 @@
 | PR21-MEM | Verified repair not durable in Incident Memory | Finalize writes `resolver_outcomes`/`resolver_memory` when fingerprint present |
 | PR21-DEG | `degraded`-after-claim starved reconciliation | `forward_reconcile_abandoned` includes degraded + repairs prior rows |
 | PR21-AUD-007 | No real generated-runtime continuous worker proof | Dual-process `app.py`+`executor.py` inbox→worker→verified resolve; mandatory CI job `v237-generated-runtime-recovery` |
+| PR21-VERIFY | Applied conflated with verified; no verifying claim | `mark_execution_verifying`; production writes succeed only on `verified_automatic_repair`; fence held until verified |
+| PR21-AUD-008 | Mode 1 rollback needed source edit / registry fill | Trusted enrollment registration of start + `rollback_operation`; `mode1_runtime_registration`; registries stay `{}` |
+| PR21-MODE2 | Auto recovery without auto rollback unproven | Confirmed failure + `rollback_on_failure=False` → no stop |
+| PR21-MODE3 | Observe-only path unproven | Missing verifier / emergency stop → zero mutations |
 
 ## Acceptance evidence
 
 - `tests/test_phase21_verified_recovery_e2e.py` — real authority + enrollment → **resolved** / `verified_automatic_repair` / one mutation / learning+Jira + Incident Memory
 - `tests/test_phase21_verified_recovery_e2e.py::test_service_tick_worker_reaches_verified_automatic_repair` — sole-driver `resolver_service_tick` → **resolved** + Incident Memory
-- `tests/test_phase21_generated_runtime_worker_e2e.py` — **real** upgrade-chain `app.py` + `executor.py` processes (`PYTHONPATH=""`, no mocked authority/enrollment); inbox ingest; live worker loop; durable `verified_automatic_repair` / case `resolved`; exactly one hermetic mutation
-- CI job `v237-generated-runtime-recovery` (mandatory, separate from 11 artifact startup tests) with `INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI=1`
-- `tests/test_bug201_202_forward_quarantine.py` — degraded-after-claim and prior-row starvation → `uncertain` / `operator_review`
-- `tests/test_phase20_continuous_worker_e2e.py` — worker sole driver + real authority → **quarantined** uncertainty regression
-- Generated runtime suite updated for mandatory enrollment + declared-empty deps
-- Adapter unit tests: enrollment deny, oversized inventory, management-plane TCP
-- v237 hermetic overrides: `INFRAOPS_AGENT_DATABASE` / inbox / propose sock / HTTP port / `INFRAOPS_EXECUTOR_BASE` / `INFRAOPS_SSH_BIN` (production defaults unchanged)
+- `tests/test_phase21_generated_runtime_worker_e2e.py` — **real** upgrade-chain `app.py` + `executor.py` processes; inbox → verified resolve; one mutation
+- `tests/test_phase21_post_mutation_finalize.py` — claim `executing`→`verifying`; finalize from verifying releases fence only on verified
+- `tests/test_phase21_mode1_runtime_rollback.py` — enroll start+rollback; automatic rollback on confirmed failure; successful recovery stays applied; `PRODUCTION_*` empty
+- `tests/test_phase21_mode2_mode3.py` — Mode 2 no auto-rollback; Mode 3 blocks mutations
+- CI job `v237-generated-runtime-recovery` (mandatory) — tip `22af9a1` **15/15** green
+- v237 hermetic overrides unchanged in production defaults
 
 ## Still NO-GO (human / deploy)
 
 | Area | Status |
 |------|--------|
 | Live NUC continuous worker | NO-GO (no deploy) |
-| Mode 1 / multi-step `PRODUCTION_*` fill | NO-GO (empty by policy) |
-| Post-mutation verifier lifecycle / Mode 2–3 / multi-step DNS→app / typed results / crash-restart / live Jira / Memory reuse / correlation / UI | Open (expanded mandate remaining) |
+| `PRODUCTION_ROLLBACK_ADAPTERS` / `PRODUCTION_MULTI_STEP_PLANS` fill | NO-GO (empty by policy; Mode 1 uses enrollment instead) |
+| Multi-step DNS→app plan enrollment / typed results audit / crash-restart / live Jira / Memory reuse / correlation / UI / coverage ≥85%/95% | Open (expanded mandate remaining) |
 | Live Jira SaaS / physical adapters / 72h soak | NO-GO |
 
 ## Decisions
@@ -55,5 +58,8 @@
 |------|----------|
 | Software verified-recovery path (hermetic) | **CONDITIONAL GO** |
 | Generated-runtime continuous worker (hermetic CI) | **CONDITIONAL GO** (AUD-007) |
-| Mode 1 production-wide auto recovery | **NO-GO** |
+| Post-mutation verify + terminal finalize (hermetic) | **CONDITIONAL GO** |
+| Mode 1 via enrollment registration (hermetic; registries empty) | **CONDITIONAL GO** (AUD-008 software path) |
+| Mode 1 production-wide / physical auto recovery | **NO-GO** |
+| Mode 2 / Mode 3 hermetic proofs | **CONDITIONAL GO** |
 | Merge / deploy / physical | **NO** |
