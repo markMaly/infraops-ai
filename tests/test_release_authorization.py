@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import release_authorization as auth
 
@@ -135,6 +136,47 @@ class ReleaseAuthorizationTests(unittest.TestCase):
         result = auth.verify_candidate_authorized(self.path, commit, now=now)
         self.assertFalse(result["authorized"])
         self.assertEqual(result["reason"], "authorization_timestamp_in_future")
+
+    def test_load_rejects_relative_world_readable_and_bad_payload(self):
+        with self.assertRaisesRegex(ValueError, "authorization_path_must_be_absolute"):
+            auth.load_authorization(Path("auth.json"))
+        self.path.write_text("{}", encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(self.path, 0o644)
+            with self.assertRaisesRegex(ValueError, "authorization_not_private"):
+                auth.load_authorization(self.path)
+            os.chmod(self.path, 0o600)
+        self.path.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "authorization_invalid_size"):
+            auth.load_authorization(self.path)
+        self.path.write_text('{"schema":2}', encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(self.path, 0o600)
+        with self.assertRaisesRegex(ValueError, "authorization_invalid_schema"):
+            auth.load_authorization(self.path)
+
+    def test_write_rejects_invalid_inputs_and_cli_roundtrip(self):
+        with self.assertRaisesRegex(ValueError, "commit_sha_required"):
+            auth.write_authorization(self.path, commit="nope", operator="op", force=True)
+        with self.assertRaisesRegex(ValueError, "invalid_scope"):
+            auth.write_authorization(self.path, commit="a" * 40, operator="op", scope="physical", force=True)
+        with self.assertRaisesRegex(ValueError, "operator_required"):
+            auth.write_authorization(self.path, commit="a" * 40, operator="", force=True)
+        with self.assertRaisesRegex(ValueError, "authorization_path_must_be_absolute"):
+            auth.write_authorization(Path("rel.json"), commit="a" * 40, operator="op", force=True)
+        auth.write_authorization(self.path, commit="a" * 40, operator="op", force=True)
+        with self.assertRaisesRegex(ValueError, "authorization_exists"):
+            auth.write_authorization(self.path, commit="a" * 40, operator="op", force=False)
+        with mock.patch(
+            "sys.argv",
+            ["release_authorization", "verify", "--path", str(self.path), "--candidate", "a" * 40],
+        ):
+            self.assertEqual(auth.main(), 0)
+        with mock.patch(
+            "sys.argv",
+            ["release_authorization", "verify", "--path", str(self.path), "--candidate", "b" * 40],
+        ):
+            self.assertEqual(auth.main(), 1)
 
 
 if __name__ == "__main__":

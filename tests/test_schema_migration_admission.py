@@ -118,6 +118,88 @@ class SchemaMigrationAdmissionTests(unittest.TestCase):
                 )
         self.assertIn("missing_baseline_schema", str(ctx.exception))
 
+    def test_invalid_version_and_empty_databases(self):
+        with self.assertRaisesRegex(ValueError, "invalid_application_version"):
+            admit.parse_version("2")
+        with self.assertRaisesRegex(ValueError, "no_databases"):
+            admit.admit_upgrade_schema(
+                installed_version="2.35",
+                candidate_version="2.37",
+                database_paths=[],
+            )
+
+    def test_migration_required_without_copy_verification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = self._db(folder, with_ledgers=False)
+            result = admit.admit_upgrade_schema(
+                installed_version="2.35",
+                candidate_version="2.37",
+                database_paths=[db],
+                verify_migration_copy=False,
+            )
+        self.assertEqual(result["decision"], "GO")
+        self.assertTrue(result["authorized_migration"])
+        self.assertEqual(result["databases"][0]["status"], "migration_required")
+
+    def test_ledgers_already_present_on_pre_v237_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = self._db(folder, with_ledgers=True)
+            result = admit.admit_upgrade_schema(
+                installed_version="2.36",
+                candidate_version="2.37",
+                database_paths=[db],
+            )
+        self.assertEqual(result["decision"], "GO")
+        self.assertTrue(result["authorized_migration"])
+        self.assertEqual(result["databases"][0]["status"], "ledgers_already_present")
+
+    def test_current_schema_ok_when_already_on_v237(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = self._db(folder, with_ledgers=True)
+            result = admit.admit_upgrade_schema(
+                installed_version="2.37",
+                candidate_version="2.37",
+                database_paths=[db],
+            )
+        self.assertEqual(result["databases"][0]["status"], "current_schema_ok")
+        self.assertFalse(result["authorized_migration"])
+
+    def test_invalid_settings_and_missing_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing.db"
+            with self.assertRaisesRegex(ValueError, "database_missing"):
+                admit.inspect_database(missing)
+            db = self._db(folder, with_ledgers=False)
+            with sqlite3.connect(db) as conn:
+                conn.execute("UPDATE resolver_settings SET data='not-json' WHERE id=1")
+            with self.assertRaisesRegex(ValueError, "resolver_settings_invalid_json"):
+                admit.inspect_database(db)
+
+    def test_verify_history_preserved_guards(self):
+        before = {
+            "tables": ["resolver_settings", "evidence"],
+            "settings_ok": True,
+            "emergency_stop": True,
+        }
+        with self.assertRaisesRegex(RuntimeError, "migration_lost_tables"):
+            admit.verify_history_preserved(before, {"tables": ["resolver_settings"], "settings_ok": True, "emergency_stop": True})
+        with self.assertRaisesRegex(RuntimeError, "migration_lost_resolver_settings"):
+            admit.verify_history_preserved(before, {"tables": before["tables"], "settings_ok": False, "emergency_stop": True})
+        with self.assertRaisesRegex(RuntimeError, "migration_cleared_emergency_stop"):
+            admit.verify_history_preserved(before, {"tables": before["tables"], "settings_ok": True, "emergency_stop": False})
+
+    def test_enroll_idempotent_and_partial_corrupt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = self._db(folder, with_ledgers=False)
+            first = admit.enroll_v237_ledgers_on_copy(db)
+            self.assertTrue(first["created"])
+            second = admit.enroll_v237_ledgers_on_copy(db)
+            self.assertEqual(second["created"], [])
+            with sqlite3.connect(db) as conn:
+                conn.execute("DROP TABLE recovery_execution_journal")
+            with self.assertRaisesRegex(RuntimeError, "partial_v237_ledger_corrupt"):
+                admit.enroll_v237_ledgers_on_copy(db)
+
 
 if __name__ == "__main__":
     unittest.main()
