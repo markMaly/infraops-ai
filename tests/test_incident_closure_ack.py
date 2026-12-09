@@ -56,7 +56,16 @@ class IncidentClosureAckTests(unittest.TestCase):
                     1,
                     "staging_http_probe",
                     1000.0,
-                    "healthy",
+                    json.dumps(
+                        {
+                            "classification": "healthy",
+                            "http_status": 200,
+                            "healthy": True,
+                            "healthy_field": True,
+                            "probe": "staging_http_probe",
+                        },
+                        sort_keys=True,
+                    ),
                     "healthy",
                     "passed",
                 ),
@@ -98,6 +107,64 @@ class IncidentClosureAckTests(unittest.TestCase):
         )
         self.assertEqual(wrong_gen["status"], "rejected")
         self.assertEqual(wrong_gen["reason"], "not_verified_resolved")
+
+    def test_scalar_observed_state_rejected_structured_required(self):
+        """Phase XVII: scalar 'healthy' must not ack; structured classification required."""
+        with self.agent.closing(self.agent.sqlite3.connect(self.agent.DB)) as db, db:
+            db.execute(
+                "UPDATE recovery_verification SET observed_state=? WHERE dispatch=?",
+                ("healthy", self.dispatch),
+            )
+        rejected = self.agent.close_incident(
+            {"incident": "INC-CLOSE", "generation": 1, "dispatch": self.dispatch}
+        )
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(rejected["reason"], "invalid_verification")
+
+        with self.agent.closing(self.agent.sqlite3.connect(self.agent.DB)) as db, db:
+            db.execute(
+                "UPDATE recovery_verification SET observed_state=? WHERE dispatch=?",
+                (
+                    json.dumps(
+                        {
+                            "classification": "unhealthy",
+                            "http_status": 503,
+                            "healthy": False,
+                            "healthy_field": False,
+                            "probe": "staging_http_probe",
+                        },
+                        sort_keys=True,
+                    ),
+                    self.dispatch,
+                ),
+            )
+        unhealthy = self.agent.close_incident(
+            {"incident": "INC-CLOSE", "generation": 1, "dispatch": self.dispatch}
+        )
+        self.assertEqual(unhealthy["reason"], "invalid_verification")
+
+        with self.agent.closing(self.agent.sqlite3.connect(self.agent.DB)) as db, db:
+            db.execute(
+                "UPDATE recovery_verification SET observed_state=? WHERE dispatch=?",
+                (
+                    json.dumps(
+                        {
+                            "classification": "healthy",
+                            "http_status": 200,
+                            "healthy": True,
+                            "healthy_field": True,
+                            "probe": "staging_http_probe",
+                        },
+                        sort_keys=True,
+                    ),
+                    self.dispatch,
+                ),
+            )
+        ok = self.agent.close_incident(
+            {"incident": "INC-CLOSE", "generation": 1, "dispatch": self.dispatch}
+        )
+        self.assertEqual(ok["status"], "already_resolved")
+        self.assertEqual(ok["classification"], "verified_automatic_repair_ack")
 
 
 if __name__ == "__main__":

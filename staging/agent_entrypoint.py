@@ -1104,9 +1104,24 @@ def close_incident(payload):
         ).fetchall()
         if len(evidence) != 1:
             return {"status": "rejected", "reason": "missing_verification"}
-        resource, verified_generation, source, stamp, observed, expected, outcome = evidence[0]
+        resource, verified_generation, source, stamp, observed_raw, expected, outcome = evidence[0]
+        # Phase XVII: observed_state is canonical structured evidence (JSON dict),
+        # not a scalar "healthy" classification string.
+        observed_state = None
+        if isinstance(observed_raw, dict):
+            observed_state = observed_raw
+        elif isinstance(observed_raw, str):
+            try:
+                parsed = json.loads(observed_raw)
+            except (TypeError, json.JSONDecodeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                observed_state = parsed
         if (resource != target or verified_generation != generation
-                or source != "staging_http_probe" or observed != "healthy"
+                or source != "staging_http_probe"
+                or not isinstance(observed_state, dict)
+                or observed_state.get("classification") != "healthy"
+                or observed_state.get("healthy") is not True
                 or expected != "healthy" or outcome != "passed"
                 or type(stamp) not in (int, float) or not math.isfinite(stamp)
                 or not 0 <= stamp <= time.time() + 5):
