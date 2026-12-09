@@ -21,10 +21,10 @@
 | PR7-AUD-009 | P0 | Learning/Jira after finalize TX | Implemented | finalize outbox in same TX | agent execute path |
 | PR7-AUD-010 | P0 | Multi-step stop file only | Implemented | unified stop before mutation | lab stop patch |
 | PR7-AUD-011 | P0 | False → CONFIRMED_NOT_APPLIED | Implemented | typed transport mutate() | transport contract |
-| PR7-AUD-012 | P1 | Hardcoded before-state | Implemented | observe before claim | agent execute |
+| PR7-AUD-012 | P1 | Hardcoded before-state | Implemented | observed before-state + InvocationID binding | `test_observed_before_state_authority` |
 | PR7-AUD-013 | P1 | Weak transport identity | Implemented | storage/identity validation | transport read |
-| PR7-AUD-014 | P1 | SystemExit ≠ process kill | Partial | `os._exit` at checkpoints | container kill still open |
-| PR7-AUD-015–017 | P1 | Restore/Jira/runtime parity | Partial | prior Phase VI work | continue |
+| PR7-AUD-014 | P1 | SystemExit ≠ process kill | Implemented | OS process kill after checkpoint | `test_real_process_crash_matrix` |
+| PR7-AUD-015–017 | P1 | Restore/Jira/runtime parity | Partial | Phase VI + continued | restore/Jira tests; container soak open |
 
 ## Distinctions tracked
 
@@ -32,6 +32,12 @@
 - Permanent ledger that can be silently recreated ≠ durable replay protection (recreate blocked).
 - SystemExit in a request thread ≠ process crash (`os._exit` + external kill still required for full H).
 - HTTP 200 ≠ verified recovery (structured `healthy: bool` required).
+
+## Hotfix after tip `9e4a0a7`
+
+Staging acceptance failed because execute-time authority rejected observed before-state
+(missing `InvocationID` contract keys) and management evidence source
+`recovery_target_observe` was not allowlisted. Fixed in follow-up commit.
 
 ## Decisions
 

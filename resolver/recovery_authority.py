@@ -138,7 +138,12 @@ def _fresh_evidence(payload, *, now, require_provenance=True):
         return False
     if require_provenance:
         source = payload.get("source")
-        if source not in ("local_reader", "trusted_probe", "staging_probe"):
+        if source not in (
+            "local_reader",
+            "trusted_probe",
+            "staging_probe",
+            "recovery_target_observe",
+        ):
             return False
         if not isinstance(payload.get("device"), str) or not 0 < len(payload["device"]) <= 128:
             return False

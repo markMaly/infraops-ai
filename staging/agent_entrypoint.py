@@ -853,10 +853,19 @@ def execute_recovery(payload):
         }
     if type(before_obs.get("mutation_count")) is not int:
         return {"status": "rejected", "reason": "invalid_before_mutation_count", "writes": 0}
+    # Authority contract requires ActiveState+InvocationID; persist actual
+    # observation fields alongside (PR7-AUD-012). InvocationID is bound to the
+    # observed mutation version so a changed target cannot reuse stale evidence.
+    invocation = "mut:{0}:{1}".format(
+        before_obs.get("mutation_count"),
+        (before_obs.get("last_dispatch") or "none")[:32],
+    )
     before_state = {
         "ActiveState": before_obs.get("ActiveState"),
+        "InvocationID": invocation,
         "resource_id": before_obs.get("resource_id"),
         "mutation_count": before_obs.get("mutation_count"),
+        "last_dispatch": before_obs.get("last_dispatch"),
         "storage_ok": True,
         "observed": stamp,
         "source": "recovery_target_observe",

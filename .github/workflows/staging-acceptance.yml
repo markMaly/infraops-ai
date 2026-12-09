@@ -183,6 +183,9 @@ jobs:
             tests.test_recovery_target \
             tests.test_phase6_execution_safety \
             tests.test_process_crash_reconciliation \
+            tests.test_real_process_crash_matrix \
+            tests.test_observed_before_state_authority \
+            tests.test_transport_mutation_contract \
             tests.test_jira_generation_binding \
             tests.test_restore_replay_protection \
             tests.test_incident_closure_ack \
