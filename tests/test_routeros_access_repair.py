@@ -138,7 +138,8 @@ class AccessRepairTests(unittest.TestCase):
             "_claim_before_production_write",
             return_value={"status":"rejected","reason":"missing_reservation","writes":0},
         ):
-            self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"blocked")
+            # apply() False maps to repair_transaction uncertain → manual_review.
+            self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"manual_review")
         self.write.assert_not_called()
 
     def test_fenced_wrong_receipt_quarantines(self):
