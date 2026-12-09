@@ -3,7 +3,7 @@
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD (Phase XVIII baseline):** `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`  
 **Evidence tip:** `d01fa305e4d1a52e2ce3b6acb89fb1a26ee3614b` (hermetic worker E2E; **13/13 CI green**)  
-**Follow-on tip:** `8ef26faf1bc459fc3b718cff439a119a4186fb8c` (readiness discovery + UI recovery metrics)  
+**Follow-on tip:** `1a7f4d597a4f92576d083cf91f6d1e12f8c33e38` (readiness discovery + UI recovery metrics)  
 **Release:** V2.37  
 **Feature freeze:** no merge · no deploy · no unaccepted physical  
 **Updated:** 2026-12-09 Europe/Bratislava
