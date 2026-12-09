@@ -298,6 +298,45 @@ class Bug202ForwardReconciliationStarvation(unittest.TestCase):
         self.assertEqual(result, [])
         self.assertFalse(self.gate())
 
+    def test_degraded_after_claim_is_reconciled_not_starved(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE recovery_sequences SET state='degraded'")
+            db.execute("UPDATE recovery_sequence_steps SET state='degraded'")
+        self.assertTrue(self.gate())
+        result = forward_reconcile_abandoned(self.db, clock=lambda: 20)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["disposition"], "operator_review")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT state FROM recovery_sequences").fetchone()[0], "uncertain")
+            self.assertEqual(
+                db.execute("SELECT disposition FROM forward_reconciliation").fetchone()[0],
+                "operator_review",
+            )
+        self.assertTrue(self.gate())
+
+    def test_degraded_starvation_with_prior_row_is_repaired(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE recovery_sequences SET state='degraded'")
+            db.execute("UPDATE recovery_sequence_steps SET state='degraded'")
+            db.execute(
+                """CREATE TABLE forward_reconciliation (
+                sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
+                previous_state TEXT NOT NULL,disposition TEXT NOT NULL,observed REAL NOT NULL)"""
+            )
+            db.execute(
+                "INSERT INTO forward_reconciliation VALUES (?,'case',1,'degraded','stale_disposition',15)",
+                (self.sequence,),
+            )
+        result = forward_reconcile_abandoned(self.db, clock=lambda: 20)
+        self.assertEqual(len(result), 1)
+        self.assertTrue(result[0].get("repaired_starvation"))
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT state FROM recovery_sequences").fetchone()[0], "uncertain")
+            self.assertEqual(
+                db.execute("SELECT disposition FROM forward_reconciliation").fetchone()[0],
+                "operator_review",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

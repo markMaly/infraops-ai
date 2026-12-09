@@ -564,7 +564,7 @@ def forward_reconcile_abandoned(database,clock=time.time):
             AND (
                 r.sequence_id IS NULL
                 OR (
-                    s.state='blocked'
+                    s.state IN ('blocked','degraded')
                     AND r.disposition NOT IN ('operator_released','no_physical_claim')
                     AND EXISTS (SELECT 1 FROM forward_step_tokens f WHERE f.sequence_id=s.id)
                 )
@@ -582,8 +582,8 @@ def forward_reconcile_abandoned(database,clock=time.time):
             if prior is not None:
                 if prior[0] in ("operator_released","no_physical_claim"):
                     continue
-                # Repair starved blocked-after-claim rows so operator release can proceed.
-                if state=="blocked" and claimed and new_state=="uncertain":
+                # Repair starved blocked/degraded-after-claim rows so operator release can proceed.
+                if state in ("blocked", "degraded") and claimed and new_state == "uncertain":
                     changed=db.execute(
                         "UPDATE recovery_sequences SET state=?,updated=? WHERE id=? AND state=? AND updated=?",
                         (new_state,clock(),sequence,state,updated),

@@ -64,3 +64,5 @@
 | PR21-MGMT | P0 | Fixed (software) | Management | TCP/HTTP alone ⇒ independent | Management-plane + identity required |
 | PR21-AUD-005 | P0 | Fixed (software) | Authority | Worker mocked `allowed=True` | Real authorize; vendor SSH only doubled |
 | PR21-AUD-006 | P0 | Fixed (hermetic) | Verified recovery | Stopped at quarantine | `test_phase21_verified_recovery_e2e.py` |
+| PR21-MEM | P1 | Fixed (software) | Incident Memory | verified_repair not persisted on finalize | `resolver_outcomes` + `resolver_memory` on verified_automatic_repair |
+| PR21-DEG | P1 | Fixed (software) | Forward reconcile | degraded-after-claim starved | Include degraded + repair prior reconciliation rows |

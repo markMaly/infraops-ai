@@ -832,6 +832,66 @@ def finalize_execution(
                                 or f"{incident}:{generation}:{event.get('action')}",
                             ),
                         )
+            # Incident Memory: durable verified_repair for learning retrieval (Phase XXI).
+            if outcome == "verified_automatic_repair" and contract["learning"]:
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_outcomes'"
+                ).fetchone():
+                    case_cols = {r[1] for r in db.execute("PRAGMA table_info(resolver_cases)")}
+                    fingerprint = None
+                    attempts = 1
+                    if "fingerprint" in case_cols:
+                        case_row = db.execute(
+                            "SELECT fingerprint,attempts FROM resolver_cases WHERE id=? AND generation=?",
+                            (incident, generation),
+                        ).fetchone()
+                        fingerprint = case_row[0] if case_row and isinstance(case_row[0], str) else None
+                        if case_row and type(case_row[1]) is int and case_row[1] >= 1:
+                            attempts = case_row[1]
+                    if fingerprint:
+                        db.execute(
+                            """INSERT OR IGNORE INTO resolver_outcomes
+                               (incident,generation,fingerprint,outcome,attempts,operation,detail,created)
+                               VALUES (?,?,?,?,?,?,?,?)""",
+                            (
+                                incident,
+                                generation,
+                                fingerprint,
+                                "verified_repair",
+                                attempts,
+                                operation or dispatch,
+                                "Independent verification committed via execution admission",
+                                stamp,
+                            ),
+                        )
+                        if db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_memory'"
+                        ).fetchone():
+                            proof = {
+                                "dispatch": dispatch,
+                                "target": target,
+                                "operation": operation,
+                                "independent_verified": True,
+                                "verification": (
+                                    detail.get("verification")
+                                    if isinstance(detail, dict)
+                                    else None
+                                ),
+                                "source": "execution_admission.finalize_execution",
+                            }
+                            db.execute(
+                                """INSERT OR IGNORE INTO resolver_memory
+                                   (id,incident,fingerprint,runbook,evidence,created)
+                                   VALUES (?,?,?,?,?,?)""",
+                                (
+                                    f"{incident}:{generation}",
+                                    incident,
+                                    fingerprint,
+                                    "verified_automatic_repair",
+                                    json.dumps(proof, sort_keys=True, allow_nan=False),
+                                    stamp,
+                                ),
+                            )
             db.commit()
         except Exception:
             try:

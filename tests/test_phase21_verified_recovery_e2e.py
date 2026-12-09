@@ -57,8 +57,16 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
                     dispatch TEXT, state TEXT, observed REAL);
                 CREATE TABLE resolver_cases(
                     id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER,
-                    operation TEXT);
+                    operation TEXT, fingerprint TEXT);
                 CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE resolver_outcomes(
+                    incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+                    outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT,
+                    detail TEXT NOT NULL, created REAL NOT NULL,
+                    PRIMARY KEY (incident,generation,outcome));
+                CREATE TABLE resolver_memory(
+                    id TEXT PRIMARY KEY, incident TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    runbook TEXT NOT NULL, evidence TEXT NOT NULL, created REAL NOT NULL);
                 CREATE TABLE platform_fences(
                     token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT,
                     scope TEXT, state TEXT, incident TEXT, generation INTEGER);
@@ -85,8 +93,8 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
                 (self.target, "INC-P21", 1, self.dispatch, "claimed", 1000.0),
             )
             db.execute(
-                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?)",
-                ("INC-P21", 1, "dispatching", "firing", 1, None),
+                "INSERT INTO resolver_cases VALUES (?,?,?,?,?,?,?)",
+                ("INC-P21", 1, "dispatching", "firing", 1, None, "fp-p21"),
             )
             db.execute(
                 "INSERT INTO platform_fences VALUES (?,?,?,?,?,?,?,?)",
@@ -254,6 +262,14 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
                 "SELECT action,status FROM jira_outbox WHERE incident=?",
                 ("INC-P21",),
             ).fetchall()
+            outcome = db.execute(
+                "SELECT outcome,operation FROM resolver_outcomes WHERE incident=? AND generation=?",
+                ("INC-P21", 1),
+            ).fetchone()
+            memory = db.execute(
+                "SELECT runbook FROM resolver_memory WHERE incident=?",
+                ("INC-P21",),
+            ).fetchone()
 
         self.assertEqual(claim[0], "resolved")
         self.assertEqual(case[0], "resolved")
@@ -265,6 +281,8 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
         self.assertEqual(detail.get("mutation", {}).get("outcome"), "confirmed_applied")
         self.assertEqual(learning, 1)
         self.assertEqual(jira, [("resolve", "pending")])
+        self.assertEqual(outcome, ("verified_repair", "start"))
+        self.assertEqual(memory[0], "verified_automatic_repair")
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
 
@@ -577,6 +595,14 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
             ).fetchone()
             learning = db.execute("SELECT COUNT(*) FROM staging_learning").fetchone()[0]
             jira = db.execute("SELECT action,status FROM jira_outbox").fetchall()
+            outcome = db.execute(
+                "SELECT outcome FROM resolver_outcomes WHERE incident=? AND outcome=?",
+                (case["id"], "verified_repair"),
+            ).fetchone()
+            memory = db.execute(
+                "SELECT runbook FROM resolver_memory WHERE incident=?",
+                (case["id"],),
+            ).fetchone()
         detail = json.loads(journal[0])
         self.assertEqual(detail.get("outcome"), "verified_automatic_repair")
         self.assertIs(detail.get("independent_verified"), True)
@@ -584,6 +610,8 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
         self.assertEqual(reservation[0], "completed")
         self.assertEqual(learning, 1)
         self.assertEqual(jira, [("resolve", "pending")])
+        self.assertEqual(outcome[0], "verified_repair")
+        self.assertEqual(memory[0], "verified_automatic_repair")
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
 
