@@ -7,11 +7,13 @@ Read-only. Never authorizes physical recovery writes. Distinguishes:
 - recovery_execution readiness (requires clear stop + unaccepted writes still denied)
 
 NOT_CONFIGURED mandatory checks never GO. Production scopes require exact
-expected SHA and expected version.
+expected SHA and expected version, installed artifact digests, and running
+process identity (PR11-AUD-009).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,6 +26,7 @@ from pathlib import Path
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 VERSION = re.compile(r"^\d+\.\d+$")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 # Scope → checks that must PASS (never NOT_CONFIGURED / NOT_RUN) for GO.
 MANDATORY_BY_SCOPE = {
@@ -41,6 +44,8 @@ MANDATORY_BY_SCOPE = {
         "unresolved_execution_claims",
         "stop_state_valid",
         "emergency_stop_clear",
+        "installed_artifact_hashes",
+        "running_process_identity",
     ),
     # deploy.install immediately after restart (pending may still exist until cleared).
     "post_install": (
@@ -52,6 +57,7 @@ MANDATORY_BY_SCOPE = {
         "resolver_settings",
         "unresolved_execution_claims",
         "stop_state_valid",
+        "installed_artifact_hashes",
     ),
     # Explicit software-install acceptance: engaged stop is allowed.
     "software_install": (
@@ -66,6 +72,8 @@ MANDATORY_BY_SCOPE = {
         "resolver_settings",
         "unresolved_execution_claims",
         "stop_state_valid",
+        "installed_artifact_hashes",
+        "running_process_identity",
     ),
     # Recovery mutation readiness: stop must be clear; physical writes still denied here.
     "recovery_execution": (
@@ -81,10 +89,100 @@ MANDATORY_BY_SCOPE = {
         "unresolved_execution_claims",
         "stop_state_valid",
         "emergency_stop_clear",
+        "installed_artifact_hashes",
+        "running_process_identity",
     ),
     # Liveness-only diagnostics: never returns GO for production decision.
     "diagnostic": ("health",),
 }
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_installed_artifact_hashes(
+    *,
+    artifact_paths: dict[str, str],
+    expected_hashes: dict[str, str],
+) -> dict:
+    """Compare live installed files to expected digests from trusted deployment state."""
+    if not isinstance(artifact_paths, dict) or not artifact_paths:
+        raise ValueError("artifact_paths_required")
+    if not isinstance(expected_hashes, dict) or not expected_hashes:
+        raise ValueError("expected_hashes_required")
+    required = ("agent_path", "executor_path")
+    missing = [key for key in required if key not in artifact_paths or key not in expected_hashes]
+    if missing:
+        raise ValueError("missing_artifact_keys:" + ",".join(missing))
+    observed = {}
+    for key in required:
+        expected = expected_hashes[key]
+        if not isinstance(expected, str) or not HEX64.fullmatch(expected):
+            raise ValueError(f"invalid_expected_hash:{key}")
+        path = Path(artifact_paths[key])
+        if not path.is_absolute() or not path.is_file():
+            raise ValueError(f"artifact_missing:{key}")
+        found = file_sha256(path)
+        if found != expected:
+            raise ValueError(f"artifact_hash_mismatch:{key}")
+        observed[key] = found
+    return {"hashes": observed}
+
+
+def read_process_identity(pid: int) -> dict:
+    """Linux /proc identity for a running service process."""
+    if type(pid) is not int or pid <= 0:
+        raise ValueError("invalid_pid")
+    base = Path("/proc") / str(pid)
+    if not base.is_dir():
+        raise ValueError("process_not_found")
+    cmdline = (base / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+    if not cmdline or len(cmdline) > 8192:
+        raise ValueError("cmdline_unreadable")
+    exe = os.readlink(base / "exe")
+    if not exe or len(exe) > 4096:
+        raise ValueError("exe_unreadable")
+    return {"pid": pid, "cmdline": cmdline, "exe": exe}
+
+
+def verify_running_process_identity(
+    *,
+    process_specs: list[dict],
+    identity_reader=read_process_identity,
+) -> dict:
+    """Require running processes match expected exe path and cmdline markers."""
+    if not isinstance(process_specs, list) or not 1 <= len(process_specs) <= 8:
+        raise ValueError("process_specs_required")
+    rows = []
+    for spec in process_specs:
+        if not isinstance(spec, dict):
+            raise ValueError("invalid_process_spec")
+        pid = spec.get("pid")
+        expected_exe = spec.get("exe")
+        markers = spec.get("cmdline_markers") or []
+        if not isinstance(expected_exe, str) or not expected_exe.startswith("/") or len(expected_exe) > 4096:
+            raise ValueError("expected_exe_required")
+        if not isinstance(markers, list) or not markers or len(markers) > 16:
+            raise ValueError("cmdline_markers_required")
+        observed = identity_reader(pid)
+        if observed.get("exe") != expected_exe and os.path.realpath(observed.get("exe") or "") != os.path.realpath(
+            expected_exe
+        ):
+            raise ValueError("exe_mismatch")
+        cmdline = observed.get("cmdline") or ""
+        for marker in markers:
+            if not isinstance(marker, str) or marker not in cmdline:
+                raise ValueError("cmdline_marker_missing")
+        rows.append(observed)
+    return {"processes": rows}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -185,6 +283,10 @@ def evaluate(
     state_path: str | None = None,
     scope: str = "production",
     require_v237_ledgers: bool = True,
+    artifact_paths: dict | None = None,
+    expected_artifact_hashes: dict | None = None,
+    process_specs: list | None = None,
+    process_identity_reader=read_process_identity,
 ) -> dict:
     if scope not in MANDATORY_BY_SCOPE:
         raise ValueError("invalid_readiness_scope")
@@ -201,6 +303,7 @@ def evaluate(
         "checks": {},
     }
     checks = result["checks"]
+    state_payload: dict | None = None
 
     # Explicit identity requirements for production-class scopes.
     if scope in ("production", "software_install", "recovery_execution"):
@@ -282,6 +385,9 @@ def evaluate(
         path = Path(state_path)
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                raise ValueError("state_not_object")
+            state_payload = state
             commit = state.get("commit")
             if not isinstance(commit, str) or not SHA.fullmatch(commit):
                 checks["deployed_commit"] = {"status": "FAIL", "error": "state_missing_commit"}
@@ -303,6 +409,40 @@ def evaluate(
     else:
         checks["deployed_commit"] = {"status": "NOT_CONFIGURED"}
         checks["pending_marker"] = {"status": "NOT_CONFIGURED"}
+
+    # PR11-AUD-009: installed artifact digests (HTTP 200 is not identity).
+    hash_source = expected_artifact_hashes
+    if hash_source is None and isinstance(state_payload, dict):
+        maybe = state_payload.get("hashes")
+        if isinstance(maybe, dict):
+            hash_source = maybe
+    artifact_required = "installed_artifact_hashes" in MANDATORY_BY_SCOPE[scope]
+    if artifact_paths is not None or hash_source is not None or artifact_required:
+        try:
+            detail = verify_installed_artifact_hashes(
+                artifact_paths=artifact_paths or {},
+                expected_hashes=hash_source or {},
+            )
+            checks["installed_artifact_hashes"] = {"status": "PASS", **detail}
+        except Exception as exc:
+            checks["installed_artifact_hashes"] = {
+                "status": "FAIL" if artifact_required else "NOT_CONFIGURED",
+                "error": str(exc) or type(exc).__name__,
+            }
+
+    process_required = "running_process_identity" in MANDATORY_BY_SCOPE[scope]
+    if process_specs is not None or process_required:
+        try:
+            detail = verify_running_process_identity(
+                process_specs=process_specs or [],
+                identity_reader=process_identity_reader,
+            )
+            checks["running_process_identity"] = {"status": "PASS", **detail}
+        except Exception as exc:
+            checks["running_process_identity"] = {
+                "status": "FAIL" if process_required else "NOT_CONFIGURED",
+                "error": str(exc) or type(exc).__name__,
+            }
 
     if database:
         snap = _db_snapshot(Path(database), require_v237_ledgers=require_v237_ledgers)
@@ -382,6 +522,14 @@ def main() -> int:
     parser.add_argument("--expected-commit", default="")
     parser.add_argument("--database", default="")
     parser.add_argument("--state-path", default="")
+    parser.add_argument("--agent-path", default="", help="Installed app.py path for AUD-009")
+    parser.add_argument("--executor-path", default="", help="Installed executor.py path for AUD-009")
+    parser.add_argument(
+        "--process-spec",
+        action="append",
+        default=[],
+        help="JSON object: {\"pid\":N,\"exe\":\"/path\",\"cmdline_markers\":[\"app.py\"]}",
+    )
     parser.add_argument("--scope", default="production", choices=sorted(MANDATORY_BY_SCOPE))
     args = parser.parse_args()
     if args.scope != "diagnostic":
@@ -395,6 +543,12 @@ def main() -> int:
                 parser.error("expected-version required for post_install")
             if args.expected_commit and not SHA.fullmatch(args.expected_commit):
                 parser.error("expected-commit must be a 40-char SHA when provided")
+    artifact_paths = None
+    if args.agent_path or args.executor_path:
+        artifact_paths = {"agent_path": args.agent_path, "executor_path": args.executor_path}
+    process_specs = None
+    if args.process_spec:
+        process_specs = [json.loads(raw) for raw in args.process_spec]
     report = evaluate(
         health_url=args.health_url,
         ready_url=args.ready_url or None,
@@ -403,6 +557,8 @@ def main() -> int:
         database=args.database or None,
         state_path=args.state_path or None,
         scope=args.scope,
+        artifact_paths=artifact_paths,
+        process_specs=process_specs,
     )
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report.get("decision") == "GO" else 1

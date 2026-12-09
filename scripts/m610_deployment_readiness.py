@@ -65,6 +65,76 @@ def capacity():
     }
 
 
+def parse_os_release(text: str) -> dict:
+    """Parse /etc/os-release. Rejects empty / malformed content."""
+    if not isinstance(text, str) or not text or len(text) > 65536:
+        raise ValueError("os_release_unreadable")
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        fields[key] = value
+    if not fields.get("ID") or not fields.get("VERSION_ID"):
+        raise ValueError("os_release_missing_identity")
+    return fields
+
+
+def read_os_release(path: Path | str = "/etc/os-release") -> dict:
+    return parse_os_release(Path(path).read_text(encoding="utf-8"))
+
+
+def systemd_present(marker: Path | str = "/run/systemd/system") -> bool:
+    try:
+        return Path(marker).is_dir()
+    except OSError:
+        return False
+
+
+def evaluate_platform_contract(
+    *,
+    host_info: dict,
+    os_release: dict,
+    systemd_ok: bool,
+    arch: str | None = None,
+) -> dict:
+    """PR11-AUD-008: Ubuntu 24.04 NUC platform contract (fail-closed)."""
+    system = host_info.get("system")
+    release = str(host_info.get("release") or "")
+    architecture = arch or host_info.get("architecture")
+    if system != "Linux":
+        raise ValueError("unsupported_os")
+    if not release:
+        raise ValueError("missing_kernel_release")
+    major = release.split(".", 1)[0]
+    if not major.isdigit() or int(major) < 6:
+        raise ValueError("kernel_too_old_for_ubuntu_2404")
+    if architecture not in ("x86_64", "amd64"):
+        raise ValueError("unsupported_architecture")
+    distro = str(os_release.get("ID") or "").lower()
+    version_id = str(os_release.get("VERSION_ID") or "")
+    if distro != "ubuntu":
+        raise ValueError("distribution_not_ubuntu")
+    if version_id != "24.04":
+        raise ValueError("ubuntu_version_unsupported")
+    if systemd_ok is not True:
+        raise ValueError("systemd_required")
+    return {
+        "distribution": "ubuntu",
+        "version_id": version_id,
+        "architecture": architecture,
+        "kernel_release": release,
+        "systemd": True,
+        "target": "ubuntu-24.04-nuc",
+        "pretty_name": os_release.get("PRETTY_NAME"),
+    }
+
+
 V237_SAFETY_LEDGERS = schema_admit.V237_SAFETY_LEDGERS
 
 
@@ -129,6 +199,8 @@ def readiness(
     host=capacity,
     authorization_path=None,
     verify_signature=None,
+    os_release_reader=read_os_release,
+    systemd_probe=systemd_present,
 ):
     if not re.fullmatch(r"[a-f0-9]{40}", candidate):
         raise ValueError("Full candidate SHA required")
@@ -152,6 +224,11 @@ def readiness(
             return True, value
         except Exception as exc:
             checks[name] = {"status": "FAIL", "error_type": type(exc).__name__}
+            # Only attach sanitized contract errors from os_compatibility helpers.
+            if name == "os_compatibility":
+                message = str(exc)
+                if message and re.fullmatch(r"[a-z0-9_]{1,64}", message):
+                    checks[name]["error"] = message
             return False, None
 
     def host_check():
@@ -175,17 +252,15 @@ def readiness(
 
     def os_check():
         info = result.get("host") or host()
-        release = str(info.get("release") or "")
-        system = info.get("system")
-        # Ubuntu 24.04 / NUC: exact Linux + kernel 6.x required; refuse soft/empty values.
-        if system != "Linux":
-            raise ValueError("unsupported_os")
-        if not release:
-            raise ValueError("missing_kernel_release")
-        major = release.split(".", 1)[0]
-        if not major.isdigit() or int(major) < 6:
-            raise ValueError("kernel_too_old_for_ubuntu_2404")
-        return {"release": release, "system": "Linux", "target": "ubuntu-24.04-nuc"}
+        release_fields = os_release_reader()
+        systemd_ok = systemd_probe() is True
+        contract = evaluate_platform_contract(
+            host_info=info,
+            os_release=release_fields,
+            systemd_ok=systemd_ok,
+        )
+        result["platform"] = contract
+        return contract
 
     check("os_compatibility", os_check)
 

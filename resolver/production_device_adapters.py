@@ -254,6 +254,7 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     except Exception:
         applied=None
         _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
+        # Lost/uncertain external response must never report verified success.
         return False
     final=_finalize_production_write(claim, applied=applied, fence_token=token, dispatched=dispatched)
     if not isinstance(final, dict) or final.get("status") != "ok":

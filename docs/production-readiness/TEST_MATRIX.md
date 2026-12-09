@@ -11,7 +11,10 @@
 | Collector partial failure | `test_m69_collect_once` | Queue fail omits resources | Extended |
 | Chaos (`test_chaos_*`) | DNS/WAN/DB/switch/cascade | Simulated faults | Present |
 | Live integration | Physical adapters | Requires isolated lab | BLOCKED without enrollment |
-| 72h soak | M6.9 orchestrator | Real wall-clock only | Prepared; not simulated |
+| 72h soak | M6.9 orchestrator | Real wall-clock only | Procedure prepared (`STABILITY_72H_PROCEDURE.md`); not run / not simulated |
+| Phase XI platform contract | `test_m610_deployment_readiness` | Ubuntu 24.04 + systemd | Added (AUD-008) |
+| Phase XI artifact identity | `test_production_readiness` | Installed digests + process identity | Added (AUD-009) |
+| Phase XI software rollback contracts | `test_software_rollback_contracts` | Unenrolled systemd/docker/config | Added (AUD-010 software) |
 
 | Phase X signature fail-closed | `test_m610_deployment_readiness` | False signature FAIL | Added |
 | Phase X production scope | `test_production_readiness` | NOT_CONFIGURED ≠ GO | Added |

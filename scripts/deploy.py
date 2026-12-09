@@ -472,12 +472,13 @@ def check_health(config, version, attempts=30):
 	raise RuntimeError(f'Health/version check failed for {version}')
 
 
-def check_production_readiness(config, version, commit):
+def check_production_readiness(config, version, commit, *, state_file=None, expected_hashes=None):
 	"""Require production_readiness GO after /health version match.
 
 	Pending deploy markers remain until install() returns successfully, so this
-	gate checks live health/ready/database only. Operator post-deploy commands
-	re-check commit + pending clearance via scripts/production_readiness.py.
+	gate checks live health/ready/database + installed artifact digests (AUD-009).
+	Operator post-deploy commands re-check commit + pending clearance + process
+	identity via scripts/production_readiness.py.
 	"""
 	spec = importlib.util.spec_from_file_location(
 		'infraops_production_readiness',
@@ -491,14 +492,20 @@ def check_production_readiness(config, version, commit):
 	database = databases[0] if databases else None
 	# post_install: version required; commit optional but pinned when known.
 	expected_commit = commit if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) else None
+	artifact_paths = {
+		'agent_path': config['agent_path'],
+		'executor_path': config['executor_path'],
+	}
 	report = mod.evaluate(
 		health_url=config['health_url'],
 		ready_url=ready_url,
 		expected_version=version,
 		expected_commit=expected_commit,
 		database=database,
-		state_path=None,
+		state_path=str(state_file) if state_file is not None else None,
 		scope='post_install',
+		artifact_paths=artifact_paths,
+		expected_artifact_hashes=expected_hashes,
 	)
 	if report.get('decision') != 'GO':
 		raise RuntimeError('Production readiness NO_GO: ' + ','.join(report.get('failed') or ['unknown']))
@@ -703,11 +710,18 @@ def install(config, plan, sources):
 			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
 		check_health(config, plan['target'])
+		installed_hashes = {key: digest(value) for key, value in sources.items()}
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
-				 'hashes': {key: digest(value) for key, value in sources.items()}, 'backup': str(backup)}
+				 'hashes': installed_hashes, 'backup': str(backup)}
 		atomic_write(state_path, json.dumps(state, indent=2).encode())
-		# Persist state before readiness so deployed_commit evidence is available.
-		check_production_readiness(config, plan['target'], plan['commit'])
+		# Persist state before readiness so deployed_commit + artifact digests are available.
+		check_production_readiness(
+			config,
+			plan['target'],
+			plan['commit'],
+			state_file=state_path,
+			expected_hashes=installed_hashes,
+		)
 	except Exception as error:
 		failures = []
 		if lifecycle_attempted and not stop_confirmed:

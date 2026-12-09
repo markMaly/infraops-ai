@@ -52,10 +52,12 @@ python3 -B /opt/infraops-auto/scripts/m610_deployment_readiness.py \
   --config /root/infraops-deploy.json \
   --candidate "$CANDIDATE" \
   --authorization /root/infraops-release-authorization.json \
-  --signers /root/infraops-allowed-signers
+  --signers /etc/infraops-allowed-signers
 ```
 
 Abort unless `decision=GO`. Preflight is read-only. Without `--signers`, `trusted_signature` stays `NOT_VERIFIED` and decision remains `NO_GO`.
+
+Signers path must match `deploy/systemd/infraops-auto-deploy.service` (`/etc/infraops-allowed-signers`). Discovery and tooling bootstrap: `DEPLOYMENT_TOOLING_BOOTSTRAP.md`.
 
 Optional wrapper:
 
@@ -65,7 +67,7 @@ python3 -B /opt/infraops-auto/scripts/deploy.py \
   --config /root/infraops-deploy.json \
   --ref "$CANDIDATE" \
   --authorization /root/infraops-release-authorization.json \
-  --signers /root/infraops-allowed-signers \
+  --signers /etc/infraops-allowed-signers \
   --preflight-only
 ```
 
@@ -104,10 +106,14 @@ python3 -B /opt/infraops-auto/scripts/production_readiness.py \
   --expected-commit "$CANDIDATE" \
   --state-path /var/lib/infraops-deploy/state.json \
   --database /REPLACE/host-visible/history.db \
+  --agent-path /REPLACE/installed/app.py \
+  --executor-path /REPLACE/installed/executor.py \
+  --process-spec '{"pid":REPLACE,"exe":"/usr/bin/python3","cmdline_markers":["app.py"]}' \
+  --process-spec '{"pid":REPLACE,"exe":"/usr/bin/python3","cmdline_markers":["executor.py"]}' \
   --scope production
 ```
 
-`NOT_CONFIGURED` mandatory checks never produce production `GO`. `/ready` is required for production scope.
+`NOT_CONFIGURED` mandatory checks never produce production `GO`. `/ready` is required for production scope. AUD-009 requires installed artifact digests + running process identity (HTTP 200 alone is insufficient).
 
 ## Application rollback
 

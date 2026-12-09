@@ -67,6 +67,8 @@ READY_ROUTE = '''
             db_path = Path(os.environ.get('INFRAOPS_AGENT_STOP_DATABASE',''))
             trusted = False
             unresolved = 0
+            quarantined = 0
+            recovery_mode = None
             try:
                 trusted = bool(trusted_agent_database(db_path))
                 if trusted and db_path.is_file():
@@ -75,10 +77,40 @@ READY_ROUTE = '''
                             unresolved = int(db.execute(
                                 "SELECT COUNT(*) FROM recovery_execution_claims WHERE state IN ('executing','verifying','quarantined','reconciliation_required')"
                             ).fetchone()[0])
+                            quarantined = int(db.execute(
+                                "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='quarantined'"
+                            ).fetchone()[0])
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_settings'").fetchone():
+                            row = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 1").fetchone()
+                            if row:
+                                settings = json.loads(row[0])
+                                if isinstance(settings, dict):
+                                    mode = settings.get('auto_mode')
+                                    if isinstance(mode, str) and mode in ('off','safe','full','observe'):
+                                        recovery_mode = mode
             except Exception:
                 trusted = False
+            deployed_release = os.environ.get('INFRAOPS_DEPLOYED_COMMIT')
+            if not (
+                isinstance(deployed_release, str)
+                and len(deployed_release) == 40
+                and all(c in '0123456789abcdef' for c in deployed_release)
+            ):
+                deployed_release = None
             ready = (stop_active is False) and trusted is True and unresolved == 0
-            payload = {"ready": ready, "unified_stop_active": stop_active, "trusted_database": trusted, "unresolved_claims": unresolved, "version": "2.37"}
+            payload = {
+                "ready": ready,
+                "unified_stop_active": stop_active,
+                "trusted_database": trusted,
+                "unresolved_claims": unresolved,
+                "quarantined_claims": quarantined,
+                "version": "2.37",
+                "installed_version": "2.37",
+                "deployed_release": deployed_release,
+                "recovery_mode": recovery_mode,
+                "adapter_acceptance": "unenrolled",
+                "production_writes_authorized": False,
+            }
             body = json.dumps(payload, sort_keys=True).encode()
             self.send_response(200 if ready else 503)
             self.send_header('Content-Type', 'application/json')

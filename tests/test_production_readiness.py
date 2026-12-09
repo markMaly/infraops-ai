@@ -1,6 +1,7 @@
 """Phase XI production readiness — SHA/version required; stop vs install split."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -60,6 +61,50 @@ class ProductionReadinessTests(unittest.TestCase):
                 (json.dumps({"emergency_stop": stop}),),
             )
         return path
+
+    def _artifacts(self, folder, *, agent_bytes=b"app-v237\n", executor_bytes=b"exec-v237\n"):
+        agent = Path(folder) / "app.py"
+        executor = Path(folder) / "executor.py"
+        agent.write_bytes(agent_bytes)
+        executor.write_bytes(executor_bytes)
+        hashes = {
+            "agent_path": hashlib.sha256(agent_bytes).hexdigest(),
+            "executor_path": hashlib.sha256(executor_bytes).hexdigest(),
+        }
+        paths = {"agent_path": str(agent.resolve()), "executor_path": str(executor.resolve())}
+        specs = [
+            {
+                "pid": 4242,
+                "exe": "/usr/bin/python3",
+                "cmdline_markers": ["app.py"],
+            },
+            {
+                "pid": 4243,
+                "exe": "/usr/bin/python3",
+                "cmdline_markers": ["executor.py"],
+            },
+        ]
+
+        def reader(pid):
+            for spec in specs:
+                if spec["pid"] == pid:
+                    return {
+                        "pid": pid,
+                        "exe": spec["exe"],
+                        "cmdline": f"/usr/bin/python3 {spec['cmdline_markers'][0]}",
+                    }
+            raise ValueError("process_not_found")
+
+        return paths, hashes, specs, reader
+
+    def _identity_kwargs(self, folder):
+        paths, hashes, specs, reader = self._artifacts(folder)
+        return {
+            "artifact_paths": paths,
+            "expected_artifact_hashes": hashes,
+            "process_specs": specs,
+            "process_identity_reader": reader,
+        }
 
     def test_health_only_is_no_go_for_production(self):
         report = ready.evaluate(health_url=self.base + "/health", expected_version="2.37")
@@ -127,8 +172,12 @@ class ProductionReadinessTests(unittest.TestCase):
     def test_engaged_stop_compatible_with_software_install(self):
         _Handler.ready_payload = {"ready": False, "unified_stop_active": True}
         with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
             state = Path(folder) / "state.json"
-            state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
             db = self._db(folder, stop=True)
             report = ready.evaluate(
                 health_url=self.base + "/health",
@@ -138,6 +187,10 @@ class ProductionReadinessTests(unittest.TestCase):
                 state_path=str(state),
                 database=str(db),
                 scope="software_install",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=reader,
             )
         self.assertEqual(report["decision"], "GO")
         self.assertTrue(report["software_install_ready"])
@@ -206,8 +259,12 @@ class ProductionReadinessTests(unittest.TestCase):
 
     def test_full_production_scope_go(self):
         with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
             state = Path(folder) / "state.json"
-            state.write_text(json.dumps({"commit": "a" * 40, "version": "2.37"}), encoding="utf-8")
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
             db = self._db(folder)
             report = ready.evaluate(
                 health_url=self.base + "/health",
@@ -217,9 +274,70 @@ class ProductionReadinessTests(unittest.TestCase):
                 state_path=str(state),
                 database=str(db),
                 scope="production",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=reader,
             )
         self.assertEqual(report["decision"], "GO")
         self.assertFalse(report["physical_writes_authorized"])
+        self.assertEqual(report["checks"]["installed_artifact_hashes"]["status"], "PASS")
+        self.assertEqual(report["checks"]["running_process_identity"]["status"], "PASS")
+
+    def test_wrong_installed_hash_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
+            hashes = {**hashes, "agent_path": "0" * 64}
+            state = Path(folder) / "state.json"
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=reader,
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("installed_artifact_hashes", report["failed"])
+
+    def test_stale_process_identity_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths, hashes, specs, reader = self._artifacts(folder)
+
+            def stale_reader(pid):
+                return {"pid": pid, "exe": "/usr/bin/python3", "cmdline": "python3 old-app.py"}
+
+            state = Path(folder) / "state.json"
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="software_install",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                process_specs=specs,
+                process_identity_reader=stale_reader,
+            )
+        self.assertEqual(report["decision"], "NO_GO")
+        self.assertIn("running_process_identity", report["failed"])
 
     def test_version_mismatch_no_go(self):
         report = ready.evaluate(

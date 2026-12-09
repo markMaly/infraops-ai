@@ -5,6 +5,13 @@ from unittest.mock import Mock, patch
 from scripts import m610_deployment_readiness as readiness
 
 
+UBUNTU_OS_RELEASE = {
+    "ID": "ubuntu",
+    "VERSION_ID": "24.04",
+    "PRETTY_NAME": "Ubuntu 24.04.5 LTS",
+}
+
+
 class DeploymentReadinessTests(unittest.TestCase):
     sha = "a" * 40
 
@@ -17,6 +24,12 @@ class DeploymentReadinessTests(unittest.TestCase):
             "python_version": "3.12.3",
             "system": "Linux",
             "release": "6.8.0-generic",
+        }
+
+    def platform_kwargs(self):
+        return {
+            "os_release_reader": lambda: dict(UBUNTU_OS_RELEASE),
+            "systemd_probe": lambda: True,
         }
 
     def api(self, root):
@@ -43,6 +56,10 @@ class DeploymentReadinessTests(unittest.TestCase):
             "databases": [],
         }
 
+    def _run(self, api, **kwargs):
+        opts = {"api": api, "host": self.host, **self.platform_kwargs(), **kwargs}
+        return readiness.readiness(".", Path("config.json"), self.sha, **opts)
+
     def test_healthy_diagnostics_without_auth_remain_no_go(self):
         with tempfile.TemporaryDirectory() as folder:
             api = self.api(folder)
@@ -55,13 +72,15 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+                result = self._run(api)
             self.assertEqual(result["diagnostic_status"], "PASS")
             self.assertFalse(result["release_authorized"])
             self.assertEqual(result["decision"], "NO_GO")
             self.assertEqual(result["checks"]["release_authorization"]["status"], "NOT_VERIFIED")
             self.assertEqual(result["checks"]["trusted_signature"]["status"], "NOT_VERIFIED")
             self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "PASS")
+            self.assertEqual(result["checks"]["os_compatibility"]["status"], "PASS")
+            self.assertEqual(result["platform"]["distribution"], "ubuntu")
             api.observe_quiescence.assert_called_once_with(api.load_config.return_value, stopped=False)
             api.install.assert_not_called()
             api.lifecycle.assert_not_called()
@@ -92,12 +111,8 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(
-                    ".",
-                    Path("config.json"),
-                    self.sha,
-                    api=api,
-                    host=self.host,
+                result = self._run(
+                    api,
                     authorization_path=auth,
                     verify_signature=lambda _c: True,
                 )
@@ -120,14 +135,7 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(
-                    ".",
-                    Path("config.json"),
-                    self.sha,
-                    api=api,
-                    host=self.host,
-                    verify_signature=lambda _c: False,
-                )
+                result = self._run(api, verify_signature=lambda _c: False)
             self.assertEqual(result["checks"]["trusted_signature"]["status"], "FAIL")
             self.assertEqual(result["decision"], "NO_GO")
             self.assertIn("trusted_signature", result.get("failed_mandatory") or [])
@@ -151,7 +159,7 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+                result = self._run(api)
             self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "PASS")
             self.assertTrue(result["schema_admission"]["authorized_migration"])
 
@@ -176,14 +184,14 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+                result = self._run(api)
             self.assertEqual(result["checks"]["schema_migration_admission"]["status"], "FAIL")
             self.assertEqual(result["decision"], "NO_GO")
 
     def test_invalid_configuration_skips_dependent_checks(self):
         api = self.api("/tmp")
         api.load_config.side_effect = ValueError("private config detail")
-        result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+        result = self._run(api)
         self.assertEqual(result["diagnostic_status"], "FAIL")
         self.assertEqual(result["checks"]["upgrade_plan"]["status"], "NOT_RUN")
         self.assertNotIn("private config detail", str(result))
@@ -198,7 +206,7 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness, "_emergency_stop_readable", return_value={"emergency_stop": False}
             ):
-                result = readiness.readiness(".", Path("config.json"), self.sha, api=api, host=self.host)
+                result = self._run(api)
             self.assertEqual(result["diagnostic_status"], "FAIL")
             self.assertEqual(result["checks"]["pending_marker"]["status"], "FAIL")
             self.assertEqual(result["checks"]["backup_capacity_lower_bound"]["status"], "FAIL")
@@ -207,26 +215,14 @@ class DeploymentReadinessTests(unittest.TestCase):
         api = self.api("/tmp")
         api.make_plan.return_value = {"commit": "b" * 40}
         with patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=10 * 1024 * readiness.MIB)):
-            result = readiness.readiness(
-                ".",
-                Path("config.json"),
-                self.sha,
-                api=api,
-                host=lambda: {**self.host(), "memory_available_bytes": 1},
-            )
+            result = self._run(api, host=lambda: {**self.host(), "memory_available_bytes": 1})
         self.assertEqual(result["checks"]["host_capacity"]["status"], "FAIL")
         self.assertEqual(result["checks"]["upgrade_plan"]["status"], "FAIL")
         self.assertEqual(result["diagnostic_status"], "FAIL")
 
     def test_empty_system_is_not_compatible(self):
         api = self.api("/tmp")
-        result = readiness.readiness(
-            ".",
-            Path("config.json"),
-            self.sha,
-            api=api,
-            host=lambda: {**self.host(), "system": ""},
-        )
+        result = self._run(api, host=lambda: {**self.host(), "system": ""})
         self.assertEqual(result["checks"]["host_capacity"]["status"], "FAIL")
         self.assertEqual(result["decision"], "NO_GO")
 
@@ -242,16 +238,43 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(
-                    ".",
-                    Path("config.json"),
-                    self.sha,
-                    api=api,
-                    host=lambda: {**self.host(), "release": "5.15.0-generic"},
-                )
+                result = self._run(api, host=lambda: {**self.host(), "release": "5.15.0-generic"})
         self.assertEqual(result["checks"]["os_compatibility"]["status"], "FAIL")
         self.assertEqual(result["decision"], "NO_GO")
         self.assertIn("os_compatibility", result.get("failed_mandatory") or [])
+
+    def test_non_ubuntu_distribution_fails(self):
+        api = self.api("/tmp")
+        result = self._run(
+            api,
+            os_release_reader=lambda: {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian"},
+        )
+        self.assertEqual(result["checks"]["os_compatibility"]["status"], "FAIL")
+        self.assertIn("distribution_not_ubuntu", result["checks"]["os_compatibility"].get("error", ""))
+
+    def test_ubuntu_2204_fails(self):
+        api = self.api("/tmp")
+        result = self._run(
+            api,
+            os_release_reader=lambda: {"ID": "ubuntu", "VERSION_ID": "22.04", "PRETTY_NAME": "Ubuntu 22.04"},
+        )
+        self.assertEqual(result["checks"]["os_compatibility"]["status"], "FAIL")
+        self.assertIn("ubuntu_version_unsupported", result["checks"]["os_compatibility"].get("error", ""))
+
+    def test_missing_systemd_fails(self):
+        api = self.api("/tmp")
+        result = self._run(api, systemd_probe=lambda: False)
+        self.assertEqual(result["checks"]["os_compatibility"]["status"], "FAIL")
+        self.assertIn("systemd_required", result["checks"]["os_compatibility"].get("error", ""))
+
+    def test_parse_os_release_rejects_garbage(self):
+        with self.assertRaises(ValueError):
+            readiness.parse_os_release("")
+        with self.assertRaises(ValueError):
+            readiness.parse_os_release("NAME=Ubuntu\n")
+        parsed = readiness.parse_os_release('ID=ubuntu\nVERSION_ID="24.04"\n')
+        self.assertEqual(parsed["ID"], "ubuntu")
+        self.assertEqual(parsed["VERSION_ID"], "24.04")
 
     def test_python_310_fails(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -265,19 +288,18 @@ class DeploymentReadinessTests(unittest.TestCase):
             ), patch.object(
                 readiness.deploy, "validate_database_paths", return_value=[]
             ):
-                result = readiness.readiness(
-                    ".",
-                    Path("config.json"),
-                    self.sha,
-                    api=api,
-                    host=lambda: {**self.host(), "python_version": "3.10.12"},
-                )
+                result = self._run(api, host=lambda: {**self.host(), "python_version": "3.10.12"})
         self.assertEqual(result["checks"]["python_version"]["status"], "FAIL")
         self.assertIn("python_version", result.get("failed_mandatory") or [])
 
     def test_invalid_sha(self):
         with self.assertRaises(ValueError):
-            readiness.readiness(".", Path("config.json"), "main")
+            readiness.readiness(
+                ".",
+                Path("config.json"),
+                "main",
+                **self.platform_kwargs(),
+            )
 
 
 if __name__ == "__main__":

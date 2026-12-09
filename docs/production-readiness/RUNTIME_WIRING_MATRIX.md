@@ -28,3 +28,5 @@ Updated during Phase X (V2.37 production readiness gates).
 | Malachov remote writes | Blocked | observation only | remote | Production writes NO-GO |
 | `PRODUCTION_ROLLBACK_ADAPTERS` | Lab only | empty production registry | N/A | Intentional |
 | `PRODUCTION_MULTI_STEP_PLANS` | Lab only | empty production registry | N/A | Intentional |
+| `resolver/software_rollback_contracts.py` | Software-complete, unenrolled | CI/lab contract exercises only | N/A | AUD-010; registries stay empty |
+| `/ready` (v2.37 artifact) | Runtime integrated | flattened `app.py` | N/A | version, stop, claims, recovery_mode, deployed_release |
