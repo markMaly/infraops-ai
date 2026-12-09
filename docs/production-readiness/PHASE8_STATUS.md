@@ -2,6 +2,8 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD at start:** `2787de3be8a73610c16f770abae49a38dc3e70d3`  
+**Candidate SHA:** `ab99b4f1628b9bde4bff6c203e75e075407bbeef`  
+**CI:** Resolver PASS `48240168072`; Security PASS `48240168112`; Staging PASS `48240168060`; M6.9 see run `48240168182`  
 **Production automatic recovery:** NO-GO  
 **Production observe-only long-term install:** not required  
 **Physical writes:** blocked / unaccepted  
