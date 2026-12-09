@@ -248,20 +248,50 @@ def execute_lab_dns_then_app(
             "mutation_outcome": NOT_DISPATCHED,
         }
 
-    # Mutation outside open DB transactions. Exceptions after dispatch are UNCERTAIN.
-    dispatched = False
-    started = False
-    uncertain = False
+    # Final unified Emergency Stop immediately before external mutation (PR7-AUD-010).
+    if unified_executor_stop_active() is not False:
+        with closing(_connect(database)) as db, db:
+            db.execute(
+                "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
+                ("failed", time.time(), dispatch, "app_start"),
+            )
+            db.execute(
+                "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
+                ("blocked_stop", dispatch),
+            )
+        return {
+            "status": "blocked",
+            "reason": "unified_emergency_stop",
+            "step": "app_start",
+            "writes": 0,
+            "mutation_outcome": NOT_DISPATCHED,
+        }
+
+    # Mutation outside open DB transactions. Prefer typed mutate(); never treat
+    # unrecognized False as confirmed zero writes (PR7-AUD-011).
+    mutation_outcome = None
+    writes = None
+    after = None
     try:
-        dispatched = True
-        started = app_transport.start(dispatch) is True
+        if hasattr(app_transport, "mutate"):
+            typed = app_transport.mutate("start", dispatch)
+            mutation_outcome = typed.get("mutation_result")
+            if mutation_outcome == "CONFIRMED_APPLIED":
+                writes = 1
+            elif mutation_outcome in ("AMBIGUOUS", "UNKNOWN"):
+                writes = None
+            else:
+                writes = 0
+        else:
+            started = app_transport.start(dispatch) is True
+            mutation_outcome = CONFIRMED_APPLIED if started else REJECTED_WITHOUT_WRITE
+            writes = 1 if started else 0
     except Exception:
-        # May have applied on the far side; never classify as confirmed zero writes.
-        uncertain = True
-        started = False
+        mutation_outcome = UNCERTAIN
+        writes = None
 
     with closing(_connect(database)) as db, db:
-        if uncertain:
+        if mutation_outcome in (UNCERTAIN, "AMBIGUOUS", "UNKNOWN") or writes is None:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
                 ("uncertain", time.time(), dispatch, "app_start"),
@@ -277,7 +307,7 @@ def execute_lab_dns_then_app(
                 "mutation_outcome": UNCERTAIN,
                 "dispatched": True,
             }
-        if not started:
+        if writes == 0:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
                 ("failed", time.time(), dispatch, "app_start"),
@@ -286,14 +316,23 @@ def execute_lab_dns_then_app(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("failed", dispatch),
             )
+            mapped = {
+                "REJECTED_BEFORE_MUTATION": REJECTED_WITHOUT_WRITE,
+                "NO_OP": CONFIRMED_NOT_APPLIED,
+                "REPLAY_DETECTED": CONFIRMED_NOT_APPLIED,
+                REJECTED_WITHOUT_WRITE: REJECTED_WITHOUT_WRITE,
+                CONFIRMED_NOT_APPLIED: CONFIRMED_NOT_APPLIED,
+            }.get(mutation_outcome, REJECTED_WITHOUT_WRITE)
             return {
                 "status": "failed",
                 "reason": "app_start",
                 "writes": 0,
-                "mutation_outcome": REJECTED_WITHOUT_WRITE if not dispatched else CONFIRMED_NOT_APPLIED,
+                "mutation_outcome": mapped,
             }
         after = app_transport.read()
         ok = after.get("ActiveState") == "active" or after.get("State") == "running"
+        if after.get("storage_ok") is False or after.get("identity_mismatch"):
+            ok = False
         db.execute(
             "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
             ("verified" if ok else "failed", time.time(), dispatch, "app_start"),

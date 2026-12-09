@@ -154,6 +154,8 @@ class ExecutionAdmissionTests(unittest.TestCase):
             reservation_state="completed",
             case_phase="resolved",
             release_fence=True,
+            executor_id="executor-a",
+            fence_token=7,
         )
         self.assertEqual(done["status"], "ok")
         with sqlite3.connect(self.db) as db:
@@ -187,6 +189,8 @@ class ExecutionAdmissionTests(unittest.TestCase):
             reservation_state="completed",
             case_phase="resolved",
             release_fence=True,
+            executor_id="executor-a",
+            fence_token=7,
         )
         self.assertEqual(lost["status"], "rejected")
         self.assertEqual(lost["reason"], "reservation_cas_lost")

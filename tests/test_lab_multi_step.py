@@ -18,6 +18,9 @@ class LabMultiStepTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {"INFRAOPS_STAGING": "1"})
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.stop = patch("resolver.lab_multi_step.unified_executor_stop_active", return_value=False)
+        self.stop.start()
+        self.addCleanup(self.stop.stop)
 
     def test_successful_dns_then_app(self):
         app = LabSystemdTransport()

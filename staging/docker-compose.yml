@@ -127,7 +127,7 @@ services:
       staging:
         ipv4_address: 10.89.0.21
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/identity', timeout=2)"]
+      test: ["CMD", "python", "-c", "import json,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8092/ready', timeout=2); b=json.loads(r.read().decode()); assert b.get('ready_for_recovery') is True"]
       interval: 10s
       timeout: 3s
       retries: 10

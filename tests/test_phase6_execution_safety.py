@@ -229,6 +229,16 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         )
         self.assertEqual(bad["status"], "rejected")
         self.assertEqual(bad["reason"], "invalid_terminal")
+        missing = finalize_execution(
+            self.db,
+            dispatch=self.dispatch,
+            terminal_state="resolved",
+            reservation_state="completed",
+            case_phase="resolved",
+            release_fence=True,
+        )
+        self.assertEqual(missing["status"], "rejected")
+        self.assertEqual(missing["reason"], "executor_id_required")
         mismatch = finalize_execution(
             self.db,
             dispatch=self.dispatch,
@@ -237,13 +247,14 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
             case_phase="resolved",
             executor_id="other",
             release_fence=True,
+            fence_token=7,
         )
         self.assertEqual(mismatch["status"], "rejected")
         self.assertEqual(mismatch["reason"], "executor_mismatch")
 
     def test_startup_orphan_claim_quarantine(self):
         self.assertEqual(self._claim()["status"], "claimed")
-        out = reconcile_orphaned_claims(self.db)
+        out = reconcile_orphaned_claims(self.db, startup_instance_id="startup-1")
         self.assertEqual(out["status"], "ok")
         self.assertIn(self.dispatch, out["quarantined"])
         self.assertFalse(out["replay"])
@@ -270,6 +281,9 @@ class Phase6LabMutationTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {"INFRAOPS_STAGING": "1"})
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.stop = patch("resolver.lab_multi_step.unified_executor_stop_active", return_value=False)
+        self.stop.start()
+        self.addCleanup(self.stop.stop)
 
     def test_transport_exception_is_uncertain_not_zero_writes(self):
         class Boom:

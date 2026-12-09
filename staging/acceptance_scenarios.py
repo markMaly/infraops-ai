@@ -86,6 +86,43 @@ def run_scenarios():
     failures = []
     agent = os.environ.get("INFRAOPS_STAGING_AGENT_URL", "").rstrip("/")
 
+    stop_patch = patch("resolver.lab_multi_step.unified_executor_stop_active", return_value=False)
+    stop_patch.start()
+    try:
+        return _run_scenarios_body(
+            failures,
+            agent,
+            execute_lab_dns_then_app,
+            reconcile_lab_multi_step,
+            LabConfigTransport,
+            LabDockerTransport,
+            LabSystemdTransport,
+            execute_lab_config_apply_and_rollback,
+            execute_lab_docker_start_and_rollback,
+            execute_lab_systemd_start_and_rollback,
+            require_write_authority,
+            write_path_call_graph,
+            evaluate_once,
+        )
+    finally:
+        stop_patch.stop()
+
+
+def _run_scenarios_body(
+    failures,
+    agent,
+    execute_lab_dns_then_app,
+    reconcile_lab_multi_step,
+    LabConfigTransport,
+    LabDockerTransport,
+    LabSystemdTransport,
+    execute_lab_config_apply_and_rollback,
+    execute_lab_docker_start_and_rollback,
+    execute_lab_systemd_start_and_rollback,
+    require_write_authority,
+    write_path_call_graph,
+    evaluate_once,
+):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
         db = Path(root) / "staging.sqlite"
         db.touch()
@@ -116,6 +153,8 @@ def run_scenarios():
                 """
             )
         with patch("resolver.recovery_authority.unified_executor_stop_active", return_value=False), patch(
+            "resolver.lab_multi_step.unified_executor_stop_active", return_value=False
+        ), patch(
             "resolver.recovery_authority.trusted_agent_database", return_value=True
         ), patch("resolver.recovery_authority.distributed_coordination_quarantine", return_value=False), patch(
             "resolver.recovery_authority.forward_recovery_quarantine", return_value=False

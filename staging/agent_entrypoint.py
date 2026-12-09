@@ -42,6 +42,10 @@ READY = {"database": False, "workers": False, "migrations": False, "reconciliati
 WORKER_STATE = {}
 LOCK = threading.RLock()
 SHA256 = __import__("re").compile(r"[a-f0-9]{64}")
+# Durable-ish instance identity for this process (not PID alone across restarts).
+EXECUTOR_INSTANCE_ID = os.environ.get("INFRAOPS_EXECUTOR_ID") or (
+    f"staging:{os.getpid()}:{int(STARTED)}:{os.urandom(4).hex()}"
+)
 
 
 def ensure_layout():
@@ -320,7 +324,27 @@ def jira_tick():
         if moved != 1:
             continue
         try:
-            ticket = _jira_dispatch(action, json.loads(payload), incident=incident)
+            if action == "pending_resolve":
+                # Wait until this generation has an associated issue key.
+                with closing(sqlite3.connect(DB)) as db:
+                    row = db.execute(
+                        "SELECT jira FROM resolver_cases WHERE id=? AND generation=?",
+                        (incident, generation),
+                    ).fetchone()
+                if not row or not row[0]:
+                    with closing(sqlite3.connect(DB)) as db, db:
+                        db.execute(
+                            "UPDATE jira_outbox SET status=? WHERE seq=? AND status=?",
+                            ("pending", seq, "dispatching"),
+                        )
+                    continue
+                ticket = _jira_dispatch(
+                    "transition",
+                    {"key": row[0], "transition_id": "31"},
+                    incident=incident,
+                )
+            else:
+                ticket = _jira_dispatch(action, json.loads(payload), incident=incident)
             with closing(sqlite3.connect(DB)) as db, db:
                 db.execute(
                     "UPDATE jira_outbox SET status=?, ticket=?, last_error=NULL WHERE seq=?",
@@ -811,8 +835,42 @@ def execute_recovery(payload):
     if fence is None:
         return {"status": "rejected", "reason": "missing_fence", "writes": 0}
 
-    before_state = {"ActiveState": "failed", "InvocationID": "pre"}
+    from resolver.executor_guard import unified_executor_stop_active
+    from staging.recovery_target_transport import RecoveryTargetTransport
+
+    if not os.environ.get("INFRAOPS_RECOVERY_TARGET_URL"):
+        return {"status": "rejected", "reason": "external_transport_required", "writes": 0}
+    transport = RecoveryTargetTransport(unit=payload.get("unit") or "recovery-target")
+    # PR7-AUD-012: actual independently observed before-state (not hardcoded).
+    before_obs = transport.read()
     stamp = time.time()
+    if before_obs.get("storage_ok") is not True or before_obs.get("identity_mismatch"):
+        return {
+            "status": "rejected",
+            "reason": "untrusted_before_state",
+            "before": before_obs,
+            "writes": 0,
+        }
+    if type(before_obs.get("mutation_count")) is not int:
+        return {"status": "rejected", "reason": "invalid_before_mutation_count", "writes": 0}
+    before_state = {
+        "ActiveState": before_obs.get("ActiveState"),
+        "resource_id": before_obs.get("resource_id"),
+        "mutation_count": before_obs.get("mutation_count"),
+        "storage_ok": True,
+        "observed": stamp,
+        "source": "recovery_target_observe",
+    }
+    if before_obs.get("ActiveState") == "active":
+        return {
+            "status": "blocked",
+            "reason": "already_healthy",
+            "writes": 0,
+            "classification": "observed_recovery_not_automatic_repair",
+            "before": before_state,
+        }
+
+    executor_id = os.environ.get("INFRAOPS_EXECUTOR_ID") or EXECUTOR_INSTANCE_ID
     decision = require_write_authority(
         path_id="systemd.service_start",
         operation_class="lab",
@@ -826,8 +884,8 @@ def execute_recovery(payload):
         management_evidence={
             "independent": True,
             "observed": stamp,
-            "source": "staging_probe",
-            "device": "staging-app",
+            "source": "recovery_target_observe",
+            "device": before_state.get("resource_id") or "staging-app",
         },
         dependency_evidence={
             "ok": True,
@@ -840,7 +898,6 @@ def execute_recovery(payload):
     if decision.get("allowed") is not True:
         return {"status": "rejected", "reason": "authority_denied", "decision": decision, "writes": 0}
 
-    # Durable compare-and-set claim; threading locks are not ownership.
     claim = claim_execution(
         DB,
         dispatch=dispatch,
@@ -850,7 +907,7 @@ def execute_recovery(payload):
         fence_token=fence[0],
         operation="start",
         before_state=before_state,
-        executor_id=os.environ.get("INFRAOPS_EXECUTOR_ID") or f"staging:{os.getpid()}",
+        executor_id=executor_id,
         now=stamp,
     )
     if claim.get("status") != "claimed":
@@ -859,76 +916,37 @@ def execute_recovery(payload):
     from staging.crash_checkpoints import hit as crash_hit
 
     if crash_hit("after_execution_claim"):
-        raise SystemExit("staging_crash_checkpoint:after_execution_claim")
+        os._exit(42)
 
-    # Re-check stop after durable marker commit, before external mutation.
-    if STOP.exists():
+    # Unified Emergency Stop after durable claim (PR7-AUD-010).
+    if unified_executor_stop_active() is not False:
         finalize_execution(
             DB,
             dispatch=dispatch,
-            terminal_state="blocked_stop",
-            reservation_state="blocked_stop",
-            case_phase="blocked_stop",
+            outcome="blocked_before_dispatch",
+            executor_id=claim["executor_id"],
+            fence_token=fence[0],
         )
         return {"status": "blocked", "reason": "emergency_stop", "writes": 0, "claim": claim}
 
-    from staging.recovery_target_transport import RecoveryTargetTransport
-
-    # PR6-AUD-013: never inject failure inside the recovery executor.
-    # Missing external transport fails the applicable staging acceptance path.
-    if not os.environ.get("INFRAOPS_RECOVERY_TARGET_URL"):
-        finalize_execution(
-            DB,
-            dispatch=dispatch,
-            terminal_state="failed",
-            reservation_state="failed",
-            case_phase="failed",
-            executor_id=claim["executor_id"],
-        )
-        return {
-            "status": "rejected",
-            "reason": "external_transport_required",
-            "writes": 0,
-            "claim": claim,
-        }
-    transport = RecoveryTargetTransport(unit=payload.get("unit") or "recovery-target")
-    # Already-healthy target is observed recovery / no-op — not verified automatic repair.
-    before_obs = transport.read()
-    if before_obs.get("ActiveState") == "active":
-        finalize_execution(
-            DB,
-            dispatch=dispatch,
-            terminal_state="failed",
-            reservation_state="observed_healthy",
-            case_phase="observed_healthy",
-            executor_id=claim["executor_id"],
-            detail={"reason": "already_healthy_before_execution"},
-        )
-        return {
-            "status": "blocked",
-            "reason": "already_healthy",
-            "writes": 0,
-            "claim": claim,
-            "classification": "observed_recovery_not_automatic_repair",
-        }
-
-    # Crash coverage uses staging crash_checkpoints only — never HTTP interrupt_after.
     result = execute_lab_dns_then_app(
         database=DB,
         dispatch=dispatch,
         dns_peer_healthy=staging_dns_peers_healthy,
         app_transport=transport,
-        stop=lambda: STOP.exists(),
+        stop=unified_executor_stop_active,
     )
 
     verify = None
-    final_phase = result.get("status")
-    if result.get("mutation_outcome") == "UNCERTAIN":
-        final_phase = "quarantined"
+    outcome = "failed"
+    if result.get("mutation_outcome") == "UNCERTAIN" or result.get("writes") is None:
+        outcome = "ambiguous_mutation"
         result = {**result, "status": "quarantined"}
+    elif result.get("status") == "blocked":
+        outcome = "blocked_before_dispatch"
     elif result.get("status") == "completed":
         if crash_hit("before_verification"):
-            raise SystemExit("staging_crash_checkpoint:before_verification")
+            os._exit(43)
         verify = _independent_verify(
             resource=target,
             dispatch=dispatch,
@@ -936,43 +954,68 @@ def execute_recovery(payload):
             expected="healthy",
         )
         if verify.get("outcome") != "passed":
-            final_phase = "verification_failed"
+            outcome = "failed_verification"
             result = {**result, "status": "verification_failed", "verification": verify}
         else:
-            final_phase = "resolved"
+            outcome = "verified_automatic_repair"
             result = {**result, "verification": verify}
+    elif result.get("status") == "replay_blocked":
+        outcome = "replay_blocked"
+    elif result.get("status") == "failed":
+        outcome = "confirmed_no_mutation" if result.get("writes") == 0 else "failed"
+    else:
+        outcome = "reconciliation_required"
 
-    # Map non-terminal statuses into finalize allow-list.
-    if final_phase not in (
-        "resolved",
-        "failed",
-        "verification_failed",
-        "blocked_stop",
-        "interrupted",
-        "quarantined",
-        "uncertain",
-        "reconciliation_required",
-        "replay_blocked",
-    ):
-        final_phase = "reconciliation_required" if result.get("writes") is None else "failed"
+    jira_events = None
+    learning_event = None
+    if outcome == "verified_automatic_repair" and verify:
+        learning_event = verify
+        with closing(sqlite3.connect(DB)) as db:
+            jira = db.execute(
+                "SELECT jira FROM resolver_cases WHERE id=? AND generation=?",
+                (reserved_incident, generation),
+            ).fetchone()
+        if jira and jira[0]:
+            jira_events = [
+                {
+                    "action": "comment",
+                    "payload": {"key": jira[0], "body": f"recovery verified for {dispatch}"},
+                    "operation_id": f"{dispatch}:comment",
+                    "correlation_id": f"{reserved_incident}:{generation}:comment",
+                },
+                {
+                    "action": "transition",
+                    "payload": {"key": jira[0], "transition_id": "31"},
+                    "operation_id": f"{dispatch}:transition",
+                    "correlation_id": f"{reserved_incident}:{generation}:transition",
+                },
+            ]
+        else:
+            # Pending resolution until issue association exists (PR7-AUD-009/016).
+            jira_events = [
+                {
+                    "action": "pending_resolve",
+                    "payload": {"dispatch": dispatch, "wait_for": "issue_key"},
+                    "operation_id": f"{dispatch}:pending_resolve",
+                    "correlation_id": f"{reserved_incident}:{generation}:pending_resolve",
+                }
+            ]
 
-    reservation_state = "completed" if final_phase == "resolved" else final_phase
-    case_phase = "resolved" if final_phase == "resolved" else final_phase
     finalized = finalize_execution(
         DB,
         dispatch=dispatch,
-        terminal_state=final_phase,
-        reservation_state=reservation_state,
-        case_phase=case_phase,
-        release_fence=final_phase == "resolved",
+        outcome=outcome,
         executor_id=claim["executor_id"],
+        fence_token=fence[0],
         detail={
             "writes": result.get("writes"),
             "verification": verify,
             "mutation_outcome": result.get("mutation_outcome"),
+            "before_state": before_state,
         },
+        learning_event=learning_event,
+        jira_events=jira_events,
     )
-    # PR6-AUD-014/015: never report verified success if terminal persistence failed.
     if finalized.get("status") != "ok":
         return {
             "status": "reconciliation_required",
@@ -985,36 +1028,14 @@ def execute_recovery(payload):
         }
 
     if crash_hit("after_finalization"):
-        raise SystemExit("staging_crash_checkpoint:after_finalization")
-
-    if final_phase == "resolved" and verify and verify.get("outcome") == "passed":
-        with closing(sqlite3.connect(DB)) as db, db:
-            db.execute(
-                "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
-                (reserved_incident, json.dumps(verify, sort_keys=True), time.time()),
-            )
-            jira = db.execute(
-                "SELECT jira FROM resolver_cases WHERE id=? AND generation=?",
-                (reserved_incident, generation),
-            ).fetchone()
-        if jira and jira[0]:
-            enqueue_jira(
-                reserved_incident,
-                "comment",
-                {"key": jira[0], "body": f"recovery verified for {dispatch}"},
-                generation=generation,
-            )
-            enqueue_jira(
-                reserved_incident,
-                "transition",
-                {"key": jira[0], "transition_id": "31"},
-                generation=generation,
-            )
+        os._exit(44)
 
     result = {
         **result,
         "claim": {"executor_id": claim["executor_id"], "dispatch": dispatch},
         "finalize": finalized,
+        "outcome": outcome,
+        "before": before_state,
     }
     _touch_heartbeat("recovery", last_op="execute", current_task=dispatch)
     return result
@@ -1338,17 +1359,26 @@ def _startup_reconciliation():
     from resolver.lab_multi_step import reconcile_all_lab_multi_step
 
     try:
-        claims = reconcile_orphaned_claims(DB)
+        claims = reconcile_orphaned_claims(
+            DB,
+            startup_instance_id=EXECUTOR_INSTANCE_ID,
+            active_executor_ids=(),  # this process just started; no prior in-process owners
+        )
         plans = reconcile_all_lab_multi_step(DB)
-        READY["reconciliation"] = True
-        READY.pop("reconciliation_error", None)
-        print(f"startup_reconciliation ok claims={claims.get('status')} plans={plans.get('status')}", flush=True)
+        READY["reconciliation"] = claims.get("status") == "ok"
+        if READY["reconciliation"]:
+            READY.pop("reconciliation_error", None)
+        else:
+            READY["reconciliation_error"] = claims.get("reason")
+        print(
+            f"startup_reconciliation ok claims={claims.get('status')} plans={plans.get('status')} instance={EXECUTOR_INSTANCE_ID}",
+            flush=True,
+        )
         return {"claims": claims, "plans": plans}
     except Exception as exc:
         READY["reconciliation"] = False
         READY["reconciliation_error"] = f"{type(exc).__name__}:{exc}"
         print(f"startup_reconciliation_failed {READY['reconciliation_error']}", flush=True)
-        # Fail closed for readiness, but keep the HTTP server up for diagnosis.
         return {"status": "error", "error": READY["reconciliation_error"]}
 
 

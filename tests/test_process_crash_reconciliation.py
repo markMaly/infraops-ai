@@ -109,7 +109,7 @@ class ProcessCrashReconciliationTests(unittest.TestCase):
         from resolver.execution_admission import claim_execution, reconcile_orphaned_claims
 
         with patch("resolver.execution_admission.trusted_agent_database", return_value=True):
-            out = reconcile_orphaned_claims(self.db)
+            out = reconcile_orphaned_claims(self.db, startup_instance_id="restart-1")
         self.assertEqual(out["status"], "ok")
         self.assertIn(self.dispatch, out["quarantined"])
         self.assertFalse(out["replay"])

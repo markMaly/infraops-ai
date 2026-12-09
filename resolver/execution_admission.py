@@ -36,6 +36,111 @@ TERMINAL_STATES = frozenset(
         "replay_blocked",
     }
 )
+# Authoritative outcome → derived ledger transitions (PR7-AUD-002).
+OUTCOME_CONTRACTS = {
+    "verified_automatic_repair": {
+        "claim": "resolved",
+        "reservation": "completed",
+        "case_phase": "resolved",
+        "release_fence": True,
+        "learning": True,
+        "jira_resolve": True,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "confirmed_no_mutation": {
+        "claim": "failed",
+        "reservation": "failed",
+        "case_phase": "failed",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "observed_recovery": {
+        "claim": "failed",
+        "reservation": "observed_healthy",
+        "case_phase": "observed_healthy",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "blocked_before_dispatch": {
+        "claim": "blocked_stop",
+        "reservation": "blocked_stop",
+        "case_phase": "blocked_stop",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "failed_verification": {
+        "claim": "verification_failed",
+        "reservation": "verification_failed",
+        "case_phase": "verification_failed",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "ambiguous_mutation": {
+        "claim": "quarantined",
+        "reservation": "quarantined",
+        "case_phase": "quarantined",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "reconciliation_required": {
+        "claim": "reconciliation_required",
+        "reservation": "reconciliation_required",
+        "case_phase": "reconciliation_required",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "quarantined": {
+        "claim": "quarantined",
+        "reservation": "quarantined",
+        "case_phase": "quarantined",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "replay_blocked": {
+        "claim": "replay_blocked",
+        "reservation": "replay_blocked",
+        "case_phase": "replay_blocked",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+    "failed": {
+        "claim": "failed",
+        "reservation": "failed",
+        "case_phase": "failed",
+        "release_fence": False,
+        "learning": False,
+        "jira_resolve": False,
+        "prior": frozenset({"executing", "verifying"}),
+    },
+}
+# Map legacy terminal_state names onto outcome contracts for callers.
+LEGACY_TERMINAL_TO_OUTCOME = {
+    "resolved": "verified_automatic_repair",
+    "failed": "failed",
+    "verification_failed": "failed_verification",
+    "blocked_stop": "blocked_before_dispatch",
+    "interrupted": "reconciliation_required",
+    "quarantined": "quarantined",
+    "uncertain": "ambiguous_mutation",
+    "reconciliation_required": "reconciliation_required",
+    "replay_blocked": "replay_blocked",
+}
 UNRESOLVED_RESERVATION_STATES = frozenset(
     {
         "admitted",
@@ -383,20 +488,47 @@ def finalize_execution(
     database,
     *,
     dispatch,
-    terminal_state,
+    executor_id=None,
+    outcome=None,
+    terminal_state=None,
     reservation_state=None,
     case_phase=None,
-    release_fence=False,
+    release_fence=None,
     detail=None,
-    executor_id=None,
+    fence_token=None,
+    learning_event=None,
+    jira_events=None,
     now=None,
 ):
-    """Persist terminal claim outcome after mutation/verification (separate transaction)."""
+    """Persist terminal claim outcome under mandatory executor ownership.
+
+    Prefer ``outcome`` (PR7-AUD-002). Legacy terminal_state is mapped through
+    OUTCOME_CONTRACTS; caller-supplied reservation/case/fence combos that
+    disagree with the contract are rejected.
+    """
     path = Path(database)
     if not isinstance(dispatch, str) or not SHA256.fullmatch(dispatch):
         return {"status": "rejected", "reason": "invalid_dispatch"}
-    if terminal_state not in TERMINAL_STATES:
-        return {"status": "rejected", "reason": "invalid_terminal"}
+    if not isinstance(executor_id, str) or not 0 < len(executor_id) <= 128:
+        return {"status": "rejected", "reason": "executor_id_required"}
+    if outcome is None:
+        if terminal_state not in LEGACY_TERMINAL_TO_OUTCOME:
+            return {"status": "rejected", "reason": "invalid_terminal"}
+        outcome = LEGACY_TERMINAL_TO_OUTCOME[terminal_state]
+    contract = OUTCOME_CONTRACTS.get(outcome)
+    if contract is None:
+        return {"status": "rejected", "reason": "invalid_outcome"}
+    # Derived transitions — reject conflicting caller overrides.
+    if reservation_state is not None and reservation_state != contract["reservation"]:
+        return {"status": "rejected", "reason": "reservation_outcome_mismatch"}
+    if case_phase is not None and case_phase != contract["case_phase"]:
+        return {"status": "rejected", "reason": "case_phase_outcome_mismatch"}
+    if release_fence is not None and bool(release_fence) != bool(contract["release_fence"]):
+        return {"status": "rejected", "reason": "fence_outcome_mismatch"}
+    terminal_state = contract["claim"]
+    reservation_state = contract["reservation"]
+    case_phase = contract["case_phase"]
+    release_fence = contract["release_fence"]
     stamp = time.time() if now is None else now
     if not _finite_nonneg(stamp):
         return {"status": "rejected", "reason": "invalid_clock"}
@@ -411,28 +543,42 @@ def finalize_execution(
         db.execute("BEGIN IMMEDIATE")
         try:
             claim = db.execute(
-                """SELECT state,incident,generation,target,executor_id
+                """SELECT state,incident,generation,target,executor_id,fence_token,operation,policy_version
                    FROM recovery_execution_claims WHERE dispatch=?""",
                 (dispatch,),
             ).fetchone()
             if claim is None:
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": "missing_claim"}
-            prior, incident, generation, target, claim_executor = claim
-            if prior not in ("executing", "verifying"):
+            prior, incident, generation, target, claim_executor, claim_fence, operation, policy = claim
+            if prior not in contract["prior"]:
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": f"claim_state:{prior}"}
-            if executor_id is not None and claim_executor != executor_id:
+            if claim_executor != executor_id:
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": "executor_mismatch"}
+            if fence_token is not None and claim_fence != fence_token:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "fence_token_mismatch"}
+            # Current generation must still match the claim.
+            current = _current_generation(db, incident)
+            if current != generation:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "superseded_generation", "current_generation": current}
             changed = db.execute(
                 """UPDATE recovery_execution_claims SET state=?, observed=?
-                   WHERE dispatch=? AND state=?""",
-                (terminal_state, stamp, dispatch, prior),
+                   WHERE dispatch=? AND state=? AND executor_id=?""",
+                (terminal_state, stamp, dispatch, prior, executor_id),
             ).rowcount
             if changed != 1:
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": "finalize_cas_lost"}
+            detail_blob = {
+                **(detail if isinstance(detail, dict) else {}),
+                "outcome": outcome,
+                "operation": operation,
+                "policy_version": policy,
+            }
             db.execute(
                 """INSERT INTO recovery_execution_journal(dispatch,state,observed,detail)
                    VALUES (?,?,?,?)""",
@@ -440,41 +586,80 @@ def finalize_execution(
                     dispatch,
                     terminal_state,
                     stamp,
-                    json.dumps(detail, sort_keys=True, allow_nan=False) if isinstance(detail, dict) else None,
+                    json.dumps(detail_blob, sort_keys=True, allow_nan=False),
                 ),
             )
-            if reservation_state is not None:
-                res_changed = db.execute(
-                    """UPDATE recovery_reservations SET state=?
-                       WHERE dispatch=? AND state='executing'
-                         AND incident=? AND generation=? AND target=?""",
-                    (reservation_state, dispatch, incident, generation, target),
-                ).rowcount
-                if res_changed != 1:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "reservation_cas_lost"}
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
-                ).fetchone():
-                    db.execute(
-                        """INSERT INTO recovery_reservation_history
-                           (target,incident,generation,dispatch,state,observed)
-                           VALUES (?,?,?,?,?,?)""",
-                        (target, incident, generation, dispatch, reservation_state, stamp),
-                    )
-            if case_phase is not None:
+            res_changed = db.execute(
+                """UPDATE recovery_reservations SET state=?
+                   WHERE dispatch=? AND state='executing'
+                     AND incident=? AND generation=? AND target=?""",
+                (reservation_state, dispatch, incident, generation, target),
+            ).rowcount
+            if res_changed != 1:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "reservation_cas_lost"}
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+            ).fetchone():
                 db.execute(
-                    "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
-                    (case_phase, incident, generation),
+                    """INSERT INTO recovery_reservation_history
+                       (target,incident,generation,dispatch,state,observed)
+                       VALUES (?,?,?,?,?,?)""",
+                    (target, incident, generation, dispatch, reservation_state, stamp),
                 )
+            case_changed = db.execute(
+                "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+                (case_phase, incident, generation),
+            ).rowcount
+            if case_changed != 1:
+                db.execute("ROLLBACK")
+                return {"status": "rejected", "reason": "case_cas_lost"}
             if release_fence:
                 fence_changed = db.execute(
-                    "UPDATE platform_fences SET state=? WHERE dispatch=? AND state='active'",
-                    ("released", dispatch),
+                    """UPDATE platform_fences SET state=?
+                       WHERE dispatch=? AND target=? AND incident=? AND generation=?
+                         AND token=? AND state='active'""",
+                    ("released", dispatch, target, incident, generation, claim_fence),
                 ).rowcount
                 if fence_changed != 1:
                     db.execute("ROLLBACK")
                     return {"status": "rejected", "reason": "fence_release_cas_lost"}
+            # Transactional outbox: learning + Jira events in the same commit (PR7-AUD-009).
+            if contract["learning"] and isinstance(learning_event, dict):
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='staging_learning'"
+                ).fetchone():
+                    db.execute(
+                        "INSERT INTO staging_learning(incident,evidence,observed) VALUES (?,?,?)",
+                        (
+                            incident,
+                            json.dumps(learning_event, sort_keys=True, allow_nan=False),
+                            stamp,
+                        ),
+                    )
+            if contract["jira_resolve"] and isinstance(jira_events, list):
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_outbox'"
+                ).fetchone():
+                    for event in jira_events:
+                        if not isinstance(event, dict):
+                            continue
+                        db.execute(
+                            """INSERT INTO jira_outbox
+                               (incident,generation,action,payload,status,observed,operation_id,correlation_id)
+                               VALUES (?,?,?,?,?,?,?,?)""",
+                            (
+                                incident,
+                                generation,
+                                event.get("action"),
+                                json.dumps(event.get("payload") or {}, sort_keys=True),
+                                "pending",
+                                stamp,
+                                event.get("operation_id") or f"{dispatch}:{event.get('action')}",
+                                event.get("correlation_id")
+                                or f"{incident}:{generation}:{event.get('action')}",
+                            ),
+                        )
             db.commit()
         except Exception:
             try:
@@ -482,7 +667,14 @@ def finalize_execution(
             except Exception:
                 pass
             return {"status": "rejected", "reason": "finalize_exception"}
-    return {"status": "ok", "dispatch": dispatch, "terminal_state": terminal_state}
+    return {
+        "status": "ok",
+        "dispatch": dispatch,
+        "outcome": outcome,
+        "terminal_state": terminal_state,
+        "learning": contract["learning"],
+        "jira_resolve": contract["jira_resolve"],
+    }
 
 
 def load_execution_claim(database, dispatch):
@@ -517,21 +709,51 @@ def load_execution_claim(database, dispatch):
     }
 
 
-def reconcile_orphaned_claims(database):
-    """Startup reconciliation for executing claims without terminal outcome."""
+def reconcile_orphaned_claims(database, *, startup_instance_id=None, active_executor_ids=None):
+    """Startup reconciliation for executing claims without terminal outcome.
+
+    Quarantines only when exclusive startup ownership is established and the
+    claim owner is not among known active executor instance IDs (PR7-AUD-008).
+    """
     path = Path(database)
     if not _trusted_existing_database(path):
         return {"status": "rejected", "reason": "untrusted_database"}
+    if not isinstance(startup_instance_id, str) or not 0 < len(startup_instance_id) <= 128:
+        return {"status": "rejected", "reason": "startup_instance_required", "replay": False}
     ensure_execution_schema(path)
+    active = set(active_executor_ids or ())
     quarantined = []
+    retained = []
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.execute("BEGIN IMMEDIATE")
+        # Exclusive startup lock row.
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS recovery_startup_lock(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                instance_id TEXT NOT NULL,
+                observed REAL NOT NULL
+            )"""
+        )
+        lock = db.execute("SELECT instance_id FROM recovery_startup_lock WHERE id=1").fetchone()
+        stamp = time.time()
+        if lock is None:
+            db.execute(
+                "INSERT INTO recovery_startup_lock VALUES (1,?,?)",
+                (startup_instance_id, stamp),
+            )
+        else:
+            db.execute(
+                "UPDATE recovery_startup_lock SET instance_id=?, observed=? WHERE id=1",
+                (startup_instance_id, stamp),
+            )
         rows = db.execute(
-            """SELECT dispatch FROM recovery_execution_claims
+            """SELECT dispatch,executor_id FROM recovery_execution_claims
                WHERE state IN ('executing','verifying')"""
         ).fetchall()
-        stamp = time.time()
-        for (dispatch,) in rows:
+        for dispatch, owner in rows:
+            if owner in active:
+                retained.append({"dispatch": dispatch, "executor_id": owner, "reason": "owner_still_active"})
+                continue
             db.execute(
                 """UPDATE recovery_execution_claims SET state=?, observed=?
                    WHERE dispatch=? AND state IN ('executing','verifying')""",
@@ -545,8 +767,25 @@ def reconcile_orphaned_claims(database):
             db.execute(
                 """INSERT INTO recovery_execution_journal(dispatch,state,observed,detail)
                    VALUES (?,?,?,?)""",
-                (dispatch, "quarantined", stamp, json.dumps({"reason": "startup_orphan"})),
+                (
+                    dispatch,
+                    "quarantined",
+                    stamp,
+                    json.dumps(
+                        {
+                            "reason": "startup_orphan",
+                            "prior_owner": owner,
+                            "startup_instance_id": startup_instance_id,
+                        }
+                    ),
+                ),
             )
             quarantined.append(dispatch)
         db.commit()
-    return {"status": "ok", "quarantined": quarantined, "replay": False}
+    return {
+        "status": "ok",
+        "quarantined": quarantined,
+        "retained_active": retained,
+        "startup_instance_id": startup_instance_id,
+        "replay": False,
+    }

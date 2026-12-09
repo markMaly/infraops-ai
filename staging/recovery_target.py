@@ -3,7 +3,8 @@
 
 Durable SQLite stores resource state and an authoritative dispatch ledger for
 permanent replay protection. Display history may be pruned; the ledger is not.
-Identity mismatch and corrupt state fail closed without resetting evidence.
+Missing safety tables on an existing database fail closed — never recreate an
+empty dispatch ledger under a retained resource identity.
 """
 from __future__ import annotations
 
@@ -24,10 +25,12 @@ PORT = int(os.environ.get("INFRAOPS_RECOVERY_TARGET_PORT", "8092"))
 DATA = Path(os.environ.get("INFRAOPS_RECOVERY_TARGET_DATA", "/var/lib/infraops-recovery-target"))
 DB_FILE = DATA / "target.sqlite"
 RESOURCE_ID = os.environ.get("INFRAOPS_RECOVERY_TARGET_ID", "recovery-target:staging-v1")
+SCHEMA_VERSION = "recovery-target-v2"
 SHA256 = re.compile(r"^[a-f0-9]{64}$")
 LOCK = threading.RLock()
 STARTED = time.time()
 STORAGE = {"ok": False, "reason": "uninitialized"}
+REQUIRED_TABLES = ("target_meta", "target_state", "dispatch_ledger", "display_history")
 
 
 def _connect():
@@ -38,75 +41,148 @@ def _connect():
     return conn
 
 
+def _table_names(db):
+    return {
+        r[0]
+        for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+
+
+def _create_schema(db):
+    db.execute(
+        """CREATE TABLE target_meta(
+            key TEXT PRIMARY KEY, value TEXT NOT NULL
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE target_state(
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            resource_id TEXT NOT NULL,
+            healthy INTEGER NOT NULL CHECK(healthy IN (0,1)),
+            mutation_count INTEGER NOT NULL CHECK(mutation_count >= 0),
+            last_dispatch TEXT,
+            updated REAL NOT NULL
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE dispatch_ledger(
+            dispatch TEXT PRIMARY KEY,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            mutation_count INTEGER NOT NULL,
+            observed REAL NOT NULL
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE display_history(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            dispatch TEXT NOT NULL,
+            action TEXT NOT NULL,
+            healthy_after INTEGER NOT NULL,
+            mutation_count INTEGER NOT NULL,
+            observed REAL NOT NULL
+        )"""
+    )
+
+
+def _validate_integrity(db):
+    names = _table_names(db)
+    missing = [t for t in REQUIRED_TABLES if t not in names]
+    if missing:
+        return {"ok": False, "reason": "missing_safety_tables", "missing": missing}
+    meta = {
+        r[0]: r[1]
+        for r in db.execute("SELECT key,value FROM target_meta").fetchall()
+    }
+    if meta.get("resource_id") != RESOURCE_ID:
+        return {"ok": False, "reason": "identity_mismatch", "enrolled": meta.get("resource_id")}
+    if meta.get("schema_version") != SCHEMA_VERSION:
+        return {
+            "ok": False,
+            "reason": "schema_version_mismatch",
+            "found": meta.get("schema_version"),
+            "expected": SCHEMA_VERSION,
+        }
+    state = db.execute(
+        "SELECT resource_id,healthy,mutation_count,last_dispatch,updated FROM target_state WHERE id=1"
+    ).fetchone()
+    if state is None:
+        return {"ok": False, "reason": "missing_target_state"}
+    resource_id, healthy, mutation_count, last_dispatch, updated = state
+    if resource_id != RESOURCE_ID:
+        return {"ok": False, "reason": "state_identity_mismatch"}
+    if healthy not in (0, 1):
+        return {"ok": False, "reason": "invalid_healthy"}
+    if type(mutation_count) is not int or mutation_count < 0:
+        return {"ok": False, "reason": "invalid_mutation_count"}
+    if type(updated) not in (int, float):
+        return {"ok": False, "reason": "invalid_updated"}
+    applied = db.execute(
+        "SELECT COUNT(*), COALESCE(MAX(mutation_count),0) FROM dispatch_ledger WHERE outcome='applied'"
+    ).fetchone()
+    applied_count, max_applied = applied
+    if type(applied_count) is not int or type(max_applied) is not int:
+        return {"ok": False, "reason": "invalid_ledger_aggregate"}
+    if max_applied > mutation_count:
+        return {"ok": False, "reason": "mutation_count_behind_ledger"}
+    if last_dispatch is not None:
+        led = db.execute(
+            "SELECT outcome,mutation_count FROM dispatch_ledger WHERE dispatch=?",
+            (last_dispatch,),
+        ).fetchone()
+        if led is None:
+            return {"ok": False, "reason": "last_dispatch_missing_from_ledger"}
+    return {
+        "ok": True,
+        "mutation_count": mutation_count,
+        "healthy": healthy == 1,
+        "applied_ledger_rows": applied_count,
+    }
+
+
 def init_storage():
+    """Explicit first enrollment vs existing DB. Never recreate missing ledgers."""
     global STORAGE
     with LOCK:
         try:
+            fresh = not DB_FILE.exists()
             with closing(_connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS target_meta(
-                        key TEXT PRIMARY KEY, value TEXT NOT NULL
-                    )"""
-                )
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS target_state(
-                        id INTEGER PRIMARY KEY CHECK(id=1),
-                        resource_id TEXT NOT NULL,
-                        healthy INTEGER NOT NULL,
-                        mutation_count INTEGER NOT NULL,
-                        last_dispatch TEXT,
-                        updated REAL NOT NULL
-                    )"""
-                )
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS dispatch_ledger(
-                        dispatch TEXT PRIMARY KEY,
-                        action TEXT NOT NULL,
-                        outcome TEXT NOT NULL,
-                        mutation_count INTEGER NOT NULL,
-                        observed REAL NOT NULL
-                    )"""
-                )
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS display_history(
-                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                        dispatch TEXT NOT NULL,
-                        action TEXT NOT NULL,
-                        healthy_after INTEGER NOT NULL,
-                        mutation_count INTEGER NOT NULL,
-                        observed REAL NOT NULL
-                    )"""
-                )
-                meta = db.execute("SELECT value FROM target_meta WHERE key='resource_id'").fetchone()
-                state = db.execute("SELECT resource_id,healthy,mutation_count FROM target_state WHERE id=1").fetchone()
-                if meta is None and state is None:
+                names = _table_names(db)
+                if fresh or not names:
+                    if names:
+                        db.execute("ROLLBACK")
+                        STORAGE = {"ok": False, "reason": "nonempty_unrecognized_database"}
+                        return
+                    _create_schema(db)
                     db.execute(
                         "INSERT INTO target_meta VALUES ('resource_id', ?)",
                         (RESOURCE_ID,),
+                    )
+                    db.execute(
+                        "INSERT INTO target_meta VALUES ('schema_version', ?)",
+                        (SCHEMA_VERSION,),
                     )
                     db.execute(
                         "INSERT INTO target_state VALUES (1,?,?,?,?,?)",
                         (RESOURCE_ID, 1, 0, None, time.time()),
                     )
                     db.commit()
-                    STORAGE = {"ok": True, "reason": "initialized"}
+                    STORAGE = {"ok": True, "reason": "initialized", "schema_version": SCHEMA_VERSION}
                     return
-                enrolled = meta[0] if meta else None
-                if enrolled != RESOURCE_ID:
+                # Existing database: require full safety schema; never CREATE IF NOT EXISTS.
+                check = _validate_integrity(db)
+                if check.get("ok") is not True:
                     db.execute("ROLLBACK")
-                    STORAGE = {"ok": False, "reason": "identity_mismatch", "enrolled": enrolled}
-                    return
-                if state is None or state[0] != RESOURCE_ID:
-                    db.execute("ROLLBACK")
-                    STORAGE = {"ok": False, "reason": "corrupt_state"}
-                    return
-                if type(state[2]) is not int or state[2] < 0:
-                    db.execute("ROLLBACK")
-                    STORAGE = {"ok": False, "reason": "invalid_mutation_count"}
+                    STORAGE = {"ok": False, **{k: v for k, v in check.items() if k != "ok"}}
                     return
                 db.commit()
-                STORAGE = {"ok": True, "reason": "loaded"}
+                STORAGE = {
+                    "ok": True,
+                    "reason": "loaded",
+                    "schema_version": SCHEMA_VERSION,
+                    "mutation_count": check["mutation_count"],
+                }
         except Exception as exc:
             STORAGE = {"ok": False, "reason": f"storage_error:{type(exc).__name__}"}
 
@@ -123,20 +199,21 @@ def observe():
                 "source": "recovery_target_observe",
             }
         with closing(_connect()) as db:
+            check = _validate_integrity(db)
+            if check.get("ok") is not True:
+                STORAGE["ok"] = False
+                STORAGE["reason"] = check.get("reason")
+                return {
+                    "resource_id": RESOURCE_ID,
+                    "healthy": False,
+                    "mutation_count": None,
+                    "storage_ok": False,
+                    "storage_reason": check.get("reason"),
+                    "source": "recovery_target_observe",
+                }
             row = db.execute(
                 "SELECT resource_id,healthy,mutation_count,last_dispatch,updated FROM target_state WHERE id=1"
             ).fetchone()
-        if row is None or row[0] != RESOURCE_ID:
-            STORAGE["ok"] = False
-            STORAGE["reason"] = "corrupt_state"
-            return {
-                "resource_id": RESOURCE_ID,
-                "healthy": False,
-                "mutation_count": None,
-                "storage_ok": False,
-                "storage_reason": "corrupt_state",
-                "source": "recovery_target_observe",
-            }
         return {
             "resource_id": row[0],
             "healthy": row[1] == 1,
@@ -146,6 +223,29 @@ def observe():
             "storage_ok": True,
             "source": "recovery_target_observe",
         }
+
+
+def readiness():
+    """Separate process liveness from storage readiness for recovery execution."""
+    storage_ok = STORAGE.get("ok") is True
+    obs = observe() if storage_ok else {
+        "healthy": False,
+        "storage_ok": False,
+        "storage_reason": STORAGE.get("reason"),
+        "mutation_count": None,
+    }
+    return {
+        "resource_id": RESOURCE_ID,
+        "service": "infraops-recovery-target",
+        "uptime_seconds": round(time.time() - STARTED, 3),
+        "process_alive": True,
+        "storage_ok": obs.get("storage_ok") is True,
+        "storage_reason": STORAGE.get("reason") if obs.get("storage_ok") is not True else "ok",
+        "application_healthy": obs.get("healthy") is True,
+        "mutation_count": obs.get("mutation_count"),
+        "ready_for_recovery": obs.get("storage_ok") is True,
+        "staging": True,
+    }
 
 
 def mutate(*, action, dispatch):
@@ -160,16 +260,22 @@ def mutate(*, action, dispatch):
                 "reason": STORAGE.get("reason"),
                 "resource_id": RESOURCE_ID,
                 "writes": 0,
+                "mutation_result": "REJECTED_BEFORE_MUTATION",
             }
         with closing(_connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                meta = db.execute("SELECT value FROM target_meta WHERE key='resource_id'").fetchone()
-                if meta is None or meta[0] != RESOURCE_ID:
+                check = _validate_integrity(db)
+                if check.get("ok") is not True:
                     db.execute("ROLLBACK")
                     STORAGE["ok"] = False
-                    STORAGE["reason"] = "identity_mismatch"
-                    return {"status": "identity_mismatch", "writes": 0, "resource_id": RESOURCE_ID}
+                    STORAGE["reason"] = check.get("reason")
+                    return {
+                        "status": "storage_blocked",
+                        "reason": check.get("reason"),
+                        "writes": 0,
+                        "mutation_result": "REJECTED_BEFORE_MUTATION",
+                    }
                 prior = db.execute(
                     "SELECT outcome,mutation_count FROM dispatch_ledger WHERE dispatch=?",
                     (dispatch,),
@@ -182,37 +288,49 @@ def mutate(*, action, dispatch):
                         "writes": 0,
                         "prior_outcome": prior[0],
                         "mutation_count": prior[1],
+                        "mutation_result": "REPLAY_DETECTED",
+                        "dispatch": dispatch,
                     }
                 row = db.execute(
                     "SELECT healthy,mutation_count FROM target_state WHERE id=1 AND resource_id=?",
                     (RESOURCE_ID,),
                 ).fetchone()
-                if row is None:
-                    db.execute("ROLLBACK")
-                    STORAGE["ok"] = False
-                    STORAGE["reason"] = "corrupt_state"
-                    return {"status": "corrupt_state", "writes": 0}
                 healthy, mutation_count = row
+                stamp = time.time()
+                # Persist terminal no-op outcomes so the dispatch never becomes a later mutation.
                 if action in ("heal", "start") and healthy == 1:
-                    db.execute("ROLLBACK")
+                    db.execute(
+                        """INSERT INTO dispatch_ledger(dispatch,action,outcome,mutation_count,observed)
+                           VALUES (?,?,?,?,?)""",
+                        (dispatch, action, "noop_already_healthy", mutation_count, stamp),
+                    )
+                    db.commit()
                     return {
                         "status": "already_healthy",
                         "resource_id": RESOURCE_ID,
                         "writes": 0,
                         "mutation_count": mutation_count,
+                        "mutation_result": "NO_OP",
+                        "dispatch": dispatch,
                     }
                 if action == "fail" and healthy == 0:
-                    db.execute("ROLLBACK")
+                    db.execute(
+                        """INSERT INTO dispatch_ledger(dispatch,action,outcome,mutation_count,observed)
+                           VALUES (?,?,?,?,?)""",
+                        (dispatch, action, "noop_already_failed", mutation_count, stamp),
+                    )
+                    db.commit()
                     return {
                         "status": "already_failed",
                         "resource_id": RESOURCE_ID,
                         "writes": 0,
                         "healthy": False,
                         "mutation_count": mutation_count,
+                        "mutation_result": "NO_OP",
+                        "dispatch": dispatch,
                     }
                 new_healthy = 1 if action in ("heal", "start") else 0
                 new_count = mutation_count + 1
-                stamp = time.time()
                 db.execute(
                     """UPDATE target_state
                        SET healthy=?, mutation_count=?, last_dispatch=?, updated=?
@@ -221,7 +339,7 @@ def mutate(*, action, dispatch):
                 )
                 if db.execute("SELECT changes()").fetchone()[0] != 1:
                     db.execute("ROLLBACK")
-                    return {"status": "cas_lost", "writes": 0}
+                    return {"status": "cas_lost", "writes": 0, "mutation_result": "UNKNOWN"}
                 db.execute(
                     """INSERT INTO dispatch_ledger(dispatch,action,outcome,mutation_count,observed)
                        VALUES (?,?,?,?,?)""",
@@ -232,7 +350,6 @@ def mutate(*, action, dispatch):
                        VALUES (?,?,?,?,?)""",
                     (dispatch, action, new_healthy, new_count, stamp),
                 )
-                # Prune display history only; never delete dispatch_ledger rows.
                 db.execute(
                     """DELETE FROM display_history WHERE seq NOT IN (
                          SELECT seq FROM display_history ORDER BY seq DESC LIMIT 50
@@ -246,13 +363,19 @@ def mutate(*, action, dispatch):
                     "healthy": new_healthy == 1,
                     "mutation_count": new_count,
                     "dispatch": dispatch,
+                    "mutation_result": "CONFIRMED_APPLIED",
                 }
             except Exception as exc:
                 try:
                     db.execute("ROLLBACK")
                 except Exception:
                     pass
-                return {"status": "error", "error": type(exc).__name__, "writes": 0}
+                return {
+                    "status": "error",
+                    "error": type(exc).__name__,
+                    "writes": 0,
+                    "mutation_result": "AMBIGUOUS",
+                }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -285,6 +408,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(503, body)
             code = 200 if body.get("healthy") is True else 503
             return self._json(code, body)
+        if path == "/ready":
+            body = readiness()
+            code = 200 if body.get("ready_for_recovery") is True else 503
+            return self._json(code, body)
         if path == "/metrics":
             obs = observe()
             storage_ok = 1 if obs.get("storage_ok") is True else 0
@@ -313,17 +440,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path == "/identity":
-            return self._json(
-                200,
-                {
-                    "resource_id": RESOURCE_ID,
-                    "service": "infraops-recovery-target",
-                    "uptime_seconds": round(time.time() - STARTED, 3),
-                    "storage_ok": STORAGE.get("ok") is True,
-                    "storage_reason": STORAGE.get("reason"),
-                    "staging": True,
-                },
-            )
+            # Process liveness only — storage corruption must not look ready.
+            body = readiness()
+            code = 200 if body.get("process_alive") else 503
+            # Explicit: HTTP 200 on identity does NOT imply ready_for_recovery.
+            return self._json(code, body)
         if path == "/history":
             if STORAGE.get("ok") is not True:
                 return self._json(503, {"error": STORAGE.get("reason")})
