@@ -2,7 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD (Phase XVIII baseline):** `79db81b02cc9f0e234e0cc420f61b3d4b81cd192`  
-**Current tip:** `e13eadb47e698b2c9b1ab14068d9e72e18fb91b7`  
+**Current tip:** `0024977d25940f6aecd282269fc176a628f18c1f`  
 **Release:** V2.37  
 **Feature freeze:** no merge · no deploy · no unaccepted physical  
 **Updated:** 2026-12-09 Europe/Bratislava
@@ -71,7 +71,7 @@ All **13/13** checks green on `f04f5e19365d469254f652625123e7cb6b015cc4` (branch
 
 | Gate | Decision |
 |------|----------|
-| Software install readiness | **CONDITIONAL GO** (tip `e13eadb` CI pending) |
+| Software install readiness | **CONDITIONAL GO** (tip `f04f5e1` CI green; tip `0024977` CI pending) |
 | Automatic recovery (enrolled isolated software) | **CONDITIONAL GO** (generated write-path + enrollment gate + Docker observed-before proofs) |
 | Automatic recovery Mode 1 production-wide | **NO-GO** (registries empty; physical unaccepted) |
 | Merge / deploy / physical | **NO** |
