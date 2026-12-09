@@ -2,7 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
-**Software tip:** `1a50a7ca2e986ecc75a3515514e2418ba8386ddf`  
+**Software tip:** `1a50a7ca2e986ecc75a3515514e2418ba8386ddf` (follow-on worker-verified E2E on branch HEAD)  
 **Release:** V2.37  
 **Feature freeze:** no merge · no NUC deploy during development · no unaccepted physical · `PRODUCTION_*` empty until accepted  
 **Updated:** 2026-12-09 Europe/Bratislava
@@ -27,6 +27,7 @@
 ## Acceptance evidence
 
 - `tests/test_phase21_verified_recovery_e2e.py` — real authority + enrollment → **resolved** / `verified_automatic_repair` / one mutation / learning+Jira
+- `tests/test_phase21_verified_recovery_e2e.py::test_service_tick_worker_reaches_verified_automatic_repair` — sole-driver `resolver_service_tick` → **resolved**
 - `tests/test_phase20_continuous_worker_e2e.py` — worker sole driver + real authority → **quarantined** uncertainty regression
 - Generated runtime suite updated for mandatory enrollment + declared-empty deps
 - Adapter unit tests: enrollment deny, oversized inventory, management-plane TCP

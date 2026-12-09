@@ -328,6 +328,265 @@ class Phase21VerifiedRecoveryE2ETests(unittest.TestCase):
         self.assertEqual(detail.get("outcome"), "ambiguous_mutation")
         self.assertIs(detail.get("independent_verified"), False)
 
+    def test_service_tick_worker_reaches_verified_automatic_repair(self):
+        """PR21-AUD-006: sole-driver worker tick ends in verified terminal resolution."""
+        import threading
+
+        import test_upgrade_v232 as legacy
+        from cryptography.fernet import Fernet
+        from resolver.infrastructure_knowledge import repair_runbook_classification
+        from resolver.service_recovery import service_operation_identity, service_recovery_proposal
+        import resolver.full_auto_service as full_auto
+        from resolver.executor_guard import executor_dispatch_fence
+        from unittest.mock import Mock
+
+        f = legacy.ResolverTests("test_firing_analysis_then_planning_models_are_separate")
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        os.chmod(f.db, 0o600)
+        with sqlite3.connect(f.db) as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS staging_learning(
+                    id INTEGER PRIMARY KEY, incident TEXT, evidence TEXT, observed REAL);
+                CREATE TABLE IF NOT EXISTS jira_outbox(
+                    incident TEXT, generation INTEGER, action TEXT, payload TEXT,
+                    status TEXT, observed REAL, operation_id TEXT, correlation_id TEXT);
+                """
+            )
+
+        target = {
+            "device": "dns1",
+            "kind": "technitium",
+            "unit": "dns.service",
+            "dns_server": "dns1",
+            "probe_domain": "test.example",
+            "expected_address": "192.168.7.36",
+        }
+        for fn in (
+            service_operation_identity,
+            service_recovery_proposal,
+            repair_runbook_classification,
+        ):
+            f.env[fn.__name__] = fn
+        f.env["resolver_service_target"] = lambda labels: target
+        f.env["resolver_docker_target"] = lambda labels: None
+        f.env["resolver_network_auto_target"] = lambda labels: None
+        f.env["resolver_maintenance_target"] = lambda labels: None
+        f.env["resolver_cloudflare_auto_target"] = lambda labels: None
+        f.env["os_service_full_auto_enabled"] = lambda: True
+        f.env["dns_probe"] = Mock(
+            return_value={
+                "server": "dns1",
+                "rcode": 0,
+                "truncated": False,
+                "answers": ["192.168.7.36"],
+            }
+        )
+        f.env["service_recovery_observe"] = lambda *args: {
+            "status": "stopped",
+            "unit": target["unit"],
+            "sample_time": time.time(),
+        }
+
+        f.event(labels={"alertname": "enrolled dns stopped", "device": "dns1"})
+        f.env["resolver_config"](
+            {**f.env["RESOLVER_DEFAULTS"], "auto_mode": "full", "emergency_stop": False}
+        )
+        self.assertTrue(f.env["resolver_move"]("alert-1", 1, "resolving", "ready for service tick"))
+
+        exe_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(exe_tmp.cleanup)
+        base = Path(exe_tmp.name)
+        os.chmod(base, 0o700)
+        key = base / "rollback.key"
+        key.write_bytes(Fernet.generate_key())
+        key.chmod(0o600)
+
+        enroll_db = str((base / "enroll.sqlite").resolve())
+        release = "f" * 40
+        artifact = "a" * 64
+        digest = enroll.computed_contract_digest("systemd-enrolled-start", "v1")
+        now = time.time()
+        accept = base / "accept.json"
+        accept.write_text(
+            json.dumps(
+                {
+                    "accepted": True,
+                    "target": "systemd-enrolled-start",
+                    "contract_version": "v1",
+                    "release_commit_sha": release,
+                    "artifact_sha256": artifact,
+                    "device_id": "dns1",
+                    "resource_id": "dns.service",
+                    "operation": "start",
+                    "operator": "ops@example.com",
+                    "accepted_at": now - 5,
+                    "expires_at": now + 3600,
+                    "test_evidence": {
+                        "verified": True,
+                        "suite": "phase21-worker",
+                        "observed_at": now - 1,
+                        "operator": "ops@example.com",
+                    },
+                    "contract_sha256": digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(accept, 0o600)
+        enrolled = enroll.enroll(
+            enrollment_database=enroll_db,
+            acceptance_path=str(accept.resolve()),
+            expected_release_commit_sha=release,
+            expected_artifact_sha256=artifact,
+            expected_device_id="dns1",
+            expected_resource_id="dns.service",
+            expected_operation="start",
+            expected_contract_version="v1",
+        )
+        self.assertEqual(enrolled.get("status"), "enrolled", enrolled)
+
+        config = {
+            "type": "ssh",
+            "allow_auto_start": True,
+            "independent_health_enrolled": True,
+            "management_independent": True,
+            "device_fencing": "host-helper-v1",
+            "enrollment_database": enroll_db,
+            "enrollment_target": "systemd-enrolled-start",
+            "enrollment_version": "v1",
+            "release_commit_sha": release,
+            "contract_sha256": digest,
+            "artifact_sha256": artifact,
+            "management": {
+                "device": "dns1",
+                "protocol": "systemd",
+                "endpoint": "dns.service",
+                "expected": {"ActiveState": "active"},
+                "recovery_may_disrupt": False,
+            },
+            "dependencies": [
+                {
+                    "id": "dns-peer",
+                    "device": "dns2",
+                    "protocol": "tcp",
+                    "endpoint": "10.0.0.53:53",
+                }
+            ],
+            "authority_probe_runner": lambda spec: {
+                "ok": True,
+                "healthy": True,
+                "independent": True,
+                "observed": now,
+                "source": "local_reader" if spec.get("protocol") == "systemd" else "trusted_probe",
+                "ActiveState": "active",
+                "Id": "dns.service",
+                "reachable": True,
+                "matched": True,
+            },
+        }
+        before = {"ActiveState": "failed", "InvocationID": "inv-old"}
+        after = {"ActiveState": "active", "InvocationID": "inv-new"}
+        mutations = []
+
+        def state(_cfg=None):
+            # Pre-write identity stays failed; post-mutation independent observe is healthy.
+            return dict(after if mutations else before)
+
+        def ssh(_cfg, command):
+            mutations.append(command)
+            return (0, "applied")
+
+        for key_name, value in {
+            "BASE": base,
+            "LOCK": threading.RLock(),
+            "enrolled_devices": lambda: {"dns1": config},
+            "enrolled_unit": lambda c: "dns.service",
+            "enrolled_service_state": state,
+            "enrolled_ssh": ssh,
+            "save": Mock(),
+            "record": Mock(),
+            "executor_dispatch_fence": lambda target_name, dispatch: executor_dispatch_fence(
+                target_name, dispatch, f.db
+            ),
+            "executor_stop_active": Mock(return_value=False),
+        }.items():
+            p = patch.object(full_auto, key_name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+        def rpc(q):
+            if q.get("_ui") == "list":
+                return []
+            if q.get("_ui") == "full_auto_service_start":
+                return full_auto.full_auto_service_dispatch(q)
+            raise AssertionError(f"unexpected rpc {q!r}")
+
+        f.rpc.side_effect = rpc
+        env = {
+            "INFRAOPS_SERVICE_FULL_AUTO_ENABLED": "1",
+            "INFRAOPS_EXECUTOR_FULL_AUTO_SERVICE": "1",
+            "INFRAOPS_AGENT_STOP_DATABASE": str(Path(f.db).resolve()),
+            "INFRAOPS_AGENT_DATABASE_UID": str(os.geteuid()),
+            "INFRAOPS_EXECUTOR_ID": "phase21-worker:1",
+            "INFRAOPS_EXECUTOR_STOP_FILE": str((base / "absent-stop").resolve()),
+            "INFRAOPS_DEPLOYMENT": "test",
+            "INFRAOPS_JIRA_ENABLED": "0",
+        }
+        settings = dict(f.env["RESOLVER_DEFAULTS"])
+        settings.update({"auto_mode": "full", "emergency_stop": False, "verify_seconds": 120})
+
+        with patch.dict(os.environ, env, clear=False), patch.object(
+            adapters, "executor_stop_active", return_value=False
+        ), patch(
+            "resolver.recovery_authority.unified_executor_stop_active", return_value=False
+        ), patch(
+            "resolver.recovery_authority.trusted_agent_database", return_value=True
+        ), patch(
+            "resolver.execution_admission.unified_executor_stop_active", return_value=False
+        ), patch(
+            "resolver.execution_admission.trusted_agent_database", return_value=True
+        ), patch(
+            "resolver.production_device_adapters.trusted_agent_database", return_value=True
+        ), patch(
+            "resolver.executor_guard.trusted_agent_database", return_value=True
+        ):
+            f.env["resolver_service_tick"](f.case(), target, settings)
+
+        case = f.case()
+        self.assertEqual(len(mutations), 1, mutations)
+        self.assertIn("infraops-device-write", mutations[0])
+        self.assertEqual(case["phase"], "resolved", case.get("detail"))
+
+        with sqlite3.connect(f.db) as db:
+            claims = db.execute(
+                "SELECT dispatch,state FROM recovery_execution_claims"
+            ).fetchall()
+            self.assertEqual(len(claims), 1, claims)
+            dispatch, claim_state = claims[0]
+            self.assertEqual(claim_state, "resolved")
+            journal = db.execute(
+                """SELECT detail FROM recovery_execution_journal
+                   WHERE dispatch=? ORDER BY seq DESC LIMIT 1""",
+                (dispatch,),
+            ).fetchone()
+            reservation = db.execute(
+                "SELECT state FROM recovery_reservations WHERE dispatch=?",
+                (dispatch,),
+            ).fetchone()
+            learning = db.execute("SELECT COUNT(*) FROM staging_learning").fetchone()[0]
+            jira = db.execute("SELECT action,status FROM jira_outbox").fetchall()
+        detail = json.loads(journal[0])
+        self.assertEqual(detail.get("outcome"), "verified_automatic_repair")
+        self.assertIs(detail.get("independent_verified"), True)
+        self.assertEqual(detail.get("mutation", {}).get("outcome"), "confirmed_applied")
+        self.assertEqual(reservation[0], "completed")
+        self.assertEqual(learning, 1)
+        self.assertEqual(jira, [("resolve", "pending")])
+        self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
+        self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
+
 
 if __name__ == "__main__":
     unittest.main()
