@@ -145,3 +145,54 @@ def execute_mode1_enrolled_recovery(**kwargs) -> dict:
     result = contracts.execute_software_contract(**kwargs)
     assert_production_registries_empty()
     return {**result, "production_registries_empty": True}
+
+
+def register_isolated_multi_step_plan(
+    *,
+    enrollment_database: str | Path,
+    acceptance_path: str | Path,
+    expected_release_commit_sha: str,
+    expected_artifact_sha256: str,
+    expected_device_id: str,
+    expected_plan_name: str = "dns-then-app-start-v1",
+    expected_contract_version: str = "v1",
+) -> dict:
+    """Enroll a software multi-step plan without filling PRODUCTION_MULTI_STEP_PLANS."""
+    assert_production_registries_empty()
+    if expected_plan_name not in contracts.SOFTWARE_MULTI_STEP_SPECS:
+        return {"enrolled": False, "status": "rejected", "reason": "unknown_multi_step_plan"}
+    result = enroll.enroll(
+        enrollment_database=str(enrollment_database),
+        acceptance_path=str(acceptance_path),
+        expected_release_commit_sha=expected_release_commit_sha,
+        expected_artifact_sha256=expected_artifact_sha256,
+        expected_device_id=expected_device_id,
+        expected_resource_id=f"plan:{expected_plan_name}",
+        expected_operation="execute_plan",
+        expected_contract_version=expected_contract_version,
+    )
+    assert_production_registries_empty()
+    return result
+
+
+def execute_mode1_enrolled_multi_step(**kwargs) -> dict:
+    """Execute dns→app (or other) multi-step plan gated by enrollment; registries stay empty."""
+    assert_production_registries_empty()
+    enrollment_database = kwargs.get("enrollment_database")
+    if enrollment_database is None:
+        return {
+            "status": "blocked",
+            "reason": "enrollment_database_required",
+            "outcome": "blocked",
+            "production_enrolled": False,
+        }
+    if kwargs.get("device_id") is None:
+        return {
+            "status": "blocked",
+            "reason": "device_id_required",
+            "outcome": "blocked",
+            "production_enrolled": False,
+        }
+    result = contracts.execute_software_multi_step(**kwargs)
+    assert_production_registries_empty()
+    return {**result, "production_registries_empty": True}

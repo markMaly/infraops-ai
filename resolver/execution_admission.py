@@ -1144,7 +1144,7 @@ def reconcile_orphaned_claims(database, *, startup_instance_id=None, active_exec
             )
             db.execute(
                 """UPDATE recovery_reservations SET state=?
-                   WHERE dispatch=? AND state='executing'""",
+                   WHERE dispatch=? AND state IN ('executing','verifying')""",
                 ("quarantined", dispatch),
             )
             db.execute(

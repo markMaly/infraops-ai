@@ -1867,12 +1867,16 @@ def execute_software_multi_step(
     fence_database: str | Path | None = None,
     step_fence_tokens: list[int] | None = None,
     independent_step_verifiers: list[Callable] | None = None,
+    enrollment_database: str | Path | None = None,
+    device_id: str | None = None,
+    release_commit_sha: str | None = None,
 ) -> dict:
     """Durable multi-step recovery with authoritative per-step fencing.
 
     Mutation-capable steps require actual admitted fence tokens and independently
     persisted verification. Arbitrary callbacks returning verified are rejected
-    without independent step evidence.
+    without independent step evidence. When enrollment_database is provided,
+    execution requires a trusted enrollment for execute_plan (PRODUCTION_* stay empty).
     """
     plan = SOFTWARE_MULTI_STEP_SPECS.get(plan_name)
     if plan is None:
@@ -1885,6 +1889,32 @@ def execute_software_multi_step(
         raise ValueError("multi_step_arity")
 
     plan_digest = contract_sha256(multi_step_canonical_payload(plan_name, plan))
+    if enrollment_database is not None:
+        try:
+            from . import enrollment_lifecycle as enroll
+        except ImportError:
+            import sys
+
+            enroll = sys.modules[__name__]
+        if device_id is None:
+            return {"status": "blocked", "reason": "device_id_required", "outcome": "blocked"}
+        enrolled = enroll.require_execution_enrollment(
+            enrollment_database,
+            target=plan_name,
+            version=plan["version"],
+            resource_id=f"plan:{plan_name}",
+            operation="execute_plan",
+            device_id=device_id,
+            release_commit_sha=release_commit_sha,
+            contract_sha256=plan_digest,
+        )
+        if enrolled.get("allowed") is not True:
+            return {
+                "status": "blocked",
+                "reason": enrolled.get("reason") or "enrollment_denied",
+                "outcome": "blocked",
+                "production_enrolled": False,
+            }
     if fence_database is None:
         return {"status": "blocked", "reason": "fence_database_required", "outcome": "blocked"}
     try:
