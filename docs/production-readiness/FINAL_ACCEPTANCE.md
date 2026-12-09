@@ -1,10 +1,10 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XXI in progress — enrollment + verified path + AUD-007 worker + post-mutation verify/finalize + Mode 1 enrollment rollback + Mode 2/3 hermetic; live NUC / PRODUCTION_* fill / physical NO-GO**  
+**Software RC status: Phase XXI hermetic CONDITIONAL GO — verified path + AUD-007 worker + Mode 1–3 + multi-step/Jira/Memory + correlation/UI/metrics/process-identity/adapters inventory; live NUC / PRODUCTION_* fill / physical NO-GO**  
 **Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`**  
 **M6.9 Stability run `48380513245`: success on audited tip**  
-**Prior green tip: `22af9a18526366b3fa93e49196afa51216d36fd8` (15/15) — see `PHASE21_STATUS.md`; no merge/deploy**  
+**Prior green tip: `8547be3af556b5c25597985efd0b5be892bc6f80` (15/15) — see `PHASE21_STATUS.md`; no merge/deploy**  
 **Phase XX status: see `PHASE20_STATUS.md`**  
 **Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  

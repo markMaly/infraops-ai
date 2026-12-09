@@ -23,7 +23,7 @@ Phase XV: independent verifier observations (not transport copies), authoritativ
 
 Phase XVII–XVIII: staging close ack consumes structured verification dicts **and** consistent execution claim/journal terminals; tip `4c19850` baseline CI green. Production write column remains **NO-GO** / enrollment-gated; empty `PRODUCTION_*` registries intentional. Stubs are not completed adapters. NUC deploy commands prepared only — not executed.
 
-Phase XXI: hermetic generated-runtime continuous worker (AUD-007) proves enrolled systemd start via dual OS processes in CI. Post-mutation verifying claim + verified-only write success. Mode 1 software rollback via enrollment registration (AUD-008) — `PRODUCTION_*` stay empty. Live Technitium/Ubuntu/Docker production writes remain enrollment-gated / NO-GO until operator acceptance.
+Phase XXI: hermetic generated-runtime continuous worker (AUD-007) proves enrolled systemd start via dual OS processes in CI. Post-mutation verifying claim + verified-only write success. Mode 1 software rollback via enrollment registration (AUD-008) — `PRODUCTION_*` stay empty. Adapter priority inventory (`resolver/adapter_priority.py`) orders systemd→Docker→Technitium→Grafana/Prom→CF tunnel→MikroTik using **existing** RPCs/APIs only; physical writes stay blocked / NO-GO; no invented endpoints. Live Technitium/Ubuntu/Docker production writes remain enrollment-gated / NO-GO until operator acceptance.
 
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|

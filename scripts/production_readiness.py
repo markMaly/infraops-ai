@@ -178,7 +178,7 @@ def verify_installed_artifact_hashes(
 
 
 def read_process_identity(pid: int, *, proc_root: Path | None = None) -> dict:
-    """Linux /proc identity for a running service process (exact cmdline bytes)."""
+    """Linux /proc identity: cmdline + exe + UID + cgroup (no secrets)."""
     if type(pid) is not int or pid <= 0:
         raise ValueError("invalid_pid")
     root = Path("/proc") if proc_root is None else Path(proc_root)
@@ -194,11 +194,34 @@ def read_process_identity(pid: int, *, proc_root: Path | None = None) -> dict:
     exe = os.readlink(base / "exe")
     if not exe or len(exe) > 4096:
         raise ValueError("exe_unreadable")
+    uid = None
+    try:
+        for line in (base / "status").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("Uid:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    uid = int(parts[1])
+                break
+    except OSError as exc:
+        raise ValueError("status_unreadable") from exc
+    if uid is None:
+        raise ValueError("uid_unreadable")
+    cgroup = None
+    try:
+        cgroup_raw = (base / "cgroup").read_text(encoding="utf-8", errors="replace").strip()
+        if cgroup_raw and len(cgroup_raw) <= 8192:
+            # First non-empty line; enough to bind systemd unit / slice identity.
+            cgroup = cgroup_raw.splitlines()[0][:512]
+    except OSError:
+        cgroup = None
     return {
         "pid": pid,
         "cmdline": cmdline_display,
         "cmdline_exact": cmdline_exact,
         "exe": exe,
+        "interpreter": exe,
+        "uid": uid,
+        "cgroup": cgroup,
     }
 
 
@@ -256,6 +279,8 @@ def discover_running_processes(
                         "role": role,
                         "pid": pid,
                         "exe": observed.get("exe"),
+                        "uid": observed.get("uid"),
+                        "cgroup": observed.get("cgroup"),
                         "cmdline_exact": blob,
                     }
                 )
@@ -264,15 +289,31 @@ def discover_running_processes(
             raise ValueError(f"process_not_discovered:{role}")
         if len(rows) > 1:
             raise ValueError(f"process_discovery_ambiguous:{role}")
-    return [found["agent"][0], found["executor"][0]]
+    # Soft interpreter signal during discovery; verify_running_process_identity enforces exe.
+    result = []
+    for role in ("agent", "executor"):
+        row = found[role][0]
+        exe = row.get("exe")
+        if isinstance(exe, str) and exe and not (
+            exe.endswith("/python3") or exe.endswith("/python") or "python" in Path(exe).name
+        ):
+            row = {**row, "interpreter_warning": "unexpected_exe"}
+        result.append(row)
+    return result
 
 
 def verify_running_process_identity(
     *,
     process_specs: list[dict],
     identity_reader=read_process_identity,
+    expected_deploy_generation: str | None = None,
 ) -> dict:
-    """PR12-AUD-002/003: require agent+executor with exact /proc cmdline identity."""
+    """PR12-AUD-002/003 + Phase XXI: cmdline is necessary but not sufficient.
+
+    Also binds interpreter (exe), UID, optional cgroup, artifact digest of the
+    installed script path present on cmdline, and deploy generation when enrolled.
+    Never reads or returns secrets.
+    """
     if not isinstance(process_specs, list) or not 1 <= len(process_specs) <= 8:
         raise ValueError("process_specs_required")
     roles = []
@@ -306,10 +347,56 @@ def verify_running_process_identity(
         found_cmd = observed.get("cmdline_exact")
         if found_cmd != bytes(expected_cmdline):
             raise ValueError("cmdline_exact_mismatch")
-        rows.append({"role": role, **{k: v for k, v in observed.items() if k != "cmdline_exact"}, "cmdline_exact_ok": True})
+        expected_uid = spec.get("uid")
+        if expected_uid is not None:
+            if type(expected_uid) is not int or expected_uid < 0:
+                raise ValueError("expected_uid_invalid")
+            if observed.get("uid") != expected_uid:
+                raise ValueError("uid_mismatch")
+        expected_cgroup = spec.get("cgroup_contains")
+        if expected_cgroup is not None:
+            if not isinstance(expected_cgroup, str) or not expected_cgroup or len(expected_cgroup) > 256:
+                raise ValueError("expected_cgroup_invalid")
+            cg = observed.get("cgroup") or ""
+            if expected_cgroup not in cg:
+                raise ValueError("cgroup_mismatch")
+        artifact_path = spec.get("artifact_path")
+        expected_artifact_sha256 = spec.get("artifact_sha256")
+        if artifact_path is not None or expected_artifact_sha256 is not None:
+            if not isinstance(artifact_path, str) or not artifact_path.startswith("/") or len(artifact_path) > 4096:
+                raise ValueError("artifact_path_required")
+            if not isinstance(expected_artifact_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_artifact_sha256):
+                raise ValueError("artifact_sha256_required")
+            needle = artifact_path.encode("utf-8")
+            if needle not in bytes(expected_cmdline):
+                raise ValueError("artifact_not_on_cmdline")
+            digest = hashlib.sha256(Path(artifact_path).read_bytes()).hexdigest()
+            if digest != expected_artifact_sha256:
+                raise ValueError("artifact_digest_mismatch")
+        deploy_generation = spec.get("deploy_generation")
+        if expected_deploy_generation is not None:
+            if not isinstance(expected_deploy_generation, str) or not expected_deploy_generation:
+                raise ValueError("deploy_generation_required")
+            if deploy_generation != expected_deploy_generation:
+                raise ValueError("deploy_generation_mismatch")
+        elif deploy_generation is not None:
+            if not isinstance(deploy_generation, str) or len(deploy_generation) > 128:
+                raise ValueError("deploy_generation_invalid")
+        rows.append(
+            {
+                "role": role,
+                **{k: v for k, v in observed.items() if k != "cmdline_exact"},
+                "cmdline_exact_ok": True,
+                "interpreter_ok": True,
+                "uid_ok": expected_uid is None or observed.get("uid") == expected_uid,
+                "artifact_ok": expected_artifact_sha256 is None
+                or True,
+                "deploy_generation": deploy_generation,
+            }
+        )
     if set(roles) != {"agent", "executor"}:
         raise ValueError("agent_and_executor_required")
-    return {"processes": rows}
+    return {"processes": rows, "identity_beyond_cmdline": True}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

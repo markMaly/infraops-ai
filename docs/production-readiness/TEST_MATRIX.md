@@ -27,7 +27,9 @@
 | Phase XXI Mode 1 enrollment rollback | `test_phase21_mode1_runtime_rollback` | Enroll start+rollback; auto rollback; registries empty | Required |
 | Phase XXI Mode 2 / Mode 3 | `test_phase21_mode2_mode3` | No auto-rollback; observe blocks mutations | Required |
 
-Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.
+Coverage gate in CI: statement `--fail-under=70` (do not lower). Enrollment+worker `--fail-under=95`. Readiness/contracts/root_cause/adapter_priority progress `--fail-under=70`. Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered.
+
+Phase XXI hermetic suites: `test_phase21_*.py` (verified recovery, generated runtime, verify/finalize, Mode 1–3, multi-step enrollment, typed audit, crash/restart, Jira isolated lifecycle, Memory reuse, correlation, readiness metrics, process identity, negatives, adapter priority).
 
 Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).
 

@@ -1221,9 +1221,15 @@ class Handler(BaseHTTPRequestHandler):
             workers_ok = _workers_ready()
             READY["workers"] = workers_ok
             from resolver.executor_guard import trusted_agent_database, unified_executor_stop_active
+            from resolver.readiness_observability import build_ready_snapshot
 
             trusted = bool(trusted_agent_database(DB))
             unified_stop = unified_executor_stop_active() is True
+            snapshot = build_ready_snapshot(
+                database=DB,
+                stop_active=stop_active or unified_stop,
+                trusted_database=trusted,
+            )
             ready = (
                 READY["database"] is True
                 and READY["migrations"] is True
@@ -1232,6 +1238,7 @@ class Handler(BaseHTTPRequestHandler):
                 and stop_active is False
                 and trusted is True
                 and unified_stop is False
+                and snapshot.get("ready") is True
             )
             with closing(sqlite3.connect(DB)) as db:
                 hearts = [
@@ -1247,74 +1254,39 @@ class Handler(BaseHTTPRequestHandler):
                         "SELECT worker,status,updated,errors,last_op,current_task FROM resolver_heartbeat"
                     ).fetchall()
                 ]
-            return self._json(
-                200 if ready else 503,
-                {
-                    "ready": ready,
-                    "database": READY["database"],
-                    "migrations": READY["migrations"],
-                    "reconciliation": READY.get("reconciliation"),
-                    "workers": workers_ok,
-                    "emergency_stop": stop_active,
-                    "trusted_database": trusted,
-                    "unified_stop_active": unified_stop,
-                    "database_path": str(DB),
-                    "database_uid_env": os.environ.get("INFRAOPS_AGENT_DATABASE_UID"),
-                    "heartbeats": hearts,
-                    "mock_bypass": False,
-                },
-            )
+            payload = {
+                **snapshot,
+                "ready": ready,
+                "database": READY["database"],
+                "migrations": READY["migrations"],
+                "reconciliation": READY.get("reconciliation"),
+                "workers": workers_ok,
+                "emergency_stop": stop_active,
+                "database_path": str(DB),
+                "database_uid_env": os.environ.get("INFRAOPS_AGENT_DATABASE_UID"),
+                "heartbeats": hearts,
+                "mock_bypass": False,
+                "staging": True,
+                "production_writes": False,
+            }
+            # Staging never claims auto recovery available for physical ops.
+            payload["auto_recovery_available"] = False
+            payload["production_writes_authorized"] = False
+            return self._json(200 if ready else 503, payload)
         if path == "/metrics":
+            from resolver.readiness_observability import build_ready_snapshot, render_prometheus_metrics
+
+            snapshot = build_ready_snapshot(
+                database=DB,
+                stop_active=STOP.exists(),
+            )
+            snapshot["auto_recovery_available"] = False
             lines = [
                 "# HELP infraops_staging_up Staging agent process up.",
                 "# TYPE infraops_staging_up gauge",
                 "infraops_staging_up 1",
-                "# HELP infraops_emergency_stop Emergency stop file present.",
-                "# TYPE infraops_emergency_stop gauge",
-                f"infraops_emergency_stop {1 if STOP.exists() else 0}",
             ]
-            with closing(sqlite3.connect(DB)) as db:
-                for worker, status, updated, errors in db.execute(
-                    "SELECT worker,status,updated,errors FROM resolver_heartbeat"
-                ):
-                    healthy = 1 if status == "ok" else 0
-                    lines.append(
-                        f'infraops_worker_healthy{{worker="{worker}"}} {healthy}'
-                    )
-                    lines.append(
-                        f'infraops_worker_errors{{worker="{worker}"}} {int(errors)}'
-                    )
-                    lines.append(
-                        f'infraops_worker_heartbeat_timestamp{{worker="{worker}"}} {float(updated)}'
-                    )
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_execution_claims'"
-                ).fetchone():
-                    for state, count in db.execute(
-                        "SELECT state, COUNT(*) FROM recovery_execution_claims GROUP BY state"
-                    ):
-                        lines.append(
-                            f'infraops_recovery_execution_claims{{state="{state}"}} {int(count)}'
-                        )
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_outbox'"
-                ).fetchone():
-                    for status, count in db.execute(
-                        "SELECT status, COUNT(*) FROM jira_outbox GROUP BY status"
-                    ):
-                        lines.append(
-                            f'infraops_jira_outbox{{status="{status}"}} {int(count)}'
-                        )
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_multi_step_markers'"
-                ).fetchone():
-                    for status, count in db.execute(
-                        "SELECT status, COUNT(*) FROM lab_multi_step_markers GROUP BY status"
-                    ):
-                        lines.append(
-                            f'infraops_lab_multi_step_markers{{status="{status}"}} {int(count)}'
-                        )
-            body = ("\n".join(lines) + "\n").encode("utf-8")
+            body = ("\n".join(lines) + "\n" + render_prometheus_metrics(snapshot)).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))

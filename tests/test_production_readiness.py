@@ -105,6 +105,9 @@ class ProductionReadinessTests(unittest.TestCase):
                     return {
                         "pid": pid,
                         "exe": spec["exe"],
+                        "interpreter": spec["exe"],
+                        "uid": 0,
+                        "cgroup": "0::/system.slice/infraops.service",
                         "cmdline": " ".join(spec["cmdline_argv"]),
                         "cmdline_exact": exact,
                     }
@@ -634,6 +637,8 @@ class ProductionReadinessTests(unittest.TestCase):
                 b"\x00".join([exe.encode(), str(script.resolve()).encode()]) + b"\x00"
             )
             (base / "exe").symlink_to(exe)
+            (base / "status").write_text("Name:\tpython3\nUid:\t0\t0\t0\t0\n", encoding="utf-8")
+            (base / "cgroup").write_text("0::/system.slice/infraops.service\n", encoding="utf-8")
         return proc
 
     def test_discover_running_processes_exact_paths(self):
@@ -670,6 +675,8 @@ class ProductionReadinessTests(unittest.TestCase):
                 b"\x00".join([b"/usr/bin/python3", str(agent.resolve()).encode()]) + b"\x00"
             )
             (dup / "exe").symlink_to("/usr/bin/python3")
+            (dup / "status").write_text("Name:\tpython3\nUid:\t0\t0\t0\t0\n", encoding="utf-8")
+            (dup / "cgroup").write_text("0::/system.slice/infraops.service\n", encoding="utf-8")
             with self.assertRaises(ValueError) as ctx:
                 ready.discover_running_processes(
                     agent_path=str(agent.resolve()),

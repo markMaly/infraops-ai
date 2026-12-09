@@ -130,3 +130,45 @@ def first_write_deferred_for_storm(case, storm_links, candidates, now):
     if not isinstance(link,dict) or link.get("suppress_child") is not False:
         return 0
     return upstream_wait_seconds(case,candidates,now)
+
+
+def multi_app_correlation_plan(cases, dependencies, now, window=300):
+    """Plan recovery order for multi-app alerts sharing one enrolled upstream.
+
+    Children remain independent episodes (alerts are never closed/suppressed).
+    Duplicate downstream *restarts* are denied: only the upstream may be the
+    first mutation candidate; children defer writes while the parent is active.
+    """
+    correlations = root_cause_candidates(cases, dependencies, now, window=window)
+    storm = storm_parent_links(correlations, cases)
+    by_id = {c["id"]: c for c in cases if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    upstream_ids = []
+    deferred = []
+    for child_id, link in storm.items():
+        parent_id = link.get("parent_incident")
+        if parent_id in by_id and parent_id not in upstream_ids:
+            upstream_ids.append(parent_id)
+        deferred.append(
+            {
+                "incident": child_id,
+                "generation": by_id.get(child_id, {}).get("generation"),
+                "parent_incident": parent_id,
+                "parent_generation": link.get("parent_generation"),
+                "defer_first_write": True,
+                "authorized_restart": False,
+            }
+        )
+    ordered = prioritize_due_cases(
+        [c for c in cases if isinstance(c, dict) and c.get("id") in set(upstream_ids) | {d["incident"] for d in deferred}],
+        correlations,
+    )
+    return {
+        "correlations": correlations,
+        "storm_links": storm,
+        "upstream_first": [c["id"] for c in ordered if c["id"] in upstream_ids],
+        "deferred_children": deferred,
+        "suppress_duplicate_downstream_restarts": True,
+        "restart_all_downstream": False,
+        "authorized_mutations": [],
+        "authority": "none",
+    }

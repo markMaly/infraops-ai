@@ -518,14 +518,25 @@ async function readinessPage(root){
   const stop=r.unified_stop_active===true;
   const unresolved=Number.isFinite(r.unresolved_claims)?r.unresolved_claims:'Unavailable';
   const quarantined=Number.isFinite(r.quarantined_claims)?r.quarantined_claims:'Unavailable';
+  const verifying=Number.isFinite(r.verifying_pending_claims)?r.verifying_pending_claims:'Unavailable';
+  const enrollment=Number.isFinite(r.enrollment_active)?r.enrollment_active:'Unavailable';
+  const jira=Number.isFinite(r.jira_backlog)?r.jira_backlog:'Unavailable';
   const mode=typeof r.recovery_mode==='string'?r.recovery_mode:'unknown';
   const writes=r.production_writes_authorized===true;
+  const opsBlocked=r.ops_blocked===true||writes!==true||stop===true||quarantined>0||verifying>0||mode==='off'||mode==='observe'||mode==='unknown';
+  // Never claim auto recovery available when all ops are blocked.
+  const autoAvail=r.auto_recovery_available===true&&opsBlocked===false;
   const items=[
    ['Ready',ready?'Yes':'No',ready?'success':'error'],
    ['Emergency stop',stop?'Engaged':'Clear',stop?'warn':'success'],
    ['Unresolved claims',String(unresolved),unresolved===0?'success':(unresolved==='Unavailable'?'':'warn')],
    ['Quarantined claims',String(quarantined),quarantined===0?'success':(quarantined==='Unavailable'?'':'warn')],
+   ['Verify pending',String(verifying),verifying===0?'success':(verifying==='Unavailable'?'':'warn')],
+   ['Enrollment active',String(enrollment),''],
+   ['Jira backlog',String(jira),jira===0?'success':(jira==='Unavailable'?'':'warn')],
    ['Recovery mode',mode,''],
+   ['Ops blocked',opsBlocked?'Yes':'No',opsBlocked?'warn':'success'],
+   ['Auto recovery available',autoAvail?'Yes':'No',autoAvail?'success':'warn'],
    ['Physical writes authorized',writes?'Yes':'No',writes?'error':'success'],
   ];
   for(const [title,value,cls] of items){const c=card(title);c.append(el('div',value,'metric'+(cls?' '+cls:'')));grid.append(c);}

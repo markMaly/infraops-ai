@@ -85,6 +85,9 @@ READY_ROUTE = '''
             trusted = False
             unresolved = 0
             quarantined = 0
+            verifying_pending = 0
+            enrollment_active = 0
+            jira_backlog = 0
             recovery_mode = None
             try:
                 trusted = bool(trusted_agent_database(db_path))
@@ -97,6 +100,9 @@ READY_ROUTE = '''
                             quarantined = int(db.execute(
                                 "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='quarantined'"
                             ).fetchone()[0])
+                            verifying_pending = int(db.execute(
+                                "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='verifying'"
+                            ).fetchone()[0])
                         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_settings'").fetchone():
                             row = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 1").fetchone()
                             if row:
@@ -105,6 +111,14 @@ READY_ROUTE = '''
                                     mode = settings.get('auto_mode')
                                     if isinstance(mode, str) and mode in ('off','safe','full','observe'):
                                         recovery_mode = mode
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_outbox'").fetchone():
+                            jira_backlog = int(db.execute(
+                                "SELECT COUNT(*) FROM jira_outbox WHERE status IN ('pending','claimed','uncertain')"
+                            ).fetchone()[0])
+                        elif db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_delivery'").fetchone():
+                            jira_backlog = int(db.execute(
+                                "SELECT COUNT(*) FROM jira_delivery WHERE state IN ('claimed','uncertain','read_retry')"
+                            ).fetchone()[0])
             except Exception:
                 trusted = False
             deployed_release = os.environ.get('INFRAOPS_DEPLOYED_COMMIT')
@@ -115,18 +129,34 @@ READY_ROUTE = '''
             ):
                 deployed_release = None
             ready = (stop_active is False) and trusted is True and unresolved == 0
+            production_writes_authorized = False
+            ops_blocked = (
+                stop_active is True
+                or trusted is not True
+                or quarantined > 0
+                or verifying_pending > 0
+                or recovery_mode in (None, 'off', 'observe')
+                or production_writes_authorized is not True
+            )
+            # Never claim auto recovery available when all ops are blocked.
+            auto_recovery_available = (ops_blocked is False) and recovery_mode == 'full'
             payload = {
                 "ready": ready,
                 "unified_stop_active": stop_active,
                 "trusted_database": trusted,
                 "unresolved_claims": unresolved,
                 "quarantined_claims": quarantined,
+                "verifying_pending_claims": verifying_pending,
+                "enrollment_active": enrollment_active,
+                "jira_backlog": jira_backlog,
+                "ops_blocked": ops_blocked,
+                "auto_recovery_available": auto_recovery_available,
                 "version": "2.37",
                 "installed_version": "2.37",
                 "deployed_release": deployed_release,
                 "recovery_mode": recovery_mode,
                 "adapter_acceptance": "unenrolled",
-                "production_writes_authorized": False,
+                "production_writes_authorized": production_writes_authorized,
             }
             body = json.dumps(payload, sort_keys=True).encode()
             self.send_response(200 if ready else 503)

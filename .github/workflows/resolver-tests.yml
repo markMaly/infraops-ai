@@ -44,7 +44,7 @@ jobs:
             --include='resolver/enrollment_lifecycle.py,resolver/worker_diagnostics.py' \
             | tee safety-critical-coverage.txt
           coverage report -m --fail-under=70 \
-            --include='scripts/production_readiness.py,resolver/software_rollback_contracts.py' \
+            --include='scripts/production_readiness.py,resolver/software_rollback_contracts.py,resolver/readiness_observability.py,resolver/root_cause.py,resolver/adapter_priority.py' \
             | tee -a safety-critical-coverage.txt
       - if: always()
         name: Branch coverage report

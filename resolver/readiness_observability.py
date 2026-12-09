@@ -1,0 +1,241 @@
+"""Hermetic readiness snapshot + Prometheus text for Phase XXI UI/metrics.
+
+Observation only — never authorizes writes. ``auto_recovery_available`` is True
+only when Emergency Stop is clear, DB trusted, no quarantine/verify-pending
+blockers, recovery mode permits automation, and production writes are not
+universally blocked.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+
+def _count(db, sql: str) -> int:
+    row = db.execute(sql).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def _table_exists(db, name: str) -> bool:
+    return bool(
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (name,),
+        ).fetchone()
+    )
+
+
+def build_ready_snapshot(
+    *,
+    database: str | Path | None = None,
+    stop_active: bool | None = None,
+    trusted_database: bool | None = None,
+    now: float | None = None,
+) -> dict:
+    """Assemble /ready fields for worker/enrollment/claims/Jira observation."""
+    stamp = time.time() if now is None else now
+    db_path = Path(
+        database
+        if database is not None
+        else os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", "")
+    )
+    if stop_active is None:
+        try:
+            from .executor_guard import unified_executor_stop_active
+
+            stop_active = unified_executor_stop_active() is True
+        except Exception:
+            stop_active = True
+    if trusted_database is None:
+        try:
+            from .executor_guard import trusted_agent_database
+
+            trusted_database = bool(trusted_agent_database(db_path))
+        except Exception:
+            trusted_database = False
+
+    unresolved = 0
+    quarantined = 0
+    verifying_pending = 0
+    executing = 0
+    enrollment_active = 0
+    jira_backlog = 0
+    recovery_mode = None
+    worker_heartbeats = []
+    workers_ok = None
+
+    if trusted_database and db_path.is_file():
+        try:
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                if _table_exists(db, "recovery_execution_claims"):
+                    unresolved = _count(
+                        db,
+                        "SELECT COUNT(*) FROM recovery_execution_claims "
+                        "WHERE state IN ('executing','verifying','quarantined','reconciliation_required')",
+                    )
+                    quarantined = _count(
+                        db,
+                        "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='quarantined'",
+                    )
+                    verifying_pending = _count(
+                        db,
+                        "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='verifying'",
+                    )
+                    executing = _count(
+                        db,
+                        "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='executing'",
+                    )
+                if _table_exists(db, "resolver_settings"):
+                    row = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 1").fetchone()
+                    if row:
+                        settings = json.loads(row[0])
+                        if isinstance(settings, dict):
+                            mode = settings.get("auto_mode")
+                            if isinstance(mode, str) and mode in ("off", "safe", "full", "observe"):
+                                recovery_mode = mode
+                if _table_exists(db, "resolver_heartbeat"):
+                    worker_heartbeats = [
+                        {
+                            "worker": r[0],
+                            "status": r[1],
+                            "updated": r[2],
+                            "errors": r[3],
+                        }
+                        for r in db.execute(
+                            "SELECT worker,status,updated,errors FROM resolver_heartbeat"
+                        ).fetchall()
+                    ]
+                    workers_ok = all(h.get("status") == "ok" for h in worker_heartbeats) if worker_heartbeats else None
+                # Enrollment store may be separate; count local enrollment table if present.
+                if _table_exists(db, "contract_enrollments"):
+                    enrollment_active = _count(
+                        db,
+                        "SELECT COUNT(*) FROM contract_enrollments WHERE revoked_at IS NULL",
+                    )
+                elif _table_exists(db, "enrollments"):
+                    enrollment_active = _count(
+                        db,
+                        "SELECT COUNT(*) FROM enrollments WHERE status='enrolled'",
+                    )
+                if _table_exists(db, "jira_outbox"):
+                    jira_backlog = _count(
+                        db,
+                        "SELECT COUNT(*) FROM jira_outbox WHERE status IN ('pending','claimed','uncertain')",
+                    )
+                elif _table_exists(db, "jira_delivery"):
+                    jira_backlog = _count(
+                        db,
+                        "SELECT COUNT(*) FROM jira_delivery WHERE state IN ('claimed','uncertain','read_retry')",
+                    )
+        except Exception:
+            trusted_database = False
+
+    production_writes_authorized = False  # physical / unaccepted always blocked here
+    ops_blocked = (
+        stop_active is True
+        or trusted_database is not True
+        or quarantined > 0
+        or verifying_pending > 0
+        or recovery_mode in (None, "off", "observe")
+        or production_writes_authorized is not True
+    )
+    # Never claim auto recovery available when all ops are blocked.
+    auto_recovery_available = ops_blocked is False and recovery_mode == "full"
+    ready = stop_active is False and trusted_database is True and unresolved == 0
+
+    deployed_release = os.environ.get("INFRAOPS_DEPLOYED_COMMIT")
+    if not (
+        isinstance(deployed_release, str)
+        and len(deployed_release) == 40
+        and all(c in "0123456789abcdef" for c in deployed_release)
+    ):
+        deployed_release = None
+
+    return {
+        "ready": ready,
+        "unified_stop_active": bool(stop_active),
+        "trusted_database": bool(trusted_database),
+        "unresolved_claims": unresolved,
+        "quarantined_claims": quarantined,
+        "verifying_pending_claims": verifying_pending,
+        "executing_claims": executing,
+        "enrollment_active": enrollment_active,
+        "jira_backlog": jira_backlog,
+        "recovery_mode": recovery_mode,
+        "workers_ok": workers_ok,
+        "worker_heartbeats": worker_heartbeats,
+        "ops_blocked": ops_blocked,
+        "auto_recovery_available": auto_recovery_available,
+        "production_writes_authorized": production_writes_authorized,
+        "adapter_acceptance": "unenrolled",
+        "deployed_release": deployed_release,
+        "version": "2.37",
+        "installed_version": "2.37",
+        "observed": stamp,
+        "authority": "none",
+    }
+
+
+def render_prometheus_metrics(snapshot: dict) -> str:
+    """Render Prometheus exposition format from a readiness snapshot."""
+    if not isinstance(snapshot, dict):
+        raise ValueError("invalid_snapshot")
+
+    def gauge(name: str, value, *, help_text: str, labels: dict | None = None) -> list[str]:
+        label = ""
+        if labels:
+            parts = ",".join(f'{k}="{v}"' for k, v in sorted(labels.items()))
+            label = "{" + parts + "}"
+        return [
+            f"# HELP {name} {help_text}",
+            f"# TYPE {name} gauge",
+            f"{name}{label} {int(value) if isinstance(value, bool) else value}",
+        ]
+
+    lines: list[str] = []
+    lines += gauge("infraops_ready", 1 if snapshot.get("ready") is True else 0, help_text="Agent readiness.")
+    lines += gauge(
+        "infraops_emergency_stop",
+        1 if snapshot.get("unified_stop_active") is True else 0,
+        help_text="Unified Emergency Stop engaged.",
+    )
+    lines += gauge(
+        "infraops_auto_recovery_available",
+        1 if snapshot.get("auto_recovery_available") is True else 0,
+        help_text="Automatic recovery available (never 1 when ops blocked).",
+    )
+    lines += gauge(
+        "infraops_ops_blocked",
+        1 if snapshot.get("ops_blocked") is True else 0,
+        help_text="All automatic operations blocked.",
+    )
+    for key, metric, help_text in (
+        ("unresolved_claims", "infraops_unresolved_claims", "Unresolved execution claims."),
+        ("quarantined_claims", "infraops_quarantined_claims", "Quarantined execution claims."),
+        ("verifying_pending_claims", "infraops_verifying_pending_claims", "Claims awaiting independent verify."),
+        ("executing_claims", "infraops_executing_claims", "Claims currently executing."),
+        ("enrollment_active", "infraops_enrollment_active", "Active enrollment rows when local."),
+        ("jira_backlog", "infraops_jira_backlog", "Jira delivery/outbox backlog."),
+    ):
+        lines += gauge(metric, int(snapshot.get(key) or 0), help_text=help_text)
+    for heart in snapshot.get("worker_heartbeats") or []:
+        if not isinstance(heart, dict) or not isinstance(heart.get("worker"), str):
+            continue
+        worker = heart["worker"].replace('"', "")
+        lines += gauge(
+            "infraops_worker_healthy",
+            1 if heart.get("status") == "ok" else 0,
+            help_text="Worker heartbeat healthy.",
+            labels={"worker": worker},
+        )
+        lines += gauge(
+            "infraops_worker_errors",
+            int(heart.get("errors") or 0),
+            help_text="Worker error count.",
+            labels={"worker": worker},
+        )
+    return "\n".join(lines) + "\n"
