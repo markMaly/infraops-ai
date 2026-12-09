@@ -327,7 +327,21 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
                     outcome="verified_automatic_repair",
                     executor_id=claim["executor_id"],
                     fence_token=9,
-                    detail={"applied": True},
+                    detail={
+                        "applied": True,
+                        "independent_verified": True,
+                        "verification": {
+                            "dispatch": dispatch,
+                            "incident": "INC-1",
+                            "generation": 1,
+                            "resource": "service:dns1",
+                            "operation": "start",
+                            "executor_id": claim["executor_id"],
+                            "fence_token": 9,
+                            "observed": 1.0,
+                            "observed_state": {"ActiveState": "active"},
+                        },
+                    },
                 )
                 self.assertEqual(finalized.get("status"), "ok", finalized)
                 with sqlite3.connect(db) as conn:

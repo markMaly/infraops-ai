@@ -51,6 +51,16 @@ def _fence_db(folder: str, *, token: int, dispatch: str, target: str, incident: 
     return str(path.resolve())
 
 
+def _verifier(read_state, *, mutate_after=None):
+    def verify(phase):
+        state = dict(read_state())
+        if phase == "after" and mutate_after is not None:
+            state = dict(mutate_after)
+        return {"source": "local_reader", "observed": time.time(), "observed_state": state}
+
+    return verify
+
+
 def _evidence(*, resource, operation, dispatch, incident, generation, observed_state=None):
     return {
         "resource": resource,
@@ -67,7 +77,7 @@ def _evidence(*, resource, operation, dispatch, incident, generation, observed_s
 
 class Phase14RecoveryFunctionalTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.ledger = str((self.base / "recovery.db").resolve())
@@ -111,13 +121,7 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(
-                resource=transport.resource_id(),
-                operation="start",
-                dispatch=dispatch,
-                incident="INC-1",
-                generation=1,
-            ),
+            independent_verifier=_verifier(lambda: dict(state)),
             mode="recovery",
         )
         self.assertEqual(result["outcome"], "blocked")
@@ -201,13 +205,7 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(
-                resource=transport.resource_id(),
-                operation="start",
-                dispatch=dispatch,
-                incident="INC-1",
-                generation=1,
-            ),
+            independent_verifier=_verifier(lambda: dict(state)),
             mode="recovery",
         )
         self.assertEqual(result["outcome"], "blocked")
@@ -253,7 +251,7 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=evidence,
+            independent_verifier=_verifier(lambda: dict(state)),
             mode="recovery",
         )
         self.assertEqual(result["outcome"], "verified")
@@ -290,28 +288,19 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             operation="start",
             version="v1",
         )
-        evidence = _evidence(
-            resource=transport.resource_id(),
-            operation="start",
-            dispatch=dispatch,
-            incident="INC-1",
-            generation=1,
-        )
-        # Monkeypatch before_state during rollback exercise after apply verify.
-        reads = {"n": 0}
-        original_read = transport.before_state
-
-        def flaky_read():
-            reads["n"] += 1
-            snap = original_read()
-            # After verified apply (reads for verify), mutate independently before rollback.
-            if reads["n"] >= 4:
+        # Independent pre-rollback observation must detect concurrent change.
+        def concurrent_verifier(phase):
+            snap = dict(state)
+            if phase == "pre_rollback":
                 snap = dict(snap)
                 snap["InvocationID"] = "external-restart"
                 state["InvocationID"] = "external-restart"
-            return snap
+            return {
+                "source": "local_reader",
+                "observed": time.time(),
+                "observed_state": snap,
+            }
 
-        transport.before_state = flaky_read  # type: ignore[method-assign]
         result = contracts.execute_software_contract(
             transport=transport,
             dispatch=dispatch,
@@ -322,7 +311,7 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=evidence,
+            independent_verifier=concurrent_verifier,
             mode="rollback_exercise",
         )
         self.assertIn(result["outcome"], ("reconciliation_required", "uncertain", "failed", "verified"))
@@ -364,28 +353,26 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(
-                resource=transport.resource_id(),
-                operation="start",
-                dispatch=dispatch,
-                incident="INC-1",
-                generation=1,
-            ),
+            independent_verifier=_verifier(lambda: dict(state)),
             mode="recovery",
         )
         self.assertEqual(result["outcome"], "uncertain")
         self.assertTrue(ledger.is_quarantined(self.ledger, dispatch))
 
     def test_multi_step_marker_before_mutation_and_healthy_success(self):
-        order = []
-
-        def step_ok():
-            order.append("run")
-            return {"status": "verified", "outcome": "verified"}
-
+        # Phase XV: synthetic fences rejected for mutation-capable plans.
         plan = contracts.SOFTWARE_MULTI_STEP_SPECS["dns-then-app-start-v1"]
-        steps = [step_ok for _ in plan["steps"]]
-        # Wrap first mutation-capable step to ensure marker precedes run — check ledger seq.
+        steps = [lambda: {"status": "verified", "outcome": "verified"} for _ in plan["steps"]]
+        fence = _fence_db(
+            self.tmp.name,
+            token=1,
+            dispatch="2" * 64,
+            target="plan:dns-then-app-start-v1",
+            incident="INC-1",
+            generation=1,
+            operation="execute_plan",
+            version="v1",
+        )
         result = contracts.execute_software_multi_step(
             plan_name="dns-then-app-start-v1",
             steps=steps,
@@ -394,10 +381,10 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             plan_id="2" * 64,
             incident="INC-1",
             generation=1,
+            fence_database=fence,
         )
-        self.assertEqual(result["outcome"], "verified")
-        self.assertTrue(result.get("healthy"))
-        self.assertEqual(len(order), len(plan["steps"]))
+        self.assertEqual(result.get("reason"), "synthetic_multi_step_fence_rejected")
+        self.assertNotEqual(result["outcome"], "verified")
 
     def test_untrusted_acceptance_and_caller_hash_cannot_enroll(self):
         # World-writable acceptance rejected.
@@ -406,7 +393,8 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
         os.chmod(path, 0o666)
         bad = enroll.validate_acceptance_evidence(
             str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="c" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",
@@ -420,21 +408,23 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
             "accepted": True,
             "target": "systemd-enrolled-start",
             "contract_version": "v1",
-            "release_sha": "a" * 64,
+            "release_commit_sha": "a" * 40,
+            "artifact_sha256": "c" * 64,
             "device_id": "device-1",
             "resource_id": "systemd:infraops-agent.service",
             "operation": "start",
             "operator": "ops@example.com",
             "accepted_at": time.time() - 10,
             "expires_at": time.time() + 3600,
-            "test_evidence": {"verified": True},
+            "test_evidence": {"verified": True, "suite": "phase14", "observed_at": time.time()-1, "operator": "ops@example.com"},
             "contract_sha256": "0" * 64,
         }
         path.write_text(json.dumps(payload), encoding="utf-8")
         os.chmod(path, 0o600)
         mismatch = enroll.validate_acceptance_evidence(
             str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="c" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",
@@ -445,7 +435,7 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
     def test_valid_isolated_enrollment_and_revoke(self):
         db = str((self.base / "enroll.db").resolve())
         spec = contracts.SOFTWARE_ROLLBACK_SPECS[("systemd-enrolled-start", "v1")]
-        digest = contracts.contract_sha256(enroll.spec_payload("systemd-enrolled-start", "v1", spec))
+        digest = enroll.computed_contract_digest("systemd-enrolled-start", "v1")
         path = self.base / "accept-ok.json"
         now = time.time()
         path.write_text(
@@ -454,14 +444,15 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
                     "accepted": True,
                     "target": "systemd-enrolled-start",
                     "contract_version": "v1",
-                    "release_sha": "b" * 64,
+                    "release_commit_sha": "b" * 40,
+                    "artifact_sha256": "c" * 64,
                     "device_id": "device-1",
                     "resource_id": "systemd:infraops-agent.service",
                     "operation": "start",
                     "operator": "ops@example.com",
                     "accepted_at": now - 5,
                     "expires_at": now + 3600,
-                    "test_evidence": {"verified": True, "suite": "phase14"},
+                    "test_evidence": {"verified": True, "suite": "phase14", "observed_at": time.time()-1, "operator": "ops@example.com"},
                     "contract_sha256": digest,
                 }
             ),
@@ -471,7 +462,8 @@ class Phase14RecoveryFunctionalTests(unittest.TestCase):
         result = enroll.enroll(
             enrollment_database=db,
             acceptance_path=str(path.resolve()),
-            expected_release_sha="b" * 64,
+            expected_release_commit_sha="b" * 40,
+            expected_artifact_sha256="c" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",

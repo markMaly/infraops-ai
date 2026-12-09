@@ -31,3 +31,14 @@
 | PR14-FENCESTR | P0 | Fixed (software) | Software recovery | Arbitrary fence strings authorized apply | platform_fences int + reservation |
 | PR14-ALWAYS RB | P0 | Fixed (software) | Software recovery | Apply always rolled back | `mode=recovery` vs `rollback_exercise` |
 | PR14-ENROLL | P1 | Fixed (software) | Enrollment | Validate-only; no enroll lifecycle | durable enroll/suspend/revoke store |
+| PR15-AUD-001 | P0 | Fixed (software) | Independent verify | Transport evidence treated as independent | `run_independent_observation` |
+| PR15-AUD-002 | P0 | Fixed (software) | Evidence time | Fabricated observation timestamps | require verifier `observed` |
+| PR15-AUD-003 | P0 | Fixed (software) | No-op | `no_op` auto-verified | classified terminal; not automatic repair |
+| PR15-AUD-004 | P0 | Fixed (software) | Ledger FSM | Phase names without transitions | `TRANSITIONS` + IMMEDIATE CAS |
+| PR15-AUD-005 | P0 | Fixed (software) | Terminals | Misleading executing markers | durable terminal on every path |
+| PR15-AUD-006 | P0 | Fixed (software) | Multi-step fence | `fence_token=index+1` | synthetic fence rejected |
+| PR15-AUD-007 | P1 | Fixed (software) | Release identity | SHA256 used as Git SHA | `release_commit_sha` + `artifact_sha256` |
+| PR15-AUD-008 | P1 | Fixed (software) | Revocation | ON CONFLICT reactivated revoked | replay forbidden + history |
+| PR15-AUD-009 | P1 | Fixed (software) | Contract digest | Steps excluded from digest | canonical payload with steps |
+| PR15-AUD-010 | P0 | Fixed (software) | Enrollment runtime | DB row unused at execute | `require_execution_enrollment` |
+| PR15-AUD-011 | P1 | Fixed (software) | Transports | Callback-only systemd/docker | Production*Transport argv runners |

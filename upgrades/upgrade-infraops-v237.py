@@ -47,11 +47,14 @@ def _load(name):
 
 
 def _safety_modules():
-    # Order matters: authority first, then adapters that call into it, then RouterOS.
+    # Order matters: authority/ledger first, then contracts/enrollment, then adapters.
     return "\n".join(
         (
             _load("recovery_authority"),
             _load("execution_admission"),
+            _load("software_recovery_ledger"),
+            _load("software_rollback_contracts"),
+            _load("enrollment_lifecycle"),
             _load("production_device_adapters"),
             _load("routeros_access_repair"),
         )

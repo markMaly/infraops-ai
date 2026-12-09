@@ -1,11 +1,11 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: CONTINUING on PR #3 (Phase XIV — recovery/rollback/enrollment functional closure)**  
-**Phase XIV audited HEAD: `1cefce7ba2722d90df49a6f4c9f07f671affc1d4`**  
+**Software RC status: CONTINUING on PR #3 (Phase XV — recovery integrity + enrollment runtime)**  
+**Phase XV audited HEAD: `a4981bba1d804e36f6c6eab08f473e891d2afd04`**  
 **Software tip: see latest commit on branch; do not treat docs as SHA pin**  
+**Phase XV status: see `PHASE15_STATUS.md`**  
 **Phase XIV status: see `PHASE14_STATUS.md`**  
-**Phase XII status: see `PHASE12_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED**  
 **Branch:** `fix/bug-201-202-forward-quarantine`  

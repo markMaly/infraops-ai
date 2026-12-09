@@ -156,6 +156,20 @@ class ExecutionAdmissionTests(unittest.TestCase):
             release_fence=True,
             executor_id="executor-a",
             fence_token=7,
+            detail={
+                "independent_verified": True,
+                "verification": {
+                    "dispatch": self.dispatch,
+                    "incident": self.incident,
+                    "generation": 1,
+                    "resource": self.target,
+                    "operation": "start",
+                    "executor_id": "executor-a",
+                    "fence_token": 7,
+                    "observed": 1.0,
+                    "observed_state": {"ActiveState": "active"},
+                },
+            },
         )
         self.assertEqual(done["status"], "ok")
         with sqlite3.connect(self.db) as db:
@@ -191,6 +205,18 @@ class ExecutionAdmissionTests(unittest.TestCase):
             release_fence=True,
             executor_id="executor-a",
             fence_token=7,
+            detail={
+                "independent_verified": True,
+                "verification": {
+                    "dispatch": self.dispatch,
+                    "incident": self.incident,
+                    "generation": 1,
+                    "resource": self.target,
+                    "operation": "start",
+                    "observed": 1.0,
+                    "observed_state": {"ActiveState": "active"},
+                },
+            },
         )
         self.assertEqual(lost["status"], "rejected")
         self.assertEqual(lost["reason"], "reservation_cas_lost")

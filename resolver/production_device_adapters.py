@@ -68,19 +68,30 @@ def _claim_before_production_write(*, dispatch, target, fence_token, operation, 
     )
 
 
-def _finalize_production_write(claim, *, applied, fence_token, dispatched=False):
+def _finalize_production_write(
+    claim,
+    *,
+    applied,
+    fence_token,
+    dispatched=False,
+    independent_verified=False,
+    verification=None,
+):
     """Finalize after a production write attempt.
 
     Once an external dispatch may have mutated the target, uncertain evidence
     (None or unverified False) must quarantine — never silently resolve as a
-    clean failure.
+    clean failure. applied=True alone never establishes verified_automatic_repair.
     """
     _claim_execution, finalize_execution = _load_execution_admission()
     if not isinstance(claim, dict) or claim.get("status") != "claimed":
         return {"status": "skipped"}
     database = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", ""))
-    if applied is True:
+    if applied is True and independent_verified is True and isinstance(verification, dict):
         outcome = "verified_automatic_repair"
+    elif applied is True:
+        # Mutation confirmed by transport but independent verification missing.
+        outcome = "ambiguous_mutation"
     elif applied is False and dispatched is not True:
         outcome = "failed"
     else:
@@ -91,7 +102,13 @@ def _finalize_production_write(claim, *, applied, fence_token, dispatched=False)
         outcome=outcome,
         executor_id=claim["executor_id"],
         fence_token=fence_token,
-        detail={"applied": applied, "dispatched": dispatched is True, "source": "production_device_adapters"},
+        detail={
+            "applied": applied,
+            "dispatched": dispatched is True,
+            "independent_verified": independent_verified is True,
+            "verification": verification,
+            "source": "production_device_adapters",
+        },
     )
 
 def production_dispatch_token(target,dispatch,*,forward_only=False):

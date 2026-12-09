@@ -627,6 +627,41 @@ def finalize_execution(
             if current != generation:
                 db.execute("ROLLBACK")
                 return {"status": "rejected", "reason": "superseded_generation", "current_generation": current}
+            # PR15-AUD-010: verified automatic repair requires independently persisted evidence.
+            if outcome == "verified_automatic_repair":
+                if not isinstance(detail, dict):
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "verification_evidence_required"}
+                if detail.get("applied") is True and detail.get("independent_verified") is not True:
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "applied_true_insufficient_for_verified"}
+                evidence = detail.get("verification") or detail.get("independent_evidence")
+                if not isinstance(evidence, dict):
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "verification_evidence_required"}
+                for key, expected in (
+                    ("dispatch", dispatch),
+                    ("incident", incident),
+                    ("generation", generation),
+                    ("resource", target),
+                    ("operation", operation),
+                ):
+                    if key in evidence and evidence.get(key) not in (None, expected):
+                        db.execute("ROLLBACK")
+                        return {"status": "rejected", "reason": f"verification_identity_mismatch:{key}"}
+                if evidence.get("executor_id") not in (None, executor_id):
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "verification_executor_mismatch"}
+                if fence_token is not None and evidence.get("fence_token") not in (None, fence_token, claim_fence):
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "verification_fence_mismatch"}
+                observed = evidence.get("observed")
+                if type(observed) not in (int, float) or not _finite_nonneg(observed):
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "verification_timestamp_required"}
+                if not isinstance(evidence.get("observed_state"), dict):
+                    db.execute("ROLLBACK")
+                    return {"status": "rejected", "reason": "verification_observed_state_required"}
             changed = db.execute(
                 """UPDATE recovery_execution_claims SET state=?, observed=?
                    WHERE dispatch=? AND state=? AND executor_id=?""",

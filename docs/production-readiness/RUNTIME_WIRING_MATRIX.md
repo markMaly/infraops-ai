@@ -3,10 +3,13 @@
 Branch: `fix/bug-201-202-forward-quarantine`  
 Updated during Phase X (V2.37 production readiness gates).
 
-**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS).
+**Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Phase XV also embeds `software_recovery_ledger`, `software_rollback_contracts`, and `enrollment_lifecycle` into the v237 safety pack. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). Verified finals require independent verification evidence. v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS).
 
 | Module | Classification | Runtime entrypoint | Worker | Notes |
 |--------|----------------|--------------------|--------|-------|
+| `resolver/software_recovery_ledger.py` | Runtime integrated | software contract execute | executor | Authoritative markers + fence binding |
+| `resolver/software_rollback_contracts.py` | Runtime integrated | isolated software recovery | executor | Independent verify + typed transports |
+| `resolver/enrollment_lifecycle.py` | Runtime integrated | execute enrollment gate | N/A | Default empty; isolated enroll only |
 | `resolver/recovery_authority.py` | Runtime integrated | `production_device_adapters` transport writes; staging `/v1/authority/inventory` | N/A | Enforced at final write boundary |
 | `resolver/production_device_adapters.py` | Runtime integrated | service/docker/maintenance writes | executor | `authorize_transport_write` → `claim_execution` → mutate → `finalize_execution` |
 | `resolver/execution_admission.py` | Runtime integrated | production adapters + staging agent | executor | Accepts `admitted`/`claimed`; materializes fences from history |

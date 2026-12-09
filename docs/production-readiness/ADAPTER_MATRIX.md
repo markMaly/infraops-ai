@@ -19,4 +19,4 @@ Phase XI–XIV note: fail-closed stubs and empty production rollback/multi-step 
 
 Phase XIV: systemd/Docker/config software contracts now use mandatory durable ledgers, authoritative fencing, typed mutation results, and recovery-vs-rollback-exercise modes (`resolver/software_rollback_contracts.py`, `resolver/software_recovery_ledger.py`). Isolated enrollment store can enroll exact accepted ops without touching `PRODUCTION_*` registries.
 
-Worker monitoring metrics remain sanitized (no secret/exception leakage). Live MikroTik / QNAP / Malachov writes stay NO-GO.
+Phase XV: independent verifier observations (not transport copies), authoritative ledger transitions, release_commit_sha vs artifact_sha256, revocation history, canonical multi-step digests, runtime enrollment enforcement, and ProductionSystemd/Docker transports (argv-only). Live MikroTik / QNAP / Malachov writes stay NO-GO.

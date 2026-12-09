@@ -18,7 +18,7 @@ from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 
 class EnrollmentLifecycleTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -46,20 +46,21 @@ class EnrollmentLifecycleTests(unittest.TestCase):
 
     def _acceptance(self, **overrides):
         spec = contracts.SOFTWARE_ROLLBACK_SPECS[("systemd-enrolled-start", "v1")]
-        digest = contracts.contract_sha256(enroll.spec_payload("systemd-enrolled-start", "v1", spec))
+        digest = enroll.computed_contract_digest("systemd-enrolled-start", "v1")
         now = time.time()
         payload = {
             "accepted": True,
             "target": "systemd-enrolled-start",
             "contract_version": "v1",
-            "release_sha": "a" * 64,
+            "release_commit_sha": "a" * 40,
+            "artifact_sha256": "b" * 64,
             "device_id": "device-1",
             "resource_id": "systemd:infraops-agent.service",
             "operation": "start",
             "operator": "ops@example.com",
             "accepted_at": now - 5,
             "expires_at": now + 3600,
-            "test_evidence": {"verified": True},
+            "test_evidence": {"verified": True, "suite": "enroll", "observed_at": time.time()-1, "operator": "ops@example.com"},
             "contract_sha256": digest,
         }
         payload.update(overrides)
@@ -73,7 +74,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         result = enroll.enroll(
             enrollment_database=self.db,
             acceptance_path=str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",
@@ -111,7 +113,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         enroll.enroll(
             enrollment_database=self.db,
             acceptance_path=str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",
@@ -126,7 +129,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         enroll.enroll(
             enrollment_database=self.db,
             acceptance_path=str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",
@@ -147,12 +151,13 @@ class EnrollmentLifecycleTests(unittest.TestCase):
                 expected_operation="start",
                 expected_contract_version="v1",
             )["reason"],
-            "release_sha_required",
+            "release_commit_sha_required",
         )
         self.assertEqual(
             enroll.validate_acceptance_evidence(
                 "/x",
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -164,7 +169,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         self.assertEqual(
             enroll.validate_acceptance_evidence(
                 "relative.json",
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -175,7 +181,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         # Missing file
         missing = enroll.validate_acceptance_evidence(
             str((self.base / "missing.json").resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="device-1",
             expected_resource_id="r",
             expected_operation="start",
@@ -188,11 +195,15 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         real.write_text("{}", encoding="utf-8")
         os.chmod(real, 0o600)
         link = self.base / "link.json"
-        link.symlink_to(real)
+        try:
+            link.symlink_to(real)
+        except OSError:
+            self.skipTest("symlink privilege unavailable")
         self.assertEqual(
             enroll.validate_acceptance_evidence(
                 str(link.absolute()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -207,7 +218,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         self.assertEqual(
             enroll.validate_acceptance_evidence(
                 str(folder.resolve()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -223,7 +235,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
             os.chmod(hard, 0o600)
             reason = enroll.validate_acceptance_evidence(
                 str(hard.resolve()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -240,7 +253,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         self.assertEqual(
             enroll.validate_acceptance_evidence(
                 str(empty.resolve()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -256,7 +270,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         self.assertEqual(
             enroll.validate_acceptance_evidence(
                 str(bad.resolve()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="r",
                 expected_operation="start",
@@ -270,7 +285,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
             ({"accepted": False}, "not_accepted"),
             ({"target": 1}, "identity_required"),
             ({"contract_version": "v2"}, "contract_version_mismatch"),
-            ({"release_sha": "b" * 64}, "release_sha_mismatch"),
+            ({"release_commit_sha": "b" * 40}, "release_commit_mismatch"),
+            ({"artifact_sha256": "c" * 64}, "artifact_sha256_mismatch"),
             ({"device_id": "other"}, "device_mismatch"),
             ({"resource_id": "other"}, "resource_mismatch"),
             ({"operation": "stop"}, "operation_mismatch"),
@@ -283,7 +299,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
             path, _ = self._acceptance(**overrides)
             result = enroll.validate_acceptance_evidence(
                 str(path.resolve()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="systemd:infraops-agent.service",
                 expected_operation="start",
@@ -292,7 +309,7 @@ class EnrollmentLifecycleTests(unittest.TestCase):
             self.assertEqual(result["reason"], expected_reason, overrides)
 
         # Multi-step target acceptance valid path
-        plan_digest = contracts.contract_sha256({"plan": "dns-then-app-start-v1", "version": "v1"})
+        plan_digest = enroll.computed_contract_digest("dns-then-app-start-v1", "v1")
         path, _ = self._acceptance(
             target="dns-then-app-start-v1",
             contract_version="v1",
@@ -302,7 +319,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         )
         multi = enroll.validate_acceptance_evidence(
             str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="device-1",
             expected_resource_id="plan:dns-then-app-start-v1",
             expected_operation="execute_plan",
@@ -314,7 +332,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         rejected = enroll.enroll(
             enrollment_database=self.db,
             acceptance_path=str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="wrong",
             expected_resource_id="plan:dns-then-app-start-v1",
             expected_operation="execute_plan",
@@ -328,8 +347,9 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         unsafe = self.base / "unsafe.db"
         unsafe.write_text("", encoding="utf-8")
         os.chmod(unsafe, 0o666)
-        with self.assertRaisesRegex(ValueError, "enrollment_db_untrusted"):
-            enroll._enrollment_db(unsafe.resolve())
+        if enroll._unix_perm_enforcement():
+            with self.assertRaisesRegex(ValueError, "enrollment_db_untrusted"):
+                enroll._enrollment_db(unsafe.resolve())
         not_file = self.base / "dir-db"
         not_file.mkdir()
         with self.assertRaisesRegex(ValueError, "enrollment_db_unsafe"):
@@ -337,7 +357,10 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         link_db = self.base / "link.db"
         target_db = self.base / "target.db"
         target_db.write_text("", encoding="utf-8")
-        link_db.symlink_to(target_db)
+        try:
+            link_db.symlink_to(target_db)
+        except OSError:
+            self.skipTest("symlink privilege unavailable")
         with self.assertRaisesRegex(ValueError, "enrollment_db_unsafe"):
             enroll._enrollment_db(link_db)
 
@@ -348,28 +371,33 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         real_parent = self.base / "real-parent"
         real_parent.mkdir()
         parent_link_dir = self.base / "plink"
-        parent_link_dir.symlink_to(real_parent)
+        try:
+            parent_link_dir.symlink_to(real_parent)
+        except OSError:
+            self.skipTest("symlink privilege unavailable")
         linked = parent_link_dir / "acc.json"
         linked.write_text(body, encoding="utf-8")
         os.chmod(linked, 0o600)
         with self.assertRaisesRegex(ValueError, "acceptance_parent_symlink"):
             enroll._trusted_acceptance_path(linked)
 
-        writable_parent = self.base / "wparent"
-        writable_parent.mkdir()
-        mode = writable_parent.stat().st_mode
-        os.chmod(writable_parent, (mode & ~stat.S_ISVTX) | 0o022)
-        wpath = writable_parent / "acc.json"
-        wpath.write_text(body, encoding="utf-8")
-        os.chmod(wpath, 0o600)
-        with self.assertRaisesRegex(ValueError, "acceptance_parent_writable"):
-            enroll._trusted_acceptance_path(wpath.resolve())
+        if enroll._unix_perm_enforcement():
+            writable_parent = self.base / "wparent"
+            writable_parent.mkdir()
+            mode = writable_parent.stat().st_mode
+            os.chmod(writable_parent, (mode & ~stat.S_ISVTX) | 0o022)
+            wpath = writable_parent / "acc.json"
+            wpath.write_text(body, encoding="utf-8")
+            os.chmod(wpath, 0o600)
+            with self.assertRaisesRegex(ValueError, "acceptance_parent_writable"):
+                enroll._trusted_acceptance_path(wpath.resolve())
 
     def test_expired_acceptance(self):
         path, _ = self._acceptance(accepted_at=1.0, expires_at=2.0)
         result = enroll.validate_acceptance_evidence(
             str(path.resolve()),
-            expected_release_sha="a" * 64,
+            expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
             expected_device_id="device-1",
             expected_resource_id="systemd:infraops-agent.service",
             expected_operation="start",
@@ -400,7 +428,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
             {
                 "target": "systemd-enrolled-start",
                 "version": "v1",
-                "expected_release_sha": "a" * 64,
+                "expected_release_commit_sha": "a" * 40,
+                "expected_artifact_sha256": "b" * 64,
                 "expected_device_id": "device-1",
                 "expected_resource_id": "systemd:infraops-agent.service",
                 "expected_operation": "start",
@@ -415,7 +444,8 @@ class EnrollmentLifecycleTests(unittest.TestCase):
         with mock.patch.object(enroll, "PRODUCTION_ROLLBACK_ADAPTERS", {"sentinel": object()}):
             result = enroll.validate_acceptance_evidence(
                 str(path.resolve()),
-                expected_release_sha="a" * 64,
+                expected_release_commit_sha="a" * 40,
+            expected_artifact_sha256="b" * 64,
                 expected_device_id="device-1",
                 expected_resource_id="systemd:infraops-agent.service",
                 expected_operation="start",

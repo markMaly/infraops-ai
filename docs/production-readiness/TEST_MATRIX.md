@@ -27,3 +27,5 @@ Coverage gate in CI: statement `--fail-under=70` (do not lower). Target for RC: 
 Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).
 
 Phase XIV: `tests/test_phase14_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.
+
+Phase XV: `tests/test_phase15_recovery_integrity.py` must fail against transport-as-independent-evidence, fabricated timestamps, false no-op verify, synthetic multi-step fences, revoked enrollment replay, and `applied=True`-only verified finals.

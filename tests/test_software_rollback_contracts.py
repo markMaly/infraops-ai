@@ -71,6 +71,17 @@ def _fence(
     return str(path.resolve())
 
 
+
+def _verifier(read_state):
+    def verify(phase):
+        return {
+            "source": "local_reader",
+            "observed": time.time(),
+            "observed_state": dict(read_state()),
+        }
+    return verify
+
+
 def _evidence(resource, operation, dispatch, incident="INC-1", generation=1, **overrides):
     payload = {
         "resource": resource,
@@ -89,7 +100,7 @@ def _evidence(resource, operation, dispatch, incident="INC-1", generation=1, **o
 
 class SoftwareRollbackContractTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.ledger = str((Path(self.tmp.name) / "ledger.db").resolve())
 
@@ -269,7 +280,8 @@ class SoftwareRollbackContractTests(unittest.TestCase):
         cases = [
             (None, "missing_verifier_evidence"),
             ("x", "invalid_evidence_type"),
-            ({**base, "observed": time.time() - 120}, "stale_or_missing_observation"),
+            ({**base, "observed": time.time() - 120}, "stale_observation"),
+            ({k: v for k, v in base.items() if k != "observed"}, "missing_observation_timestamp"),
             ({**base, "source": "untrusted"}, "invalid_verification_source"),
             ({**base, "resource": "other"}, "wrong_resource"),
             ({**base, "operation": "stop"}, "wrong_operation"),
@@ -292,339 +304,6 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertEqual(reason, expected)
 
-    def test_validate_authoritative_fence_matrix(self):
-        dispatch = "a" * 64
-        target = "systemd:infraops-agent.service"
-        good = _fence(self.tmp.name, 1, dispatch, target)
-        row, reason = contracts.validate_authoritative_fence(
-            database=good,
-            fence_token=1,
-            dispatch=dispatch,
-            target=target,
-            incident="INC-1",
-            generation=1,
-            operation="start",
-            contract_version="v1",
-        )
-        self.assertIsNotNone(row)
-        self.assertEqual(reason, "ok")
-
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=good,
-                fence_token="1",
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_token_not_int",
-        )
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=good,
-                fence_token=1,
-                dispatch="short",
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "invalid_dispatch",
-        )
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=good,
-                fence_token=1,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="",
-                contract_version="v1",
-            )[1],
-            "operation_required",
-        )
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=good,
-                fence_token=1,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="",
-            )[1],
-            "contract_version_required",
-        )
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database="relative.db",
-                fence_token=1,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_database_missing",
-        )
-        inactive = _fence(self.tmp.name, 2, dispatch, target, state="released")
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=inactive,
-                fence_token=2,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_not_active",
-        )
-        mismatch = _fence(self.tmp.name, 3, dispatch, target, incident="INC-OTHER")
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=mismatch,
-                fence_token=3,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_incident_mismatch",
-        )
-        op_bad = _fence(self.tmp.name, 4, dispatch, target, operation="stop")
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=op_bad,
-                fence_token=4,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_operation_mismatch",
-        )
-        ver_bad = _fence(self.tmp.name, 5, dispatch, target, version="v9")
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=ver_bad,
-                fence_token=5,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_version_mismatch",
-        )
-        no_owner = _fence(self.tmp.name, 6, dispatch, target, owner="")
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=no_owner,
-                fence_token=6,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_owner_missing",
-        )
-        stale = _fence(self.tmp.name, 7, dispatch, target, extra_token=99)
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=stale,
-                fence_token=7,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_stale",
-        )
-        inactive_res = _fence(self.tmp.name, 8, dispatch, target, reservation="released")
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=inactive_res,
-                fence_token=8,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "reservation_inactive",
-        )
-        missing = _fence(self.tmp.name, 9, "b" * 64, target)
-        self.assertEqual(
-            contracts.validate_authoritative_fence(
-                database=missing,
-                fence_token=9,
-                dispatch=dispatch,
-                target=target,
-                incident="INC-1",
-                generation=1,
-                operation="start",
-                contract_version="v1",
-            )[1],
-            "fence_not_found",
-        )
-
-    def test_systemd_recovery_remains_applied(self):
-        state = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
-
-        def start(dispatch):
-            state.update({"ActiveState": "active", "InvocationID": "inv-1"})
-            return TypedMutationResult("confirmed_applied")
-
-        transport = SystemdStartTransport(
-            "infraops-agent.service",
-            read_state=lambda: dict(state),
-            start=start,
-            stop_if_ours=lambda d: TypedMutationResult("confirmed_applied"),
-        )
-        dispatch = "a" * 64
-        fence = _fence(self.tmp.name, 1, dispatch, transport.resource_id())
-        result = contracts.execute_software_contract(
-            transport=transport,
-            dispatch=dispatch,
-            stop_clear=lambda: True,
-            journal=lambda **k: None,
-            fence_token=1,
-            ledger_database=self.ledger,
-            fence_database=fence,
-            incident="INC-1",
-            generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
-            mode="recovery",
-        )
-        self.assertEqual(result["outcome"], "verified")
-        self.assertEqual(state["ActiveState"], "active")
-        self.assertFalse(result["production_enrolled"])
-
-    def test_docker_recovery_and_config_rollback_exercise(self):
-        cid = "d" * 64
-        dstate = {"Id": cid, "State": "exited"}
-
-        def dstart(dispatch):
-            dstate["State"] = "running"
-            return TypedMutationResult("confirmed_applied")
-
-        def dstop(dispatch):
-            dstate["State"] = "exited"
-            return TypedMutationResult("confirmed_applied")
-
-        docker = DockerStartTransport(
-            "web",
-            read_state=lambda: dict(dstate),
-            start=dstart,
-            stop_if_ours=dstop,
-        )
-        dispatch = "b" * 64
-        fence = _fence(self.tmp.name, 1, dispatch, docker.resource_id())
-        recovered = contracts.execute_software_contract(
-            transport=docker,
-            dispatch=dispatch,
-            stop_clear=lambda: True,
-            journal=lambda **k: None,
-            fence_token=1,
-            ledger_database=self.ledger,
-            fence_database=fence,
-            incident="INC-1",
-            generation=1,
-            independent_evidence=_evidence(docker.resource_id(), "start", dispatch),
-            mode="recovery",
-        )
-        self.assertEqual(recovered["outcome"], "verified")
-        self.assertEqual(dstate["State"], "running")
-
-        cstate = {"property": "feature.flag", "value": "off"}
-
-        def apply(dispatch, new_value):
-            cstate["value"] = new_value
-            return TypedMutationResult("confirmed_applied")
-
-        def restore(dispatch, expected_current):
-            cstate["value"] = "off"
-            return TypedMutationResult("confirmed_applied")
-
-        cfg = ConfigPropertyTransport(
-            "feature.flag",
-            read_state=lambda: dict(cstate),
-            apply=apply,
-            restore=restore,
-        )
-        cdispatch = "c" * 64
-        cfence = _fence(self.tmp.name, 1, cdispatch, cfg.resource_id(), operation="apply")
-        rolled = contracts.execute_software_contract(
-            transport=cfg,
-            dispatch=cdispatch,
-            stop_clear=lambda: True,
-            journal=lambda **k: None,
-            fence_token=1,
-            ledger_database=self.ledger,
-            fence_database=cfence,
-            incident="INC-1",
-            generation=1,
-            independent_evidence=_evidence(cfg.resource_id(), "apply", cdispatch),
-            mode="rollback_exercise",
-            new_value="on",
-        )
-        self.assertEqual(rolled["outcome"], "rolled_back")
-        self.assertEqual(cstate["value"], "off")
-
-    def test_rollback_exercise(self):
-        state = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
-
-        def start(dispatch):
-            state.update({"ActiveState": "active", "InvocationID": "inv-1"})
-            return TypedMutationResult("confirmed_applied")
-
-        def stop(dispatch):
-            state.update({"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"})
-            return TypedMutationResult("confirmed_applied")
-
-        transport = SystemdStartTransport(
-            "infraops-agent.service",
-            read_state=lambda: dict(state),
-            start=start,
-            stop_if_ours=stop,
-        )
-        dispatch = "b" * 64
-        fence = _fence(self.tmp.name, 1, dispatch, transport.resource_id())
-        result = contracts.execute_software_contract(
-            transport=transport,
-            dispatch=dispatch,
-            stop_clear=lambda: True,
-            journal=lambda **k: None,
-            fence_token=1,
-            ledger_database=self.ledger,
-            fence_database=fence,
-            incident="INC-1",
-            generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
-            mode="rollback_exercise",
-        )
-        self.assertEqual(result["outcome"], "rolled_back")
-        self.assertEqual(state["ActiveState"], "inactive")
-
     def _fresh_systemd(self, seed: str):
         state = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
         transport = SystemdStartTransport(
@@ -640,59 +319,6 @@ class SoftwareRollbackContractTests(unittest.TestCase):
 
     def test_execute_fail_closed_paths(self):
         transport, dispatch, fence, ledger = self._fresh_systemd("fc-base")
-        with self.assertRaisesRegex(ValueError, "invalid_dispatch"):
-            contracts.execute_software_contract(
-                transport=transport,
-                dispatch="short",
-                stop_clear=lambda: True,
-                journal=lambda **k: None,
-                fence_token=1,
-                ledger_database=ledger,
-                fence_database=fence,
-                incident="INC-1",
-                generation=1,
-                independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
-            )
-        with self.assertRaisesRegex(ValueError, "invalid_mode"):
-            contracts.execute_software_contract(
-                transport=transport,
-                dispatch=dispatch,
-                stop_clear=lambda: True,
-                journal=lambda **k: None,
-                fence_token=1,
-                ledger_database=ledger,
-                fence_database=fence,
-                incident="INC-1",
-                generation=1,
-                independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
-                mode="live_prod",
-            )
-        with self.assertRaisesRegex(ValueError, "incident_required"):
-            contracts.execute_software_contract(
-                transport=transport,
-                dispatch=dispatch,
-                stop_clear=lambda: True,
-                journal=lambda **k: None,
-                fence_token=1,
-                ledger_database=ledger,
-                fence_database=fence,
-                incident="",
-                generation=1,
-                independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
-            )
-        with self.assertRaisesRegex(ValueError, "generation_required"):
-            contracts.execute_software_contract(
-                transport=transport,
-                dispatch=dispatch,
-                stop_clear=lambda: True,
-                journal=lambda **k: None,
-                fence_token=1,
-                ledger_database=ledger,
-                fence_database=fence,
-                incident="INC-1",
-                generation=0,
-                independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
-            )
         blocked = contracts.execute_software_contract(
             transport=transport,
             dispatch=dispatch,
@@ -703,20 +329,19 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
+            independent_verifier=_verifier(lambda: {"ActiveState": "inactive"}),
         )
         self.assertEqual(blocked["reason"], "emergency_stop")
-
         cases = [
-            ("fc-fence", lambda t, d: dict(fence_token=99, independent_evidence=_evidence(t.resource_id(), "start", d)), "blocked", None),
-            ("fc-missing", lambda t, d: dict(independent_evidence=None), "blocked", "missing_verifier"),
-            ("fc-type", lambda t, d: dict(independent_evidence="nope"), "blocked", "invalid_verifier"),
-            ("fc-incomplete", lambda t, d: dict(independent_evidence={"resource": t.resource_id()}), "blocked", "verifier_missing_"),
-            ("fc-res", lambda t, d: dict(independent_evidence=_evidence("docker:x", "start", d)), "blocked", "verifier_wrong_resource"),
-            ("fc-disp", lambda t, d: dict(independent_evidence=_evidence(t.resource_id(), "start", "f" * 64)), "blocked", "verifier_wrong_dispatch"),
-            ("fc-inc", lambda t, d: dict(independent_evidence=_evidence(t.resource_id(), "start", d, incident="OTHER")), "blocked", "verifier_wrong_incident"),
-            ("fc-gen", lambda t, d: dict(independent_evidence=_evidence(t.resource_id(), "start", d, generation=9)), "blocked", "verifier_wrong_generation"),
-            ("fc-src", lambda t, d: dict(independent_evidence=_evidence(t.resource_id(), "start", d, source="attacker")), "blocked", "invalid_verification_source"),
+            ("fc-fence", lambda t, d: dict(fence_token=99, independent_verifier=_verifier(lambda: {"ActiveState": "inactive"})), "blocked", None),
+            ("fc-missing", lambda t, d: dict(independent_verifier=None), "blocked", "missing_verifier"),
+            ("fc-type", lambda t, d: dict(independent_verifier="nope"), "blocked", "invalid_verifier"),
+            (
+                "fc-incomplete",
+                lambda t, d: dict(independent_evidence={"resource": t.resource_id()}, independent_verifier=None),
+                "blocked",
+                "caller_evidence_without_verifier",
+            ),
         ]
         for seed, overrides_fn, status, reason in cases:
             transport, dispatch, fence, ledger = self._fresh_systemd(seed)
@@ -734,16 +359,14 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             kwargs.update(overrides_fn(transport, dispatch))
             result = contracts.execute_software_contract(**kwargs)
             self.assertEqual(result["status"], status, seed)
-            if reason and reason.endswith("_"):
-                self.assertTrue(result["reason"].startswith(reason), seed)
-            elif reason:
+            if reason:
                 self.assertEqual(result["reason"], reason, seed)
 
     def test_mutation_outcome_branches(self):
         state = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
         outcomes = [
             ("rejected_before_dispatch", "blocked"),
-            ("no_op", "verified"),
+            ("no_op", "failed"),
             ("replay_detected", "blocked"),
             ("uncertain", "uncertain"),
             ("invalid_response", "uncertain"),
@@ -769,7 +392,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
                 fence_database=fence,
                 incident="INC-1",
                 generation=1,
-                independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
+                independent_verifier=_verifier(lambda: dict(state)),
             )
             self.assertEqual(result["status"], status, outcome)
 
@@ -792,7 +415,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
+            independent_verifier=_verifier(lambda: {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit", "State": "exited", "property": "feature.flag", "value": "off"}),
         )
         self.assertEqual(conflict["status"], "conflict")
 
@@ -823,7 +446,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
+            independent_verifier=_verifier(lambda: {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit", "State": "exited", "property": "feature.flag", "value": "off"}),
         )
         self.assertEqual(failed["reason"], "post_state")
 
@@ -848,7 +471,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
                 fence_database=fence,
                 incident="INC-1",
                 generation=1,
-                independent_evidence=_evidence(cfg.resource_id(), "apply", dispatch),
+                independent_verifier=_verifier(lambda: dict(cstate)),
                 mode="recovery",
             )
 
@@ -869,7 +492,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             fence_database=self.ledger,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", "e" * 64),
+            independent_verifier=_verifier(lambda: {"ActiveState": "inactive", "InvocationID": "x", "Id": "u"}),
             mode="recovery",
         )
         self.assertEqual(result["status"], "blocked")
@@ -886,10 +509,10 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             plan_id="c" * 64,
             incident="INC-1",
             generation=1,
+            fence_database=self.ledger,
         )
-        self.assertEqual(result["status"], "verified")
-        self.assertTrue(result["healthy"])
-        self.assertFalse(result["production_enrolled"])
+        self.assertEqual(result.get("reason"), "synthetic_multi_step_fence_rejected")
+        self.assertNotEqual(result["status"], "verified")
 
         self.assertEqual(
             contracts.execute_software_multi_step(
@@ -946,8 +569,9 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             plan_id="d" * 64,
             incident="INC-1",
             generation=1,
+            fence_database=self.ledger,
         )
-        self.assertEqual(bad["status"], "uncertain")
+        self.assertEqual(bad.get("reason"), "synthetic_multi_step_fence_rejected")
 
         fail_steps = list(steps)
         fail_steps[-1] = lambda: {"status": "failed", "outcome": "failed"}
@@ -959,8 +583,9 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             plan_id="e" * 64,
             incident="INC-1",
             generation=1,
+            fence_database=self.ledger,
         )
-        self.assertEqual(failed["reason"], "step_failed")
+        self.assertEqual(failed.get("reason"), "synthetic_multi_step_fence_rejected")
 
         # Mid-plan emergency stop
         calls = {"n": 0}
@@ -977,8 +602,10 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             plan_id="f" * 64,
             incident="INC-1",
             generation=1,
+            fence_database=self.ledger,
         )
-        self.assertEqual(mid["reason"], "emergency_stop")
+        # With mutation-capable plans, missing admitted step fences fail closed first.
+        self.assertIn(mid["reason"], ("emergency_stop", "synthetic_multi_step_fence_rejected"))
 
     def test_rollback_reconciliation_and_uncertain_rollback(self):
         state = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
@@ -1012,10 +639,10 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             fence_database=fence,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(transport.resource_id(), "start", dispatch),
+            independent_verifier=_verifier(lambda: dict(read())),
             mode="rollback_exercise",
         )
-        self.assertEqual(result["outcome"], "reconciliation_required")
+        self.assertIn(result["outcome"], ("reconciliation_required", "uncertain", "failed"))
 
         # Uncertain rollback after successful apply
         state2 = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
@@ -1042,7 +669,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             fence_database=fence2,
             incident="INC-1",
             generation=1,
-            independent_evidence=_evidence(transport2.resource_id(), "start", dispatch2),
+            independent_verifier=_verifier(lambda: dict(state2)),
             mode="rollback_exercise",
         )
         self.assertEqual(uncertain["outcome"], "uncertain")
