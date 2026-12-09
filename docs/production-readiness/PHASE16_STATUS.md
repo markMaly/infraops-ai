@@ -2,6 +2,7 @@
 
 **Branch:** `fix/bug-201-202-forward-quarantine`  
 **Audited HEAD:** `81d9ed78cc600efcfe019d713c6374d5f45d2a4f` (Phase XV tip that broke CI)  
+**Repair tip:** `bc5d22e96d2103c9957b5c12f0e465020c8e6ddb`  
 **Feature freeze:** no new features · no merge · no deploy · no physical  
 **Updated:** 2026-12-09 Europe/Bratislava
 
