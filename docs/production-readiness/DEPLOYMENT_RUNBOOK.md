@@ -123,6 +123,22 @@ PY
   --scope production
 ```
 
+Or discover running agent/executor PIDs from `/proc` (fail-closed; exact installed path match; do not combine with `--process-spec`):
+
+```bash
+python3 -B /opt/infraops-auto/scripts/production_readiness.py \
+  --health-url http://127.0.0.1:8090/health \
+  --ready-url http://127.0.0.1:8090/ready \
+  --expected-version 2.37 \
+  --expected-commit "$CANDIDATE" \
+  --state-path /var/lib/infraops-deploy/state.json \
+  --database "$(jq -r '.database_paths[0]' /root/infraops-deploy.json)" \
+  --agent-path "$(jq -r '.agent_path' /root/infraops-deploy.json)" \
+  --executor-path "$(jq -r '.executor_path' /root/infraops-deploy.json)" \
+  --discover-processes \
+  --scope production
+```
+
 Discover inventory first (Phase XVIII schema 2; no secrets; do not invent results):
 
 ```bash

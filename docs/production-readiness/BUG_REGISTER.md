@@ -54,5 +54,7 @@
 | PR20-AUD-004 | P0 | Fixed (software) | Mutations | Bool-only helper results | Typed mutation detail |
 | PR20-AUD-005 | P0 | Fixed (software) | Flatten | `_load_execution_admission` NameError | globals()-first loader |
 | PR20-AUD-006 | P0 | Fixed (software) | Enrollment | Write path skipped enrollment | Optional enrollment gate |
-| PR20-WORKER | P0 | Open | Auto worker | Continuous detect→recover E2E | Generated mutation proof only so far |
-| PR20-MODE1 | P0 | Open | Rollback | Mode 1 production enrollment | Registries remain empty |
+| PR20-WORKER | P0 | Fixed (hermetic) | Auto worker | Continuous detect→recover E2E | `test_phase20_continuous_worker_e2e.py`; live NUC still NO-GO |
+| PR20-AUD-009 | P1 | Fixed (software) | Readiness | Manual PID-only process identity | `--discover-processes` fail-closed /proc scan |
+| PR20-AUD-010 | P1 | Fixed (software) | UI metrics | No /ready recovery panel | Production Readiness `/ready` metrics |
+| PR20-MODE1 | P0 | Open / NO-GO | Rollback | Mode 1 production enrollment | Registries remain empty by policy |

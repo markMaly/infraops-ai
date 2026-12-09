@@ -500,7 +500,51 @@ async function automationPage(root){await adminSnapshotPage(root,'Automation Bui
 async function profilesPage(root){await adminSnapshotPage(root,'Infrastructure Profiles','Operational profiles. Never disable critical monitoring or bypass Emergency Stop.','/personal-automation','Profile evidence unavailable.');}
 async function maintPrepPage(root){await adminSnapshotPage(root,'Maintenance Preparation','Collect readiness before scheduled maintenance. Calendar events do not auto-start disruption.','/personal-automation','Maintenance preparation unavailable.');}
 async function platHealthPage(root){await adminSnapshotPage(root,'Platform Health','JARVIS self-diagnostics, scheduler and ledger integrity evidence.','/platform-reliability','Platform reliability disabled or empty.');}
-async function readinessPage(root){await adminSnapshotPage(root,'Production Readiness','Feature readiness registry. Stale acceptance does not authorize changed operations.','/platform-reliability','Production readiness registry unavailable.');}
+async function fetchReadyMetrics(){
+ const url=new URL('/ready',location.origin);
+ if(url.origin!==location.origin)throw Error('Invalid /ready endpoint.');
+ const r=await fetch(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error'});
+ let d;try{d=await r.json();}catch(e){throw Error('The /ready endpoint returned an unreadable response.');}
+ if(!d||typeof d!=='object'||Array.isArray(d))throw Error('Invalid /ready payload.');
+ return {http_status:r.status,...d};
+}
+async function readinessPage(root){
+ head(root,'Production Readiness','Automatic recovery metrics from /ready plus the feature readiness registry. Observation never authorizes physical writes.');
+ const auto=card('Automatic recovery runtime','Live /ready observation. Unresolved or quarantined claims require operator review before further writes.');
+ const grid=el('div',undefined,'widget-grid');
+ try{
+  const r=await fetchReadyMetrics();
+  const ready=r.ready===true;
+  const stop=r.unified_stop_active===true;
+  const unresolved=Number.isFinite(r.unresolved_claims)?r.unresolved_claims:'Unavailable';
+  const quarantined=Number.isFinite(r.quarantined_claims)?r.quarantined_claims:'Unavailable';
+  const mode=typeof r.recovery_mode==='string'?r.recovery_mode:'unknown';
+  const writes=r.production_writes_authorized===true;
+  const items=[
+   ['Ready',ready?'Yes':'No',ready?'success':'error'],
+   ['Emergency stop',stop?'Engaged':'Clear',stop?'warn':'success'],
+   ['Unresolved claims',String(unresolved),unresolved===0?'success':(unresolved==='Unavailable'?'':'warn')],
+   ['Quarantined claims',String(quarantined),quarantined===0?'success':(quarantined==='Unavailable'?'':'warn')],
+   ['Recovery mode',mode,''],
+   ['Physical writes authorized',writes?'Yes':'No',writes?'error':'success'],
+  ];
+  for(const [title,value,cls] of items){const c=card(title);c.append(el('div',value,'metric'+(cls?' '+cls:'')));grid.append(c);}
+  auto.append(grid,el('p',`HTTP ${r.http_status} · version ${r.version||'unknown'} · adapter acceptance ${r.adapter_acceptance||'unknown'}`,'muted'),jsonDetails('/ready payload',r));
+ }catch(e){
+  auto.append(el('p',e.message||'/ready unavailable','muted'));
+ }
+ root.append(auto);
+ const reg=card('Feature readiness registry','Stale acceptance does not authorize changed operations.');
+ const load=el('button','Load registry','primary'),result=el('div');
+ load.type='button';reg.append(load,result);root.append(reg);
+ load.addEventListener('click',async()=>{
+  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
+  load.disabled=true;result.replaceChildren();
+  try{const data=await request('/platform-reliability',undefined,token);result.append(jsonDetails('Backend snapshot',data));}
+  catch(e){result.append(el('p','Production readiness registry unavailable.','muted'));}
+  finally{load.disabled=false;}
+ });
+}
 const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,incidents:resolverIncidents,approvals:operations,more:morePage,knowledge,budget,settings:resolverSettingsPage,internet:internetPage,dns:dnsPage,ai:aiPage,integrations:integrationsPage,operations,dashboard:homePage,chat,diagnostics:diagnosticsPage,packetpath:packetPathPage,dnsresolve:dnsResolvePage,simulation:simulationPage,replay:replayPage,opmemory:opMemoryPage,offline:offlinePage,watchdog:watchdogPage,recpackage:recPackagePage,automation:automationPage,profiles:profilesPage,maintprep:maintPrepPage,plathealth:platHealthPage,readiness:readinessPage};
 const PRIMARY_NAV=[['home','Home'],['infrastructure','Infrastructure'],['jarvis','Jarvis'],['incidents','Incidents'],['more','More']];const nav=document.getElementById('navigation');nav.replaceChildren();for(const [id,title] of PRIMARY_NAV){const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);}const bottom=document.getElementById('bottom-nav');if(bottom){bottom.replaceChildren();for(const [id,title] of PRIMARY_NAV){const b=button(title,()=>navigate(id),'tab-button');b.dataset.page=id;const badge=el('span','','nav-badge');badge.id='badge-'+id;badge.hidden=true;b.append(badge);bottom.append(b);}}
 for(const [id,a] of Object.entries(ACTIONS))document.getElementById('guide-task').append(new Option(a.title,id));

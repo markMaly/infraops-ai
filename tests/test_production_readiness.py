@@ -625,6 +625,102 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(report["decision"], "NO_GO")
         self.assertEqual(report["checks"]["ready_endpoint"].get("error"), "untrusted_database")
 
+    def _fake_proc(self, folder: Path, *, agent_path: Path, executor_path: Path, exe: str = "/usr/bin/python3"):
+        proc = folder / "proc"
+        for pid, script in ((101, agent_path), (202, executor_path)):
+            base = proc / str(pid)
+            base.mkdir(parents=True)
+            (base / "cmdline").write_bytes(
+                b"\x00".join([exe.encode(), str(script.resolve()).encode()]) + b"\x00"
+            )
+            (base / "exe").symlink_to(exe)
+        return proc
+
+    def test_discover_running_processes_exact_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            agent = base / "opt" / "app.py"
+            executor = base / "opt" / "executor.py"
+            agent.parent.mkdir(parents=True)
+            agent.write_text("print('a')\n", encoding="utf-8")
+            executor.write_text("print('e')\n", encoding="utf-8")
+            proc = self._fake_proc(base, agent_path=agent, executor_path=executor)
+            specs = ready.discover_running_processes(
+                agent_path=str(agent.resolve()),
+                executor_path=str(executor.resolve()),
+                proc_root=proc,
+            )
+            roles = {row["role"] for row in specs}
+            self.assertEqual(roles, {"agent", "executor"})
+            self.assertEqual({row["pid"] for row in specs}, {101, 202})
+
+    def test_discover_running_processes_ambiguous_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            agent = base / "opt" / "app.py"
+            executor = base / "opt" / "executor.py"
+            agent.parent.mkdir(parents=True)
+            agent.write_text("a\n", encoding="utf-8")
+            executor.write_text("e\n", encoding="utf-8")
+            proc = self._fake_proc(base, agent_path=agent, executor_path=executor)
+            # Duplicate agent marker under another pid.
+            dup = proc / "303"
+            dup.mkdir()
+            (dup / "cmdline").write_bytes(
+                b"\x00".join([b"/usr/bin/python3", str(agent.resolve()).encode()]) + b"\x00"
+            )
+            (dup / "exe").symlink_to("/usr/bin/python3")
+            with self.assertRaises(ValueError) as ctx:
+                ready.discover_running_processes(
+                    agent_path=str(agent.resolve()),
+                    executor_path=str(executor.resolve()),
+                    proc_root=proc,
+                )
+            self.assertIn("ambiguous", str(ctx.exception))
+
+    def test_evaluate_discover_processes_passes_identity(self):
+        _Handler.ready_payload = {
+            "ready": True,
+            "unified_stop_active": False,
+            "trusted_database": True,
+            "unresolved_claims": 0,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            agent = base / "install" / "app.py"
+            executor = base / "install" / "executor.py"
+            agent.parent.mkdir(parents=True)
+            agent.write_text("agent\n", encoding="utf-8")
+            executor.write_text("executor\n", encoding="utf-8")
+            hashes = {
+                "agent_path": hashlib.sha256(agent.read_bytes()).hexdigest(),
+                "executor_path": hashlib.sha256(executor.read_bytes()).hexdigest(),
+            }
+            paths = {"agent_path": str(agent.resolve()), "executor_path": str(executor.resolve())}
+            proc = self._fake_proc(base, agent_path=agent, executor_path=executor)
+            state = base / "state.json"
+            state.write_text(
+                json.dumps({"commit": "a" * 40, "version": "2.37", "hashes": hashes}),
+                encoding="utf-8",
+            )
+            db = self._db(folder)
+            report = ready.evaluate(
+                health_url=self.base + "/health",
+                ready_url=self.base + "/ready",
+                expected_version="2.37",
+                expected_commit="a" * 40,
+                state_path=str(state),
+                database=str(db),
+                scope="production",
+                artifact_paths=paths,
+                expected_artifact_hashes=hashes,
+                discover_processes=True,
+                proc_root=proc,
+            )
+        self.assertEqual(report["checks"]["running_process_identity"]["status"], "PASS")
+        self.assertTrue(report["checks"]["running_process_identity"].get("discovered"))
+        self.assertEqual(report["decision"], "GO")
+
 
 if __name__ == "__main__":
     unittest.main()

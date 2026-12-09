@@ -177,11 +177,12 @@ def verify_installed_artifact_hashes(
     return {"hashes": observed, "trusted_paths": True}
 
 
-def read_process_identity(pid: int) -> dict:
+def read_process_identity(pid: int, *, proc_root: Path | None = None) -> dict:
     """Linux /proc identity for a running service process (exact cmdline bytes)."""
     if type(pid) is not int or pid <= 0:
         raise ValueError("invalid_pid")
-    base = Path("/proc") / str(pid)
+    root = Path("/proc") if proc_root is None else Path(proc_root)
+    base = root / str(pid)
     if not base.is_dir():
         raise ValueError("process_not_found")
     raw = (base / "cmdline").read_bytes()
@@ -199,6 +200,71 @@ def read_process_identity(pid: int) -> dict:
         "cmdline_exact": cmdline_exact,
         "exe": exe,
     }
+
+
+def discover_running_processes(
+    *,
+    agent_path: str,
+    executor_path: str,
+    proc_root: Path | None = None,
+    identity_reader=None,
+) -> list[dict]:
+    """Discover exactly one agent and one executor under /proc by installed paths.
+
+    Fail closed on missing or ambiguous matches. Never invents PIDs. Matching is
+    by absolute path bytes in cmdline (not basename alone) so incidental names
+    do not collide.
+    """
+    if not isinstance(agent_path, str) or not agent_path.startswith("/") or len(agent_path) > 4096:
+        raise ValueError("agent_path_required")
+    if not isinstance(executor_path, str) or not executor_path.startswith("/") or len(executor_path) > 4096:
+        raise ValueError("executor_path_required")
+    agent = Path(agent_path).resolve()
+    executor = Path(executor_path).resolve()
+    if agent == executor:
+        raise ValueError("agent_executor_paths_identical")
+    root = Path("/proc") if proc_root is None else Path(proc_root)
+    reader = identity_reader or (lambda pid: read_process_identity(pid, proc_root=root))
+    markers = {
+        "agent": agent.as_posix().encode("utf-8"),
+        "executor": executor.as_posix().encode("utf-8"),
+    }
+    found: dict[str, list[dict]] = {"agent": [], "executor": []}
+    try:
+        entries = list(root.iterdir())
+    except OSError as exc:
+        raise ValueError("proc_unreadable") from exc
+    for entry in entries:
+        name = entry.name
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid <= 0:
+            continue
+        try:
+            observed = reader(pid)
+        except (ValueError, OSError, FileNotFoundError):
+            continue
+        exact = observed.get("cmdline_exact")
+        if not isinstance(exact, (bytes, bytearray)) or not exact:
+            continue
+        blob = bytes(exact)
+        for role, needle in markers.items():
+            if needle in blob:
+                found[role].append(
+                    {
+                        "role": role,
+                        "pid": pid,
+                        "exe": observed.get("exe"),
+                        "cmdline_exact": blob,
+                    }
+                )
+    for role, rows in found.items():
+        if not rows:
+            raise ValueError(f"process_not_discovered:{role}")
+        if len(rows) > 1:
+            raise ValueError(f"process_discovery_ambiguous:{role}")
+    return [found["agent"][0], found["executor"][0]]
 
 
 def verify_running_process_identity(
@@ -348,6 +414,8 @@ def evaluate(
     expected_artifact_hashes: dict | None = None,
     process_specs: list | None = None,
     process_identity_reader=read_process_identity,
+    discover_processes: bool = False,
+    proc_root: Path | None = None,
 ) -> dict:
     if scope not in MANDATORY_BY_SCOPE:
         raise ValueError("invalid_readiness_scope")
@@ -531,12 +599,45 @@ def evaluate(
             }
 
     process_required = "running_process_identity" in MANDATORY_BY_SCOPE[scope]
-    if process_specs is not None or process_required:
+    discovery_detail = None
+    identity_reader = process_identity_reader
+    if proc_root is not None and process_identity_reader is read_process_identity:
+        identity_reader = lambda pid: read_process_identity(pid, proc_root=proc_root)
+    if discover_processes:
+        if process_specs is not None:
+            checks["running_process_identity"] = {
+                "status": "FAIL",
+                "error": "process_specs_and_discover_conflict",
+            }
+        else:
+            try:
+                paths = artifact_paths if isinstance(artifact_paths, dict) else {}
+                process_specs = discover_running_processes(
+                    agent_path=str(paths.get("agent_path") or ""),
+                    executor_path=str(paths.get("executor_path") or ""),
+                    proc_root=proc_root,
+                    identity_reader=(
+                        None
+                        if process_identity_reader is read_process_identity
+                        else process_identity_reader
+                    ),
+                )
+                discovery_detail = {"discovered": True, "count": len(process_specs)}
+            except Exception as exc:
+                checks["running_process_identity"] = {
+                    "status": "FAIL" if process_required else "NOT_CONFIGURED",
+                    "error": str(exc) or type(exc).__name__,
+                    "discovered": False,
+                }
+                process_specs = None
+    if "running_process_identity" not in checks and (process_specs is not None or process_required):
         try:
             detail = verify_running_process_identity(
                 process_specs=process_specs or [],
-                identity_reader=process_identity_reader,
+                identity_reader=identity_reader,
             )
+            if discovery_detail:
+                detail = {**detail, **discovery_detail}
             checks["running_process_identity"] = {"status": "PASS", **detail}
         except Exception as exc:
             checks["running_process_identity"] = {
@@ -628,7 +729,12 @@ def main() -> int:
         "--process-spec",
         action="append",
         default=[],
-        help="JSON object: {\"pid\":N,\"exe\":\"/path\",\"cmdline_markers\":[\"app.py\"]}",
+        help="JSON object: {\"pid\":N,\"exe\":\"/path\",\"cmdline_argv\":[\"...\"]}",
+    )
+    parser.add_argument(
+        "--discover-processes",
+        action="store_true",
+        help="Scan /proc for agent/executor matching --agent-path/--executor-path (fail-closed)",
     )
     parser.add_argument("--scope", default="production", choices=sorted(MANDATORY_BY_SCOPE))
     args = parser.parse_args()
@@ -643,6 +749,10 @@ def main() -> int:
                 parser.error("expected-version required for post_install")
             if args.expected_commit and not SHA.fullmatch(args.expected_commit):
                 parser.error("expected-commit must be a 40-char SHA when provided")
+    if args.discover_processes and args.process_spec:
+        parser.error("use either --process-spec or --discover-processes, not both")
+    if args.discover_processes and (not args.agent_path or not args.executor_path):
+        parser.error("--discover-processes requires --agent-path and --executor-path")
     artifact_paths = None
     if args.agent_path or args.executor_path:
         artifact_paths = {"agent_path": args.agent_path, "executor_path": args.executor_path}
@@ -659,6 +769,7 @@ def main() -> int:
         scope=args.scope,
         artifact_paths=artifact_paths,
         process_specs=process_specs,
+        discover_processes=bool(args.discover_processes),
     )
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report.get("decision") == "GO" else 1
