@@ -217,6 +217,26 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(statuses.count("claimed"), 1)
         self.assertEqual(statuses.count("rejected"), 3)
 
+    def test_concurrent_first_enrollment_schema_race(self):
+        """SQLite DDL auto-commits; concurrent ensure must not raise partial-ledger."""
+        errors = []
+        barrier = threading.Barrier(8)
+
+        def worker(_idx):
+            barrier.wait()
+            try:
+                ensure_execution_schema(self.db)
+            except Exception as exc:  # noqa: BLE001 - collect any failure
+                errors.append(exc)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(worker, range(8)))
+        self.assertEqual(errors, [])
+        with sqlite3.connect(self.db) as db:
+            names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertIn("recovery_execution_claims", names)
+        self.assertIn("recovery_execution_journal", names)
+
     def test_finalize_rejects_arbitrary_terminal_and_requires_executor(self):
         self.assertEqual(self._claim()["status"], "claimed")
         bad = finalize_execution(

@@ -203,22 +203,16 @@ def ensure_execution_schema(database):
 
     Never recreate a partially missing safety ledger (dropped history). First
     enrollment may create both tables together when neither exists yet.
+
+    SQLite DDL auto-commits, so concurrent first enrollment can briefly observe
+    claims present and journal missing. Retry that transient window; fail only
+    when the partial ledger remains after the wait.
     """
     path = Path(database)
     if not _trusted_existing_database(path):
         raise PermissionError("untrusted_or_missing_database")
     required = ("recovery_execution_claims", "recovery_execution_journal")
-    with closing(sqlite3.connect(path, timeout=5)) as db, db:
-        names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        present = [name for name in required if name in names]
-        missing = [name for name in required if name not in names]
-        if present and missing:
-            raise RuntimeError("missing_safety_ledger:" + ",".join(missing))
-        if missing:
-            # Both absent: first enrollment. IF NOT EXISTS only here so concurrent
-            # first claims do not race; partial drops still fail above.
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS recovery_execution_claims(
+    claims_ddl = """CREATE TABLE IF NOT EXISTS recovery_execution_claims(
                     dispatch TEXT PRIMARY KEY,
                     incident TEXT NOT NULL,
                     generation INTEGER NOT NULL,
@@ -231,21 +225,73 @@ def ensure_execution_schema(database):
                     state TEXT NOT NULL,
                     observed REAL NOT NULL
                 )"""
-            )
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS recovery_execution_journal(
+    journal_ddl = """CREATE TABLE IF NOT EXISTS recovery_execution_journal(
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     dispatch TEXT NOT NULL,
                     state TEXT NOT NULL,
                     observed REAL NOT NULL,
                     detail TEXT
                 )"""
+    # Peer CREATE TABLE is typically sub-ms; keep partial-drop tests fast.
+    deadline = time.monotonic() + 0.25
+    last_missing = None
+    while True:
+        with closing(sqlite3.connect(path, timeout=5)) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            try:
+                db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+                continue
+            try:
+                names = {
+                    row[0]
+                    for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                present = [name for name in required if name in names]
+                missing = [name for name in required if name not in names]
+                if not missing:
+                    db.execute("COMMIT")
+                    return path
+                if present and missing:
+                    # Transient during concurrent first enrollment, or stable partial drop.
+                    last_missing = missing
+                    db.execute("COMMIT")
+                else:
+                    # Both absent: first enrollment. Each CREATE may auto-commit.
+                    db.execute(claims_ddl)
+                    db.execute(journal_ddl)
+                    names = {
+                        row[0]
+                        for row in db.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
+                    }
+                    still_missing = [name for name in required if name not in names]
+                    if not still_missing:
+                        try:
+                            db.execute("COMMIT")
+                        except sqlite3.OperationalError:
+                            pass
+                        return path
+                    last_missing = still_missing
+                    try:
+                        db.execute("COMMIT")
+                    except sqlite3.OperationalError:
+                        pass
+            except Exception:
+                try:
+                    db.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                "missing_safety_ledger:" + ",".join(last_missing or ["unknown"])
             )
-            names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            still_missing = [name for name in required if name not in names]
-            if still_missing:
-                raise RuntimeError("missing_safety_ledger:" + ",".join(still_missing))
-    return path
+        time.sleep(0.01)
 
 
 def _stop_blocks():
@@ -321,6 +367,12 @@ def claim_execution(
         ensure_execution_schema(path)
     except PermissionError:
         return {"status": "rejected", "reason": "untrusted_database", "writes": 0}
+    except RuntimeError as exc:
+        # Stable partial ledger must never crash a claim worker (process-pool).
+        message = str(exc)
+        if message.startswith("missing_safety_ledger"):
+            return {"status": "rejected", "reason": "missing_safety_ledger", "writes": 0}
+        raise
 
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -600,6 +652,11 @@ def finalize_execution(
         ensure_execution_schema(path)
     except PermissionError:
         return {"status": "rejected", "reason": "untrusted_database"}
+    except RuntimeError as exc:
+        message = str(exc)
+        if message.startswith("missing_safety_ledger"):
+            return {"status": "rejected", "reason": "missing_safety_ledger"}
+        raise
 
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.execute("BEGIN IMMEDIATE")
