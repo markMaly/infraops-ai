@@ -1,10 +1,11 @@
 # Phase XXV status — production runtime consolidation
 
 **Audited start HEAD:** `e31ad2292a68969a9f636b09df1be8a57fa028e8`  
-**Candidate SHA:** `fe41f835949278ab1ae861cb74877a14ee7c84de`  
+**Software tip (implementation):** `14a51885e772bf82f62f192419bcafd6c74a4330`  
+**Branch HEAD at doc write:**   
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only — no new PR)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 12:05 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 12:00 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC deploy · no physical · `PRODUCTION_*` empty · no parallel Phase 25 engine
 
 ## Mandate → evidence
