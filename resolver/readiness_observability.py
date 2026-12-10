@@ -64,6 +64,9 @@ def build_ready_snapshot(
     executing = 0
     enrollment_active = 0
     jira_backlog = 0
+    rollback_exercises = 0
+    multi_step_plans = 0
+    mode1_enrolled = 0
     recovery_mode = None
     worker_heartbeats = []
     workers_ok = None
@@ -116,6 +119,12 @@ def build_ready_snapshot(
                         db,
                         "SELECT COUNT(*) FROM contract_enrollments WHERE revoked_at IS NULL",
                     )
+                    mode1_enrolled = _count(
+                        db,
+                        "SELECT COUNT(*) FROM contract_enrollments "
+                        "WHERE revoked_at IS NULL AND operation IN "
+                        "('start','stop_if_started_by_recovery','execute_plan')",
+                    )
                 elif _table_exists(db, "enrollments"):
                     enrollment_active = _count(
                         db,
@@ -131,10 +140,46 @@ def build_ready_snapshot(
                         db,
                         "SELECT COUNT(*) FROM jira_delivery WHERE state IN ('claimed','uncertain','read_retry')",
                     )
+                if _table_exists(db, "lab_multi_step_plans"):
+                    try:
+                        multi_step_plans = _count(db, "SELECT COUNT(*) FROM lab_multi_step_plans")
+                    except Exception:
+                        multi_step_plans = 0
+                if _table_exists(db, "lab_rollback_markers"):
+                    try:
+                        rollback_exercises = _count(db, "SELECT COUNT(*) FROM lab_rollback_markers")
+                    except Exception:
+                        rollback_exercises = 0
+                if _table_exists(db, "software_recovery_events"):
+                    try:
+                        cols = {
+                            r[1]
+                            for r in db.execute("PRAGMA table_info(software_recovery_events)").fetchall()
+                        }
+                        if "operation" in cols:
+                            rollback_exercises = _count(
+                                db,
+                                "SELECT COUNT(*) FROM software_recovery_events "
+                                "WHERE operation LIKE '%stop%' OR operation LIKE '%rollback%'",
+                            )
+                        if "plan_name" in cols:
+                            multi_step_plans = _count(
+                                db,
+                                "SELECT COUNT(DISTINCT plan_name) FROM software_recovery_events "
+                                "WHERE plan_name IS NOT NULL",
+                            )
+                    except Exception:
+                        pass
         except Exception:
             trusted_database = False
 
     production_writes_authorized = False  # physical / unaccepted always blocked here
+    from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+    from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+
+    production_registries_empty = (
+        PRODUCTION_ROLLBACK_ADAPTERS == {} and PRODUCTION_MULTI_STEP_PLANS == {}
+    )
     ops_blocked = (
         stop_active is True
         or trusted_database is not True
@@ -164,13 +209,17 @@ def build_ready_snapshot(
         "verifying_pending_claims": verifying_pending,
         "executing_claims": executing,
         "enrollment_active": enrollment_active,
+        "mode1_enrolled": mode1_enrolled,
         "jira_backlog": jira_backlog,
+        "rollback_exercises": rollback_exercises,
+        "multi_step_plans": multi_step_plans,
         "recovery_mode": recovery_mode,
         "workers_ok": workers_ok,
         "worker_heartbeats": worker_heartbeats,
         "ops_blocked": ops_blocked,
         "auto_recovery_available": auto_recovery_available,
         "production_writes_authorized": production_writes_authorized,
+        "production_registries_empty": production_registries_empty,
         "adapter_acceptance": "unenrolled",
         "deployed_release": deployed_release,
         "version": "2.37",
@@ -219,9 +268,17 @@ def render_prometheus_metrics(snapshot: dict) -> str:
         ("verifying_pending_claims", "infraops_verifying_pending_claims", "Claims awaiting independent verify."),
         ("executing_claims", "infraops_executing_claims", "Claims currently executing."),
         ("enrollment_active", "infraops_enrollment_active", "Active enrollment rows when local."),
+        ("mode1_enrolled", "infraops_mode1_enrolled", "Mode 1 start/rollback/plan enrollments."),
         ("jira_backlog", "infraops_jira_backlog", "Jira delivery/outbox backlog."),
+        ("rollback_exercises", "infraops_rollback_exercises", "Observed rollback exercise markers."),
+        ("multi_step_plans", "infraops_multi_step_plans", "Observed multi-step plan rows."),
     ):
         lines += gauge(metric, int(snapshot.get(key) or 0), help_text=help_text)
+    lines += gauge(
+        "infraops_production_registries_empty",
+        1 if snapshot.get("production_registries_empty") is True else 0,
+        help_text="PRODUCTION_* rollback/multi-step registries empty.",
+    )
     for heart in snapshot.get("worker_heartbeats") or []:
         if not isinstance(heart, dict) or not isinstance(heart.get("worker"), str):
             continue

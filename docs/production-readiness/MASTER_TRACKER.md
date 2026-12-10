@@ -7,10 +7,12 @@ Phase X audited start HEAD: `2685f9c5071bf75a4978ecbb8d782026ce4bcbaf`
 Current RC HEAD: see latest commit on branch (documentation commits must not embed their own SHA)  
 Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`  
 Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
-Updated: 2026-12-10 (Phase XXI closeout — STOP for human NUC/physical/registry; 72h procedure only)
+Phase XXIII start HEAD: `65d52c84fd75ec19e6174daa7d859832b692091d`  
+Updated: 2026-12-10 (Phase XXIII software — UDP/TCP DNS, external HTTP recovery, artifact-bound enrollment, adapter inventory; STOP for NUC/physical/registry)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PR23-CORE | P0 | Phase XXIII remaining software 1–11 | Implemented | Done | Pending tip CI | phase23_* + adapters + readiness/UI | pending | Pending | — | physical/NUC | Resolver CI |
 | GP1.0 | PR21-AUD-007 | P0 | Generated app+executor continuous worker recovery | Implemented | Done | Tip `22af9a1` 15/15 | v237 + runtime E2E + CI job | `22af9a1` | PASS | fixtures | — | Keep |
 | GP1.0 | PR21-VERIFY | P0 | Post-mutation verifying + verified-only success | Implemented | Done | Tip `3f96da5` 15/15 | admission + adapters | `3f96da5` | PASS | — | — | Keep |
 | GP1.0 | PR21-AUD-008 | P0 | Mode 1 enrollment rollback (registries empty) | Implemented | Done | Tip `3f96da5` 15/15 | mode1_runtime_registration | `3f96da5` | PASS | — | physical | Keep registries empty |

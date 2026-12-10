@@ -520,9 +520,13 @@ async function readinessPage(root){
   const quarantined=Number.isFinite(r.quarantined_claims)?r.quarantined_claims:'Unavailable';
   const verifying=Number.isFinite(r.verifying_pending_claims)?r.verifying_pending_claims:'Unavailable';
   const enrollment=Number.isFinite(r.enrollment_active)?r.enrollment_active:'Unavailable';
+  const mode1=Number.isFinite(r.mode1_enrolled)?r.mode1_enrolled:'Unavailable';
   const jira=Number.isFinite(r.jira_backlog)?r.jira_backlog:'Unavailable';
+  const rollbacks=Number.isFinite(r.rollback_exercises)?r.rollback_exercises:'Unavailable';
+  const multiStep=Number.isFinite(r.multi_step_plans)?r.multi_step_plans:'Unavailable';
   const mode=typeof r.recovery_mode==='string'?r.recovery_mode:'unknown';
   const writes=r.production_writes_authorized===true;
+  const registriesEmpty=r.production_registries_empty!==false;
   const opsBlocked=r.ops_blocked===true||writes!==true||stop===true||quarantined>0||verifying>0||mode==='off'||mode==='observe'||mode==='unknown';
   // Never claim auto recovery available when all ops are blocked.
   const autoAvail=r.auto_recovery_available===true&&opsBlocked===false;
@@ -533,10 +537,14 @@ async function readinessPage(root){
    ['Quarantined claims',String(quarantined),quarantined===0?'success':(quarantined==='Unavailable'?'':'warn')],
    ['Verify pending',String(verifying),verifying===0?'success':(verifying==='Unavailable'?'':'warn')],
    ['Enrollment active',String(enrollment),''],
+   ['Mode 1 enrolled',String(mode1),''],
+   ['Rollback exercises',String(rollbacks),''],
+   ['Multi-step plans',String(multiStep),''],
    ['Jira backlog',String(jira),jira===0?'success':(jira==='Unavailable'?'':'warn')],
    ['Recovery mode',mode,''],
    ['Ops blocked',opsBlocked?'Yes':'No',opsBlocked?'warn':'success'],
    ['Auto recovery available',autoAvail?'Yes':'No',autoAvail?'success':'warn'],
+   ['PRODUCTION_* empty',registriesEmpty?'Yes':'No',registriesEmpty?'success':'error'],
    ['Physical writes authorized',writes?'Yes':'No',writes?'error':'success'],
   ];
   for(const [title,value,cls] of items){const c=card(title);c.append(el('div',value,'metric'+(cls?' '+cls:'')));grid.append(c);}

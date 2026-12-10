@@ -25,6 +25,8 @@ Phase XVII–XVIII: staging close ack consumes structured verification dicts **a
 
 Phase XXI: hermetic generated-runtime continuous worker (AUD-007) proves enrolled systemd start via dual OS processes in CI. Post-mutation verifying claim + verified-only write success. Mode 1 software rollback via enrollment registration (AUD-008) — `PRODUCTION_*` stay empty. Adapter priority inventory (`resolver/adapter_priority.py`) orders systemd→Docker→Technitium→Grafana/Prom→CF tunnel→MikroTik using **existing** RPCs/APIs only; physical writes stay blocked / NO-GO; no invented endpoints. Live Technitium/Ubuntu/Docker production writes remain enrollment-gated / NO-GO until operator acceptance.
 
+Phase XXIII: inventory extended to QNAP, Plex, Zyxel, Starlink, Teltonika, Homebridge, Raspberry Pi, Fibaro, Malachov — still existing APIs/helpers only; physical writes **NO-GO**; `PRODUCTION_*` empty. Hermetic UDP+TCP DNS peer verify + external HTTP app recovery live in `resolver/phase23_*` without mutating Technitium/production DNS.
+
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
 | MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |
