@@ -1,9 +1,11 @@
 # Phase XXX status — real collectors + authoritative admission + engine handoff
 
 **Audited start HEAD:** `905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa` (XXIX software; tip was `9d2b053`)  
+**Software tip:** `42a725e0e47d9598b85c22bd91b3a1b3fc2a94cd`  
+**CI-green tip:** `42a725e0e47d9598b85c22bd91b3a1b3fc2a94cd` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 22:10 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 22:12 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no new PR/engine/phase adapter framework
 
 ## Mandate → evidence
@@ -40,9 +42,17 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 → OK
 ```
 
-## Tip CI evidence
+## Tip CI evidence (`42a725e0e47d9598b85c22bd91b3a1b3fc2a94cd`)
 
-Pending after push — fill when CI green on exact tip SHA.
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48647457346` |
+| Security audit (source-security + dependency-audit) | PASS | `48647457214` |
+| Staging acceptance | PASS | `48647457300` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48647457387` |
+| v237-generated-runtime-recovery | PASS | job `149513383048` (run `48647457346`) |
+
+Overall: **15/15** checks completed without failures on tip `42a725e`.
 
 ## Remaining software blockers (not human-only)
 
@@ -54,6 +64,6 @@ Pending after push — fill when CI green on exact tip SHA.
 
 ## Decision
 
-**CONDITIONAL GO** pending tip CI green on PR #3.  
+**CONDITIONAL GO** for Phase XXX hermetic real-collector / admission / engine-handoff on CI-green tip `42a725e0e47d9598b85c22bd91b3a1b3fc2a94cd` (15/15).  
 **STOP** for human before merge / NUC / physical / registry fill.  
 **Do not** report adapters “complete” from diagnostic wrappers alone — collectors + engine handoff required (this phase).
