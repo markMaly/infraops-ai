@@ -3,14 +3,14 @@
 | Adapter | Discovery | Auth | Health | Read | Recovery implemented | Recovery accepted | Production write enabled | Notes |
 |---------|-----------|------|--------|------|----------------------|-------------------|--------------------------|-------|
 | MikroTik | Partial | Enrollment | Partial | Yes | Lab candidates | NO | NO | PoE/port physical apply blocked |
-| Technitium/DNS | Yes | Lab | Yes | Yes | Service start + release | Lab only | NO | Relational release ledger required |
+| Technitium/DNS | Yes | Lab | Yes | Yes | Service start + release | Lab only | NO | XXIX durable peer lock; no zone wipe; no caller admission |
 | Ubuntu/systemd | Yes | Host-local | Contract | Yes | Start / approved restart | NO | NO | `ubuntu_host_adapter` contracts |
 | Docker | Yes | Host-helper | Yes | Yes | Container start | NO | NO | Fenced helper only |
 | Grafana/Prometheus | Yes | Local | Watchdog | Yes | Observe / start enrolled | NO | NO | Independent watchdog |
 | QNAP/Plex | Partial | Session TBD | Partial | Yes | Enrolled maintenance | NO | NO | No destructive storage ops |
 | Cloudflare | Partial | Docker | Partial | Yes | Tunnel start | NO | NO | Existing auto path gated |
 | Zyxel | Partial | Live discovery TBD | Partial | Partial | Topology-bound only | NO | NO | NWA210AX v2 |
-| Starlink/Teltonika | Partial | Independent WAN | Partial | Yes | Never last-path sacrifice | NO | NO | Dependency checks; Phase XXVII `wan_mutation_guard` |
+| Starlink/Teltonika | Partial | Independent WAN | Partial | Yes | Never last-path sacrifice | NO | NO | Phase XXIX fail-closed `wan_mutation_guard` in worker tick |
 | Fibaro | Partial | Real auth TBD | Partial | Yes | Restricted hazardous devices | NO | NO | Locks/security blocked |
 | Malachov | Yes | HMAC observe | Yes | Yes | Observation only | NO | NO | Remote writes NO-GO |
 

@@ -1513,11 +1513,21 @@ def continuous_worker_mode1_schedule(
     topology_by_device: dict | None = None,
     dependencies: dict | None = None,
     correlations: dict | None = None,
+    wan_paths: list | None = None,
+    wan_target: str | None = None,
+    wan_contract: dict | None = None,
+    technitium: dict | None = None,
+    adapter_configs: dict | None = None,
+    integrate_adapters: bool = False,
+    now: float | None = None,
 ) -> dict:
-    """Phase XXVIII: continuous-worker Mode 1 ordering via topology effective priority.
+    """Phase XXVIII/XXIX: continuous-worker Mode 1 ordering via topology effective priority.
 
     Returns a recommend-only schedule. Mutation still requires enrollment/Mode 1
     authority — this never fills PRODUCTION_* or authorizes writes.
+
+    When ``integrate_adapters`` is True (Phase XXIX), also runs worker-integrated
+    capability discovery and WAN/Technitium fail-closed admission.
     """
     assert_production_registries_empty()
     from .adapter_priority import schedule_by_topology_priority
@@ -1534,7 +1544,7 @@ def continuous_worker_mode1_schedule(
         if c.get("unknown_upstream_blocks_mutation") is not True
         and c.get("phase") not in ("resolved",)
     ]
-    return {
+    result = {
         "ordered": ordered,
         "next": runnable[0] if runnable else None,
         "blocked_unknown_upstream": [
@@ -1544,6 +1554,28 @@ def continuous_worker_mode1_schedule(
         "mode1_required": True,
         "production_registries_empty": True,
     }
+    if integrate_adapters or wan_paths is not None or technitium is not None or adapter_configs is not None:
+        from .phase29_worker_adapters import continuous_worker_adapter_tick
+
+        tick = continuous_worker_adapter_tick(
+            cases=cases,
+            topology_by_device=topology_by_device,
+            dependencies=dependencies,
+            correlations=correlations,
+            wan_paths=wan_paths,
+            wan_target=wan_target,
+            wan_contract=wan_contract,
+            technitium=technitium,
+            adapter_configs=adapter_configs,
+            now=now,
+        )
+        # Avoid recursive schedule nesting: reuse our ordered result.
+        tick = {**tick, "schedule": result}
+        result["adapter_tick"] = tick
+        result["wan_admission"] = tick.get("wan_admission")
+        result["technitium_admission"] = tick.get("technitium_admission")
+        result["phase"] = 29
+    return result
 
 
 # Explicit tombstone: synthetic authority seeding is not a production API.

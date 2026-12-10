@@ -314,7 +314,16 @@ class Phase27AuditTests(unittest.TestCase):
 
         now = time.time()
         guard = wan_mutation_guard(
-            paths=[{"id": "starlink", "status": "healthy", "observed": now}],
+            paths=[
+                {
+                    "id": "starlink",
+                    "family": "starlink",
+                    "status": "healthy",
+                    "observed": now,
+                    "management_ok": True,
+                    "reachability_ok": True,
+                }
+            ],
             target_path="starlink",
             contract={"disruptive": True, "operation": "disable_path"},
         )
@@ -373,8 +382,22 @@ class Phase27AuditTests(unittest.TestCase):
         # Cover WAN allow path + service secondary ranks + uplink UNKNOWN.
         allow = wan_mutation_guard(
             paths=[
-                {"id": "starlink", "status": "healthy", "observed": now},
-                {"id": "teltonika", "status": "healthy", "observed": now},
+                {
+                    "id": "starlink",
+                    "family": "starlink",
+                    "status": "healthy",
+                    "observed": now,
+                    "management_ok": True,
+                    "reachability_ok": True,
+                },
+                {
+                    "id": "teltonika",
+                    "family": "teltonika",
+                    "status": "healthy",
+                    "observed": now,
+                    "management_ok": True,
+                    "reachability_ok": True,
+                },
             ],
             target_path="starlink",
             contract={

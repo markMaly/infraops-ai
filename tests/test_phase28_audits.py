@@ -377,37 +377,41 @@ class Phase28AuditTests(unittest.TestCase):
 
     def test_aud006_wan_contract_fresh_dual_path(self):
         now = self.now
+
+        def _path(pid, family, status="healthy", **extra):
+            row = {
+                "id": pid,
+                "family": family,
+                "status": status,
+                "observed": now,
+                "management_ok": True,
+                "reachability_ok": True,
+            }
+            row.update(extra)
+            return row
+
         # Heuristic action alone never authorizes.
         denied = wan_mutation_guard(
-            paths=[
-                {"id": "starlink", "status": "healthy", "observed": now},
-                {"id": "teltonika", "status": "healthy", "observed": now},
-            ],
+            paths=[_path("starlink", "starlink"), _path("teltonika", "teltonika")],
             target_path="starlink",
             action="disable",
         )
         self.assertFalse(denied["allowed"])
         # Duplicate ids do not count as two paths.
         dup = wan_mutation_guard(
-            paths=[
-                {"id": "starlink", "status": "healthy", "observed": now},
-                {"id": "starlink", "status": "healthy", "observed": now},
-            ],
+            paths=[_path("starlink", "starlink"), _path("starlink", "starlink")],
             target_path="starlink",
             contract={"disruptive": True, "operation": "disable_path"},
         )
         self.assertEqual(dup["reason"], "last_healthy_wan_protected")
         unknown = wan_mutation_guard(
-            paths=[{"id": "starlink", "status": "unknown", "observed": now}],
+            paths=[_path("starlink", "starlink", status="unknown")],
             target_path="starlink",
             contract={"disruptive": True, "operation": "disable_path"},
         )
         self.assertEqual(unknown["reason"], "wan_path_unknown_not_safe")
         ok = wan_mutation_guard(
-            paths=[
-                {"id": "starlink", "status": "healthy", "observed": now},
-                {"id": "teltonika", "status": "healthy", "observed": now},
-            ],
+            paths=[_path("starlink", "starlink"), _path("teltonika", "teltonika")],
             target_path="starlink",
             contract={
                 "disruptive": True,
@@ -418,33 +422,59 @@ class Phase28AuditTests(unittest.TestCase):
         self.assertTrue(ok["allowed"])
 
     def test_aud007_technitium_redundancy_lock(self):
-        dns1 = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
-        dns2 = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+        import tempfile
+        from pathlib import Path
+
+        healthy = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+        db = tempfile.mkdtemp()
+        database = str(Path(db) / "tech.sqlite")
+        dispatch_a = "a" * 32
+        dispatch_b = "b" * 32
+
+        def probe_ok(_peer):
+            return healthy
+
+        def probe_down(_peer):
+            return {"udp_ok": False, "tcp_ok": False, "peer_healthy": False}
+
         ok = technitium_redundancy_guard(
-            dns1=dns1,
-            dns2=dns2,
+            database=database,
+            requested_peer="dns1",
+            action="restart",
+            dispatch=dispatch_a,
+            fence_token=1,
+            independent_peer_probe=probe_ok,
+            now=self.now,
+        )
+        self.assertTrue(ok["allowed"], ok)
+        locked = technitium_redundancy_guard(
+            database=database,
+            requested_peer="dns2",
+            action="restart",
+            dispatch=dispatch_b,
+            fence_token=2,
+            independent_peer_probe=probe_ok,
+            now=self.now,
+        )
+        self.assertEqual(locked["reason"], "technitium_redundancy_lock_held")
+        # Caller enrollment/lock shortcuts alone never authorize.
+        rejected = technitium_redundancy_guard(
+            dns1=healthy,
+            dns2=healthy,
             requested_peer="dns1",
             action="restart",
             enrollment_ok=True,
             request_id="req-1",
         )
-        self.assertTrue(ok["allowed"], ok)
-        locked = technitium_redundancy_guard(
-            dns1=dns1,
-            dns2=dns2,
-            requested_peer="dns2",
-            action="restart",
-            enrollment_ok=True,
-            lock_holder="req-1",
-            request_id="req-2",
-        )
-        self.assertEqual(locked["reason"], "technitium_redundancy_lock_held")
+        self.assertEqual(rejected["reason"], "technitium_caller_admission_rejected")
         no_peer = technitium_redundancy_guard(
-            dns1=dns1,
-            dns2={"udp_ok": False, "tcp_ok": False, "peer_healthy": False},
+            database=database,
             requested_peer="dns1",
             action="restart",
-            enrollment_ok=True,
+            dispatch=dispatch_a,
+            fence_token=1,
+            independent_peer_probe=probe_down,
+            now=self.now + 60,
         )
         self.assertEqual(no_peer["reason"], "technitium_healthy_peer_required")
         self.assertFalse(

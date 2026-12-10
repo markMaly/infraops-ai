@@ -46,6 +46,8 @@ Updated through Phase XXVIII (effective priority + topology evidence on PR #3; a
 | Isolated Jira lifecycle helper | Hermetic acceptance | phase24/25/27 tests | N/A | Not live SaaS; topology/root-cause labels |
 | Readiness verified/failure/rollback metrics | Runtime integrated | `/ready` + Prometheus text | N/A | Authoritative claim/journal counts only |
 | `adapter_priority` topology P0–P6 | Runtime integrated (software) | continuous worker ordering | optional | Enrollment unchanged by priority; XXVIII effective priority |
-| `continuous_worker_mode1_schedule` | Runtime integrated (software) | recommend-only Mode 1 order | N/A | Never authorizes mutation |
+| `continuous_worker_mode1_schedule` | Runtime integrated (software) | recommend-only Mode 1 order | N/A | Never authorizes mutation; XXIX optional adapter tick |
+| `phase29_worker_adapters` | Runtime integrated (software) | Mode 1 continuous-worker tick | N/A | Capability discovery + WAN/Technitium admission; no writes |
+| `wan_mutation_guard` / `technitium_redundancy_guard` | Runtime integrated (software) | worker mutation admission | N/A | Fail-closed; durable Technitium lock; explicit WAN family |
 | `scripts/zero_touch_deploy.py` | Operator tooling | `auto_deploy` in-transaction gates | N/A | AUD-005 tri-state stop; AUD-009 stages + verified rollback |
 | Topology UI/Prometheus gauges | Runtime integrated | `/ready` + readiness page | N/A | Observation only |

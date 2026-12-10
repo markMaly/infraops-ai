@@ -1,0 +1,352 @@
+"""Phase XXIX — worker-integrated adapters + WAN/Technitium guard hardening."""
+from __future__ import annotations
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from resolver.adapter_priority import (
+    technitium_acquire_redundancy_lock,
+    technitium_redundancy_guard,
+    wan_mutation_guard,
+)
+from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+from resolver.phase24_runtime_integration import continuous_worker_mode1_schedule
+from resolver.phase29_worker_adapters import (
+    WORKER_ADAPTER_ORDER,
+    continuous_worker_adapter_tick,
+    discover_adapter_capability,
+    phase29_adapter_snapshot,
+    run_adapter_diagnostics,
+)
+from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+
+
+class Phase29Audits(unittest.TestCase):
+    def setUp(self):
+        self.now = time.time()
+
+    def _wan(self, pid, family, status="healthy", **extra):
+        row = {
+            "id": pid,
+            "family": family,
+            "status": status,
+            "observed": self.now,
+            "management_ok": True,
+            "reachability_ok": True,
+        }
+        row.update(extra)
+        return row
+
+    def test_wan_unknown_target_and_empty_healthy_denied(self):
+        # Unknown target never allowed.
+        unknown_target = wan_mutation_guard(
+            paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            target_path="missing",
+            contract={"operation": "disable_path"},
+        )
+        self.assertEqual(unknown_target["reason"], "wan_target_unknown")
+        # Empty healthy inventory never allows disruption.
+        empty = wan_mutation_guard(
+            paths=[
+                self._wan("starlink", "starlink", status="down"),
+                self._wan("teltonika", "teltonika", status="down"),
+            ],
+            target_path="starlink",
+            contract={"operation": "disable_path"},
+        )
+        self.assertEqual(empty["reason"], "wan_healthy_inventory_empty")
+
+    def test_wan_family_not_text_derived_and_caller_disruptive_insufficient(self):
+        # Text-looking id without explicit family fails closed.
+        no_family = wan_mutation_guard(
+            paths=[
+                {
+                    "id": "starlink-primary",
+                    "status": "healthy",
+                    "observed": self.now,
+                    "management_ok": True,
+                    "reachability_ok": True,
+                }
+            ],
+            target_path="starlink-primary",
+            contract={"operation": "disable_path", "disruptive": True},
+        )
+        self.assertEqual(no_family["reason"], "wan_family_required")
+        # Bare disruptive without enrolled operation.
+        bare = wan_mutation_guard(
+            paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            target_path="starlink",
+            contract={"disruptive": True},
+        )
+        self.assertEqual(bare["reason"], "wan_contract_operation_required")
+
+    def test_wan_conflicting_observations_and_weak_management(self):
+        conflict = wan_mutation_guard(
+            paths=[
+                self._wan("starlink", "starlink", status="healthy"),
+                self._wan("starlink", "starlink", status="down"),
+                self._wan("teltonika", "teltonika"),
+            ],
+            target_path="starlink",
+            contract={"operation": "disable_path"},
+        )
+        self.assertEqual(conflict["reason"], "conflicting_path_observations")
+        weak = wan_mutation_guard(
+            paths=[
+                self._wan("starlink", "starlink", management_ok=False),
+                self._wan("teltonika", "teltonika"),
+            ],
+            target_path="starlink",
+            contract={"operation": "disable_path"},
+        )
+        self.assertEqual(weak["reason"], "wan_management_or_reachability_unproven")
+        self.assertEqual(
+            wan_mutation_guard(
+                paths="bad",
+                target_path="starlink",
+                contract={"operation": "disable_path"},
+            )["reason"],
+            "invalid_wan_guard_input",
+        )
+        self.assertEqual(
+            wan_mutation_guard(
+                paths=["bad"],
+                target_path="starlink",
+                contract={"operation": "disable_path"},
+            )["reason"],
+            "invalid_path_evidence",
+        )
+        self.assertEqual(
+            wan_mutation_guard(
+                paths=[{"id": "", "family": "starlink"}],
+                target_path="x",
+                contract={"operation": "disable_path"},
+            )["reason"],
+            "path_id_required",
+        )
+        stale = wan_mutation_guard(
+            paths=[
+                self._wan("starlink", "starlink", observed=self.now - 9999),
+                self._wan("teltonika", "teltonika"),
+            ],
+            target_path="starlink",
+            contract={"operation": "disable_path"},
+            now=self.now,
+        )
+        self.assertEqual(stale["reason"], "wan_path_evidence_stale_or_missing")
+        mismatch = wan_mutation_guard(
+            paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            target_path="starlink",
+            contract={"operation": "disable_path", "redundancy_group": "a"},
+            redundancy_group="b",
+        )
+        self.assertEqual(mismatch["reason"], "wan_redundancy_group_mismatch")
+        dual_miss = wan_mutation_guard(
+            paths=[
+                self._wan("starlink", "starlink"),
+                self._wan("starlink-b", "starlink"),
+            ],
+            target_path="starlink",
+            contract={"operation": "disable_path", "require_dual_path": True},
+        )
+        self.assertEqual(dual_miss["reason"], "dual_path_fresh_evidence_required")
+
+    def test_technitium_durable_lock_and_zone_wipe(self):
+        tmp = tempfile.mkdtemp()
+        database = str(Path(tmp) / "t.sqlite")
+        dispatch_a = "a" * 40
+        dispatch_b = "b" * 40
+
+        def probe(_peer):
+            return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+
+        wipe = technitium_redundancy_guard(
+            database=database,
+            requested_peer="dns1",
+            action="zone_wipe",
+            dispatch=dispatch_a,
+            fence_token=1,
+            independent_peer_probe=probe,
+        )
+        self.assertEqual(wipe["reason"], "technitium_zone_wipe_forbidden")
+        self.assertEqual(
+            technitium_redundancy_guard(
+                database=database,
+                requested_peer="dns1",
+                action="observe",
+                dispatch=dispatch_a,
+                fence_token=1,
+                independent_peer_probe=probe,
+            )["reason"],
+            "technitium_action_not_contracted",
+        )
+        self.assertEqual(
+            technitium_acquire_redundancy_lock(
+                database, peer="dns9", dispatch=dispatch_a, fence_token=1
+            )["reason"],
+            "technitium_peer_invalid",
+        )
+        self.assertEqual(
+            technitium_redundancy_guard(
+                requested_peer="dns1",
+                action="restart",
+            )["reason"],
+            "technitium_lock_database_required",
+        )
+
+        def boom(_peer):
+            raise RuntimeError("probe down")
+
+        self.assertEqual(
+            technitium_redundancy_guard(
+                database=database,
+                requested_peer="dns1",
+                action="restart",
+                dispatch=dispatch_a,
+                fence_token=1,
+                independent_peer_probe=boom,
+            )["reason"],
+            "technitium_peer_probe_failed",
+        )
+        self.assertEqual(
+            technitium_redundancy_guard(
+                database=database,
+                requested_peer="dns1",
+                action="restart",
+                dispatch=dispatch_a,
+                fence_token=1,
+                independent_peer_probe=lambda _p: "bad",
+            )["reason"],
+            "technitium_peer_probe_invalid",
+        )
+
+        first = technitium_redundancy_guard(
+            database=database,
+            requested_peer="dns1",
+            action="restart",
+            dispatch=dispatch_a,
+            fence_token=3,
+            independent_peer_probe=probe,
+            now=self.now,
+        )
+        self.assertTrue(first["allowed"], first)
+        concurrent = technitium_redundancy_guard(
+            database=database,
+            requested_peer="dns2",
+            action="restart",
+            dispatch=dispatch_b,
+            fence_token=4,
+            independent_peer_probe=probe,
+            now=self.now + 1,
+        )
+        self.assertEqual(concurrent["reason"], "technitium_redundancy_lock_held")
+        # Same dispatch may renew.
+        renew = technitium_acquire_redundancy_lock(
+            database,
+            peer="dns1",
+            dispatch=dispatch_a,
+            fence_token=3,
+            now=self.now + 2,
+        )
+        self.assertTrue(renew["acquired"])
+        # Expired lock releases for peer.
+        after = technitium_redundancy_guard(
+            database=database,
+            requested_peer="dns2",
+            action="restart",
+            dispatch=dispatch_b,
+            fence_token=5,
+            independent_peer_probe=probe,
+            now=self.now + 120,
+        )
+        self.assertTrue(after["allowed"], after)
+
+    def test_worker_adapters_capability_and_diagnostics(self):
+        self.assertIn("ccr2004", WORKER_ADAPTER_ORDER)
+        self.assertIn("homebridge", WORKER_ADAPTER_ORDER)
+        self.assertIn("cloudflare_tunnel", WORKER_ADAPTER_ORDER)
+        self.assertIn("fibaro", WORKER_ADAPTER_ORDER)
+        self.assertIn("malachov", WORKER_ADAPTER_ORDER)
+        self.assertEqual(discover_adapter_capability("nope")["status"], "Unsupported")
+        self.assertEqual(
+            discover_adapter_capability("plex", {"configured": False})["status"],
+            "Not configured",
+        )
+        self.assertEqual(
+            discover_adapter_capability("qnap", {"auth_ok": False})["status"],
+            "Auth failed",
+        )
+        ccr = run_adapter_diagnostics("ccr2004", {"request_reboot": True, "identity": "main"})
+        self.assertEqual(ccr["deny_reason"], "ccr_default_reboot_forbidden")
+        plex = run_adapter_diagnostics("plex", {"request_db_wipe": True, "gpu": "NVIDIA T1000"})
+        self.assertEqual(plex["deny_reason"], "plex_db_wipe_forbidden")
+        self.assertTrue(plex["nvidia_t1000_discovered"])
+        tech = run_adapter_diagnostics("technitium", {"root_cause_layer": "switch"})
+        self.assertTrue(tech["restart_blocked_for_upstream_root_cause"])
+        qnap = run_adapter_diagnostics("qnap", {"request_destructive_storage": True})
+        self.assertEqual(qnap["deny_reason"], "qnap_destructive_storage_forbidden")
+
+    def test_continuous_worker_mode1_e2e_with_guards(self):
+        tmp = tempfile.mkdtemp()
+        database = str(Path(tmp) / "w.sqlite")
+        cases = [
+            {"id": "c-wan", "device": "wan-core", "phase": "ready", "adapter": "starlink", "next_at": 1},
+            {"id": "c-dns", "device": "dns1", "phase": "ready", "adapter": "technitium", "next_at": 2},
+        ]
+        topo = {
+            "wan-core": {"level": "P0", "rank": 0},
+            "dns1": {"level": "P3", "rank": 3},
+        }
+
+        def probe(_peer):
+            return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+
+        tick = continuous_worker_adapter_tick(
+            cases=cases,
+            topology_by_device=topo,
+            wan_paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            wan_target="starlink",
+            wan_contract={"operation": "disable_path", "require_dual_path": True},
+            technitium={
+                "database": database,
+                "requested_peer": "dns1",
+                "action": "restart",
+                "dispatch": "d" * 32,
+                "fence_token": 9,
+                "independent_peer_probe": probe,
+            },
+            adapter_configs={
+                "ccr2004": {"configured": True, "auth_ok": True, "reachable": True},
+                "starlink": {"configured": True, "auth_ok": True, "reachable": True},
+                "malachov": {"configured": True, "monitor_only": True},
+            },
+            now=self.now,
+        )
+        self.assertFalse(tick["authorize_mutation"])
+        self.assertTrue(tick["production_registries_empty"])
+        self.assertEqual(tick["schedule"]["next"]["id"], "c-wan")
+        self.assertTrue(tick["wan_admission"]["allowed"], tick["wan_admission"])
+        self.assertTrue(tick["technitium_admission"]["allowed"], tick["technitium_admission"])
+        self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
+        self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
+
+        integrated = continuous_worker_mode1_schedule(
+            cases=cases,
+            topology_by_device=topo,
+            integrate_adapters=True,
+            wan_paths=[self._wan("starlink", "starlink")],
+            wan_target="starlink",
+            wan_contract={"operation": "disable_path"},
+            now=self.now,
+        )
+        self.assertEqual(integrated.get("phase"), 29)
+        self.assertEqual(integrated["wan_admission"]["reason"], "last_healthy_wan_protected")
+        snap = phase29_adapter_snapshot()
+        self.assertEqual(snap["phase"], 29)
+        self.assertTrue(snap["worker_integrated"])
+
+
+if __name__ == "__main__":
+    unittest.main()

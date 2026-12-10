@@ -526,6 +526,12 @@ def schedule_by_topology_priority(
     return annotated
 
 
+_WAN_DISRUPTIVE_OPS = frozenset(
+    {"disable_path", "force_down", "failover_away", "shutdown_path"}
+)
+_WAN_FAMILIES = frozenset({"starlink", "teltonika"})
+
+
 def wan_mutation_guard(
     *,
     paths: list[dict],
@@ -533,14 +539,18 @@ def wan_mutation_guard(
     action: str | None = None,
     contract: dict | None = None,
     now: float | None = None,
+    redundancy_group: str | None = None,
 ) -> dict:
-    """Fail-closed WAN guard using fresh dual-path contracts (AUD-006).
+    """Fail-closed WAN guard for continuous-worker mutation admission (PR29).
 
-    Action name heuristics alone never authorize. Duplicate path ids do not count
-    as two healthy paths. Unknown evidence ≠ safe.
+    - Unknown target / empty healthy inventory never authorize disruption.
+    - Path family must be explicit (never text-derived from id).
+    - Caller ``disruptive=True`` alone is insufficient; enrolled operation required.
+    - Conflicting observations and weak management/reachability fail closed.
+    - Action-name heuristics alone never authorize.
     """
     stamp = time.time() if now is None else float(now)
-    if not isinstance(paths, list) or not target_path:
+    if not isinstance(paths, list) or not isinstance(target_path, str) or not target_path:
         return {
             "allowed": False,
             "reason": "invalid_wan_guard_input",
@@ -548,22 +558,26 @@ def wan_mutation_guard(
             "automatic_write": False,
         }
     contract = contract if isinstance(contract, dict) else {}
-    # Contract must declare disruptive intent explicitly.
-    disruptive = contract.get("disruptive") is True or contract.get("operation") in (
-        "disable_path",
-        "force_down",
-        "failover_away",
-        "shutdown_path",
-    )
-    if not disruptive:
+    operation = contract.get("operation")
+    # Ignore bare caller disruptive flag / action heuristics without enrolled op.
+    if operation not in _WAN_DISRUPTIVE_OPS:
         return {
             "allowed": False,
-            "reason": "wan_contract_required",
+            "reason": "wan_contract_operation_required",
             "authority": "none",
             "automatic_write": False,
         }
+    if contract.get("redundancy_group") and redundancy_group:
+        if contract.get("redundancy_group") != redundancy_group:
+            return {
+                "allowed": False,
+                "reason": "wan_redundancy_group_mismatch",
+                "authority": "none",
+                "automatic_write": False,
+            }
+    group = contract.get("redundancy_group") or redundancy_group or "multi-wan"
 
-    seen_ids: set[str] = set()
+    by_id: dict[str, dict] = {}
     healthy: list[str] = []
     for path in paths:
         if not isinstance(path, dict):
@@ -581,21 +595,39 @@ def wan_mutation_guard(
                 "authority": "none",
                 "automatic_write": False,
             }
-        if path_id in seen_ids:
-            # Duplicate-as-two is forbidden.
-            continue
-        seen_ids.add(path_id)
-        status = path.get("status")
-        observed = path.get("observed")
-        if status not in ("healthy", "path_ok", "up"):
-            if status in (None, "unknown"):
+        if path_id in by_id:
+            prior = by_id[path_id]
+            if prior.get("status") != path.get("status") or prior.get("observed") != path.get("observed"):
                 return {
                     "allowed": False,
-                    "reason": "wan_path_unknown_not_safe",
+                    "reason": "conflicting_path_observations",
                     "authority": "none",
                     "automatic_write": False,
                     "path": path_id,
                 }
+            # Duplicate identical rows do not count twice.
+            continue
+        family = path.get("family")
+        if family not in _WAN_FAMILIES:
+            return {
+                "allowed": False,
+                "reason": "wan_family_required",
+                "authority": "none",
+                "automatic_write": False,
+                "path": path_id,
+            }
+        by_id[path_id] = path
+        status = path.get("status")
+        observed = path.get("observed")
+        if status in (None, "unknown"):
+            return {
+                "allowed": False,
+                "reason": "wan_path_unknown_not_safe",
+                "authority": "none",
+                "automatic_write": False,
+                "path": path_id,
+            }
+        if status not in ("healthy", "path_ok", "up"):
             continue
         if not _finite_number(observed) or abs(stamp - float(observed)) > 120:
             return {
@@ -605,12 +637,34 @@ def wan_mutation_guard(
                 "automatic_write": False,
                 "path": path_id,
             }
+        # Weak reachability / management evidence is not healthy.
+        if path.get("management_ok") is not True or path.get("reachability_ok") is not True:
+            return {
+                "allowed": False,
+                "reason": "wan_management_or_reachability_unproven",
+                "authority": "none",
+                "automatic_write": False,
+                "path": path_id,
+            }
         healthy.append(path_id)
 
-    # Require Starlink/Teltonika policy: both enrolled path families represented
-    # when contract demands dual-path freshness.
+    if target_path not in by_id:
+        return {
+            "allowed": False,
+            "reason": "wan_target_unknown",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    if not healthy:
+        return {
+            "allowed": False,
+            "reason": "wan_healthy_inventory_empty",
+            "authority": "none",
+            "automatic_write": False,
+        }
+
     if contract.get("require_dual_path") is True:
-        families = {("starlink" if "starlink" in p.lower() else "teltonika" if "teltonika" in p.lower() else "other") for p in healthy}
+        families = {by_id[p].get("family") for p in healthy}
         if "starlink" not in families or "teltonika" not in families:
             return {
                 "allowed": False,
@@ -628,6 +682,7 @@ def wan_mutation_guard(
             "healthy_paths": healthy,
             "authority": "none",
             "automatic_write": False,
+            "redundancy_group": group,
         }
     return {
         "allowed": True,
@@ -636,40 +691,133 @@ def wan_mutation_guard(
         "authority": "none",
         "automatic_write": False,
         "admission": "wan_contract",
+        "redundancy_group": group,
+    }
+
+
+def technitium_acquire_redundancy_lock(
+    database: str,
+    *,
+    peer: str,
+    dispatch: str,
+    fence_token: int,
+    now: float | None = None,
+    lease_seconds: float = 30.0,
+) -> dict:
+    """Durable Technitium redundancy-group lock (PR29) — SQLite, not caller tokens."""
+    if peer not in ("dns1", "dns2"):
+        return {"acquired": False, "reason": "technitium_peer_invalid"}
+    if not isinstance(dispatch, str) or len(dispatch) < 32:
+        return {"acquired": False, "reason": "dispatch_required"}
+    if type(fence_token) is not int or fence_token < 1:
+        return {"acquired": False, "reason": "fence_required"}
+    stamp = time.time() if now is None else float(now)
+    expires = stamp + float(lease_seconds)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS technitium_redundancy_locks(
+                group_id TEXT PRIMARY KEY,
+                peer TEXT NOT NULL,
+                dispatch TEXT NOT NULL,
+                fence_token INTEGER NOT NULL,
+                acquired REAL NOT NULL,
+                expires REAL NOT NULL
+            )
+            """
+        )
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT peer,dispatch,fence_token,expires FROM technitium_redundancy_locks WHERE group_id=?",
+            ("technitium-36-23",),
+        ).fetchone()
+        if row and float(row[3]) > stamp and row[1] != dispatch:
+            return {
+                "acquired": False,
+                "reason": "technitium_redundancy_lock_held",
+                "lock_holder": row[1],
+                "peer": row[0],
+            }
+        db.execute(
+            """
+            INSERT INTO technitium_redundancy_locks(group_id,peer,dispatch,fence_token,acquired,expires)
+            VALUES (?,?,?,?,?,?)
+            ON CONFLICT(group_id) DO UPDATE SET
+                peer=excluded.peer,
+                dispatch=excluded.dispatch,
+                fence_token=excluded.fence_token,
+                acquired=excluded.acquired,
+                expires=excluded.expires
+            """,
+            ("technitium-36-23", peer, dispatch, fence_token, stamp, expires),
+        )
+    return {
+        "acquired": True,
+        "reason": "ok",
+        "group_id": "technitium-36-23",
+        "peer": peer,
+        "dispatch": dispatch,
+        "fence_token": fence_token,
+        "expires": expires,
     }
 
 
 def technitium_redundancy_guard(
     *,
-    dns1: dict | None,
-    dns2: dict | None,
+    database: str | None = None,
     requested_peer: str,
     action: str,
-    enrollment_ok: bool,
+    dispatch: str | None = None,
+    fence_token: int | None = None,
+    independent_peer_probe: Any = None,
+    # Legacy kwargs retained only to reject caller-trust shortcuts (PR29).
+    dns1: dict | None = None,
+    dns2: dict | None = None,
+    enrollment_ok: bool | None = None,
     lock_holder: str | None = None,
     request_id: str | None = None,
+    now: float | None = None,
 ) -> dict:
-    """Technitium .36/.23 redundancy-group lock + healthy peer (AUD-007)."""
-    disruptive = {"restart", "stop", "reconfigure", "zone_wipe", "force_reload"}
+    """Technitium .36/.23 guard with durable lock + live UDP/TCP peer proof (PR29).
+
+    Caller-supplied enrollment_ok / lock_holder / request_id / peer health dicts
+    are never authoritative. Zone wipe is always denied.
+    """
     act = (action or "").lower()
+    if act == "zone_wipe":
+        return {"allowed": False, "reason": "technitium_zone_wipe_forbidden", "authority": "none"}
+    disruptive = {"restart", "stop", "reconfigure", "force_reload"}
     if act not in disruptive:
         return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
-    if enrollment_ok is not True:
-        return {"allowed": False, "reason": "technitium_enrollment_required", "authority": "none"}
-    if lock_holder and request_id and lock_holder != request_id:
+    if enrollment_ok is not None or lock_holder is not None or request_id is not None:
+        # Explicitly reject trusting caller admission fields.
+        if database is None or not callable(independent_peer_probe):
+            return {
+                "allowed": False,
+                "reason": "technitium_caller_admission_rejected",
+                "authority": "none",
+            }
+    if database is None or not isinstance(database, str):
+        return {"allowed": False, "reason": "technitium_lock_database_required", "authority": "none"}
+    if not isinstance(dispatch, str) or type(fence_token) is not int:
+        return {"allowed": False, "reason": "technitium_fence_dispatch_required", "authority": "none"}
+    if requested_peer not in ("dns1", "dns2"):
+        return {"allowed": False, "reason": "technitium_peer_invalid", "authority": "none"}
+    if not callable(independent_peer_probe):
+        return {"allowed": False, "reason": "technitium_independent_probe_required", "authority": "none"}
+
+    other_key = "dns2" if requested_peer == "dns1" else "dns1"
+    try:
+        other = independent_peer_probe(other_key)
+    except Exception as exc:
         return {
             "allowed": False,
-            "reason": "technitium_redundancy_lock_held",
-            "lock_holder": lock_holder,
+            "reason": "technitium_peer_probe_failed",
+            "detail": type(exc).__name__,
             "authority": "none",
         }
-    peers = {"dns1": dns1 if isinstance(dns1, dict) else {}, "dns2": dns2 if isinstance(dns2, dict) else {}}
-    if requested_peer not in peers:
-        return {"allowed": False, "reason": "technitium_peer_invalid", "authority": "none"}
-    target = peers[requested_peer]
-    other_key = "dns2" if requested_peer == "dns1" else "dns1"
-    other = peers[other_key]
-    # Fresh UDP+TCP healthy peer required before disruptive action.
+    if not isinstance(other, dict):
+        return {"allowed": False, "reason": "technitium_peer_probe_invalid", "authority": "none"}
     if other.get("udp_ok") is not True or other.get("tcp_ok") is not True or other.get("peer_healthy") is not True:
         return {
             "allowed": False,
@@ -677,19 +825,29 @@ def technitium_redundancy_guard(
             "authority": "none",
             "other": other_key,
         }
-    if target.get("udp_ok") is True and target.get("tcp_ok") is True and act in disruptive:
-        # Revalidation: still require lock semantics for concurrent admission.
-        pass
-    # Dual disruptive remains forbidden.
-    if target.get("disruptive_inflight") is True and other.get("disruptive_inflight") is True:
-        return {"allowed": False, "reason": "dual_technitium_disruptive_forbidden", "authority": "none"}
+
+    lock = technitium_acquire_redundancy_lock(
+        database,
+        peer=requested_peer,
+        dispatch=dispatch,
+        fence_token=fence_token,
+        now=now,
+    )
+    if lock.get("acquired") is not True:
+        return {
+            "allowed": False,
+            "reason": lock.get("reason") or "technitium_lock_failed",
+            "lock": lock,
+            "authority": "none",
+        }
     return {
         "allowed": True,
         "reason": "ok",
         "authority": "none",
-        "lock": request_id or "technitium-redundancy",
+        "lock": lock,
         "peer": requested_peer,
         "healthy_peer": other_key,
+        "peer_evidence": other,
     }
 
 
