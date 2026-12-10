@@ -53,6 +53,10 @@ jobs:
           coverage report -m --fail-under=70 \
             --include='resolver/phase24_runtime_integration.py' \
             | tee -a safety-critical-coverage.txt
+          # Phase XXV: production hardening of phase24 helpers (no parallel engine).
+          coverage report -m --fail-under=70 \
+            --include='resolver/phase24_runtime_integration.py,resolver/readiness_observability.py' \
+            | tee -a safety-critical-coverage.txt
       - if: always()
         name: Branch coverage report
         run: coverage report --fail-under=0 | tee branch-coverage.txt

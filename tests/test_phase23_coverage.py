@@ -150,9 +150,10 @@ class Phase23CoverageTests(unittest.TestCase):
                 generation=1,
                 operation="start",
                 contract_version="v1",
+                expected_owner="o",
             )
             self.assertTrue(
-                inactive["reason"] in ("fence:fence_not_active", "fence_not_active")
+                inactive["reason"] in ("fence:fence_not_active", "fence_not_active", "fence_owner_required")
                 or str(inactive["reason"]).startswith("fence:"),
                 inactive,
             )

@@ -131,6 +131,31 @@ class IsolatedDnsResponder:
                     pass
         self._udp = None
         self._tcp = None
+        self._threads = []
+
+    def fail_service(self) -> dict:
+        """Actual isolated DNS service outage: stop listening (not answer-field flip)."""
+        port = self.port
+        self.stop()
+        return {
+            "service": "dns",
+            "mutation": "stop",
+            "port": port,
+            "serving": False,
+        }
+
+    def restore_service(self) -> dict:
+        """Actual isolated DNS service recovery: restart UDP+TCP listeners."""
+        if self._udp is not None or self._tcp is not None:
+            return {"service": "dns", "mutation": "noop", "serving": True, "port": self.port}
+        self._stop = threading.Event()
+        self.start()
+        return {
+            "service": "dns",
+            "mutation": "start",
+            "port": self.port,
+            "serving": True,
+        }
 
     def __enter__(self) -> "IsolatedDnsResponder":
         return self.start()

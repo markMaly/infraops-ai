@@ -214,6 +214,7 @@ class Phase23AcceptanceTests(unittest.TestCase):
         )
         self.assertFalse(stopped["allowed"])
         self.assertEqual(stopped["reason"], "emergency_stop_active")
+        # Fence table needs matching reservation for active path; stop path above is enough.
         no_fence = p23.mode1_emergency_stop_and_fence_gate(
             enrollment_database=enroll_db,
             target="systemd-enrolled-start",

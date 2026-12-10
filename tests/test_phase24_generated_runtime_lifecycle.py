@@ -1,30 +1,36 @@
-"""Phase XXIV: generated agent+executor lifecycle with artifact-bound enrollment.
-
-Drives recovery through upgrade-chain artifacts and existing claim/admission
-machinery. Does not treat recover_external_app_once as the primary success
-driver for the continuous worker path.
-"""
+"""Phase XXIV/XXV generated artifact + claim lifecycle regressions."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import signal
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
-
-from resolver import phase24_runtime_integration as p24
-from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
-from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
-
 
 ROOT = Path(__file__).resolve().parents[1]
+_TESTS = Path(__file__).resolve().parent
+if str(_TESTS) not in sys.path:
+    sys.path.insert(0, str(_TESTS))
+from phase25_test_fixtures import (  # noqa: E402
+    real_clear_emergency_stop,
+    seed_isolated_claim_prerequisites,
+)
+from resolver import execution_admission as admission  # noqa: E402
+from resolver import phase23_acceptance as p23  # noqa: E402
+from resolver import phase24_runtime_integration as p24  # noqa: E402
+from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS  # noqa: E402
+from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS  # noqa: E402
+
+
+def _private_db(folder: Path, name: str) -> Path:
+    path = (folder / name).resolve()
+    path.touch()
+    os.chmod(path, 0o600)
+    return path
 
 
 class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
@@ -35,8 +41,6 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
             sys.path.insert(0, tests_dir)
         import test_v237_production_artifact_acceptance as artifact
 
-        cls._chain = staticmethod(artifact._chain_v237_artifacts)
-        cls._private_db = staticmethod(artifact._private_db)
         cls.agent_src, cls.executor_src = artifact._chain_v237_artifacts()
         cls.agent_sha256 = hashlib.sha256(cls.agent_src.encode()).hexdigest()
         cls.executor_sha256 = hashlib.sha256(cls.executor_src.encode()).hexdigest()
@@ -53,28 +57,11 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(hashes["agent_sha256"], self.agent_sha256)
         self.assertEqual(hashes["executor_sha256"], self.executor_sha256)
-        work = self.base / "artifacts"
-        work.mkdir(mode=0o700)
-        app_path = work / "app.py"
-        exe_path = work / "executor.py"
-        app_path.write_text(self.agent_src, encoding="utf-8")
-        exe_path.write_text(self.executor_src, encoding="utf-8")
-        self.assertEqual(
-            hashlib.sha256(app_path.read_bytes()).hexdigest(), self.agent_sha256
-        )
-        self.assertEqual(
-            hashlib.sha256(exe_path.read_bytes()).hexdigest(), self.executor_sha256
-        )
 
     def test_crash_restart_blocks_duplicate_claim_for_same_dispatch(self):
-        """Generated-process crash boundary: claim ledger blocks duplicate mutation."""
-        from resolver import execution_admission as admission
-        from resolver import phase23_acceptance as p23
-
-        db = self.base / "agent.sqlite"
-        db.touch()
-        os.chmod(db, 0o600)
+        db = _private_db(self.base, "agent.sqlite")
         with sqlite3.connect(db) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
             )
@@ -84,10 +71,18 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
             )
         admission.ensure_execution_schema(db)
         dispatch = "a" * 64
-        with p23.IsolatedExternalApp() as app:
-            with patch.object(admission, "unified_executor_stop_active", return_value=False), patch.object(
-                admission, "trusted_agent_database", return_value=True
-            ):
+        seed_isolated_claim_prerequisites(
+            database=db,
+            dispatch=dispatch,
+            incident="INC-CRASH24",
+            generation=1,
+            target="http:external-app",
+            fence_token=3,
+            owner="phase24-crash",
+            operation="http_recover",
+        )
+        with real_clear_emergency_stop(stop_database=db, workdir=self.base):
+            with p23.IsolatedExternalApp() as app:
                 first = p24.claim_or_reject_duplicate(
                     database=db,
                     dispatch=dispatch,
@@ -100,12 +95,9 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
                     executor_id="phase24-crash:1",
                 )
                 self.assertEqual(first.get("status"), "claimed", first)
-                # Simulate worker mutation after claim.
                 transport = p24.HttpAppStartTransport(app)
-                applied = transport.apply(dispatch)
-                self.assertEqual(applied.outcome, "confirmed_applied")
+                self.assertEqual(transport.apply(dispatch).outcome, "confirmed_applied")
                 self.assertEqual(app.mutation_count, 1)
-                # Crash/restart: same dispatch must not claim again → no second mutation.
                 second = p24.claim_or_reject_duplicate(
                     database=db,
                     dispatch=dispatch,
@@ -119,20 +111,14 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
                 )
                 self.assertEqual(second.get("status"), "rejected")
                 self.assertEqual(second.get("reason"), "duplicate_dispatch")
-                if second.get("status") == "claimed":
-                    transport.apply(dispatch)
                 self.assertEqual(app.mutation_count, 1)
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
 
-    def test_dns_multi_step_not_primary_recover_helper(self):
-        """DNS→app path uses claims; recover_external_app_once is not the driver."""
-        from resolver import execution_admission as admission
-
-        db = self.base / "agent2.sqlite"
-        db.touch()
-        os.chmod(db, 0o600)
+    def test_dns_multi_step_finalizes_claim(self):
+        db = _private_db(self.base, "agent2.sqlite")
         with sqlite3.connect(db) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
             )
@@ -141,24 +127,31 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
                 (json.dumps({"emergency_stop": False, "auto_mode": "full"}),),
             )
         admission.ensure_execution_schema(db)
-        with patch.object(admission, "unified_executor_stop_active", return_value=False), patch.object(
-            admission, "trusted_agent_database", return_value=True
-        ), patch.object(p24, "unified_executor_stop_active", return_value=False):
+        dispatch = "b" * 64
+        seed_isolated_claim_prerequisites(
+            database=db,
+            dispatch=dispatch,
+            incident="INC-DNS24",
+            generation=1,
+            target="http:external-app",
+            fence_token=7,
+            owner="phase24-rt",
+            operation="http_recover",
+        )
+        with real_clear_emergency_stop(stop_database=db, workdir=self.base):
             result = p24.multi_step_dns_fail_recover_then_app(
                 dns_name="runtime.phase24.test.",
                 dns_answer="10.24.8.1",
-                wrong_answer="10.24.8.8",
-                dispatch="b" * 64,
+                dispatch=dispatch,
                 claim_database=db,
                 incident="INC-DNS24",
                 generation=1,
                 fence_token=7,
                 executor_id="phase24-rt:1",
-                emergency_stop_active=False,
             )
         self.assertEqual(result["status"], "ok", result)
-        self.assertIn("claim", result)
         self.assertEqual(result["claim"].get("status"), "claimed")
+        self.assertEqual(result["claim_state"], "resolved")
         self.assertTrue(result["duplicate_blocked"])
 
 

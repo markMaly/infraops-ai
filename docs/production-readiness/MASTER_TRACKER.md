@@ -93,9 +93,11 @@ Updated: 2026-12-10 (Phase XXIV runtime integration — claims/fencing/Mode1/DNS
 
 ## Decision snapshot
 
-- Software release candidate work continues on PR #3 only.
+- Software release candidate work continues on PR #3 only (Phase XXV — no new PR / no parallel engine).
 - Production physical writes remain **NO-GO**.
+- Phase XXV: production paths never seed missing reservation/fence/case; Incident Memory never authorizes mutation.
 - DNS global quarantine clears only via relationally validated authorized release; active reservations always block.
 - DR digest markers alone never establish verified readiness.
 - AI `model_available` is not inference health.
 - Lab rollback/multi-step contracts exist but production registries stay empty until acceptance evidence.
+- Mode 1 remains the intended production automatic recovery mode; Mode 3 is emergency fallback only.

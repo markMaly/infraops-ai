@@ -1,22 +1,23 @@
-"""Phase XXIV — integrate Phase XXIII helpers into production runtime machinery.
+"""Phase XXIV/XXV production-facing recovery helpers (no synthetic authority).
 
 Uses existing enrollment, authoritative fencing, execution claims, software
 rollback contracts, Mode 1 registration, DNS transports, Jira sync hooks, and
 incident memory — without a parallel mutation ledger and without filling
-PRODUCTION_* registries. Isolated resources only.
+PRODUCTION_* registries.
+
+Phase XXV: never seed missing reservations/fences/cases; never authorize from
+Incident Memory; Emergency Stop and fence owner are mandatory; DNS recovery
+mutates the isolated DNS service; HTTP rollback uses the inverse HTTP API;
+multi-step paths finalize claims authoritatively.
 """
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import sqlite3
 import time
 from pathlib import Path
 from typing import Callable
 from urllib import request
 
-from . import enrollment_lifecycle as enroll
 from . import execution_admission as admission
 from . import mode1_runtime_registration as mode1
 from . import phase23_acceptance as p23
@@ -39,6 +40,24 @@ def production_registries_empty() -> bool:
 def assert_production_registries_empty() -> None:
     if not production_registries_empty():
         raise RuntimeError("production_registries_must_remain_empty")
+
+
+def emergency_stop_blocks_mutations(*, test_stop_probe: Callable[[], bool] | None = None) -> bool:
+    """True when mutations must be blocked. Unknown/malformed stop ⇒ block."""
+    if test_stop_probe is not None:
+        try:
+            return test_stop_probe() is True
+        except Exception:
+            return True
+    try:
+        active = unified_executor_stop_active()
+    except Exception:
+        return True
+    if active is True:
+        return True
+    if active is False:
+        return False
+    return True
 
 
 def hash_upgrade_chain_artifacts(*, agent_src: str | bytes, executor_src: str | bytes) -> dict:
@@ -104,13 +123,18 @@ def authoritative_mode1_preflight(
     generation: int,
     operation: str,
     contract_version: str,
-    expected_owner: str | None = None,
-    stop_probe: Callable[[], bool] | None = None,
+    expected_owner: str,
+    test_stop_probe: Callable[[], bool] | None = None,
 ) -> dict:
-    """Gate Mode 1 using unified Emergency Stop + validate_authoritative_fence."""
+    """Gate Mode 1: unified Emergency Stop + exact fence owner + enrollment."""
     assert_production_registries_empty()
-    stop_fn = stop_probe or unified_executor_stop_active
-    if stop_fn() is True:
+    if not isinstance(expected_owner, str) or not expected_owner:
+        return {
+            "allowed": False,
+            "reason": "fence_owner_required",
+            "production_registries_empty": True,
+        }
+    if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
         return {
             "allowed": False,
             "reason": "emergency_stop_active",
@@ -132,7 +156,7 @@ def authoritative_mode1_preflight(
             "reason": f"fence:{fence_reason}",
             "production_registries_empty": True,
         }
-    if expected_owner is not None and fence.get("owner") != expected_owner:
+    if fence.get("owner") != expected_owner:
         return {
             "allowed": False,
             "reason": "fence_owner_mismatch",
@@ -186,12 +210,15 @@ class HttpAppStartTransport:
             "ActiveState": "active" if healthy else "failed",
             "healthy": healthy,
             "mutations": self.app.mutation_count,
+            "rollbacks": self.app.rollback_count,
             "Id": self._resource_id,
-            "InvocationID": f"mut-{self.app.mutation_count}",
+            "InvocationID": f"mut-{self.app.mutation_count}-rb-{self.app.rollback_count}",
             "started_by": self._started_by,
         }
 
     def apply(self, dispatch: str) -> TypedMutationResult:
+        if emergency_stop_blocks_mutations():
+            return TypedMutationResult("uncertain", detail="emergency_stop_active")
         before = self.app.mutation_count
         self.app.recover()
         self.mutations = self.app.mutation_count
@@ -215,10 +242,16 @@ class HttpAppStartTransport:
         return after.get("started_by") == dispatch
 
     def rollback(self, dispatch: str) -> TypedMutationResult:
-        # Inverse without a second /recover mutation: mark unhealthy again.
-        self.app._healthy = False
-        if self._started_by == dispatch:
-            self._started_by = None
+        """Inverse via HTTP POST /rollback — not direct health-field mutation."""
+        if emergency_stop_blocks_mutations():
+            return TypedMutationResult("uncertain", detail="emergency_stop_active")
+        if self._started_by != dispatch:
+            return TypedMutationResult("confirmed_not_applied", detail="not_owner")
+        before_rolls = self.app.rollback_count
+        self.app.rollback()
+        if self.app.rollback_count != before_rolls + 1:
+            return TypedMutationResult("ambiguous")
+        self._started_by = None
         return TypedMutationResult("confirmed_applied", observed=self.before_state())
 
     def stop_if_ours(self, dispatch: str) -> TypedMutationResult:
@@ -229,70 +262,8 @@ class HttpAppStartTransport:
             isinstance(restored, dict)
             and restored.get("ActiveState") == expected_before.get("ActiveState")
             and restored.get("Id") == expected_before.get("Id")
+            and restored.get("healthy") is not True
         )
-
-
-def seed_claim_prerequisites(
-    *,
-    database: str | Path,
-    dispatch: str,
-    incident: str,
-    generation: int,
-    target: str,
-    fence_token: int,
-    owner: str = "phase24-exec",
-) -> None:
-    """Seed reservation/fence/case rows required by claim_execution (hermetic)."""
-    path = Path(database)
-    with sqlite3.connect(path) as db:
-        db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS recovery_reservations(
-                target TEXT, incident TEXT, generation INTEGER, dispatch TEXT PRIMARY KEY, state TEXT);
-            CREATE TABLE IF NOT EXISTS recovery_reservation_history(
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT, observed REAL);
-            CREATE TABLE IF NOT EXISTS platform_fences(
-                token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT,
-                state TEXT, incident TEXT, generation INTEGER, operation TEXT, contract_version TEXT);
-            CREATE TABLE IF NOT EXISTS resolver_cases(
-                id TEXT NOT NULL, generation INTEGER NOT NULL, phase TEXT,
-                grafana TEXT, attempts INTEGER, operation TEXT, detail TEXT,
-                fingerprint TEXT, PRIMARY KEY(id, generation));
-            """
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO recovery_reservations VALUES (?,?,?,?,?)",
-            (target, incident, generation, dispatch, "claimed"),
-        )
-        db.execute(
-            """INSERT INTO recovery_reservation_history
-               (target,incident,generation,dispatch,state,observed)
-               VALUES (?,?,?,?,?,?)""",
-            (target, incident, generation, dispatch, "claimed", time.time()),
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO platform_fences VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (
-                fence_token,
-                dispatch,
-                target,
-                owner,
-                "single_target",
-                "active",
-                incident,
-                generation,
-                "http_recover",
-                "v1",
-            ),
-        )
-        db.execute(
-            """INSERT OR REPLACE INTO resolver_cases
-               (id,generation,phase,grafana,attempts,operation,detail,fingerprint)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (incident, generation, "dispatching", "firing", 1, None, None, "fp-phase24"),
-        )
-        db.commit()
 
 
 def claim_or_reject_duplicate(
@@ -306,34 +277,11 @@ def claim_or_reject_duplicate(
     operation: str,
     before_state: dict,
     executor_id: str,
-    seed_if_needed: bool = True,
 ) -> dict:
-    """Use authoritative execution claims — never a parallel mutation journal."""
+    """Authoritative claim only — never seeds missing reservation/fence/case rows."""
     assert_production_registries_empty()
-    if seed_if_needed:
-        path = Path(database)
-        with sqlite3.connect(path) as db:
-            row = db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservations'"
-            ).fetchone()
-            has = False
-            if row:
-                has = (
-                    db.execute(
-                        "SELECT 1 FROM recovery_reservations WHERE dispatch=?",
-                        (dispatch,),
-                    ).fetchone()
-                    is not None
-                )
-        if not has:
-            seed_claim_prerequisites(
-                database=database,
-                dispatch=dispatch,
-                incident=incident,
-                generation=generation,
-                target=target,
-                fence_token=fence_token,
-            )
+    if emergency_stop_blocks_mutations():
+        return {"status": "blocked", "reason": "emergency_stop", "writes": 0}
     return admission.claim_execution(
         database,
         dispatch=dispatch,
@@ -345,6 +293,74 @@ def claim_or_reject_duplicate(
         before_state=before_state,
         executor_id=executor_id,
     )
+
+
+def finalize_verified_claim(
+    *,
+    database: str | Path,
+    dispatch: str,
+    executor_id: str,
+    fence_token: int,
+    verified: bool,
+    incident: str | None = None,
+    generation: int | None = None,
+    target: str | None = None,
+    operation: str | None = None,
+    observed_state: dict | None = None,
+) -> dict:
+    """Mark verifying then terminal finalize — never leave successful recoveries claimed."""
+    assert_production_registries_empty()
+    verifying = admission.mark_execution_verifying(
+        database,
+        dispatch=dispatch,
+        executor_id=executor_id,
+        fence_token=fence_token,
+        detail={"phase": "independent_verify", "mutation": {"outcome": "confirmed_applied"}},
+    )
+    if verifying.get("status") not in ("ok", "verifying", "updated"):
+        return {
+            "status": "rejected",
+            "reason": f"verifying:{verifying.get('reason')}",
+            "verifying": verifying,
+        }
+    if verified:
+        evidence = {
+            "dispatch": dispatch,
+            "incident": incident or verifying.get("incident"),
+            "generation": generation if generation is not None else verifying.get("generation"),
+            "resource": target or verifying.get("target"),
+            "operation": operation or "http_recover",
+            "executor_id": executor_id,
+            "fence_token": fence_token,
+            "observed": time.time(),
+            "observed_state": observed_state
+            if isinstance(observed_state, dict)
+            else {"ActiveState": "active", "healthy": True},
+            "ok": True,
+            "source": "independent_observe",
+        }
+        terminal = admission.finalize_execution(
+            database,
+            dispatch=dispatch,
+            executor_id=executor_id,
+            outcome="verified_automatic_repair",
+            fence_token=fence_token,
+            detail={
+                "applied": True,
+                "independent_verified": True,
+                "verification": evidence,
+            },
+        )
+    else:
+        terminal = admission.finalize_execution(
+            database,
+            dispatch=dispatch,
+            executor_id=executor_id,
+            outcome="failed_verification",
+            fence_token=fence_token,
+            detail={"applied": True, "independent_verified": False},
+        )
+    return {"verifying": verifying, "terminal": terminal}
 
 
 def execute_mode1_automatic_rollback(
@@ -360,16 +376,44 @@ def execute_mode1_automatic_rollback(
     device_id: str,
     release_commit_sha: str,
     independent_verifier: Callable,
-    stop_clear: Callable[[], bool] | None = None,
+    expected_owner: str,
     journal: Callable | None = None,
+    test_stop_probe: Callable[[], bool] | None = None,
 ) -> dict:
     """Execute enrolled recovery with rollback_on_failure through Mode 1 contracts."""
     assert_production_registries_empty()
-    stop = stop_clear or (lambda: unified_executor_stop_active() is not True)
+    pre = authoritative_mode1_preflight(
+        enrollment_database=enrollment_database,
+        target=(transport.contract_payload() or {}).get("target") or "systemd-enrolled-start",
+        version=(transport.contract_payload() or {}).get("version") or "v1",
+        device_id=device_id,
+        resource_id=transport.resource_id(),
+        release_commit_sha=release_commit_sha,
+        fence_database=fence_database,
+        fence_token=fence_token,
+        dispatch=dispatch,
+        incident=incident,
+        generation=generation,
+        operation=(transport.contract_payload() or {}).get("operation") or "start",
+        contract_version=(transport.contract_payload() or {}).get("version") or "v1",
+        expected_owner=expected_owner,
+        test_stop_probe=test_stop_probe,
+    )
+    if pre.get("allowed") is not True:
+        return {
+            "status": "blocked",
+            "reason": pre.get("reason"),
+            "preflight": pre,
+            "production_registries_empty": True,
+        }
+
+    def stop_clear() -> bool:
+        return emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe) is not True
+
     result = mode1.execute_mode1_enrolled_recovery(
         transport=transport,
         dispatch=dispatch,
-        stop_clear=stop,
+        stop_clear=stop_clear,
         journal=journal or (lambda **_k: None),
         fence_token=fence_token,
         ledger_database=ledger_database,
@@ -384,27 +428,24 @@ def execute_mode1_automatic_rollback(
         release_commit_sha=release_commit_sha,
     )
     assert_production_registries_empty()
-    return {**result, "production_registries_empty": True}
+    return {**result, "preflight": pre, "production_registries_empty": True}
 
 
 def multi_step_dns_fail_recover_then_app(
     *,
     dns_name: str,
     dns_answer: str,
-    wrong_answer: str,
     dispatch: str,
     claim_database: str | Path,
     incident: str,
     generation: int,
     fence_token: int,
     executor_id: str,
-    emergency_stop_active: bool | None = None,
+    test_stop_probe: Callable[[], bool] | None = None,
 ) -> dict:
-    """Detect failed DNS, restore responder, verify UDP+TCP, then recover HTTP app once via claims."""
+    """Failed DNS1 service → actual restore → UDP/TCP verify → claim → HTTP app → finalize."""
     assert_production_registries_empty()
-    if emergency_stop_active is None:
-        emergency_stop_active = unified_executor_stop_active() is True
-    if emergency_stop_active is True:
+    if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
         return {
             "status": "blocked",
             "reason": "emergency_stop_active",
@@ -412,102 +453,180 @@ def multi_step_dns_fail_recover_then_app(
             "production_registries_empty": True,
         }
 
-    with dns_tx.IsolatedDnsResponder(name=dns_name, answer=wrong_answer) as dns:
-        # Step 1: detect unhealthy peer (wrong A record on both transports).
-        failed = dns_tx.verify_dns_peer_udp_and_tcp(
-            address=dns.host,
+    # Healthy DNS2 peer (always-correct responder) for dependency admission evidence.
+    with dns_tx.IsolatedDnsResponder(name=dns_name, answer=dns_answer) as dns2:
+        peer2 = dns_tx.verify_dns_peer_udp_and_tcp(
+            address=dns2.host,
             name=dns_name,
             expected_a=dns_answer,
-            port=int(dns.port),
+            port=int(dns2.port),
         )
-        if failed.get("peer_healthy") is True:
+        if peer2.get("peer_healthy") is not True:
             return {
                 "status": "failed",
-                "reason": "expected_dns_failure_not_observed",
-                "step": "dns_detect",
-                "dns": failed,
+                "reason": "dns2_peer_unhealthy",
+                "step": "dependency_admission",
+                "dns2": peer2,
                 "production_registries_empty": True,
             }
 
-        # Step 2: recover DNS (restore authoritative answer) — isolated only.
-        dns.answer = dns_answer
-        restored = dns_tx.verify_dns_peer_udp_and_tcp(
-            address=dns.host,
-            name=dns_name,
-            expected_a=dns_answer,
-            port=int(dns.port),
-        )
-        if restored.get("peer_healthy") is not True:
-            return {
-                "status": "failed",
-                "reason": "dns_not_restored",
-                "step": "dns_recover_verify",
-                "dns_before": failed,
-                "dns_after": restored,
-                "dns_query_counts": dict(dns.query_counts),
-                "production_registries_empty": True,
-            }
-
-        with p23.IsolatedExternalApp() as app:
-            before_state = {"ActiveState": "failed", "healthy": False}
-            claim = claim_or_reject_duplicate(
-                database=claim_database,
-                dispatch=dispatch,
-                incident=incident,
-                generation=generation,
-                target="http:external-app",
-                fence_token=fence_token,
-                operation="http_recover",
-                before_state=before_state,
-                executor_id=executor_id,
-            )
-            if claim.get("status") != "claimed":
-                return {
-                    "status": "blocked",
-                    "reason": f"claim:{claim.get('reason')}",
-                    "step": "claim",
-                    "claim": claim,
-                    "dns_after": restored,
-                    "production_registries_empty": True,
+        with dns_tx.IsolatedDnsResponder(name=dns_name, answer=dns_answer) as dns1:
+            # Induce actual DNS1 outage via service stop (not answer-field flip).
+            outage = dns1.fail_service()
+            try:
+                failed = dns_tx.verify_dns_peer_udp_and_tcp(
+                    address="127.0.0.1",
+                    name=dns_name,
+                    expected_a=dns_answer,
+                    port=int(outage["port"]),
+                )
+            except Exception:
+                failed = {
+                    "udp_ok": False,
+                    "tcp_ok": False,
+                    "peer_healthy": False,
+                    "port": outage["port"],
                 }
-
-            transport = HttpAppStartTransport(app)
-            applied = transport.start(dispatch)
-            if applied.outcome != "confirmed_applied":
+            if failed.get("peer_healthy") is True:
                 return {
                     "status": "failed",
-                    "reason": "app_mutation_failed",
-                    "step": "app_recover",
-                    "claim": claim,
+                    "reason": "expected_dns1_failure_not_observed",
+                    "step": "dns_detect",
+                    "dns1": failed,
                     "production_registries_empty": True,
                 }
 
-            # Duplicate claim for same dispatch must fail closed (crash replay).
-            replay = claim_or_reject_duplicate(
-                database=claim_database,
-                dispatch=dispatch,
-                incident=incident,
-                generation=generation,
-                target="http:external-app",
-                fence_token=fence_token,
-                operation="http_recover",
-                before_state=before_state,
-                executor_id=executor_id,
+            # Actual enrolled-style DNS service mutation: restart listeners.
+            restored_svc = dns1.restore_service()
+            restored = dns_tx.verify_dns_peer_udp_and_tcp(
+                address=dns1.host,
+                name=dns_name,
+                expected_a=dns_answer,
+                port=int(dns1.port),
             )
-            healthy = app.health_ok()
-            return {
-                "status": "ok" if healthy else "failed",
-                "reason": "verified" if healthy else "app_health_failed",
-                "step": "app_recheck",
-                "dns_before": failed,
-                "dns_after": restored,
-                "dns_query_counts": dict(dns.query_counts),
-                "mutations": app.mutation_count,
-                "claim": claim,
-                "replay_claim": replay,
-                "duplicate_blocked": replay.get("reason") == "duplicate_dispatch",
-                "production_registries_empty": True,
-            }
+            if restored.get("peer_healthy") is not True:
+                return {
+                    "status": "failed",
+                    "reason": "dns1_not_restored",
+                    "step": "dns_recover_verify",
+                    "dns_before": failed,
+                    "dns_after": restored,
+                    "dns_service": restored_svc,
+                    "production_registries_empty": True,
+                }
+
+            with p23.IsolatedExternalApp() as app:
+                before_state = {"ActiveState": "failed", "healthy": False}
+                claim = claim_or_reject_duplicate(
+                    database=claim_database,
+                    dispatch=dispatch,
+                    incident=incident,
+                    generation=generation,
+                    target="http:external-app",
+                    fence_token=fence_token,
+                    operation="http_recover",
+                    before_state=before_state,
+                    executor_id=executor_id,
+                )
+                if claim.get("status") != "claimed":
+                    return {
+                        "status": "blocked",
+                        "reason": f"claim:{claim.get('reason')}",
+                        "step": "claim",
+                        "claim": claim,
+                        "dns_after": restored,
+                        "production_registries_empty": True,
+                    }
+
+                transport = HttpAppStartTransport(app)
+                applied = transport.apply(dispatch)
+                if applied.outcome != "confirmed_applied":
+                    finalize_verified_claim(
+                        database=claim_database,
+                        dispatch=dispatch,
+                        executor_id=executor_id,
+                        fence_token=fence_token,
+                        verified=False,
+                        incident=incident,
+                        generation=generation,
+                        target="http:external-app",
+                        operation="http_recover",
+                        observed_state=transport.read_state(),
+                    )
+                    return {
+                        "status": "failed",
+                        "reason": "app_mutation_failed",
+                        "step": "app_recover",
+                        "claim": claim,
+                        "production_registries_empty": True,
+                    }
+
+                replay = claim_or_reject_duplicate(
+                    database=claim_database,
+                    dispatch=dispatch,
+                    incident=incident,
+                    generation=generation,
+                    target="http:external-app",
+                    fence_token=fence_token,
+                    operation="http_recover",
+                    before_state=before_state,
+                    executor_id=executor_id,
+                )
+                healthy = app.health_ok()
+                observed = transport.read_state()
+                final = finalize_verified_claim(
+                    database=claim_database,
+                    dispatch=dispatch,
+                    executor_id=executor_id,
+                    fence_token=fence_token,
+                    verified=healthy is True and observed.get("healthy") is True,
+                    incident=incident,
+                    generation=generation,
+                    target="http:external-app",
+                    operation="http_recover",
+                    observed_state=observed,
+                )
+                terminal_ok = (
+                    isinstance(final.get("terminal"), dict)
+                    and final["terminal"].get("status") in ("ok", "finalized", "committed")
+                )
+                # Never report success with unresolved claims.
+                claim_state = None
+                try:
+                    import sqlite3
+
+                    with sqlite3.connect(claim_database) as db:
+                        row = db.execute(
+                            "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
+                            (dispatch,),
+                        ).fetchone()
+                        claim_state = row[0] if row else None
+                except Exception:
+                    claim_state = "unknown"
+
+                success = (
+                    healthy is True
+                    and claim_state not in ("claimed", "executing", "verifying")
+                    and terminal_ok
+                )
+                return {
+                    "status": "ok" if success else "failed",
+                    "reason": "verified_terminal" if success else "unresolved_or_unhealthy",
+                    "step": "terminal",
+                    "dns_before": failed,
+                    "dns_after": restored,
+                    "dns2": peer2,
+                    "dns_service_outage": outage,
+                    "dns_service_restore": restored_svc,
+                    "dns_query_counts": dict(dns1.query_counts),
+                    "mutations": app.mutation_count,
+                    "claim": claim,
+                    "replay_claim": replay,
+                    "duplicate_blocked": replay.get("reason") == "duplicate_dispatch",
+                    "finalize": final,
+                    "claim_state": claim_state,
+                    "production_registries_empty": True,
+                }
 
 
 def memory_assisted_plan_selection(
@@ -515,40 +634,19 @@ def memory_assisted_plan_selection(
     database: str | Path,
     fingerprint: str,
     preferred_runbook: str,
-    current_resource_healthy: bool,
-    operation_enrolled: bool,
 ) -> dict:
-    """Memory may prefer a runbook, but recurring unhealthy+enrolled ops still run."""
+    """Recommend a historical runbook only — never authorize production mutation."""
     assert_production_registries_empty()
     decision = p23.incident_memory_reuse_decision(
         database=database,
         fingerprint=fingerprint,
         preferred_runbook=preferred_runbook,
     )
-    if decision.get("reuse") is not True:
-        return {
-            **decision,
-            "authorize_mutation": operation_enrolled is True and current_resource_healthy is not True,
-            "revalidated": True,
-            "production_registries_empty": True,
-        }
-    # Historical match must not permanently suppress a genuine recurrence.
-    if current_resource_healthy is not True and operation_enrolled is True:
-        return {
-            **decision,
-            "reuse": True,
-            "authorize_mutation": True,
-            "reason": "recurring_unhealthy_revalidated",
-            "revalidated": True,
-            "suppress_recovery": False,
-            "production_registries_empty": True,
-        }
     return {
         **decision,
+        "recommended_runbook": preferred_runbook if decision.get("reuse") else None,
         "authorize_mutation": False,
-        "reason": "healthy_reuse_no_mutation",
-        "revalidated": True,
-        "suppress_recovery": True,
+        "requires_authoritative_recovery_engine": True,
         "production_registries_empty": True,
     }
 
@@ -563,20 +661,16 @@ def execute_supported_software_adapter(
     ledger_database: str | Path,
     incident: str,
     generation: int,
+    expected_owner: str,
     enrollment_database: str | Path | None = None,
     device_id: str | None = None,
     release_commit_sha: str | None = None,
     independent_verifier: Callable | None = None,
-    stop_clear: Callable[[], bool] | None = None,
+    test_stop_probe: Callable[[], bool] | None = None,
 ) -> dict:
     """Run an enrolled software adapter through execute_software_contract (registries empty)."""
     assert_production_registries_empty()
-    supported = {
-        "systemd",
-        "docker",
-        "http_external",
-        "technitium",  # service_start path via systemd-like transport in hermetic tests
-    }
+    supported = {"systemd", "docker", "http_external", "technitium"}
     if adapter_id not in supported:
         return {
             "status": "blocked",
@@ -585,11 +679,47 @@ def execute_supported_software_adapter(
             "physical_writes": "NO-GO",
             "production_registries_empty": True,
         }
-    stop = stop_clear or (lambda: unified_executor_stop_active() is not True)
+    if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
+        return {
+            "status": "blocked",
+            "reason": "emergency_stop_active",
+            "adapter_id": adapter_id,
+            "production_registries_empty": True,
+        }
+    if enrollment_database is not None:
+        pre = authoritative_mode1_preflight(
+            enrollment_database=enrollment_database,
+            target=(transport.contract_payload() or {}).get("target") or "systemd-enrolled-start",
+            version=(transport.contract_payload() or {}).get("version") or "v1",
+            device_id=device_id or "",
+            resource_id=transport.resource_id(),
+            release_commit_sha=release_commit_sha,
+            fence_database=fence_database,
+            fence_token=fence_token,
+            dispatch=dispatch,
+            incident=incident,
+            generation=generation,
+            operation=(transport.contract_payload() or {}).get("operation") or "start",
+            contract_version=(transport.contract_payload() or {}).get("version") or "v1",
+            expected_owner=expected_owner,
+            test_stop_probe=test_stop_probe,
+        )
+        if pre.get("allowed") is not True:
+            return {
+                "status": "blocked",
+                "reason": pre.get("reason"),
+                "adapter_id": adapter_id,
+                "preflight": pre,
+                "production_registries_empty": True,
+            }
+
+    def stop_clear() -> bool:
+        return emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe) is not True
+
     kwargs = dict(
         transport=transport,
         dispatch=dispatch,
-        stop_clear=stop,
+        stop_clear=stop_clear,
         journal=lambda **_k: None,
         fence_token=fence_token,
         ledger_database=ledger_database,
@@ -597,7 +727,13 @@ def execute_supported_software_adapter(
         incident=incident,
         generation=generation,
         independent_verifier=independent_verifier
-        or (lambda phase: {"source": "local_reader", "observed": time.time(), "observed_state": transport.read_state()}),
+        or (
+            lambda phase: {
+                "source": "local_reader",
+                "observed": time.time(),
+                "observed_state": transport.read_state(),
+            }
+        ),
         mode="recovery",
         rollback_on_failure=False,
     )
@@ -645,6 +781,7 @@ def jira_lifecycle_against_isolated_service(
     if code not in (200, 201) or not created or "key" not in created:
         return {"status": "failed", "reason": "jira_create_failed", "code": code, "body": created}
     key = created["key"]
+    _post(f"/rest/api/3/issue/{key}/comment", {"body": "recovery evidence phase25"})
     _post(f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": "21"}})
     issue = _get(f"/rest/api/3/issue/{key}")
     resolved = issue.get("fields", {}).get("resolution") is not None
@@ -653,7 +790,6 @@ def jira_lifecycle_against_isolated_service(
         _post(f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": "11"}})
         issue2 = _get(f"/rest/api/3/issue/{key}")
         reopened = issue2.get("fields", {}).get("resolution") is None
-        # Resolve again after recurrence.
         _post(f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": "21"}})
         issue = _get(f"/rest/api/3/issue/{key}")
         resolved = issue.get("fields", {}).get("resolution") is not None
@@ -698,3 +834,10 @@ def readiness_evidence_or_unknown(snapshot: dict) -> dict:
             "authority": "none",
         }
     return {**snapshot, "evidence_complete": True}
+
+
+# Explicit tombstone: synthetic authority seeding is not a production API.
+def seed_claim_prerequisites(*_args, **_kwargs):  # pragma: no cover - hard deny
+    raise RuntimeError(
+        "production_authority_seeding_forbidden; use tests.phase25_test_fixtures"
+    )

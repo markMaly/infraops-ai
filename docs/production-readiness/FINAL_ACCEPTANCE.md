@@ -1,20 +1,19 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XXI hermetic CONDITIONAL GO (closeout evidence) — STOP for human on NUC/physical/registry/merge**  
+**Software RC status: Phase XXV hermetic CONDITIONAL GO (pending tip CI) — STOP for human on NUC/physical/registry/merge**  
+**Phase XXV audited start HEAD: `e31ad2292a68969a9f636b09df1be8a57fa028e8`** — see `PHASE25_STATUS.md`  
+**Phase XXIV software tip: `e31ad2292a68969a9f636b09df1be8a57fa028e8`** — see `PHASE24_STATUS.md`  
 **Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`**  
-**M6.9 Stability run `48380513245`: success on audited tip (≠ 72h)**  
-**CI-green tip: `a8f08f748580aa8172c8fdacef4b6a5c859d7f11` (15/15) — see `PHASE21_STATUS.md`; no merge/deploy**  
 **72h soak: procedure prepared only — not executed**  
-**Phase XX status: see `PHASE20_STATUS.md`**  
-**Phase XVIII status: see `PHASE18_STATUS.md`**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
 **Extended stability: NOT STARTED** (M6.9 smoke ≠ 72h)  
-**Branch:** `fix/bug-201-202-forward-quarantine`  
+**Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Automatic recovery Mode 1 production registries: NO-GO** (empty by policy)  
-**Mode 1 software path via enrollment registration: CONDITIONAL GO** (AUD-008; registries stay empty)  
-**Automatic recovery (isolated enrolled software write-path): CONDITIONAL** — verified-only API success + AUD-007 worker CI  
-**Generated-runtime continuous worker (CI): CONDITIONAL GO** — mandatory job `v237-generated-runtime-recovery`
+**Mode 1 software path via enrollment registration: CONDITIONAL GO** (registries stay empty; fence owner + stop mandatory)  
+**Automatic recovery (isolated enrolled software write-path): CONDITIONAL** — verified-only API success + generated-runtime worker CI  
+**Generated-runtime continuous worker (CI): CONDITIONAL GO** — mandatory job `v237-generated-runtime-recovery`  
+**Phase XXV:** no parallel acceptance engine; production paths never seed authority; DNS/HTTP/Jira hermetic acceptance only
 
 ### Phase XVIII software gate decisions
 

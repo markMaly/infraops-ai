@@ -174,6 +174,7 @@ class IsolatedExternalApp:
         self.port: int | None = None
         self._healthy = False
         self.mutation_count = 0
+        self.rollback_count = 0
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -188,7 +189,10 @@ class IsolatedExternalApp:
                     body = b"ok" if parent._healthy else b"down"
                     code = 200 if parent._healthy else 503
                 elif self.path == "/metrics":
-                    body = f"mutations {parent.mutation_count}\n".encode()
+                    body = (
+                        f"mutations {parent.mutation_count}\n"
+                        f"rollbacks {parent.rollback_count}\n"
+                    ).encode()
                     code = 200
                 else:
                     body = b"missing"
@@ -200,15 +204,23 @@ class IsolatedExternalApp:
                 self.wfile.write(body)
 
             def do_POST(self):
-                if self.path != "/recover":
+                if self.path == "/recover":
+                    with parent._lock:
+                        parent.mutation_count += 1
+                        parent._healthy = True
+                        count = parent.mutation_count
+                    body = json.dumps({"recovered": True, "mutations": count}).encode()
+                elif self.path == "/rollback":
+                    # Inverse operation via HTTP — not caller-side health mutation.
+                    with parent._lock:
+                        parent.rollback_count += 1
+                        parent._healthy = False
+                        rolls = parent.rollback_count
+                    body = json.dumps({"rolled_back": True, "rollbacks": rolls}).encode()
+                else:
                     self.send_response(404)
                     self.end_headers()
                     return
-                with parent._lock:
-                    parent.mutation_count += 1
-                    parent._healthy = True
-                    count = parent.mutation_count
-                body = json.dumps({"recovered": True, "mutations": count}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -252,6 +264,17 @@ class IsolatedExternalApp:
     def recover(self) -> dict:
         req = request.Request(
             self.base_url + "/recover",
+            data=b"{}",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with request.urlopen(req, timeout=2) as resp:
+            return json.loads(resp.read().decode())
+
+    def rollback(self) -> dict:
+        """Invoke isolated inverse HTTP operation (POST /rollback)."""
+        req = request.Request(
+            self.base_url + "/rollback",
             data=b"{}",
             method="POST",
             headers={"Content-Type": "application/json"},
@@ -337,9 +360,10 @@ def mode1_emergency_stop_and_fence_gate(
 
     Caller-provided booleans alone are insufficient: when dispatch/incident/
     generation are supplied, fencing must bind those fields and owner.
+    Production-capable fence binding always requires exact expected_owner.
     """
     assert_production_registries_empty()
-    # Prefer Phase XXIV authoritative preflight when binding fields are present.
+    # Prefer Phase XXIV/XXV authoritative preflight when binding fields are present.
     if (
         fence_database is not None
         and isinstance(fence_token, int)
@@ -348,6 +372,13 @@ def mode1_emergency_stop_and_fence_gate(
         and isinstance(generation, int)
     ):
         from .phase24_runtime_integration import authoritative_mode1_preflight
+
+        if not isinstance(expected_owner, str) or not expected_owner:
+            return {
+                "allowed": False,
+                "reason": "fence_owner_required",
+                "production_registries_empty": True,
+            }
 
         def _stop():
             if emergency_stop_active is not None:
@@ -371,7 +402,7 @@ def mode1_emergency_stop_and_fence_gate(
             operation=operation,
             contract_version=contract_version or version,
             expected_owner=expected_owner,
-            stop_probe=_stop,
+            test_stop_probe=_stop,
         )
     if emergency_stop_active is True:
         return {

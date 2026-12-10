@@ -67,6 +67,11 @@ def build_ready_snapshot(
     rollback_exercises = 0
     multi_step_plans = 0
     mode1_enrolled = 0
+    verified_automatic_recoveries = 0
+    recovery_failures = 0
+    rollback_attempts = 0
+    verified_rollback_outcomes = 0
+    memory_reuse = 0
     recovery_mode = None
     worker_heartbeats = []
     workers_ok = None
@@ -92,6 +97,31 @@ def build_ready_snapshot(
                         db,
                         "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='executing'",
                     )
+                    verified_automatic_recoveries = _count(
+                        db,
+                        "SELECT COUNT(*) FROM recovery_execution_claims WHERE state='resolved'",
+                    )
+                    recovery_failures = _count(
+                        db,
+                        "SELECT COUNT(*) FROM recovery_execution_claims "
+                        "WHERE state IN ('failed','verification_failed','blocked_stop')",
+                    )
+                if _table_exists(db, "recovery_execution_journal"):
+                    try:
+                        rollback_attempts = _count(
+                            db,
+                            "SELECT COUNT(*) FROM recovery_execution_journal "
+                            "WHERE detail LIKE '%rollback%' OR state LIKE '%rollback%'",
+                        )
+                        verified_rollback_outcomes = _count(
+                            db,
+                            "SELECT COUNT(*) FROM recovery_execution_journal "
+                            "WHERE detail LIKE '%rollback%' AND "
+                            "(detail LIKE '%confirmed_applied%' OR detail LIKE '%verified%')",
+                        )
+                    except Exception:
+                        rollback_attempts = 0
+                        verified_rollback_outcomes = 0
                 if _table_exists(db, "resolver_settings"):
                     row = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 1").fetchone()
                     if row:
@@ -140,6 +170,8 @@ def build_ready_snapshot(
                         db,
                         "SELECT COUNT(*) FROM jira_delivery WHERE state IN ('claimed','uncertain','read_retry')",
                     )
+                if _table_exists(db, "resolver_memory"):
+                    memory_reuse = _count(db, "SELECT COUNT(*) FROM resolver_memory")
                 if _table_exists(db, "lab_multi_step_plans"):
                     try:
                         multi_step_plans = _count(db, "SELECT COUNT(*) FROM lab_multi_step_plans")
@@ -222,6 +254,11 @@ def build_ready_snapshot(
         "jira_backlog": jira_backlog,
         "rollback_exercises": rollback_exercises,
         "multi_step_plans": multi_step_plans,
+        "verified_automatic_recoveries": verified_automatic_recoveries,
+        "recovery_failures": recovery_failures,
+        "rollback_attempts": rollback_attempts,
+        "verified_rollback_outcomes": verified_rollback_outcomes,
+        "memory_reuse": memory_reuse,
         "recovery_mode": recovery_mode,
         "workers_ok": workers_ok,
         "worker_heartbeats": worker_heartbeats,
@@ -282,6 +319,11 @@ def render_prometheus_metrics(snapshot: dict) -> str:
         ("jira_backlog", "infraops_jira_backlog", "Jira delivery/outbox backlog."),
         ("rollback_exercises", "infraops_rollback_exercises", "Observed rollback exercise markers."),
         ("multi_step_plans", "infraops_multi_step_plans", "Observed multi-step plan rows."),
+        ("verified_automatic_recoveries", "infraops_verified_automatic_recoveries", "Authoritative resolved claims."),
+        ("recovery_failures", "infraops_recovery_failures", "Authoritative failed claim terminals."),
+        ("rollback_attempts", "infraops_rollback_attempts", "Authoritative rollback attempt journal rows."),
+        ("verified_rollback_outcomes", "infraops_verified_rollback_outcomes", "Verified rollback journal outcomes."),
+        ("memory_reuse", "infraops_memory_reuse", "Incident memory rows (recommendation only)."),
     ):
         lines += gauge(metric, int(snapshot.get(key) or 0), help_text=help_text)
     lines += gauge(
