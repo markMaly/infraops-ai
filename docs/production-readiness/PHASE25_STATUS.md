@@ -2,10 +2,10 @@
 
 **Audited start HEAD:** `e31ad2292a68969a9f636b09df1be8a57fa028e8`  
 **Software tip (implementation):** `14a51885e772bf82f62f192419bcafd6c74a4330`  
-**PR tip:** branch `fix/bug-201-202-forward-quarantine` (mandatory CI on latest push)  
+**CI-green tip:** `4e4e0d511babbaa327a62d8d24619d0220c78ddc` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only — no new PR)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 12:00 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 12:05 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC deploy · no physical · `PRODUCTION_*` empty · no parallel Phase 25 engine
 
 ## Mandate → evidence
@@ -30,9 +30,23 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
   tests.test_phase24_runtime_integration \
   tests.test_phase24_generated_runtime_lifecycle \
   tests.test_phase23_acceptance tests.test_phase23_coverage -q
-→ OK (38 tests)
+→ OK (39 tests including Jira lifecycle)
 PRODUCTION_* == {}
 ```
+
+## Tip CI evidence (`4e4e0d511babbaa327a62d8d24619d0220c78ddc`)
+
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48530405412` |
+| Security audit (source-security + dependency-audit) | PASS | `48530405458` |
+| Staging acceptance | PASS | `48530405471` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48530405372` |
+| v237-generated-runtime-recovery | PASS | job `149096042711` (run `48530405412`) |
+| v237-artifact-acceptance | PASS | job `149096042166` (run `48530405412`) |
+| sandbox-integration | PASS | job `149096042869` (run `48530405412`) |
+
+Overall: **15/15** checks completed without failures on tip `4e4e0d5`.
 
 ## Generated-runtime / Jira
 
@@ -64,5 +78,5 @@ PRODUCTION_* == {}
 
 ## Decision
 
-**CONDITIONAL GO** for Phase XXV hermetic production-path hardening on PR #3 tip pending mandatory CI on the final candidate SHA.  
+**CONDITIONAL GO** for Phase XXV hermetic production-path hardening on CI-green tip `4e4e0d511babbaa327a62d8d24619d0220c78ddc` (15/15).  
 **STOP** for human before merge / NUC deploy / physical / registry fill.
