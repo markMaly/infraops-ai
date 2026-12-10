@@ -2,7 +2,7 @@
 
 **Audited start HEAD:** `e31ad2292a68969a9f636b09df1be8a57fa028e8`  
 **Software tip (implementation):** `14a51885e772bf82f62f192419bcafd6c74a4330`  
-**Branch HEAD at doc write:**   
+**PR tip:** branch `fix/bug-201-202-forward-quarantine` (mandatory CI on latest push)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only — no new PR)  
 **Release:** V2.37  
 **Updated:** 2026-12-10 12:00 CET (Europe/Bratislava)  
