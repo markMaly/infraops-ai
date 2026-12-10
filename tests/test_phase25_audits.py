@@ -192,26 +192,39 @@ class Phase25AuditTests(unittest.TestCase):
                 (json.dumps({"emergency_stop": False, "auto_mode": "full"}),),
             )
         admission.ensure_execution_schema(db)
-        dispatch = "e" * 64
+        dns_dispatch = "e" * 64
+        app_dispatch = "f" * 64
         seed_isolated_claim_prerequisites(
             database=db,
-            dispatch=dispatch,
-            incident="INC-MS",
+            dispatch=dns_dispatch,
+            incident="INC-MS.dns",
             generation=1,
-            target="http:external-app",
+            target="dns:isolated-peer",
             fence_token=5,
             owner="phase25-exec",
-            operation="http_recover",
+            operation="dns_restore",
+        )
+        seed_isolated_claim_prerequisites(
+            database=db,
+            dispatch=app_dispatch,
+            incident="INC-MS.app",
+            generation=1,
+            target="http:external-app",
+            fence_token=6,
+            owner="phase25-exec",
+            operation="start",
         )
         # Isolated DI stop probe — unit-only; production uses unified stop state.
         blocked = p24.multi_step_dns_fail_recover_then_app(
             dns_name="ms.phase25.test.",
             dns_answer="10.25.1.1",
-            dispatch=dispatch,
             claim_database=db,
             incident="INC-MS",
             generation=1,
-            fence_token=5,
+            dns_dispatch=dns_dispatch,
+            dns_fence_token=5,
+            app_dispatch=app_dispatch,
+            app_fence_token=6,
             executor_id="phase25-exec:1",
             test_stop_probe=lambda: True,
         )
@@ -228,14 +241,14 @@ class Phase25AuditTests(unittest.TestCase):
             fence_database=_fence(
                 self.base / "f.sqlite",
                 token=1,
-                dispatch="f" * 64,
+                dispatch="a" * 64,
                 target="systemd:u",
                 incident="INC-O",
                 generation=1,
                 owner="real-owner",
             ),
             fence_token=1,
-            dispatch="f" * 64,
+            dispatch="a" * 64,
             incident="INC-O",
             generation=1,
             operation="start",
@@ -249,15 +262,18 @@ class Phase25AuditTests(unittest.TestCase):
             result = p24.multi_step_dns_fail_recover_then_app(
                 dns_name="ms2.phase25.test.",
                 dns_answer="10.25.2.2",
-                dispatch=dispatch,
                 claim_database=db,
                 incident="INC-MS",
                 generation=1,
-                fence_token=5,
+                dns_dispatch=dns_dispatch,
+                dns_fence_token=5,
+                app_dispatch=app_dispatch,
+                app_fence_token=6,
                 executor_id="phase25-exec:1",
             )
         self.assertEqual(result["status"], "ok", result)
         self.assertEqual(result["claim_state"], "resolved")
+        self.assertEqual(result["claim_states"]["dns"], "resolved")
         self.assertNotEqual(result["claim_state"], "claimed")
         self.assertTrue(result["duplicate_blocked"])
         self.assertEqual(result["dns_service_outage"]["mutation"], "stop")

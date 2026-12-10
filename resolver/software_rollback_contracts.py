@@ -623,6 +623,10 @@ def expected_healthy_state(transport, after: dict | None = None) -> dict:
         return expected
     if isinstance(transport, ConfigPropertyTransport):
         return {"property": state.get("property"), "value": state.get("value")}
+    # HTTP external app / similar: contract-bound health, never copy full transport after-state.
+    payload = transport.contract_payload() if hasattr(transport, "contract_payload") else None
+    if isinstance(payload, dict) and payload.get("target") == "http-external-app-start":
+        return {"ActiveState": "active", "healthy": True}
     return dict(state)
 
 

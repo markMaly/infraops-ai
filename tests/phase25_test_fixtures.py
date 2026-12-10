@@ -102,10 +102,15 @@ def seed_isolated_claim_prerequisites(
                 contract_version,
             ),
         )
-        db.execute(
-            """INSERT INTO resolver_cases
-               (id,generation,phase,grafana,attempts,operation,detail,fingerprint)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (incident, generation, "dispatching", "firing", 1, None, None, "fp-phase25"),
-        )
+        case = db.execute(
+            "SELECT 1 FROM resolver_cases WHERE id=? AND generation=?",
+            (incident, generation),
+        ).fetchone()
+        if case is None:
+            db.execute(
+                """INSERT INTO resolver_cases
+                   (id,generation,phase,grafana,attempts,operation,detail,fingerprint)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (incident, generation, "dispatching", "firing", 1, None, None, "fp-phase25"),
+            )
         db.commit()

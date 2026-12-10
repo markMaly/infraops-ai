@@ -127,31 +127,45 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
                 (json.dumps({"emergency_stop": False, "auto_mode": "full"}),),
             )
         admission.ensure_execution_schema(db)
-        dispatch = "b" * 64
+        dns_dispatch = "b" * 64
+        app_dispatch = "c" * 64
         seed_isolated_claim_prerequisites(
             database=db,
-            dispatch=dispatch,
-            incident="INC-DNS24",
+            dispatch=dns_dispatch,
+            incident="INC-DNS24.dns",
             generation=1,
-            target="http:external-app",
+            target="dns:isolated-peer",
             fence_token=7,
             owner="phase24-rt",
-            operation="http_recover",
+            operation="dns_restore",
+        )
+        seed_isolated_claim_prerequisites(
+            database=db,
+            dispatch=app_dispatch,
+            incident="INC-DNS24.app",
+            generation=1,
+            target="http:external-app",
+            fence_token=8,
+            owner="phase24-rt",
+            operation="start",
         )
         with real_clear_emergency_stop(stop_database=db, workdir=self.base):
             result = p24.multi_step_dns_fail_recover_then_app(
                 dns_name="runtime.phase24.test.",
                 dns_answer="10.24.8.1",
-                dispatch=dispatch,
                 claim_database=db,
                 incident="INC-DNS24",
                 generation=1,
-                fence_token=7,
+                dns_dispatch=dns_dispatch,
+                dns_fence_token=7,
+                app_dispatch=app_dispatch,
+                app_fence_token=8,
                 executor_id="phase24-rt:1",
             )
         self.assertEqual(result["status"], "ok", result)
         self.assertEqual(result["claim"].get("status"), "claimed")
         self.assertEqual(result["claim_state"], "resolved")
+        self.assertEqual(result["claim_states"]["dns"], "resolved")
         self.assertTrue(result["duplicate_blocked"])
 
 

@@ -126,26 +126,39 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
 
     def test_dns_fail_recover_udp_tcp_then_app_via_claims(self):
         agent_db = self._agent_db()
-        dispatch = "d" * 64
+        dns_dispatch = "d" * 64
+        app_dispatch = "e" * 64
         seed_isolated_claim_prerequisites(
             database=agent_db,
-            dispatch=dispatch,
-            incident="INC-P24",
+            dispatch=dns_dispatch,
+            incident="INC-P24.dns",
             generation=1,
-            target="http:external-app",
+            target="dns:isolated-peer",
             fence_token=5,
             owner="phase24-exec",
-            operation="http_recover",
+            operation="dns_restore",
+        )
+        seed_isolated_claim_prerequisites(
+            database=agent_db,
+            dispatch=app_dispatch,
+            incident="INC-P24.app",
+            generation=1,
+            target="http:external-app",
+            fence_token=6,
+            owner="phase24-exec",
+            operation="start",
         )
         with real_clear_emergency_stop(stop_database=agent_db, workdir=self.base):
             result = p24.multi_step_dns_fail_recover_then_app(
                 dns_name="canary.phase24.test.",
                 dns_answer="10.24.0.1",
-                dispatch=dispatch,
                 claim_database=agent_db,
                 incident="INC-P24",
                 generation=1,
-                fence_token=5,
+                dns_dispatch=dns_dispatch,
+                dns_fence_token=5,
+                app_dispatch=app_dispatch,
+                app_fence_token=6,
                 executor_id="phase24-dns:1",
             )
         self.assertEqual(result["status"], "ok", result)
@@ -155,6 +168,7 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["mutations"], 1)
         self.assertTrue(result["duplicate_blocked"])
         self.assertEqual(result["claim_state"], "resolved")
+        self.assertEqual(result["claim_states"]["dns"], "resolved")
 
     def test_mode1_automatic_rollback_executes_inverse(self):
         enroll_db = _private_db(self.base, "enroll.sqlite")
@@ -389,11 +403,17 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
             ledger = str((self.base / "ledger-http.sqlite").resolve())
 
             def verifier(phase):
-                return {
-                    "source": "local_reader",
-                    "observed": time.time(),
-                    "observed_state": transport.read_state(),
-                }
+                evidence = p24.http_independent_health_evidence(
+                    app,
+                    dispatch=dispatch,
+                    incident="INC-HTTP",
+                    generation=1,
+                    resource=resource,
+                    operation="start",
+                    executor_id="http-owner",
+                    fence_token=4,
+                )
+                return evidence
 
             stop_db = _private_db(self.base, "stop-http.sqlite")
             with sqlite3.connect(stop_db) as conn:
@@ -434,6 +454,10 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
             incident="INC",
             generation=1,
             expected_owner="x",
+            enrollment_database=self.base / "en.sqlite",
+            device_id="app1",
+            release_commit_sha="a" * 40,
+            independent_verifier=lambda phase: {},
         )
         self.assertEqual(out["status"], "blocked")
         self.assertEqual(out["physical_writes"], "NO-GO")
