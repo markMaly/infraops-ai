@@ -1,8 +1,9 @@
 # Phase XXIII status — remaining software acceptance
 
-**Branch tip (pre-commit parent):** `65d52c84fd75ec19e6174daa7d859832b692091d`  
-**Working branch:** `cursor/phase23-autonomous-recovery-fcb8` → PR into `fix/bug-201-202-forward-quarantine` (PR #3)  
-**Updated:** 2026-12-10 08:30 CET (Europe/Bratislava)  
+**Parent HEAD:** `65d52c84fd75ec19e6174daa7d859832b692091d`  
+**Software tip:** `6e172d83656b2b0cf8085415d2e12e9905dc8210`  
+**Working branch:** `cursor/phase23-autonomous-recovery-fcb8` → PR into `fix/bug-201-202-forward-quarantine` (feeds PR #3)  
+**Updated:** 2026-12-10 08:35 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC deploy · no physical · `PRODUCTION_*` empty
 
 ## Software delivered (not docs-only)
