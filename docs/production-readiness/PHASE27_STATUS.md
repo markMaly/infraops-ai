@@ -1,8 +1,8 @@
 # Phase XXVII status — topology priority, finalize hardening, zero-touch deploy
 
 **Audited start HEAD:** `fd7f08d38f5aa7872d6804301a5f5f74b08adde4`  
-**Software tip:** _(pending push)_  
-**CI-green tip:** _(pending)_  
+**Software tip:** `c32d73f0ccade076e4d43583789c137cce5762dd`  
+**CI-green tip:** _(pending tip CI)_  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-10 20:11 CET (Europe/Bratislava)  
