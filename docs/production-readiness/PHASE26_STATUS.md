@@ -1,7 +1,7 @@
 # Phase XXVI status — genuine verification and multi-step authority
 
 **Audited start HEAD:** `743d63e63333624279a931287a9b5b15ae3d07f3`  
-**Software tip:** pending push  
+**Software tip:** `0899a7612446e304f221be45686880dfe2e9ddbd`  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-10 16:20 CET (Europe/Bratislava)  
