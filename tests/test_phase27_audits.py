@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -311,27 +312,58 @@ class Phase27AuditTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in scheduled][0], "c2")
         self.assertEqual(list(ADAPTER_PRIORITY)[:6][0], "systemd")
 
+        now = time.time()
         guard = wan_mutation_guard(
-            paths=[{"id": "starlink", "status": "healthy"}],
+            paths=[{"id": "starlink", "status": "healthy", "observed": now}],
             target_path="starlink",
-            action="disable",
+            contract={"disruptive": True, "operation": "disable_path"},
         )
         self.assertFalse(guard["allowed"])
         dual = technitium_dual_disruptive_guard(dns1_action="restart", dns2_action="stop")
         self.assertFalse(dual["allowed"])
         metrics = topology_priority_metrics(
             [
-                {"device_id": "ccr2004-main", "role": "wan"},
-                {"identity": "x", "confidence": 0.1},
-                {"device_id": "host-a", "parent_level": "P1", "is_switch": False},
-                {"device_id": "svc-a", "parent_level": "P2", "is_service": True},
-                {"device_id": "leaf", "parent_level": "P4", "is_service": True},
-                {"device_id": "core-child", "parent_level": "P0", "is_switch": False},
+                {"device_id": "core", "role": "wan", "confidence": 0.9, "observed": now, "generation": 1},
+                {"identity": "x", "confidence": 0.1, "observed": now, "generation": 1},
+                {
+                    "device_id": "host-a",
+                    "parent_level": "P1",
+                    "is_switch": False,
+                    "confidence": 0.8,
+                    "observed": now,
+                    "generation": 1,
+                },
+                {
+                    "device_id": "svc-a",
+                    "parent_level": "P2",
+                    "is_service": True,
+                    "confidence": 0.8,
+                    "observed": now,
+                    "generation": 1,
+                },
+                {
+                    "device_id": "leaf",
+                    "parent_level": "P4",
+                    "is_service": True,
+                    "confidence": 0.8,
+                    "observed": now,
+                    "generation": 1,
+                },
+                {
+                    "device_id": "core-child",
+                    "parent_level": "P0",
+                    "is_switch": False,
+                    "confidence": 0.8,
+                    "observed": now,
+                    "generation": 1,
+                },
                 {
                     "device_id": "elev",
                     "parent_level": "P1",
                     "is_switch": False,
                     "confidence": 0.8,
+                    "observed": now,
+                    "generation": 1,
                 },
                 "bad-row",
             ]
@@ -341,14 +373,24 @@ class Phase27AuditTests(unittest.TestCase):
         # Cover WAN allow path + service secondary ranks + uplink UNKNOWN.
         allow = wan_mutation_guard(
             paths=[
-                {"id": "starlink", "status": "healthy"},
-                {"id": "teltonika", "status": "healthy"},
+                {"id": "starlink", "status": "healthy", "observed": now},
+                {"id": "teltonika", "status": "healthy", "observed": now},
             ],
             target_path="starlink",
-            action="disable",
+            contract={
+                "disruptive": True,
+                "operation": "disable_path",
+                "require_dual_path": True,
+            },
         )
-        self.assertTrue(allow["allowed"])
-        self.assertFalse(wan_mutation_guard(paths=[], target_path="", action="disable")["allowed"])
+        self.assertTrue(allow["allowed"], allow)
+        self.assertFalse(
+            wan_mutation_guard(
+                paths=[],
+                target_path="",
+                contract={"disruptive": True, "operation": "disable_path"},
+            )["allowed"]
+        )
         dual_ok = technitium_dual_disruptive_guard(dns1_action="restart", dns2_action="observe")
         self.assertTrue(dual_ok["allowed"])
         uplink = discover_topology_edge(
@@ -357,6 +399,8 @@ class Phase27AuditTests(unittest.TestCase):
             protocol="cdp",
             kind="neighbors",
             port_role="uplink",
+            observed=now,
+            generation=1,
         )
         self.assertEqual(uplink["port_role"], "uplink_or_trunk")
         arp = discover_topology_edge(
@@ -364,6 +408,8 @@ class Phase27AuditTests(unittest.TestCase):
             peer="10.0.0.1",
             protocol=None,
             kind="arp",
+            observed=now,
+            generation=1,
         )
         self.assertEqual(arp["attach"], "UNKNOWN")
         from resolver.adapter_priority import secondary_service_rank, adapter_priority_snapshot
@@ -371,7 +417,7 @@ class Phase27AuditTests(unittest.TestCase):
         self.assertLess(secondary_service_rank("technitium"), secondary_service_rank("plex"))
         self.assertGreater(secondary_service_rank("unknown-adapter"), 100)
         snap = adapter_priority_snapshot()
-        self.assertEqual(snap["phase"], 27)
+        self.assertEqual(snap["phase"], 28)
         self.assertTrue(snap["enrollment_unchanged_by_priority"])
         # Elevated recovery-order path + access uncertainty.
         elev = classify_topology_level(
@@ -379,10 +425,18 @@ class Phase27AuditTests(unittest.TestCase):
             parent_level="P1",
             is_switch=False,
             confidence=0.8,
+            observed=now,
+            generation=1,
+            source="inventory",
         )
-        # Non-priority downstream stays P4/P5 intrinsic; elevation flag may apply.
-        self.assertIn(elev["level"], ("P2", "P4", "P5", "UNKNOWN"))
-        uncertain = classify_topology_level(uplink=False, confidence=0.2)
+        self.assertIn(elev["intrinsic_priority"], ("P2", "P4", "P5", "UNKNOWN"))
+        uncertain = classify_topology_level(
+            uplink=False,
+            confidence=0.2,
+            observed=now,
+            generation=1,
+            source="inventory",
+        )
         self.assertEqual(uncertain["level"], "UNKNOWN")
 
     def test_aud008_mode1_memory_jira_metrics(self):

@@ -74,7 +74,7 @@ class Phase23CoverageTests(unittest.TestCase):
 
     def test_snapshot_phase_and_prometheus_registries(self):
         snap = adapter_priority_snapshot()
-        self.assertEqual(snap["phase"], 27)
+        self.assertEqual(snap["phase"], 28)
         self.assertGreaterEqual(snap["adapter_count"], 14)
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "r.sqlite"

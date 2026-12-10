@@ -1507,6 +1507,45 @@ def topology_multistep_app_alive_before_dns(
         }
 
 
+def continuous_worker_mode1_schedule(
+    *,
+    cases: list,
+    topology_by_device: dict | None = None,
+    dependencies: dict | None = None,
+    correlations: dict | None = None,
+) -> dict:
+    """Phase XXVIII: continuous-worker Mode 1 ordering via topology effective priority.
+
+    Returns a recommend-only schedule. Mutation still requires enrollment/Mode 1
+    authority — this never fills PRODUCTION_* or authorizes writes.
+    """
+    assert_production_registries_empty()
+    from .adapter_priority import schedule_by_topology_priority
+
+    ordered = schedule_by_topology_priority(
+        cases,
+        topology_by_device=topology_by_device,
+        correlations=correlations,
+        dependencies=dependencies,
+    )
+    runnable = [
+        c
+        for c in ordered
+        if c.get("unknown_upstream_blocks_mutation") is not True
+        and c.get("phase") not in ("resolved",)
+    ]
+    return {
+        "ordered": ordered,
+        "next": runnable[0] if runnable else None,
+        "blocked_unknown_upstream": [
+            c.get("id") for c in ordered if c.get("unknown_upstream_blocks_mutation") is True
+        ],
+        "authorize_mutation": False,
+        "mode1_required": True,
+        "production_registries_empty": True,
+    }
+
+
 # Explicit tombstone: synthetic authority seeding is not a production API.
 def seed_claim_prerequisites(*_args, **_kwargs):  # pragma: no cover - hard deny
     raise RuntimeError(

@@ -147,24 +147,28 @@ def main():
                 )
                 if gate2.get('decision') != 'PREFLIGHT_OK' or plan['commit'] != commit:
                     raise PermissionError('candidate_revalidation_failed')
-                stop_active = None
+                # AUD-005: strict stop tri-state — exception/unexpected ⇒ unknown ⇒ block.
                 try:
                     from resolver.executor_guard import unified_executor_stop_active
-                    stop_active = unified_executor_stop_active() is True
+                    raw_stop = unified_executor_stop_active()
+                    stop = zero_touch_deploy.interpret_emergency_stop(
+                        raw_stop if raw_stop is True or raw_stop is False else None
+                    )
                 except Exception:
-                    stop_active = True
+                    stop = zero_touch_deploy.interpret_emergency_stop(None)
                 zt = zero_touch_deploy.evaluate_in_transaction_gates(
                     signature_ok=True,
                     authorization=auth2,
                     candidate_sha=plan['commit'],
                     authorized_sha=commit,
-                    emergency_stop_active=stop_active,
+                    emergency_stop=stop,
                     # Readiness is enforced by deploy.install → check_production_readiness.
                     readiness_decision='GO',
                     auto_enroll_attempted=False,
                 )
                 if zt.get('decision') != 'GO':
                     raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
+                # AUD-009: existing deploy.install performs backup/quiesce/migrate/health.
                 backup = deploy.install(config, plan, sources)
             print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)
         finally:
