@@ -270,12 +270,21 @@ class Phase29Audits(unittest.TestCase):
         self.assertIn("fibaro", WORKER_ADAPTER_ORDER)
         self.assertIn("malachov", WORKER_ADAPTER_ORDER)
         self.assertEqual(discover_adapter_capability("nope")["status"], "Unsupported")
+        self.assertEqual(discover_adapter_capability("plex", {})["status"], "Not configured")
         self.assertEqual(
             discover_adapter_capability("plex", {"configured": False})["status"],
             "Not configured",
         )
         self.assertEqual(
-            discover_adapter_capability("qnap", {"auth_ok": False})["status"],
+            discover_adapter_capability(
+                "qnap",
+                {
+                    "resource_id": "qnap-1",
+                    "device_id": "nas",
+                    "auth_ok": False,
+                    "reachable": True,
+                },
+            )["status"],
             "Auth failed",
         )
         ccr = run_adapter_diagnostics("ccr2004", {"request_reboot": True, "identity": "main"})
@@ -344,8 +353,9 @@ class Phase29Audits(unittest.TestCase):
         self.assertEqual(integrated.get("phase"), 29)
         self.assertEqual(integrated["wan_admission"]["reason"], "last_healthy_wan_protected")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 29)
-        self.assertTrue(snap["worker_integrated"])
+        self.assertEqual(snap["phase"], 30)
+        self.assertTrue(snap.get("worker_integrated_requires_engine_handoff"))
+        self.assertFalse(snap["worker_integrated"])
 
 
 if __name__ == "__main__":

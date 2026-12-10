@@ -532,6 +532,73 @@ _WAN_DISRUPTIVE_OPS = frozenset(
 _WAN_FAMILIES = frozenset({"starlink", "teltonika"})
 
 
+def wan_acquire_redundancy_lock(
+    database: str,
+    *,
+    path_id: str,
+    dispatch: str,
+    fence_token: int,
+    now: float | None = None,
+    lease_seconds: float = 30.0,
+) -> dict:
+    """Shared Multi-WAN redundancy-group lock — blocks concurrent dual-path recovery."""
+    if not isinstance(path_id, str) or not path_id:
+        return {"acquired": False, "reason": "wan_path_required"}
+    if not isinstance(dispatch, str) or len(dispatch) < 32:
+        return {"acquired": False, "reason": "dispatch_required"}
+    if type(fence_token) is not int or fence_token < 1:
+        return {"acquired": False, "reason": "fence_required"}
+    stamp = time.time() if now is None else float(now)
+    expires = stamp + float(lease_seconds)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS wan_redundancy_locks(
+                group_id TEXT PRIMARY KEY,
+                path_id TEXT NOT NULL,
+                dispatch TEXT NOT NULL,
+                fence_token INTEGER NOT NULL,
+                acquired REAL NOT NULL,
+                expires REAL NOT NULL
+            )
+            """
+        )
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT path_id,dispatch,fence_token,expires FROM wan_redundancy_locks WHERE group_id=?",
+            ("multi-wan",),
+        ).fetchone()
+        if row and float(row[3]) > stamp and row[1] != dispatch:
+            return {
+                "acquired": False,
+                "reason": "wan_redundancy_lock_held",
+                "lock_holder": row[1],
+                "path_id": row[0],
+            }
+        db.execute(
+            """
+            INSERT INTO wan_redundancy_locks(group_id,path_id,dispatch,fence_token,acquired,expires)
+            VALUES (?,?,?,?,?,?)
+            ON CONFLICT(group_id) DO UPDATE SET
+                path_id=excluded.path_id,
+                dispatch=excluded.dispatch,
+                fence_token=excluded.fence_token,
+                acquired=excluded.acquired,
+                expires=excluded.expires
+            """,
+            ("multi-wan", path_id, dispatch, fence_token, stamp, expires),
+        )
+    return {
+        "acquired": True,
+        "reason": "ok",
+        "group_id": "multi-wan",
+        "path_id": path_id,
+        "dispatch": dispatch,
+        "fence_token": fence_token,
+        "expires": expires,
+    }
+
+
 def wan_mutation_guard(
     *,
     paths: list[dict],
@@ -540,14 +607,19 @@ def wan_mutation_guard(
     contract: dict | None = None,
     now: float | None = None,
     redundancy_group: str | None = None,
+    inventory: list[dict] | None = None,
+    enrollment_database: str | None = None,
+    device_id: str | None = None,
+    resource_id: str | None = None,
+    release_commit_sha: str | None = None,
+    dispatch: str | None = None,
+    fence_token: int | None = None,
+    claim_id: str | None = None,
+    lock_database: str | None = None,
 ) -> dict:
-    """Fail-closed WAN guard for continuous-worker mutation admission (PR29).
+    """Fail-closed WAN guard — enrollment/inventory/claim/fence bound (PR30-AUD-006).
 
-    - Unknown target / empty healthy inventory never authorize disruption.
-    - Path family must be explicit (never text-derived from id).
-    - Caller ``disruptive=True`` alone is insufficient; enrolled operation required.
-    - Conflicting observations and weak management/reachability fail closed.
-    - Action-name heuristics alone never authorize.
+    A supported operation name alone never authorizes. Caller shortcuts rejected.
     """
     stamp = time.time() if now is None else float(now)
     if not isinstance(paths, list) or not isinstance(target_path, str) or not target_path:
@@ -567,6 +639,71 @@ def wan_mutation_guard(
             "authority": "none",
             "automatic_write": False,
         }
+    # Trusted inventory must list the target (caller paths alone insufficient).
+    if inventory is not None:
+        if not isinstance(inventory, list):
+            return {
+                "allowed": False,
+                "reason": "wan_inventory_invalid",
+                "authority": "none",
+                "automatic_write": False,
+            }
+        inv_ids = {
+            row.get("id")
+            for row in inventory
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+        if target_path not in inv_ids:
+            return {
+                "allowed": False,
+                "reason": "wan_target_not_in_trusted_inventory",
+                "authority": "none",
+                "automatic_write": False,
+            }
+    # Authoritative enrollment when DB provided (PR30).
+    if enrollment_database is not None:
+        if not device_id or not resource_id or not release_commit_sha:
+            return {
+                "allowed": False,
+                "reason": "wan_enrollment_identity_required",
+                "authority": "none",
+                "automatic_write": False,
+            }
+        from .enrollment_lifecycle import require_execution_enrollment
+
+        enrolled = require_execution_enrollment(
+            enrollment_database,
+            target=contract.get("target") or "wan-path",
+            version=contract.get("version") or "v1",
+            resource_id=resource_id,
+            operation=operation,
+            device_id=device_id,
+            release_commit_sha=release_commit_sha,
+            now=stamp,
+        )
+        if enrolled.get("allowed") is not True:
+            return {
+                "allowed": False,
+                "reason": enrolled.get("reason") or "wan_not_enrolled",
+                "enrollment": enrolled,
+                "authority": "none",
+                "automatic_write": False,
+            }
+    if dispatch is not None or fence_token is not None or claim_id is not None:
+        if not isinstance(dispatch, str) or len(dispatch) < 32 or type(fence_token) is not int or fence_token < 1:
+            return {
+                "allowed": False,
+                "reason": "wan_dispatch_fence_required",
+                "authority": "none",
+                "automatic_write": False,
+            }
+        if claim_id is not None and (not isinstance(claim_id, str) or not claim_id):
+            return {
+                "allowed": False,
+                "reason": "wan_claim_required",
+                "authority": "none",
+                "automatic_write": False,
+            }
     if contract.get("redundancy_group") and redundancy_group:
         if contract.get("redundancy_group") != redundancy_group:
             return {
@@ -684,14 +821,44 @@ def wan_mutation_guard(
             "automatic_write": False,
             "redundancy_group": group,
         }
+    surviving = [p for p in healthy if p != target_path]
+    if not surviving and targeting_healthy:
+        return {
+            "allowed": False,
+            "reason": "last_healthy_wan_protected",
+            "healthy_paths": healthy,
+            "authority": "none",
+            "automatic_write": False,
+            "redundancy_group": group,
+        }
+    lock = None
+    if lock_database and isinstance(dispatch, str) and type(fence_token) is int:
+        lock = wan_acquire_redundancy_lock(
+            lock_database,
+            path_id=target_path,
+            dispatch=dispatch,
+            fence_token=fence_token,
+            now=stamp,
+        )
+        if lock.get("acquired") is not True:
+            return {
+                "allowed": False,
+                "reason": lock.get("reason") or "wan_lock_failed",
+                "lock": lock,
+                "authority": "none",
+                "automatic_write": False,
+            }
     return {
         "allowed": True,
         "reason": "ok",
         "healthy_paths": healthy,
+        "surviving_paths": surviving,
         "authority": "none",
         "automatic_write": False,
         "admission": "wan_contract",
         "redundancy_group": group,
+        "lock": lock,
+        "claim_id": claim_id,
     }
 
 
@@ -770,7 +937,14 @@ def technitium_redundancy_guard(
     dispatch: str | None = None,
     fence_token: int | None = None,
     independent_peer_probe: Any = None,
-    # Legacy kwargs retained only to reject caller-trust shortcuts (PR29).
+    enrollment_database: str | None = None,
+    device_id: str | None = None,
+    resource_id: str | None = None,
+    release_commit_sha: str | None = None,
+    expected_record: dict | None = None,
+    topology_generation: int | None = None,
+    emergency_stop_probe: Any = None,
+    # Legacy kwargs retained only to reject caller-trust shortcuts (PR29/PR30).
     dns1: dict | None = None,
     dns2: dict | None = None,
     enrollment_ok: bool | None = None,
@@ -778,11 +952,12 @@ def technitium_redundancy_guard(
     request_id: str | None = None,
     now: float | None = None,
 ) -> dict:
-    """Technitium .36/.23 guard with durable lock + live UDP/TCP peer proof (PR29).
+    """Technitium .36/.23 guard — enrollment → lock → fresh peer evidence (PR30).
 
     Caller-supplied enrollment_ok / lock_holder / request_id / peer health dicts
     are never authoritative. Zone wipe is always denied.
     """
+    stamp = time.time() if now is None else float(now)
     act = (action or "").lower()
     if act == "zone_wipe":
         return {"allowed": False, "reason": "technitium_zone_wipe_forbidden", "authority": "none"}
@@ -797,41 +972,49 @@ def technitium_redundancy_guard(
                 "reason": "technitium_caller_admission_rejected",
                 "authority": "none",
             }
+    if requested_peer not in ("dns1", "dns2"):
+        return {"allowed": False, "reason": "technitium_peer_invalid", "authority": "none"}
+    # 1–4: trusted identity + accepted op + enrollment + fence/dispatch.
+    if enrollment_database is not None:
+        if not device_id or not resource_id or not release_commit_sha:
+            return {
+                "allowed": False,
+                "reason": "technitium_enrollment_identity_required",
+                "authority": "none",
+            }
+        from .enrollment_lifecycle import require_execution_enrollment
+
+        enrolled = require_execution_enrollment(
+            enrollment_database,
+            target="technitium",
+            version="v1",
+            resource_id=resource_id,
+            operation=act if act != "force_reload" else "restart",
+            device_id=device_id,
+            release_commit_sha=release_commit_sha,
+            now=stamp,
+        )
+        if enrolled.get("allowed") is not True:
+            return {
+                "allowed": False,
+                "reason": enrolled.get("reason") or "technitium_not_enrolled",
+                "enrollment": enrolled,
+                "authority": "none",
+            }
     if database is None or not isinstance(database, str):
         return {"allowed": False, "reason": "technitium_lock_database_required", "authority": "none"}
     if not isinstance(dispatch, str) or type(fence_token) is not int:
         return {"allowed": False, "reason": "technitium_fence_dispatch_required", "authority": "none"}
-    if requested_peer not in ("dns1", "dns2"):
-        return {"allowed": False, "reason": "technitium_peer_invalid", "authority": "none"}
     if not callable(independent_peer_probe):
         return {"allowed": False, "reason": "technitium_independent_probe_required", "authority": "none"}
 
-    other_key = "dns2" if requested_peer == "dns1" else "dns1"
-    try:
-        other = independent_peer_probe(other_key)
-    except Exception as exc:
-        return {
-            "allowed": False,
-            "reason": "technitium_peer_probe_failed",
-            "detail": type(exc).__name__,
-            "authority": "none",
-        }
-    if not isinstance(other, dict):
-        return {"allowed": False, "reason": "technitium_peer_probe_invalid", "authority": "none"}
-    if other.get("udp_ok") is not True or other.get("tcp_ok") is not True or other.get("peer_healthy") is not True:
-        return {
-            "allowed": False,
-            "reason": "technitium_healthy_peer_required",
-            "authority": "none",
-            "other": other_key,
-        }
-
+    # 5: acquire redundancy-group lock BEFORE peer probe (PR30-AUD-003).
     lock = technitium_acquire_redundancy_lock(
         database,
         peer=requested_peer,
         dispatch=dispatch,
         fence_token=fence_token,
-        now=now,
+        now=stamp,
     )
     if lock.get("acquired") is not True:
         return {
@@ -840,6 +1023,83 @@ def technitium_redundancy_guard(
             "lock": lock,
             "authority": "none",
         }
+
+    # 6: fresh independent surviving-peer evidence (structured).
+    other_key = "dns2" if requested_peer == "dns1" else "dns1"
+    from .production_adapter_runtime import collect_technitium_peer
+
+    other = collect_technitium_peer(
+        peer=other_key,
+        probe=independent_peer_probe,
+        expected_record=expected_record,
+        topology_generation=topology_generation,
+        now=stamp,
+    )
+    if other.get("status") == "Unreachable":
+        return {
+            "allowed": False,
+            "reason": "technitium_peer_probe_failed",
+            "detail": other.get("reason"),
+            "authority": "none",
+            "other": other_key,
+            "peer_evidence": other,
+            "lock": lock,
+        }
+    if other.get("status") == "Unknown" and other.get("reason") == "probe_payload_invalid":
+        return {
+            "allowed": False,
+            "reason": "technitium_peer_probe_invalid",
+            "authority": "none",
+            "peer_evidence": other,
+            "lock": lock,
+        }
+    if other.get("udp_ok") is not True or other.get("tcp_ok") is not True or other.get("peer_healthy") is not True:
+        return {
+            "allowed": False,
+            "reason": "technitium_healthy_peer_required",
+            "authority": "none",
+            "other": other_key,
+            "peer_evidence": other,
+            "lock": lock,
+        }
+
+    # 7: Emergency Stop revalidation.
+    if callable(emergency_stop_probe):
+        try:
+            stopped = emergency_stop_probe()
+        except Exception:
+            stopped = True
+        if stopped is not False:
+            return {
+                "allowed": False,
+                "reason": "emergency_stop_active_or_unknown",
+                "authority": "none",
+                "lock": lock,
+            }
+
+    # 8: revalidate enrollment after lock+probe.
+    if enrollment_database is not None:
+        from .enrollment_lifecycle import require_execution_enrollment
+
+        enrolled2 = require_execution_enrollment(
+            enrollment_database,
+            target="technitium",
+            version="v1",
+            resource_id=resource_id,
+            operation=act if act != "force_reload" else "restart",
+            device_id=device_id,
+            release_commit_sha=release_commit_sha,
+            now=stamp,
+        )
+        if enrolled2.get("allowed") is not True:
+            return {
+                "allowed": False,
+                "reason": "technitium_enrollment_revalidation_failed",
+                "enrollment": enrolled2,
+                "authority": "none",
+                "lock": lock,
+            }
+
     return {
         "allowed": True,
         "reason": "ok",
@@ -848,6 +1108,7 @@ def technitium_redundancy_guard(
         "peer": requested_peer,
         "healthy_peer": other_key,
         "peer_evidence": other,
+        "mutation_pending_engine": True,
     }
 
 

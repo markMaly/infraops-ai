@@ -33,6 +33,8 @@ Phase XXV: production helpers refuse authority seeding; DNS recovery uses servic
 
 Phase XXVII: topology-aware P0–P6 priority (`adapter_priority.py`) with PRIORITY-marker switches, WAN/CCR P0, secondary service order inside levels, last-healthy-WAN + dual-Technitium disruptive guards; scheduler correlates topology ranks without changing enrollment. Physical adapters remain blocked / NO-GO; `PRODUCTION_*` empty.
 
+Phase XXX: real collectors via `production_adapter_runtime` (RouterOS REST bundle parse, `wan_health`, Technitium peer identity/address/UDP+TCP, qnap_session, plex/QNAP dependency, zyxel/fibaro/malachov/raspberry_pi snapshots). Capability discovery requires configured resource + identity + auth + reachability + operation evidence (never inventory-alone ok). WAN/Technitium admission binds enrollment/inventory/locks; continuous worker may hand off to `execute_supported_software_adapter` without planner mutation authority. Physical writes remain NO-GO; `PRODUCTION_*` empty.
+
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
 | MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |
