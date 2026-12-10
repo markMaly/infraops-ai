@@ -10,12 +10,14 @@ from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 
 class Phase21AdapterPriorityTests(unittest.TestCase):
     def test_priority_order_and_existing_surfaces(self):
+        # Phase XXIII extended the inventory; keep Phase XXI head order intact.
         self.assertEqual(
-            list(ADAPTER_PRIORITY),
+            list(ADAPTER_PRIORITY)[:6],
             ["systemd", "docker", "technitium", "grafana_prometheus", "cloudflare_tunnel", "mikrotik"],
         )
         rows = supported_adapter_inventory()
         self.assertEqual([r["id"] for r in rows], list(ADAPTER_PRIORITY))
+        self.assertGreaterEqual(len(rows), 6)
         for row in rows:
             self.assertFalse(row["invented_endpoints"])
             self.assertIn(row["physical_writes"], ("blocked_until_accepted", "NO-GO"))

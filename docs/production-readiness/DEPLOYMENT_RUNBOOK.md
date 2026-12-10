@@ -19,6 +19,8 @@
 
 Phase XXI: hermetic CI may set `INFRAOPS_AGENT_DATABASE` / inbox / propose-sock / HTTP port / `INFRAOPS_EXECUTOR_BASE` / `INFRAOPS_SSH_BIN`. Production NUC paths stay the signed defaults. Do not treat CI green as deploy authorization.
 
+Phase XXIII (prep only — **do not execute** without operator authorization): software tip on PR #3 must be CI-green; enrollment must bind to generated agent/executor artifact hashes; `PRODUCTION_*` stay empty; physical adapters remain NO-GO. Use the same preflight → signed apply sequence below only after human acceptance of the Phase XXIII tip SHA.
+
 ## One-command style operator flow (software install only)
 
 Paths below match the existing signed auto-deploy layout. Adjust only if the NUC inventory differs.
@@ -190,7 +192,7 @@ PY
 
 ## STOP — human acceptance required
 
-Software Phase XXI hermetic path is CONDITIONAL GO on CI-green tips (see `PHASE21_STATUS.md`). **Do not proceed** without separate human authorization for:
+Software Phase XXI / XXIII hermetic paths are CONDITIONAL GO on CI-green tips (see `PHASE21_STATUS.md`, `PHASE23_STATUS.md`). **Do not proceed** without separate human authorization for:
 
 1. Merge of PR #3 to `main`
 2. NUC deploy / signed apply of any candidate SHA

@@ -92,7 +92,10 @@ class Phase21NegativeTests(unittest.TestCase):
         self.assertTrue(snap["production_multi_step_plans_empty"])
         self.assertFalse(any(a.get("invented_endpoints") for a in snap["adapters"]))
         self.assertEqual(snap["priority"][0], "systemd")
-        self.assertEqual(snap["priority"][-1], "mikrotik")
+        # Phase XXIII appends more monitored assets after MikroTik; head order preserved.
+        self.assertEqual(snap["priority"][5], "mikrotik")
+        self.assertIn("malachov", snap["priority"])
+        self.assertEqual(snap["priority"][-1], "malachov")
 
 
 if __name__ == "__main__":
