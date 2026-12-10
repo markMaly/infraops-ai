@@ -1,9 +1,11 @@
 # Phase XXIX status — production adapters + WAN/Technitium worker guards
 
 **Audited start HEAD:** `fdbecd846a728bde3ac6bb1ecf34a711d4d291a1` (preserve XXVII/XXVIII)  
+**Software tip:** `905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa`  
+**CI-green tip:** `905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 21:40 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 21:36 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no parallel engine / new PR
 
 ## Mandate → evidence
@@ -27,9 +29,17 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 adapter_priority + phase29_worker_adapters coverage ≥85% combined
 ```
 
-## Tip CI evidence
+## Tip CI evidence (`905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa`)
 
-Pending after push — fill when CI green on this tip.
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48640652250` / `48640635413` |
+| Security audit (source-security + dependency-audit) | PASS | `48640652265` |
+| Staging acceptance | PASS | `48640652193` / `48640635322` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48640652336` |
+| v237-generated-runtime-recovery | PASS | job `149488984415` (run `48640652250`) |
+
+Overall: **15/15** checks completed without failures on tip `905bb43`.
 
 ## Remaining software blockers (not human-only)
 
@@ -39,5 +49,5 @@ Pending after push — fill when CI green on this tip.
 
 ## Decision
 
-**CONDITIONAL GO** pending tip CI green on PR #3.  
+**CONDITIONAL GO** for Phase XXIX hermetic worker-adapter / WAN+Technitium guard hardening on CI-green tip `905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa` (15/15).  
 **STOP** for human before merge / NUC / physical / registry fill.
