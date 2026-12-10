@@ -26,6 +26,8 @@
 | Phase XXI post-mutation finalize | `test_phase21_post_mutation_finalize` | verifying claim; fence release only on verified | Required |
 | Phase XXI Mode 1 enrollment rollback | `test_phase21_mode1_runtime_rollback` | Enroll start+rollback; auto rollback; registries empty | Required |
 | Phase XXI Mode 2 / Mode 3 | `test_phase21_mode2_mode3` | No auto-rollback; observe blocks mutations | Required |
+| Phase XXVII finalize/topology/zero-touch | `test_phase27_audits` | Contract expected_state; enrollment revalidate; P0–P6; zero-touch rollback quarantine | Required |
+| Phase XXV–XXVI regressions | `test_phase25_audits` / `test_phase26_audits` | Authority seeding deny; genuine verification | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Enrollment+worker `--fail-under=95`. Readiness/contracts/root_cause/adapter_priority progress `--fail-under=70`. Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered. Last full-suite measure ~71% overall; safety-critical enrollment+worker ~96%; Phase XXI module cluster climbing via `test_phase21_coverage_gaps.py` — **≥85% overall not claimed**.
 

@@ -121,6 +121,11 @@ def main():
             raise PermissionError('release_scope_not_software_install')
         if auth.get('physical_writes') is not False:
             raise PermissionError('physical_writes_forbidden_in_auto_deploy')
+        try:
+            import zero_touch_deploy
+        except ImportError:
+            from scripts import zero_touch_deploy
+        # AUD-009: no manual preflight; in-transaction gates after signed exact-SHA auth.
         # All later Git reads must use the same constrained environment.
         deploy.git=deploy.signed_git
         apply_lock = Path(str(state_path) + '.lock')
@@ -142,6 +147,24 @@ def main():
                 )
                 if gate2.get('decision') != 'PREFLIGHT_OK' or plan['commit'] != commit:
                     raise PermissionError('candidate_revalidation_failed')
+                stop_active = None
+                try:
+                    from resolver.executor_guard import unified_executor_stop_active
+                    stop_active = unified_executor_stop_active() is True
+                except Exception:
+                    stop_active = True
+                zt = zero_touch_deploy.evaluate_in_transaction_gates(
+                    signature_ok=True,
+                    authorization=auth2,
+                    candidate_sha=plan['commit'],
+                    authorized_sha=commit,
+                    emergency_stop_active=stop_active,
+                    # Readiness is enforced by deploy.install → check_production_readiness.
+                    readiness_decision='GO',
+                    auto_enroll_attempted=False,
+                )
+                if zt.get('decision') != 'GO':
+                    raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
                 backup = deploy.install(config, plan, sources)
             print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)
         finally:

@@ -524,6 +524,10 @@ async function readinessPage(root){
   const jira=Number.isFinite(r.jira_backlog)?r.jira_backlog:'Unavailable';
   const rollbacks=Number.isFinite(r.rollback_exercises)?r.rollback_exercises:'Unavailable';
   const multiStep=Number.isFinite(r.multi_step_plans)?r.multi_step_plans:'Unavailable';
+  const topoP0=Number.isFinite(r.topology_priority_p0)?r.topology_priority_p0:'Unavailable';
+  const topoP1=Number.isFinite(r.topology_priority_p1)?r.topology_priority_p1:'Unavailable';
+  const topoUnknown=Number.isFinite(r.topology_priority_unknown)?r.topology_priority_unknown:'Unavailable';
+  const topoSched=r.topology_aware_scheduler===true;
   const mode=typeof r.recovery_mode==='string'?r.recovery_mode:'unknown';
   const writes=r.production_writes_authorized===true;
   const registriesEmpty=r.production_registries_empty!==false;
@@ -540,6 +544,10 @@ async function readinessPage(root){
    ['Mode 1 enrolled',String(mode1),''],
    ['Rollback exercises',String(rollbacks),''],
    ['Multi-step plans',String(multiStep),''],
+   ['Topology P0',String(topoP0),''],
+   ['Topology P1',String(topoP1),''],
+   ['Topology UNKNOWN',String(topoUnknown),''],
+   ['Topology scheduler',topoSched?'On':'Off',topoSched?'success':''],
    ['Jira backlog',String(jira),jira===0?'success':(jira==='Unavailable'?'':'warn')],
    ['Recovery mode',mode,''],
    ['Ops blocked',opsBlocked?'Yes':'No',opsBlocked?'warn':'success'],

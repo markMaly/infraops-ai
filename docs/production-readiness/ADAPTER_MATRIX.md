@@ -31,6 +31,8 @@ Phase XXIV: software HTTP external-app contract (`http-external-app-start`) exec
 
 Phase XXV: production helpers refuse authority seeding; DNS recovery uses service stop/start; HTTP rollback uses `POST /rollback`; multi-step finalizes claims with independent verification evidence; Emergency Stop and exact fence owner are mandatory on production-capable paths. Physical adapters remain blocked / NO-GO; `PRODUCTION_*` empty.
 
+Phase XXVII: topology-aware P0–P6 priority (`adapter_priority.py`) with PRIORITY-marker switches, WAN/CCR P0, secondary service order inside levels, last-healthy-WAN + dual-Technitium disruptive guards; scheduler correlates topology ranks without changing enrollment. Physical adapters remain blocked / NO-GO; `PRODUCTION_*` empty.
+
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
 | MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |

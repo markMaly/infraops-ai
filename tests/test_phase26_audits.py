@@ -15,6 +15,7 @@ _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 from phase25_test_fixtures import (  # noqa: E402
+    lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,
 )
@@ -89,9 +90,12 @@ class Phase26AuditTests(unittest.TestCase):
                 executor_id="p26:1",
                 fence_token=1,
                 verification=None,
+                mutation_outcome="confirmed_applied",
+                contract_expected_state={"healthy": True, "ActiveState": "active"},
+                contract_version="v1",
             )
             self.assertEqual(out.get("reason"), "verification_evidence_required")
-            self.assertNotEqual(out.get("terminal", {}).get("outcome"), "verified_automatic_repair")
+            self.assertNotEqual((out.get("terminal") or {}).get("outcome"), "verified_automatic_repair")
             with sqlite3.connect(db) as conn:
                 state = conn.execute(
                     "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
@@ -150,6 +154,7 @@ class Phase26AuditTests(unittest.TestCase):
             app_dispatch="a" * 64,
             app_fence_token=2,
             executor_id="p26:s",
+            enrollment_revalidate=lab_enrollment_revalidate,
             test_stop_probe=lambda: False,
         )
         self.assertEqual(blocked["reason"], "shared_dispatch_forbidden")
@@ -164,6 +169,7 @@ class Phase26AuditTests(unittest.TestCase):
             app_dispatch="c" * 64,
             app_fence_token=9,
             executor_id="p26:s2",
+            enrollment_revalidate=lab_enrollment_revalidate,
             test_stop_probe=lambda: False,
         )
         self.assertEqual(blocked2["reason"], "shared_fence_forbidden")

@@ -60,19 +60,35 @@ def root_cause_candidates(cases, dependencies, now, window=300):
             results[child["id"]]=sorted(hypotheses,key=lambda x:(x["device"] not in graph.get(child["device"],()),abs(x["delta_seconds"]),x["incident"]))[:5]
     return results
 
-def prioritize_due_cases(cases, correlations):
+def prioritize_due_cases(cases, correlations, topology_levels=None):
     """Stable order: upstream candidates before dependent work, only among due cases.
     Verification and pending approvals keep priority; nothing is suppressed.
+
+    Phase XXVII: optional topology_levels map (device→rank/level) further orders
+    ready work without changing enrollment or suppressing phases.
     """
     by_id={c["id"]:c for c in cases}
     remaining=list(cases)
     done=set()
     ordered=[]
+    topo=topology_levels if isinstance(topology_levels,dict) else {}
+    def topology_rank(case):
+        device=case.get("device") or case.get("target")
+        info=topo.get(device) if device in topo else None
+        if isinstance(info,dict):
+            if type(info.get("rank")) in (int,float):
+                return int(info["rank"])
+            level=info.get("level")
+            mapping={"P0":0,"P1":1,"P2":2,"P3":3,"P4":4,"P5":5,"P6":6,"UNKNOWN":7}
+            return mapping.get(level,7)
+        if type(info) in (int,float):
+            return int(info)
+        return 7
     while remaining:
         ready=[c for c in remaining if c.get("phase") in ("verifying","awaiting_approval","verification_review") or not any(p["incident"] in by_id and p["incident"] not in done and p["generation"]==by_id[p["incident"]]["generation"] for p in correlations.get(c["id"],[]))]
         if not ready:
             ready=remaining
-        selected=min(ready,key=lambda c:(c.get("phase") not in ("verifying","awaiting_approval","verification_review"),c["next_at"],c["id"]))
+        selected=min(ready,key=lambda c:(c.get("phase") not in ("verifying","awaiting_approval","verification_review"),topology_rank(c),c["next_at"],c["id"]))
         ordered.append(selected)
         done.add(selected["id"])
         remaining.remove(selected)

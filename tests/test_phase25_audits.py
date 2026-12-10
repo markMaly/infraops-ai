@@ -15,6 +15,7 @@ _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 from phase25_test_fixtures import (  # noqa: E402
+    lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,
 )
@@ -226,6 +227,7 @@ class Phase25AuditTests(unittest.TestCase):
             app_dispatch=app_dispatch,
             app_fence_token=6,
             executor_id="phase25-exec:1",
+            enrollment_revalidate=lab_enrollment_revalidate,
             test_stop_probe=lambda: True,
         )
         self.assertEqual(blocked["status"], "blocked")
@@ -270,6 +272,7 @@ class Phase25AuditTests(unittest.TestCase):
                 app_dispatch=app_dispatch,
                 app_fence_token=6,
                 executor_id="phase25-exec:1",
+                enrollment_revalidate=lab_enrollment_revalidate,
             )
         self.assertEqual(result["status"], "ok", result)
         self.assertEqual(result["claim_state"], "resolved")

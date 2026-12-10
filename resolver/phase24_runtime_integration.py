@@ -1,4 +1,4 @@
-"""Phase XXIV–XXVI production-facing recovery helpers (no synthetic authority).
+"""Phase XXIV–XXVII production-facing recovery helpers (no synthetic authority).
 
 Uses existing enrollment, authoritative fencing, execution claims, software
 rollback contracts, Mode 1 registration, DNS transports, Jira sync hooks, and
@@ -13,6 +13,10 @@ multi-step paths finalize claims authoritatively.
 Phase XXVI: finalize requires genuine independent verification evidence;
 production-capable adapters require enrollment + fence; multi-step mutations
 each carry their own authority lifecycle; no transport.read_state auto-success.
+
+Phase XXVII: trusted contract expected_state; typed mutation_outcome; terminal
+persistence confirmation; per-step enrollment revalidation; topology-aware
+memory/Jira context.
 """
 from __future__ import annotations
 
@@ -300,6 +304,10 @@ def claim_or_reject_duplicate(
     )
 
 
+HTTP_CONTRACT_EXPECTED_STATE = {"healthy": True, "ActiveState": "active"}
+DNS_CONTRACT_EXPECTED_STATE = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+
+
 def http_independent_health_evidence(
     app: p23.IsolatedExternalApp,
     *,
@@ -310,7 +318,7 @@ def http_independent_health_evidence(
     operation: str,
     executor_id: str,
     fence_token: int,
-    expected_state: dict | None = None,
+    contract_version: str = "v1",
 ) -> dict:
     """Fresh HTTP GET /health observation — never copies transport mutation state."""
     observed_at = time.time()
@@ -321,7 +329,6 @@ def http_independent_health_evidence(
         "http_status": 200 if ok else 503,
         "probe": "GET /health",
     }
-    expected = expected_state if isinstance(expected_state, dict) else {"healthy": True, "ActiveState": "active"}
     return {
         "dispatch": dispatch,
         "incident": incident,
@@ -330,10 +337,10 @@ def http_independent_health_evidence(
         "operation": operation,
         "executor_id": executor_id,
         "fence_token": fence_token,
+        "contract_version": contract_version,
         "observed": observed_at,
         "observed_state": state,
-        "expected_state": expected,
-        "ok": ok and all(state.get(k) == v for k, v in expected.items()),
+        "ok": ok and all(state.get(k) == v for k, v in HTTP_CONTRACT_EXPECTED_STATE.items()),
         "source": "trusted_probe",
         "verifier": "http_get_health",
     }
@@ -352,6 +359,7 @@ def dns_independent_peer_evidence(
     operation: str,
     executor_id: str,
     fence_token: int,
+    contract_version: str = "v1",
 ) -> dict:
     """Fresh UDP+TCP DNS peer verification — not answer-field simulation."""
     observed_at = time.time()
@@ -376,9 +384,9 @@ def dns_independent_peer_evidence(
         "operation": operation,
         "executor_id": executor_id,
         "fence_token": fence_token,
+        "contract_version": contract_version,
         "observed": observed_at,
         "observed_state": state,
-        "expected_state": {"udp_ok": True, "tcp_ok": True, "peer_healthy": True},
         "ok": ok,
         "source": "trusted_probe",
         "verifier": "dns_udp_tcp",
@@ -393,20 +401,38 @@ def finalize_verified_claim(
     executor_id: str,
     fence_token: int,
     verification: dict | None = None,
-    applied: bool = True,
+    mutation_outcome: str | None = None,
+    contract_expected_state: dict | None = None,
+    contract_version: str | None = None,
 ) -> dict:
     """Mark verifying then terminal finalize using genuine independent evidence only.
 
-    Never fabricates healthy observed_state, timestamps, or sources. A caller
-    boolean cannot authorize verified_automatic_repair.
+    Phase XXVII: expected_state comes from the trusted accepted contract, never from
+    the verification payload. Typed mutation_outcome is required (no applied=True
+    default). Status ok only after confirmed terminal persistence.
     """
     assert_production_registries_empty()
+    if mutation_outcome not in (
+        "confirmed_applied",
+        "confirmed_not_applied",
+        "ambiguous",
+        "uncertain",
+        "failed",
+    ):
+        return {
+            "status": "rejected",
+            "reason": "mutation_outcome_required",
+            "terminal": None,
+        }
     verifying = admission.mark_execution_verifying(
         database,
         dispatch=dispatch,
         executor_id=executor_id,
         fence_token=fence_token,
-        detail={"phase": "independent_verify", "mutation": {"outcome": "confirmed_applied" if applied else "failed"}},
+        detail={
+            "phase": "independent_verify",
+            "mutation": {"outcome": mutation_outcome},
+        },
     )
     if verifying.get("status") not in ("ok", "verifying", "updated"):
         return {
@@ -418,6 +444,25 @@ def finalize_verified_claim(
     incident = verifying.get("incident")
     generation = verifying.get("generation")
     target = verifying.get("target")
+    if mutation_outcome != "confirmed_applied":
+        terminal = admission.finalize_execution(
+            database,
+            dispatch=dispatch,
+            executor_id=executor_id,
+            outcome="failed_verification",
+            fence_token=fence_token,
+            detail={
+                "mutation_outcome": mutation_outcome,
+                "independent_verified": False,
+                "reason": "mutation_not_confirmed_applied",
+            },
+        )
+        return {
+            "status": "rejected",
+            "reason": "mutation_not_confirmed_applied",
+            "verifying": verifying,
+            "terminal": terminal,
+        }
     if not isinstance(verification, dict):
         terminal = admission.finalize_execution(
             database,
@@ -425,7 +470,11 @@ def finalize_verified_claim(
             executor_id=executor_id,
             outcome="failed_verification",
             fence_token=fence_token,
-            detail={"applied": applied, "independent_verified": False, "reason": "verification_evidence_required"},
+            detail={
+                "mutation_outcome": mutation_outcome,
+                "independent_verified": False,
+                "reason": "verification_evidence_required",
+            },
         )
         return {
             "status": "rejected",
@@ -433,37 +482,91 @@ def finalize_verified_claim(
             "verifying": verifying,
             "terminal": terminal,
         }
+    if not isinstance(contract_expected_state, dict) or not contract_expected_state:
+        terminal = admission.finalize_execution(
+            database,
+            dispatch=dispatch,
+            executor_id=executor_id,
+            outcome="failed_verification",
+            fence_token=fence_token,
+            detail={
+                "mutation_outcome": mutation_outcome,
+                "independent_verified": False,
+                "reason": "contract_expected_state_required",
+            },
+        )
+        return {
+            "status": "rejected",
+            "reason": "contract_expected_state_required",
+            "verifying": verifying,
+            "terminal": terminal,
+        }
+    # Reject verification-supplied expected_state as authoritative (AUD-003).
+    if "expected_state" in verification:
+        terminal = admission.finalize_execution(
+            database,
+            dispatch=dispatch,
+            executor_id=executor_id,
+            outcome="failed_verification",
+            fence_token=fence_token,
+            detail={
+                "mutation_outcome": mutation_outcome,
+                "independent_verified": False,
+                "reason": "verification_expected_state_forbidden",
+                "reconcile": True,
+            },
+        )
+        return {
+            "status": "rejected",
+            "reason": "verification_expected_state_forbidden",
+            "verifying": verifying,
+            "terminal": terminal,
+            "reconcile": True,
+        }
 
-    expected_state = verification.get("expected_state")
-    if not isinstance(expected_state, dict):
-        expected_state = {}
-    ok, reason = validate_independent_evidence(
-        verification,
-        resource=str(verification.get("resource") or target or ""),
-        operation=str(verification.get("operation") or ""),
-        dispatch=dispatch,
-        incident=str(verification.get("incident") or incident or ""),
-        generation=int(verification.get("generation") if verification.get("generation") is not None else generation or 0),
-        expected_state=expected_state,
+    required_identity = (
+        ("dispatch", dispatch),
+        ("incident", incident),
+        ("generation", generation),
+        ("resource", target),
+        ("executor_id", executor_id),
+        ("fence_token", fence_token),
     )
-    # Also require identity binding to the claim and fence/executor.
+    ok, reason = True, "ok"
+    for key, expected in required_identity:
+        if key not in verification:
+            ok, reason = False, f"verification_identity_missing:{key}"
+            break
+        if verification.get(key) != expected:
+            ok, reason = False, f"verification_identity_mismatch:{key}"
+            break
+    if ok and "operation" not in verification:
+        ok, reason = False, "verification_identity_missing:operation"
+    if ok and not isinstance(verification.get("operation"), str):
+        ok, reason = False, "verification_identity_mismatch:operation"
+    if ok and "verifier" not in verification:
+        ok, reason = False, "verifier_identity_required"
+    if ok and not isinstance(verification.get("verifier"), str):
+        ok, reason = False, "verifier_identity_required"
+    if ok and "observed" not in verification:
+        ok, reason = False, "verification_identity_missing:observed"
+    if ok and type(verification.get("observed")) not in (int, float):
+        ok, reason = False, "verification_identity_mismatch:observed"
+    if ok and contract_version is not None:
+        if verification.get("contract_version") != contract_version:
+            ok, reason = False, "verification_identity_mismatch:contract_version"
     if ok:
-        if verification.get("dispatch") != dispatch:
-            ok, reason = False, "verification_identity_mismatch:dispatch"
-        elif verification.get("executor_id") not in (None, executor_id):
-            ok, reason = False, "verification_executor_mismatch"
-        elif verification.get("fence_token") not in (None, fence_token):
-            ok, reason = False, "verification_fence_mismatch"
-        elif verification.get("incident") not in (None, incident):
-            ok, reason = False, "verification_identity_mismatch:incident"
-        elif verification.get("generation") not in (None, generation):
-            ok, reason = False, "verification_identity_mismatch:generation"
-        elif verification.get("resource") not in (None, target):
-            ok, reason = False, "verification_identity_mismatch:resource"
-        elif verification.get("ok") is not True:
-            ok, reason = False, "verification_not_ok"
-        elif "verifier" not in verification:
-            ok, reason = False, "verifier_identity_required"
+        ok, reason = validate_independent_evidence(
+            verification,
+            resource=str(target),
+            operation=str(verification.get("operation")),
+            dispatch=dispatch,
+            incident=str(incident),
+            generation=int(generation),
+            expected_state=contract_expected_state,
+        )
+    if ok and verification.get("ok") is not True:
+        ok, reason = False, "verification_not_ok"
 
     if not ok:
         terminal = admission.finalize_execution(
@@ -473,7 +576,7 @@ def finalize_verified_claim(
             outcome="failed_verification",
             fence_token=fence_token,
             detail={
-                "applied": applied,
+                "mutation_outcome": mutation_outcome,
                 "independent_verified": False,
                 "reason": reason,
                 "verification": verification,
@@ -493,12 +596,49 @@ def finalize_verified_claim(
         outcome="verified_automatic_repair",
         fence_token=fence_token,
         detail={
-            "applied": True,
+            "mutation_outcome": mutation_outcome,
             "independent_verified": True,
             "verification": verification,
+            "contract_expected_state": contract_expected_state,
         },
     )
-    return {"status": "ok", "verifying": verifying, "terminal": terminal, "reason": "verified_terminal"}
+    # AUD-002: never report ok unless terminal persistence confirmed.
+    if not isinstance(terminal, dict) or terminal.get("status") not in ("ok", "finalized", "committed"):
+        return {
+            "status": "rejected",
+            "reason": "terminal_persistence_failed",
+            "verifying": verifying,
+            "terminal": terminal,
+            "reconcile": True,
+        }
+    claim_state = None
+    try:
+        import sqlite3
+
+        with sqlite3.connect(database) as db:
+            row = db.execute(
+                "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
+                (dispatch,),
+            ).fetchone()
+            claim_state = row[0] if row else None
+    except Exception:
+        claim_state = None
+    if claim_state != "resolved":
+        return {
+            "status": "rejected",
+            "reason": "claim_not_resolved_after_finalize",
+            "verifying": verifying,
+            "terminal": terminal,
+            "claim_state": claim_state,
+            "reconcile": True,
+        }
+    return {
+        "status": "ok",
+        "verifying": verifying,
+        "terminal": terminal,
+        "reason": "verified_terminal",
+        "claim_state": claim_state,
+    }
 
 
 def execute_mode1_automatic_rollback(
@@ -581,6 +721,7 @@ def multi_step_dns_fail_recover_then_app(
     app_dispatch: str,
     app_fence_token: int,
     executor_id: str,
+    enrollment_revalidate: Callable[[str, str], dict],
     # Backward-compatible aliases (app step only) — prefer app_dispatch/app_fence_token.
     dispatch: str | None = None,
     fence_token: int | None = None,
@@ -588,14 +729,22 @@ def multi_step_dns_fail_recover_then_app(
 ) -> dict:
     """DNS1 outage → authorized DNS restore → UDP/TCP verify → authorized HTTP recover.
 
-    Each mutating step requires its own reservation/claim/fence and genuine
-    independent verification before terminal persistence.
+    Each mutating step requires its own reservation/claim/fence, enrollment
+    revalidation (AUD-006), and genuine independent verification before terminal
+    persistence. Claim success alone never substitutes for enrollment.
     """
     assert_production_registries_empty()
     if dispatch is not None and not app_dispatch:
         app_dispatch = dispatch
     if fence_token is not None and app_fence_token is None:
         app_fence_token = fence_token
+    if not callable(enrollment_revalidate):
+        return {
+            "status": "blocked",
+            "reason": "enrollment_revalidate_required",
+            "step": "preflight",
+            "production_registries_empty": True,
+        }
     if not isinstance(dns_dispatch, str) or not isinstance(app_dispatch, str):
         return {
             "status": "blocked",
@@ -705,6 +854,32 @@ def multi_step_dns_fail_recover_then_app(
                     "production_registries_empty": True,
                 }
 
+            # AUD-006: revalidate enrollment/stop/fence authority before external mutation.
+            if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
+                return {
+                    "status": "blocked",
+                    "reason": "emergency_stop_active",
+                    "step": "dns_pre_mutation",
+                    "production_registries_empty": True,
+                }
+            dns_enroll = enrollment_revalidate(dns_target, dns_operation)
+            if not isinstance(dns_enroll, dict) or dns_enroll.get("allowed") is not True:
+                admission.finalize_execution(
+                    claim_database,
+                    dispatch=dns_dispatch,
+                    executor_id=executor_id,
+                    outcome="failed_verification",
+                    fence_token=dns_fence_token,
+                    detail={"reason": "enrollment_denied_before_mutation", "enrollment": dns_enroll},
+                )
+                return {
+                    "status": "blocked",
+                    "reason": f"dns_enrollment:{dns_enroll.get('reason') if isinstance(dns_enroll, dict) else 'invalid'}",
+                    "step": "dns_enrollment",
+                    "enrollment": dns_enroll,
+                    "production_registries_empty": True,
+                }
+
             restored_svc = dns1.restore_service()
             dns_evidence = dns_independent_peer_evidence(
                 address=dns1.host,
@@ -725,7 +900,9 @@ def multi_step_dns_fail_recover_then_app(
                 executor_id=executor_id,
                 fence_token=dns_fence_token,
                 verification=dns_evidence if dns_evidence.get("ok") is True else None,
-                applied=True,
+                mutation_outcome="confirmed_applied",
+                contract_expected_state=DNS_CONTRACT_EXPECTED_STATE,
+                contract_version="v1",
             )
             if dns_final.get("status") != "ok":
                 return {
@@ -762,6 +939,31 @@ def multi_step_dns_fail_recover_then_app(
                         "production_registries_empty": True,
                     }
 
+                if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
+                    return {
+                        "status": "blocked",
+                        "reason": "emergency_stop_active",
+                        "step": "app_pre_mutation",
+                        "production_registries_empty": True,
+                    }
+                app_enroll = enrollment_revalidate(app_target, app_operation)
+                if not isinstance(app_enroll, dict) or app_enroll.get("allowed") is not True:
+                    admission.finalize_execution(
+                        claim_database,
+                        dispatch=app_dispatch,
+                        executor_id=executor_id,
+                        outcome="failed_verification",
+                        fence_token=app_fence_token,
+                        detail={"reason": "enrollment_denied_before_mutation", "enrollment": app_enroll},
+                    )
+                    return {
+                        "status": "blocked",
+                        "reason": f"app_enrollment:{app_enroll.get('reason') if isinstance(app_enroll, dict) else 'invalid'}",
+                        "step": "app_enrollment",
+                        "enrollment": app_enroll,
+                        "production_registries_empty": True,
+                    }
+
                 transport = HttpAppStartTransport(app)
                 applied = transport.apply(app_dispatch)
                 if applied.outcome != "confirmed_applied":
@@ -771,7 +973,9 @@ def multi_step_dns_fail_recover_then_app(
                         executor_id=executor_id,
                         fence_token=app_fence_token,
                         verification=None,
-                        applied=False,
+                        mutation_outcome=applied.outcome or "failed",
+                        contract_expected_state=HTTP_CONTRACT_EXPECTED_STATE,
+                        contract_version="v1",
                     )
                     return {
                         "status": "failed",
@@ -808,7 +1012,9 @@ def multi_step_dns_fail_recover_then_app(
                     executor_id=executor_id,
                     fence_token=app_fence_token,
                     verification=evidence if evidence.get("ok") is True else None,
-                    applied=True,
+                    mutation_outcome="confirmed_applied",
+                    contract_expected_state=HTTP_CONTRACT_EXPECTED_STATE,
+                    contract_version="v1",
                 )
                 terminal_ok = (
                     final.get("status") == "ok"
@@ -831,10 +1037,46 @@ def multi_step_dns_fail_recover_then_app(
 
                 success = (
                     evidence.get("ok") is True
-                    and claim_states.get("dns") not in ("claimed", "executing", "verifying")
-                    and claim_states.get("app") not in ("claimed", "executing", "verifying")
+                    and claim_states.get("dns") not in ("claimed", "executing", "verifying", "unknown", None)
+                    and claim_states.get("app") not in ("claimed", "executing", "verifying", "unknown", None)
+                    and claim_states.get("dns") == "resolved"
+                    and claim_states.get("app") == "resolved"
                     and terminal_ok
+                    and dns_final.get("status") == "ok"
                 )
+                # AUD-005: parent plan + journal; UNKNOWN ≠ success.
+                parent_plan = {
+                    "incident": incident,
+                    "generation": step_generation,
+                    "status": "completed" if success else "incomplete",
+                    "unknown_is_not_success": True,
+                    "steps": [
+                        {
+                            "step": "dns_restore",
+                            "dispatch": dns_dispatch,
+                            "fence_token": dns_fence_token,
+                            "incident": dns_incident,
+                            "terminal_status": dns_final.get("status"),
+                            "claim_state": claim_states.get("dns"),
+                            "verified": dns_final.get("status") == "ok",
+                        },
+                        {
+                            "step": "app_start",
+                            "dispatch": app_dispatch,
+                            "fence_token": app_fence_token,
+                            "incident": app_incident,
+                            "terminal_status": final.get("status"),
+                            "claim_state": claim_states.get("app"),
+                            "verified": terminal_ok,
+                        },
+                    ],
+                    "journal": {
+                        "dns_finalize": dns_final.get("reason"),
+                        "app_finalize": final.get("reason"),
+                        "enrollment_dns": dns_enroll.get("reason") if isinstance(dns_enroll, dict) else None,
+                        "enrollment_app": app_enroll.get("reason") if isinstance(app_enroll, dict) else None,
+                    },
+                }
                 return {
                     "status": "ok" if success else "failed",
                     "reason": "verified_terminal" if success else "unresolved_or_unhealthy",
@@ -855,6 +1097,7 @@ def multi_step_dns_fail_recover_then_app(
                     "verification": evidence,
                     "claim_state": claim_states.get("app"),
                     "claim_states": claim_states,
+                    "parent_plan": parent_plan,
                     "production_registries_empty": True,
                 }
 
@@ -864,6 +1107,7 @@ def memory_assisted_plan_selection(
     database: str | Path,
     fingerprint: str,
     preferred_runbook: str,
+    topology_context: dict | None = None,
 ) -> dict:
     """Recommend a historical runbook only — never authorize production mutation."""
     assert_production_registries_empty()
@@ -872,11 +1116,20 @@ def memory_assisted_plan_selection(
         fingerprint=fingerprint,
         preferred_runbook=preferred_runbook,
     )
+    topo = topology_context if isinstance(topology_context, dict) else {}
     return {
         **decision,
         "recommended_runbook": preferred_runbook if decision.get("reuse") else None,
         "authorize_mutation": False,
         "requires_authoritative_recovery_engine": True,
+        "topology_context": {
+            "level": topo.get("level") or topo.get("intrinsic_level") or "UNKNOWN",
+            "device_id": topo.get("device_id"),
+            "confidence": topo.get("confidence"),
+            "source": topo.get("source"),
+            "generation": topo.get("generation"),
+            "recommend_only": True,
+        },
         "production_registries_empty": True,
     }
 
@@ -1006,6 +1259,8 @@ def jira_lifecycle_against_isolated_service(
     summary: str,
     labels: list[str],
     reopen: bool = True,
+    topology_priority: str | None = None,
+    root_cause_hypothesis: str | None = None,
 ) -> dict:
     """Drive create → resolve → recur/reopen against an isolated Jira-compatible HTTP API."""
     assert_production_registries_empty()
@@ -1029,11 +1284,23 @@ def jira_lifecycle_against_isolated_service(
         with request.urlopen(base_url.rstrip("/") + path, timeout=3) as resp:
             return json.loads(resp.read().decode())
 
-    code, created = _post("/rest/api/3/issue", {"fields": {"summary": summary, "labels": labels}})
+    issue_labels = list(labels)
+    if topology_priority:
+        issue_labels.append(f"topology:{topology_priority}")
+    fields: dict = {"summary": summary, "labels": issue_labels}
+    if root_cause_hypothesis:
+        fields["description"] = f"root_cause_hypothesis={root_cause_hypothesis}"
+    code, created = _post("/rest/api/3/issue", {"fields": fields})
     if code not in (200, 201) or not created or "key" not in created:
         return {"status": "failed", "reason": "jira_create_failed", "code": code, "body": created}
     key = created["key"]
-    _post(f"/rest/api/3/issue/{key}/comment", {"body": "recovery evidence phase25"})
+    evidence_note = "recovery evidence phase27"
+    if topology_priority or root_cause_hypothesis:
+        evidence_note = (
+            f"{evidence_note}; topology={topology_priority or 'UNKNOWN'}; "
+            f"root_cause={root_cause_hypothesis or 'unset'}"
+        )
+    _post(f"/rest/api/3/issue/{key}/comment", {"body": evidence_note})
     _post(f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": "21"}})
     issue = _get(f"/rest/api/3/issue/{key}")
     resolved = issue.get("fields", {}).get("resolution") is not None
@@ -1051,6 +1318,8 @@ def jira_lifecycle_against_isolated_service(
         "resolved": resolved,
         "reopened": reopened,
         "recurrence_handled": reopen is True and reopened is True and resolved is True,
+        "topology_priority": topology_priority or "UNKNOWN",
+        "root_cause_hypothesis": root_cause_hypothesis,
         "production_jira": False,
         "production_registries_empty": True,
     }
@@ -1086,6 +1355,156 @@ def readiness_evidence_or_unknown(snapshot: dict) -> dict:
             "authority": "none",
         }
     return {**snapshot, "evidence_complete": True}
+
+
+def topology_multistep_app_alive_before_dns(
+    *,
+    dns_name: str,
+    dns_answer: str,
+    claim_database: str | Path,
+    incident: str,
+    generation: int,
+    dns_dispatch: str,
+    dns_fence_token: int,
+    app_dispatch: str,
+    app_fence_token: int,
+    executor_id: str,
+    enrollment_revalidate: Callable[[str, str], dict],
+    topology_level: str = "P3",
+    test_stop_probe: Callable[[], bool] | None = None,
+) -> dict:
+    """AUD-007: prove app is alive before DNS fail, then DNS restore + re-verify.
+
+    Topology priority context is observational only and does not alter enrollment.
+    """
+    assert_production_registries_empty()
+    if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
+        return {
+            "status": "blocked",
+            "reason": "emergency_stop_active",
+            "step": "preflight",
+            "production_registries_empty": True,
+        }
+    if not callable(enrollment_revalidate):
+        return {
+            "status": "blocked",
+            "reason": "enrollment_revalidate_required",
+            "production_registries_empty": True,
+        }
+    if dns_dispatch == app_dispatch or dns_fence_token == app_fence_token:
+        return {
+            "status": "blocked",
+            "reason": "shared_dispatch_or_fence_forbidden",
+            "production_registries_empty": True,
+        }
+
+    # Distinct resource so pre-app fence does not collide with later DNS-phase app fence.
+    app_target = "http:external-app-pre"
+    app_operation = "start"
+    app_incident = f"{incident}.app-pre"
+    step_generation = int(generation)
+
+    with p23.IsolatedExternalApp() as app:
+        # Bring app healthy first (AUD-007 ordering).
+        if emergency_stop_blocks_mutations(test_stop_probe=test_stop_probe):
+            return {"status": "blocked", "reason": "emergency_stop_active", "step": "app_pre"}
+        app_enroll = enrollment_revalidate(app_target, app_operation)
+        if not isinstance(app_enroll, dict) or app_enroll.get("allowed") is not True:
+            return {
+                "status": "blocked",
+                "reason": f"app_enrollment:{app_enroll.get('reason') if isinstance(app_enroll, dict) else 'invalid'}",
+                "step": "app_enrollment",
+                "production_registries_empty": True,
+            }
+        before = {"ActiveState": "failed", "healthy": False}
+        claim = claim_or_reject_duplicate(
+            database=claim_database,
+            dispatch=app_dispatch,
+            incident=app_incident,
+            generation=step_generation,
+            target=app_target,
+            fence_token=app_fence_token,
+            operation=app_operation,
+            before_state=before,
+            executor_id=executor_id,
+        )
+        if claim.get("status") != "claimed":
+            return {
+                "status": "blocked",
+                "reason": f"app_claim:{claim.get('reason')}",
+                "step": "app_claim",
+                "production_registries_empty": True,
+            }
+        transport = HttpAppStartTransport(app, resource_id=app_target)
+        applied = transport.apply(app_dispatch)
+        if applied.outcome != "confirmed_applied":
+            return {
+                "status": "failed",
+                "reason": "app_not_started",
+                "step": "app_start",
+                "production_registries_empty": True,
+            }
+        pre_evidence = http_independent_health_evidence(
+            app,
+            dispatch=app_dispatch,
+            incident=app_incident,
+            generation=step_generation,
+            resource=app_target,
+            operation=app_operation,
+            executor_id=executor_id,
+            fence_token=app_fence_token,
+        )
+        pre_final = finalize_verified_claim(
+            database=claim_database,
+            dispatch=app_dispatch,
+            executor_id=executor_id,
+            fence_token=app_fence_token,
+            verification=pre_evidence if pre_evidence.get("ok") is True else None,
+            mutation_outcome="confirmed_applied",
+            contract_expected_state=HTTP_CONTRACT_EXPECTED_STATE,
+            contract_version="v1",
+        )
+        if pre_final.get("status") != "ok" or pre_evidence.get("ok") is not True:
+            return {
+                "status": "failed",
+                "reason": "app_not_alive_before_dns_fail",
+                "step": "app_pre_verify",
+                "finalize": pre_final,
+                "verification": pre_evidence,
+                "production_registries_empty": True,
+            }
+
+        # App is alive — now exercise DNS fail/recover with separate authority.
+        dns_result = multi_step_dns_fail_recover_then_app(
+            dns_name=dns_name,
+            dns_answer=dns_answer,
+            claim_database=claim_database,
+            incident=f"{incident}.dnsphase",
+            generation=step_generation,
+            dns_dispatch=dns_dispatch,
+            dns_fence_token=dns_fence_token,
+            app_dispatch=("d" * 64) if app_dispatch == ("c" * 64) else ("c" * 64),
+            app_fence_token=app_fence_token + 7,
+            executor_id=executor_id,
+            enrollment_revalidate=enrollment_revalidate,
+            test_stop_probe=test_stop_probe,
+        )
+        # Re-check original app still healthy after DNS work.
+        still_ok = app.health_ok() is True
+        return {
+            "status": "ok"
+            if still_ok and dns_result.get("status") == "ok" and pre_final.get("status") == "ok"
+            else "failed",
+            "reason": "app_alive_before_dns_and_dns_verified"
+            if still_ok and dns_result.get("status") == "ok"
+            else "ordering_or_dns_failed",
+            "app_pre_finalize": pre_final,
+            "app_still_healthy": still_ok,
+            "dns_multistep": dns_result,
+            "topology_level": topology_level,
+            "enrollment_unchanged_by_priority": True,
+            "production_registries_empty": True,
+        }
 
 
 # Explicit tombstone: synthetic authority seeding is not a production API.

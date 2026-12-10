@@ -1,7 +1,8 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XXVI hermetic CONDITIONAL GO (tip CI 15/15) — STOP for human on NUC/physical/registry/merge**  
+**Software RC status: Phase XXVII hermetic CONDITIONAL GO (pending tip CI) — STOP for human on NUC/physical/registry/merge**  
+**Phase XXVII audited start HEAD: `fd7f08d38f5aa7872d6804301a5f5f74b08adde4`** — see `PHASE27_STATUS.md`  
 **Phase XXVI CI-green tip: `6816fa98f6812b421ab929a7131b5ce1a1516ebb`** — see `PHASE26_STATUS.md`  
 **Phase XXVI audited start HEAD: `743d63e63333624279a931287a9b5b15ae3d07f3`**  
 **Phase XXV CI-green tip: `743d63e63333624279a931287a9b5b15ae3d07f3`** — see `PHASE25_STATUS.md`  
@@ -16,6 +17,7 @@
 **Mode 1 software path via enrollment registration: CONDITIONAL GO** (registries stay empty; fence owner + stop mandatory)  
 **Automatic recovery (isolated enrolled software write-path): CONDITIONAL** — verified-only API success + generated-runtime worker CI  
 **Generated-runtime continuous worker (CI): CONDITIONAL GO** — mandatory job `v237-generated-runtime-recovery`  
+**Phase XXVII:** topology-aware priorities/scheduler; finalize contract expected_state + typed mutation_outcome; zero-touch deploy helpers; no parallel engine; `PRODUCTION_*` empty  
 **Phase XXV:** no parallel acceptance engine; production paths never seed authority; DNS/HTTP/Jira hermetic acceptance only
 
 ### Phase XVIII software gate decisions

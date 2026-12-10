@@ -1,7 +1,7 @@
 # Runtime wiring matrix
 
 Branch: `fix/bug-201-202-forward-quarantine`  
-Updated through Phase XXV (production runtime consolidation on PR #3; audited start `e31ad22`).
+Updated through Phase XXVII (topology priority + zero-touch deploy on PR #3; audited start `fd7f08d`).
 
 **Production note:** live NUC runs flattened `app.py` / `executor.py` produced by `deploy/manifest.json` upgrades, not `staging/agent_entrypoint.py`. v2.36/v2.37 embed `recovery_authority`, `execution_admission`, tip `production_device_adapters`, and `routeros_access_repair`. Phase XV also embeds `software_recovery_ledger`, `software_rollback_contracts`, and `enrollment_lifecycle` into the v237 safety pack. Production `full_auto_*` → `production_*_write` claims and finalizes via `execution_admission` (compatible with reservation state `claimed` + history fence tokens). Verified finals require independent verification evidence. v2.37 also adds `/ready` and startup claim reconciliation. Post-dispatch uncertainty finalizes as `ambiguous_mutation`. Software-install gates are unified in `scripts/deployment_gates.py` + readiness CLIs (`--signers` required for signature PASS). Phase XXI hermetic CI may override DB/inbox/propose-sock/HTTP-port/`INFRAOPS_EXECUTOR_BASE`/`INFRAOPS_SSH_BIN` without changing production defaults.
 
@@ -43,5 +43,8 @@ Updated through Phase XXV (production runtime consolidation on PR #3; audited st
 | Mode 3 (observe / stop / missing verifier) | Runtime integrated | software contracts | N/A | Zero mutations |
 | `phase24_runtime_integration` (XXV hardened) | Runtime integrated (software) | claims / Mode 1 / DNS / HTTP | N/A | No authority seeding; stop+owner mandatory |
 | `tests/phase25_test_fixtures` | Test-only | unit/integration | N/A | Synthetic seed never imported by production |
-| Isolated Jira lifecycle helper | Hermetic acceptance | phase24/25 tests | N/A | Not live SaaS |
+| Isolated Jira lifecycle helper | Hermetic acceptance | phase24/25/27 tests | N/A | Not live SaaS; topology/root-cause labels |
 | Readiness verified/failure/rollback metrics | Runtime integrated | `/ready` + Prometheus text | N/A | Authoritative claim/journal counts only |
+| `adapter_priority` topology P0–P6 | Runtime integrated (software) | continuous worker ordering | optional | Enrollment unchanged by priority |
+| `scripts/zero_touch_deploy.py` | Operator tooling | `auto_deploy` in-transaction gates | N/A | AUD-009; no auto-enroll; Emergency Stop preserved |
+| Topology UI/Prometheus gauges | Runtime integrated | `/ready` + readiness page | N/A | Observation only |

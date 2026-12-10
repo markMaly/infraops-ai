@@ -33,6 +33,17 @@ def real_clear_emergency_stop(*, stop_database: str | Path, workdir: str | Path)
         yield env
 
 
+def lab_enrollment_revalidate(resource: str, operation: str) -> dict:
+    """Hermetic enrollment gate for multi-step unit/integration tests only."""
+    return {
+        "allowed": True,
+        "reason": "lab_enrollment_fixture",
+        "resource": resource,
+        "operation": operation,
+        "lab": True,
+    }
+
+
 def seed_isolated_claim_prerequisites(
     *,
     database: str | Path,

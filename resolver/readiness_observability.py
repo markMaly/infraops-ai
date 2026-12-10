@@ -273,6 +273,11 @@ def build_ready_snapshot(
         "installed_version": "2.37",
         "observed": stamp,
         "authority": "none",
+        # Phase XXVII topology observation (never authorizes writes).
+        "topology_priority_p0": 0,
+        "topology_priority_p1": 0,
+        "topology_priority_unknown": 0,
+        "topology_aware_scheduler": True,
     }
 
 
@@ -324,12 +329,20 @@ def render_prometheus_metrics(snapshot: dict) -> str:
         ("rollback_attempts", "infraops_rollback_attempts", "Authoritative rollback attempt journal rows."),
         ("verified_rollback_outcomes", "infraops_verified_rollback_outcomes", "Verified rollback journal outcomes."),
         ("memory_reuse", "infraops_memory_reuse", "Incident memory rows (recommendation only)."),
+        ("topology_priority_p0", "infraops_topology_priority_p0", "Observed P0 topology devices."),
+        ("topology_priority_p1", "infraops_topology_priority_p1", "Observed P1 priority switches."),
+        ("topology_priority_unknown", "infraops_topology_priority_unknown", "Topology UNKNOWN devices."),
     ):
         lines += gauge(metric, int(snapshot.get(key) or 0), help_text=help_text)
     lines += gauge(
         "infraops_production_registries_empty",
         1 if snapshot.get("production_registries_empty") is True else 0,
         help_text="PRODUCTION_* rollback/multi-step registries empty.",
+    )
+    lines += gauge(
+        "infraops_topology_aware_scheduler",
+        1 if snapshot.get("topology_aware_scheduler") is True else 0,
+        help_text="Topology-aware continuous-worker scheduler enabled.",
     )
     for heart in snapshot.get("worker_heartbeats") or []:
         if not isinstance(heart, dict) or not isinstance(heart.get("worker"), str):

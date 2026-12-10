@@ -10,7 +10,7 @@
 | QNAP/Plex | Partial | Session TBD | Partial | Yes | Enrolled maintenance | NO | NO | No destructive storage ops |
 | Cloudflare | Partial | Docker | Partial | Yes | Tunnel start | NO | NO | Existing auto path gated |
 | Zyxel | Partial | Live discovery TBD | Partial | Partial | Topology-bound only | NO | NO | NWA210AX v2 |
-| Starlink/Teltonika | Partial | Independent WAN | Partial | Yes | Never last-path sacrifice | NO | NO | Dependency checks |
+| Starlink/Teltonika | Partial | Independent WAN | Partial | Yes | Never last-path sacrifice | NO | NO | Dependency checks; Phase XXVII `wan_mutation_guard` |
 | Fibaro | Partial | Real auth TBD | Partial | Yes | Restricted hazardous devices | NO | NO | Locks/security blocked |
 | Malachov | Yes | HMAC observe | Yes | Yes | Observation only | NO | NO | Remote writes NO-GO |
 

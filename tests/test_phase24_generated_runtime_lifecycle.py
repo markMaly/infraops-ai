@@ -16,6 +16,7 @@ _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 from phase25_test_fixtures import (  # noqa: E402
+    lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,
 )
@@ -161,6 +162,7 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
                 app_dispatch=app_dispatch,
                 app_fence_token=8,
                 executor_id="phase24-rt:1",
+                enrollment_revalidate=lab_enrollment_revalidate,
             )
         self.assertEqual(result["status"], "ok", result)
         self.assertEqual(result["claim"].get("status"), "claimed")
