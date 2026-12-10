@@ -1,11 +1,11 @@
 # Phase XXVIII status — effective priority, topology evidence, zero-touch stop
 
 **Audited start HEAD:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (preserve XXVII; branch tip was `0041371`)  
-**Software tip:** `5b16bdc331dc23739308a8ab0cf03c2391fcd9a6` (implementation `c99f4f7`)  
-**CI-green tip:** _(pending tip CI on `5b16bdc`)_  
+**Software tip:** `f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6` (implementation `c99f4f7`)  
+**CI-green tip:** `f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 20:42 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 20:49 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no parallel engine
 
 ## Mandate → evidence
@@ -37,9 +37,17 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 adapter_priority coverage ≥85%; zero_touch_deploy ≥70%
 ```
 
-## Tip CI evidence
+## Tip CI evidence (`f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6`)
 
-_(filled after push turns green)_
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48631352296` |
+| Security audit (source-security + dependency-audit) | PASS | `48631352498` |
+| Staging acceptance | PASS | `48631352253` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48631352388` |
+| v237-generated-runtime-recovery | PASS | job `149455839163` (run `48631352296`) |
+
+Overall: **15/15** checks completed without failures on tip `f6a89a1`.
 
 ## Remaining software blockers (not human-only)
 
@@ -50,5 +58,5 @@ _(filled after push turns green)_
 
 ## Decision
 
-**CONDITIONAL GO** pending tip CI 15/15.  
+**CONDITIONAL GO** for Phase XXVIII hermetic effective-priority / topology-evidence / zero-touch stop hardening on CI-green tip `f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6` (15/15).  
 **STOP** for human before merge / NUC / physical / registry fill.
