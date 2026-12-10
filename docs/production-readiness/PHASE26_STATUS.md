@@ -2,9 +2,10 @@
 
 **Audited start HEAD:** `743d63e63333624279a931287a9b5b15ae3d07f3`  
 **Software tip:** `0899a7612446e304f221be45686880dfe2e9ddbd`  
+**CI-green tip:** `6816fa98f6812b421ab929a7131b5ce1a1516ebb` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 16:20 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 16:22 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no parallel engine
 
 ## Mandate → evidence
@@ -30,6 +31,18 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 → OK (25 tests)
 ```
 
+## Tip CI evidence (`6816fa98f6812b421ab929a7131b5ce1a1516ebb`)
+
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48577673805` |
+| Security audit (source-security + dependency-audit) | PASS | `48577674201` |
+| Staging acceptance | PASS | `48577674217` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48577673766` |
+| v237-generated-runtime-recovery | PASS | job `149262490631` (run `48577673805`) |
+
+Overall: **15/15** checks completed without failures on tip `6816fa9`.
+
 ## Remaining software blockers (not human-only)
 
 1. Full continuous-worker Mode 1 auto-rollback demonstration beyond enrolled contract path still limited to hermetic transports.
@@ -39,5 +52,5 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 
 ## Decision
 
-**CONDITIONAL GO** pending tip CI 15/15.  
+**CONDITIONAL GO** for Phase XXVI hermetic verification/authority hardening on CI-green tip `6816fa98f6812b421ab929a7131b5ce1a1516ebb` (15/15).  
 **STOP** for human before merge / NUC / physical / registry fill.

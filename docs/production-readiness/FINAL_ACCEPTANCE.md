@@ -1,8 +1,9 @@
 # Final production acceptance
 
 **Release candidate status: NO-GO for production physical writes**  
-**Software RC status: Phase XXVI hermetic CONDITIONAL GO (pending tip CI) — STOP for human on NUC/physical/registry/merge**  
-**Phase XXVI audited start HEAD: `743d63e63333624279a931287a9b5b15ae3d07f3`** — see `PHASE26_STATUS.md`  
+**Software RC status: Phase XXVI hermetic CONDITIONAL GO (tip CI 15/15) — STOP for human on NUC/physical/registry/merge**  
+**Phase XXVI CI-green tip: `6816fa98f6812b421ab929a7131b5ce1a1516ebb`** — see `PHASE26_STATUS.md`  
+**Phase XXVI audited start HEAD: `743d63e63333624279a931287a9b5b15ae3d07f3`**  
 **Phase XXV CI-green tip: `743d63e63333624279a931287a9b5b15ae3d07f3`** — see `PHASE25_STATUS.md`  
 **Phase XXV audited start HEAD: `e31ad2292a68969a9f636b09df1be8a57fa028e8`**  
 **Phase XXIV software tip: `e31ad2292a68969a9f636b09df1be8a57fa028e8`** — see `PHASE24_STATUS.md`  
