@@ -1,11 +1,11 @@
 # Phase XXVII status — topology priority, finalize hardening, zero-touch deploy
 
 **Audited start HEAD:** `fd7f08d38f5aa7872d6804301a5f5f74b08adde4`  
-**Software tip:** `6c13791fbc5b32f46ba7e8a559de45a9823d02b8` (implementation `c32d73f`)  
-**CI-green tip:** _(pending tip CI on `6c13791`)_  
+**Software tip:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (implementation `c32d73f`)  
+**CI-green tip:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-10 20:11 CET (Europe/Bratislava)  
+**Updated:** 2026-12-10 20:20 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no parallel engine
 
 ## Mandate → evidence
@@ -36,9 +36,23 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 → OK
 ```
 
-## Tip CI evidence
+## Tip CI evidence (`a287aa07328a8a515addc1fc46fdad5db8dde538`)
 
-_(filled after push turns green)_
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48625630823` |
+| Security audit (source-security + dependency-audit) | PASS | `48625630873` |
+| Staging acceptance | PASS | `48625630779` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48625631438` |
+| v237-generated-runtime-recovery | PASS | job `149435448357` (run `48625630823`) |
+
+Overall: **15/15** checks completed without failures on tip `a287aa0`.
+
+## Skipped investigation (3 toward zero)
+
+1. `test_dns_zone_sync_review` — optional dnspython absent in default CI image.
+2. `test_long_soak` — requires `INFRAOPS_SOAK_SECONDS` (not set in PR CI).
+3. M6.9 `extended` job — intentionally skipped unless extended soak requested (not 72h).
 
 ## Remaining software blockers (not human-only)
 
@@ -50,5 +64,5 @@ _(filled after push turns green)_
 
 ## Decision
 
-**CONDITIONAL GO** for Phase XXVII hermetic topology/finalize/zero-touch hardening pending tip CI 15/15.  
+**CONDITIONAL GO** for Phase XXVII hermetic topology/finalize/zero-touch hardening on CI-green tip `a287aa07328a8a515addc1fc46fdad5db8dde538` (15/15).  
 **STOP** for human before merge / NUC / physical / registry fill.
