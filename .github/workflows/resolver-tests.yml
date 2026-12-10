@@ -46,9 +46,12 @@ jobs:
           coverage report -m --fail-under=70 \
             --include='scripts/production_readiness.py,resolver/software_rollback_contracts.py,resolver/readiness_observability.py,resolver/root_cause.py,resolver/adapter_priority.py' \
             | tee -a safety-critical-coverage.txt
-          # Phase XXIII acceptance surfaces: climb/hold ≥85% without lowering global 70.
+          # Phase XXIII/XXIV acceptance surfaces: climb/hold ≥85% without lowering global 70.
           coverage report -m --fail-under=85 \
             --include='resolver/phase23_acceptance.py,resolver/phase23_dns_transport.py,resolver/adapter_priority.py' \
+            | tee -a safety-critical-coverage.txt
+          coverage report -m --fail-under=70 \
+            --include='resolver/phase24_runtime_integration.py' \
             | tee -a safety-critical-coverage.txt
       - if: always()
         name: Branch coverage report

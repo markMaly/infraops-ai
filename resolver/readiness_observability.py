@@ -200,6 +200,15 @@ def build_ready_snapshot(
     ):
         deployed_release = None
 
+    evidence_complete = trusted_database is True and db_path.is_file()
+    # Missing authoritative evidence must never be presented as healthy/ready.
+    if not evidence_complete:
+        ready = False
+        auto_recovery_available = False
+        ops_blocked = True
+        if workers_ok is None:
+            workers_ok = False
+
     return {
         "ready": ready,
         "unified_stop_active": bool(stop_active),
@@ -220,6 +229,7 @@ def build_ready_snapshot(
         "auto_recovery_available": auto_recovery_available,
         "production_writes_authorized": production_writes_authorized,
         "production_registries_empty": production_registries_empty,
+        "evidence_complete": evidence_complete,
         "adapter_acceptance": "unenrolled",
         "deployed_release": deployed_release,
         "version": "2.37",

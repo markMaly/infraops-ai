@@ -27,6 +27,8 @@ Phase XXI: hermetic generated-runtime continuous worker (AUD-007) proves enrolle
 
 Phase XXIII: inventory extended to QNAP, Plex, Zyxel, Starlink, Teltonika, Homebridge, Raspberry Pi, Fibaro, Malachov — still existing APIs/helpers only; physical writes **NO-GO**; `PRODUCTION_*` empty. Hermetic UDP+TCP DNS peer verify + external HTTP app recovery live in `resolver/phase23_*` without mutating Technitium/production DNS.
 
+Phase XXIV: software HTTP external-app contract (`http-external-app-start`) executes through Mode 1 / software rollback contracts with authoritative fencing and execution claims. DNS multi-step detects failed peer, restores, verifies UDP+TCP, then recovers app via claims (no parallel mutation ledger). Physical adapters remain blocked / NO-GO.
+
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
 | MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |

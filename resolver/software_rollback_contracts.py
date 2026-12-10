@@ -191,6 +191,14 @@ SOFTWARE_ROLLBACK_SPECS = {
         rollback_operation="restore_previous_value",
         verification="independent_config_read",
     ),
+    ("http-external-app-start", "v1"): SoftwareContractSpec(
+        target="http-external-app-start",
+        version="v1",
+        resource_type="http_application",
+        operation="start",
+        rollback_operation="stop_if_started_by_recovery",
+        verification="independent_http_health",
+    ),
 }
 
 

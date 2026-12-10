@@ -8,11 +8,13 @@ Current RC HEAD: see latest commit on branch (documentation commits must not emb
 Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`  
 Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
 Phase XXIII start HEAD: `65d52c84fd75ec19e6174daa7d859832b692091d`  
-Updated: 2026-12-10 (Phase XXIII software — UDP/TCP DNS, external HTTP recovery, artifact-bound enrollment, adapter inventory; STOP for NUC/physical/registry)
+Phase XXIV audited HEAD: `9a198e4eec936b284f5662f8fd11a38296b4c511`  
+Updated: 2026-12-10 (Phase XXIV runtime integration — claims/fencing/Mode1/DNS fail-recover; STOP for NUC/physical/registry)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
-| GP1.0 | PR23-CORE | P0 | Phase XXIII remaining software 1–11 | Implemented | Done | Pending tip CI | phase23_* + adapters + readiness/UI | pending | Pending | — | physical/NUC | Resolver CI |
+| GP1.0 | PR24-RT | P0 | Phase XXIV integrate XXIII into runtime | Implemented | Done | Pending tip CI | phase24_runtime_integration + contracts + tests | pending | Pending | PR23 | physical/NUC | Resolver CI |
+| GP1.0 | PR23-CORE | P0 | Phase XXIII remaining software 1–11 | Implemented | Done | Tip `e4a7173` 15/15 | phase23_* + adapters + readiness/UI | `e4a7173` | PASS | — | physical/NUC | Keep |
 | GP1.0 | PR21-AUD-007 | P0 | Generated app+executor continuous worker recovery | Implemented | Done | Tip `22af9a1` 15/15 | v237 + runtime E2E + CI job | `22af9a1` | PASS | fixtures | — | Keep |
 | GP1.0 | PR21-VERIFY | P0 | Post-mutation verifying + verified-only success | Implemented | Done | Tip `3f96da5` 15/15 | admission + adapters | `3f96da5` | PASS | — | — | Keep |
 | GP1.0 | PR21-AUD-008 | P0 | Mode 1 enrollment rollback (registries empty) | Implemented | Done | Tip `3f96da5` 15/15 | mode1_runtime_registration | `3f96da5` | PASS | — | physical | Keep registries empty |

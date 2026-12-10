@@ -323,12 +323,56 @@ def mode1_emergency_stop_and_fence_gate(
     device_id: str,
     resource_id: str,
     release_commit_sha: str | None = None,
-    emergency_stop_active: bool,
-    fence_token: int | None,
+    emergency_stop_active: bool | None = None,
+    fence_token: int | None = None,
     fence_database: str | Path | None = None,
+    dispatch: str | None = None,
+    incident: str | None = None,
+    generation: int | None = None,
+    operation: str = "start",
+    contract_version: str | None = None,
+    expected_owner: str | None = None,
 ) -> dict:
-    """Mode 1 automatic rollback requires clear Emergency Stop + active fence + enrollment."""
+    """Mode 1 gate via authoritative Emergency Stop + validate_authoritative_fence.
+
+    Caller-provided booleans alone are insufficient: when dispatch/incident/
+    generation are supplied, fencing must bind those fields and owner.
+    """
     assert_production_registries_empty()
+    # Prefer Phase XXIV authoritative preflight when binding fields are present.
+    if (
+        fence_database is not None
+        and isinstance(fence_token, int)
+        and isinstance(dispatch, str)
+        and isinstance(incident, str)
+        and isinstance(generation, int)
+    ):
+        from .phase24_runtime_integration import authoritative_mode1_preflight
+
+        def _stop():
+            if emergency_stop_active is not None:
+                return emergency_stop_active is True
+            from .executor_guard import unified_executor_stop_active
+
+            return unified_executor_stop_active() is True
+
+        return authoritative_mode1_preflight(
+            enrollment_database=enrollment_database,
+            target=target,
+            version=version,
+            device_id=device_id,
+            resource_id=resource_id,
+            release_commit_sha=release_commit_sha,
+            fence_database=fence_database,
+            fence_token=fence_token,
+            dispatch=dispatch,
+            incident=incident,
+            generation=generation,
+            operation=operation,
+            contract_version=contract_version or version,
+            expected_owner=expected_owner,
+            stop_probe=_stop,
+        )
     if emergency_stop_active is True:
         return {
             "allowed": False,
@@ -347,26 +391,11 @@ def mode1_emergency_stop_and_fence_gate(
             "reason": "fence_database_required",
             "production_registries_empty": True,
         }
-    with sqlite3.connect(fence_database) as db:
-        row = db.execute(
-            "SELECT state FROM platform_fences WHERE token=?",
-            (fence_token,),
-        ).fetchone()
-    if row is None or row[0] != "active":
-        return {
-            "allowed": False,
-            "reason": "fence_not_active",
-            "production_registries_empty": True,
-        }
-    gate = mode1.mode1_automatic_rollback_authorized(
-        enrollment_database=enrollment_database,
-        target=target,
-        version=version,
-        device_id=device_id,
-        resource_id=resource_id,
-        release_commit_sha=release_commit_sha,
-    )
-    return {**gate, "fence_token": fence_token, "production_registries_empty": True}
+    return {
+        "allowed": False,
+        "reason": "authoritative_fence_binding_required",
+        "production_registries_empty": True,
+    }
 
 
 def multi_step_dns_then_external_app(

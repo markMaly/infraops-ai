@@ -205,6 +205,12 @@ class Phase23AcceptanceTests(unittest.TestCase):
             emergency_stop_active=True,
             fence_token=7,
             fence_database=fence_db,
+            dispatch="f" * 64,
+            incident="INC",
+            generation=1,
+            operation="start",
+            contract_version="v1",
+            expected_owner="exec",
         )
         self.assertFalse(stopped["allowed"])
         self.assertEqual(stopped["reason"], "emergency_stop_active")

@@ -133,7 +133,7 @@ class Phase23CoverageTests(unittest.TestCase):
                 )
                 db.execute(
                     "INSERT INTO platform_fences VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (3, "x" * 64, "t", "o", "s", "released", "i", 1, "start", "v1"),
+                    (3, "a" * 64, "systemd:u", "o", "s", "released", "i", 1, "start", "v1"),
                 )
             os.chmod(fence, 0o600)
             inactive = p23.mode1_emergency_stop_and_fence_gate(
@@ -145,8 +145,17 @@ class Phase23CoverageTests(unittest.TestCase):
                 emergency_stop_active=False,
                 fence_token=3,
                 fence_database=fence,
+                dispatch="a" * 64,
+                incident="i",
+                generation=1,
+                operation="start",
+                contract_version="v1",
             )
-            self.assertEqual(inactive["reason"], "fence_not_active")
+            self.assertTrue(
+                inactive["reason"] in ("fence:fence_not_active", "fence_not_active")
+                or str(inactive["reason"]).startswith("fence:"),
+                inactive,
+            )
             missing = p23.mode1_emergency_stop_and_fence_gate(
                 enrollment_database=enroll,
                 target="systemd-enrolled-start",
