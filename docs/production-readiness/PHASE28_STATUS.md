@@ -1,8 +1,8 @@
 # Phase XXVIII status — effective priority, topology evidence, zero-touch stop
 
 **Audited start HEAD:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (preserve XXVII; branch tip was `0041371`)  
-**Software tip:** _(pending push)_  
-**CI-green tip:** _(pending)_  
+**Software tip:**   
+**CI-green tip:** _(pending tip CI)_  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-10 20:42 CET (Europe/Bratislava)  
