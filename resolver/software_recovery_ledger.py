@@ -568,8 +568,13 @@ def reconcile_incomplete(
             "phase": latest,
             "replay_safe": False,
         }
+    if latest == "rolled_back":
+        return {"status": "incomplete", "action": "require_independent_rollback_verification",
+                "phase": latest, "replay_safe": False}
     if latest in TERMINAL_PHASES:
-        return {"status": "terminal", "action": "none", "phase": latest, "replay_safe": latest in ("blocked", "replay_blocked", "failed", "confirmed_no_op")}
+        # A terminal failure may follow a dispatched mutation. It is not proof
+        # of non-application, and no existing dispatch may be replayed.
+        return {"status": "terminal", "action": "none", "phase": latest, "replay_safe": False}
     if latest in ("uncertain", "quarantined"):
         return {"status": latest, "action": "reconciliation_required", "phase": latest, "replay_safe": False}
     return {"status": "incomplete", "action": "reconciliation_required", "phase": latest, "replay_safe": False}
