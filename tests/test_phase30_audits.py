@@ -138,6 +138,8 @@ class Phase30Audits(unittest.TestCase):
                 "address": "192.168.7.23",
                 "name": "canary.lab.",
                 "observed_a": "10.0.0.1",
+                "identity": ".23", "observed": self.now, "topology_generation": 3,
+                "verifier_id": "lab", "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1",
             },
             expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
             topology_generation=3,
@@ -254,6 +256,8 @@ class Phase30Audits(unittest.TestCase):
                 "address": "192.168.7.23",
                 "name": "x.",
                 "observed_a": "1.2.3.4",
+                "identity": ".23", "observed": self.now, "topology_generation": 9,
+                "verifier_id": "lab", "udp_answer_a": "1.2.3.4", "tcp_answer_a": "1.2.3.4",
             }
 
         # Monkey-patch acquire to record order relative to probe.
