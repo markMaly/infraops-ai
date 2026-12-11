@@ -1,11 +1,11 @@
 # Phase XXXII status — Technitium autonomous recovery + durable lifecycle
 
 **Audited start HEAD:** `f9223667f38e9637f39d6e735c03615e029a437d`  
-**Software tip:** _(pending push)_  
-**CI-green tip:** _(pending)_  
+**Software tip:** `ad22e743bd53d35b10ecfaa0579a28e2bde416e4`  
+**CI-green tip:** `ad22e743bd53d35b10ecfaa0579a28e2bde416e4` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-11 20:30 CET (Europe/Bratislava)  
+**Updated:** 2026-12-11 20:38 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no new PR/engine/DB
 
 ## Mandate → evidence
@@ -33,12 +33,23 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
   tests.test_phase32_audits tests.test_phase31_audits \
   tests.test_phase30_audits tests.test_phase29_audits \
   tests.test_phase28_audits tests.test_phase27_audits -q
-→ OK (50 tests)
+→ OK
 ```
 
-## Tip CI evidence
+## Tip CI evidence (`ad22e743bd53d35b10ecfaa0579a28e2bde416e4`)
 
-_(filled after green push)_
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48859257603` |
+| Security audit (source-security + dependency-audit) | PASS | `48859258247` |
+| Staging acceptance | PASS | `48859257466` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48859257446` |
+| v237-generated-runtime-recovery | PASS | job `150245378163` (run `48859257603`) |
+| extended | SKIPPED | `48859257446` |
+
+Overall: **15/15** checks completed without failures on tip `ad22e74` (extended skipped).
+
+Prior failed tip `f6b329a`: tests coverage cluster 84% &lt; 85%; fixed by lock-release/guard branch coverage.
 
 ## Remaining blockers
 
@@ -49,5 +60,5 @@ _(filled after green push)_
 
 ## Decision
 
-**CONDITIONAL GO** pending CI green on pushed tip.  
-**STOP** before merge / NUC / physical / registry fill.
+**CONDITIONAL GO** for Phase XXXII hermetic Technitium autonomous recovery / durable lifecycle on CI-green tip `ad22e743bd53d35b10ecfaa0579a28e2bde416e4` (15/15).  
+**STOP** for human before merge / NUC / physical / registry fill.
