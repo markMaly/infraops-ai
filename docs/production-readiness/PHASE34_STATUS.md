@@ -2,9 +2,11 @@
 
 **Audited start HEAD:** `bad3211c69b940cd36e023d9a4c716e6f8dc479b`  
 **Software tip:** `0ebe6f9fd74705e9724406a5b8bfd265f3b6d055`  
+**CI-green tip:** `a973749abd156fefd96a65fcb59e1afad98da97e` (**15/15**)  
+**Evidence tip:** _(this commit)_  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
-**Updated:** 2026-12-11 23:20 CET (Europe/Bratislava)  
+**Updated:** 2026-12-11 23:25 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no new PR/engine/DB
 
 ## Mandate → evidence
@@ -30,6 +32,17 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
   tests.test_phase32_audits … tests.test_phase27_audits -q
 → OK
 ```
+
+## Tip CI evidence (`a973749abd156fefd96a65fcb59e1afad98da97e`)
+
+| Check | Result | Run / job |
+|-------|--------|-----------|
+| Resolver tests | PASS | `48887941692` |
+| Security audit (source-security + dependency-audit) | PASS | `48887941875` |
+| Staging acceptance | PASS | `48887941796` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48887941753` |
+| v237-generated-runtime-recovery | PASS | job `150346638893` (run `48887941692`) |
+| extended | SKIPPED | `48887941753` |
 
 ## Remaining blockers
 
