@@ -910,7 +910,33 @@ class SoftwareRollbackContractTests(unittest.TestCase):
             }
 
         failed = contracts.ProductionSystemdTransport("infraops-agent.service", runner=fail_runner)
-        self.assertEqual(failed.apply("a" * 64).outcome, "confirmed_not_applied")
+        self.assertEqual(failed.apply("a" * 64).outcome, "uncertain")
+
+        for identity in (None, "", "wrong.service"):
+            with self.subTest(identity=identity):
+                calls = []
+                def missing_identity_runner(argv, mutate=False):
+                    calls.append(mutate)
+                    return {"Id": identity, "ActiveState": "inactive"}
+                invalid = contracts.ProductionSystemdTransport(
+                    "infraops-agent.service", runner=missing_identity_runner
+                )
+                with self.assertRaisesRegex(ValueError, "systemd_identity_unverified"):
+                    invalid.discover_state()
+                self.assertEqual(calls, [False])
+
+        def lost_after_runner(argv, mutate=False):
+            if mutate:
+                return True
+            if lost_after_runner.reads:
+                raise TimeoutError("post-dispatch observation lost")
+            lost_after_runner.reads += 1
+            return {"Id": "infraops-agent.service", "ActiveState": "inactive"}
+        lost_after_runner.reads = 0
+        lost = contracts.ProductionSystemdTransport(
+            "infraops-agent.service", runner=lost_after_runner
+        )
+        self.assertEqual(lost.apply("a" * 64).outcome, "uncertain")
 
         def boom_runner(argv, mutate=False):
             if mutate:
