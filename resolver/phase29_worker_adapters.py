@@ -413,12 +413,49 @@ def continuous_worker_adapter_tick(
             token = wan_admission.get("admission_token")
         if tech_admission and tech_admission.get("allowed") is True and token is None:
             token = (tech_admission.get("lock") or {}).get("dispatch")
+        # A caller-computed token is not execution authority. Until the existing
+        # transport engine can consume a durable, resource-bound redundancy
+        # claim, do not hand guarded operations to the generic software engine.
+        guarded_adapters = {"wan", "starlink", "teltonika", "technitium"}
+        requested_adapter = execution.get("adapter_id")
+        block_reason = None
         if required_admission is not None and required_admission != token:
+            block_reason = "admission_execution_token_mismatch"
+        elif not isinstance(next_case, dict):
+            block_reason = "no_runnable_incident"
+        elif wan_admission is not None and wan_admission.get("allowed") is not True:
+            block_reason = "wan_admission_denied"
+        elif tech_admission is not None and tech_admission.get("allowed") is not True:
+            block_reason = "technitium_admission_denied"
+        elif (next_adapter in guarded_adapters or requested_adapter in guarded_adapters
+              or wan_admission is not None or tech_admission is not None):
+            block_reason = "guarded_transport_binding_required"
+        elif next_adapter != requested_adapter:
+            block_reason = "execution_adapter_mismatch"
+        elif (next_case.get("incident", next_case.get("id")) != execution.get("incident")
+              or next_case.get("generation") != execution.get("generation")
+              or type(execution.get("generation")) is not int
+              or next_case.get("device") != execution.get("device_id")
+              or not next_case.get("resource_id")
+              or next_case.get("phase") not in ("ready", "dispatching")):
+            block_reason = "execution_case_mismatch"
+        else:
+            try:
+                payload = execution["transport"].contract_payload()
+                if (execution["transport"].resource_id() != next_case["resource_id"]
+                        or not isinstance(payload, dict)
+                        or not next_case.get("operation")
+                        or payload.get("operation") != next_case["operation"]):
+                    block_reason = "execution_resource_mismatch"
+            except Exception:
+                block_reason = "execution_contract_unavailable"
+        if block_reason:
             execution_result = {
                 "status": "blocked",
-                "reason": "admission_execution_token_mismatch",
+                "reason": block_reason,
                 "authorize_mutation": False,
-                "binds_execution": True,
+                "binds_execution": False,
+                "planner_authorize_mutation": False,
             }
         else:
             execution_result = continuous_worker_drive_accepted_recovery(
@@ -473,12 +510,9 @@ def continuous_worker_adapter_tick(
         "physical_capabilities": physical_recovery_capabilities(),
         "authorize_mutation": False,
         "mode1_required": True,
-        "worker_integrated": bool(
-            execution_result is not None
-            and (
-                execution_result.get("handoff") is not None
-                or execution_result.get("status") not in (None, "blocked")
-            )
+        "worker_integrated": False,  # This helper is not generated-runtime acceptance.
+        "engine_handoff_observed": bool(
+            execution_result and execution_result.get("handoff") == "execute_supported_software_adapter"
         ),
         "production_registries_empty": (
             PRODUCTION_ROLLBACK_ADAPTERS == {} and PRODUCTION_MULTI_STEP_PLANS == {}
