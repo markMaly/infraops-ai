@@ -1127,6 +1127,18 @@ def technitium_redundancy_guard(
             }
     if requested_peer not in ("dns1", "dns2"):
         return {"allowed": False, "reason": "technitium_peer_invalid", "authority": "none"}
+    # No dedicated restart/stop/reconfigure contract exists in the software
+    # enrollment registry. A peer-health precheck must never grant admission.
+    if enrollment_database is None:
+        return {"allowed": False, "reason": "technitium_enrollment_required", "authority": "none"}
+    from .enrollment_lifecycle import computed_contract_digest
+    digest = computed_contract_digest("technitium", "v1")
+    if not digest:
+        return {"allowed": False, "reason": "technitium_contract_not_registered", "authority": "none"}
+    if act == "force_reload":
+        return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
+    if not callable(emergency_stop_probe):
+        return {"allowed": False, "reason": "emergency_stop_evidence_required", "authority": "none"}
     # 1–4: trusted identity + accepted op + enrollment + fence/dispatch.
     if enrollment_database is not None:
         if not device_id or not resource_id or not release_commit_sha:
@@ -1142,7 +1154,8 @@ def technitium_redundancy_guard(
             target="technitium",
             version="v1",
             resource_id=resource_id,
-            operation=act if act != "force_reload" else "restart",
+            operation=act,
+            contract_sha256=digest,
             device_id=device_id,
             release_commit_sha=release_commit_sha,
             now=stamp,
@@ -1239,7 +1252,8 @@ def technitium_redundancy_guard(
             target="technitium",
             version="v1",
             resource_id=resource_id,
-            operation=act if act != "force_reload" else "restart",
+            operation=act,
+            contract_sha256=digest,
             device_id=device_id,
             release_commit_sha=release_commit_sha,
             now=stamp,
