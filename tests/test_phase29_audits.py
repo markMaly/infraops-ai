@@ -187,7 +187,13 @@ class Phase29Audits(unittest.TestCase):
         dispatch_b = "b" * 40
 
         def probe(_peer):
-            return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+            return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True,
+                    "identity": ".23" if _peer == "dns2" else ".36",
+                    "address": "192.168.7.23" if _peer == "dns2" else "192.168.7.36",
+                    "observed": self.now if _peer == "dns2" else self.now + 120,
+                    "topology_generation": 1, "verifier_id": "lab",
+                    "name": "canary.lab.", "observed_a": "10.0.0.1",
+                    "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1"}
 
         wipe = technitium_redundancy_guard(
             database=database,
@@ -196,6 +202,8 @@ class Phase29Audits(unittest.TestCase):
             dispatch=dispatch_a,
             fence_token=1,
             independent_peer_probe=probe,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
         )
         self.assertEqual(wipe["reason"], "technitium_zone_wipe_forbidden")
         self.assertEqual(
@@ -206,6 +214,8 @@ class Phase29Audits(unittest.TestCase):
                 dispatch=dispatch_a,
                 fence_token=1,
                 independent_peer_probe=probe,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
             )["reason"],
             "technitium_action_not_contracted",
         )
@@ -256,6 +266,8 @@ class Phase29Audits(unittest.TestCase):
             dispatch=dispatch_a,
             fence_token=1,
             independent_peer_probe=probe,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
             now=self.now,
         )
         self.assertTrue(first["allowed"], first)
@@ -266,6 +278,8 @@ class Phase29Audits(unittest.TestCase):
             dispatch=dispatch_b,
             fence_token=4,
             independent_peer_probe=probe,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
             now=self.now + 1,
         )
         self.assertEqual(concurrent["reason"], "technitium_redundancy_lock_held")
@@ -286,6 +300,8 @@ class Phase29Audits(unittest.TestCase):
             dispatch=dispatch_b,
             fence_token=5,
             independent_peer_probe=probe,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
             now=self.now + 120,
         )
         self.assertTrue(after["allowed"], after)
@@ -337,7 +353,13 @@ class Phase29Audits(unittest.TestCase):
         }
 
         def probe(_peer):
-            return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
+            return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True,
+                    "identity": ".23" if _peer == "dns2" else ".36",
+                    "address": "192.168.7.23" if _peer == "dns2" else "192.168.7.36",
+                    "observed": self.now if _peer == "dns2" else self.now + 120,
+                    "topology_generation": 1, "verifier_id": "lab",
+                    "name": "canary.lab.", "observed_a": "10.0.0.1",
+                    "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1"}
 
         wan_paths = [self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")]
         self._seed(*wan_paths)
@@ -366,6 +388,8 @@ class Phase29Audits(unittest.TestCase):
                 "dispatch": "d" * 32,
                 "fence_token": 9,
                 "independent_peer_probe": probe,
+                "expected_record": {"name": "canary.lab.", "expected_a": "10.0.0.1"},
+                "topology_generation": 1,
             },
             adapter_configs={
                 "ccr2004": {"configured": True, "auth_ok": True, "reachable": True},
