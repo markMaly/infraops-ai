@@ -32,10 +32,10 @@ def dns_probe_enrollment(entries):
         raise ValueError("Distinct devices and a shared exact canary required")
     return result
 
-def dns_direct_query(target,transport):
+def dns_direct_query_evidence(target,transport):
+    """Return actual answer records, not an echo of the expected record."""
     if transport not in ("udp","tcp"):
         raise ValueError("Unsupported DNS transport")
-    # Lazy dependency: missing package is unavailable, never healthy.
     import dns.message
     import dns.query
     import dns.rcode
@@ -43,14 +43,25 @@ def dns_direct_query(target,transport):
     import dns.flags
     request=dns.message.make_query(target["name"],dns.rdatatype.A)
     query=dns.query.udp if transport=="udp" else dns.query.tcp
+    started=time.time()
     response=query(request,target["address"],port=53,timeout=3)
-    if not request.is_response(response) or response.rcode()!=dns.rcode.NOERROR or response.flags&dns.flags.TC:
-        return False
+    finished=time.time()
+    valid=(request.is_response(response) and response.rcode()==dns.rcode.NOERROR
+           and not response.flags&dns.flags.TC)
     values=[]
-    for rr in response.answer:
-        if rr.name==request.question[0].name and rr.rdtype==dns.rdatatype.A:
-            values.extend(r.address for r in rr)
-    return set(values)=={target["expected_a"]}
+    if valid:
+        for rr in response.answer:
+            if rr.name==request.question[0].name and rr.rdtype==dns.rdatatype.A:
+                values.extend(r.address for r in rr)
+    return {"transport":transport,"queried_address":target["address"],
+            "name":str(request.question[0].name),"answers":sorted(set(values)),
+            "observed":started,"finished":finished,
+            "ok":bool(valid and set(values)=={target["expected_a"]}
+                      and 0<=finished-started<=5),"authority":"none"}
+
+def dns_direct_query(target,transport):
+    return dns_direct_query_evidence(target,transport)["ok"]
+
 
 def dns_live_observations(enrollment,query=dns_direct_query,clock=time.time):
     rows=dns_probe_enrollment(enrollment)
