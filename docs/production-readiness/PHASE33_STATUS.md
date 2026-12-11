@@ -2,6 +2,7 @@
 
 **Audited start HEAD:** `7431d05e04d3effc31f5c05d80d55201bff822f1`  
 **Software tip:** `312ae719a60b214437f72898027eb7f9b818f682`  
+**CI-green tip:** `c9b729a46033115dff0d748f822b4e1e4f3c8fed` (**15/15**)  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-11 22:10 CET (Europe/Bratislava)  
@@ -34,6 +35,19 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 → OK
 ```
 
+## Tip CI evidence (`c9b729a46033115dff0d748f822b4e1e4f3c8fed`)
+
+| Gate | Result | Workflow run |
+|------|--------|--------------|
+| Resolver tests | PASS | `48875411892` |
+| Security audit (source-security + dependency-audit) | PASS | `48875411912` |
+| Staging acceptance | PASS | `48875411799` |
+| M6.9 Stability (smoke + monitoring-rules) | PASS | `48875411830` |
+| v237-generated-runtime-recovery | PASS | job `150302675127` (run `48875411892`) |
+| extended | SKIPPED | `48875411830` |
+
+Overall: **15/15** checks completed without failures on tip `c9b729a` (extended skipped). Software tip `312ae71` included.
+
 ## Remaining blockers
 
 1. Live Technitium/MikroTik/QNAP physical writes remain NO-GO.  
@@ -43,5 +57,5 @@ INFRAOPS_DEPLOYMENT=test python3 -m unittest \
 
 ## Decision
 
-**CONDITIONAL GO** for Phase XXXIII hermetic BUG-001..007 / durable DNS reservation / deploy checklist enforcement.  
+**CONDITIONAL GO** for Phase XXXIII hermetic BUG-001..007 / durable DNS reservation / deploy checklist enforcement on CI-green tip `c9b729a46033115dff0d748f822b4e1e4f3c8fed` (15/15).  
 **STOP** for human before merge / NUC / physical / registry fill.
