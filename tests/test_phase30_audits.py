@@ -262,6 +262,7 @@ class Phase30Audits(unittest.TestCase):
 
         # Monkey-patch acquire to record order relative to probe.
         import resolver.adapter_priority as ap
+        from unittest.mock import patch
 
         real_acquire = ap.technitium_acquire_redundancy_lock
 
@@ -271,18 +272,22 @@ class Phase30Audits(unittest.TestCase):
 
         ap.technitium_acquire_redundancy_lock = wrapped
         try:
-            out = technitium_redundancy_guard(
-                database=database,
-                requested_peer="dns1",
-                action="restart",
-                dispatch="f" * 32,
-                fence_token=7,
-                independent_peer_probe=probe,
-                expected_record={"name": "x.", "expected_a": "1.2.3.4"},
-                topology_generation=9,
-                emergency_stop_probe=lambda: False,
-                now=self.now,
-            )
+            # Simulated future contract; this test proves ordering only.
+            with patch("resolver.enrollment_lifecycle.computed_contract_digest", return_value="b" * 64), patch("resolver.enrollment_lifecycle.require_execution_enrollment", return_value={"allowed": True}):
+                out = technitium_redundancy_guard(
+                    database=database,
+                    enrollment_database=database, device_id="dns1",
+                    resource_id="systemd:technitium.service", release_commit_sha="a" * 40,
+                    requested_peer="dns1",
+                    action="restart",
+                    dispatch="f" * 32,
+                    fence_token=7,
+                    independent_peer_probe=probe,
+                    expected_record={"name": "x.", "expected_a": "1.2.3.4"},
+                    topology_generation=9,
+                    emergency_stop_probe=lambda: False,
+                    now=self.now,
+                )
         finally:
             ap.technitium_acquire_redundancy_lock = real_acquire
         self.assertTrue(out["allowed"], out)
