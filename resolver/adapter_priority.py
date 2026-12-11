@@ -1110,6 +1110,18 @@ def technitium_release_redundancy_lock(
     stamp = time.time() if now is None else float(now)
     try:
         with closing(sqlite3.connect(database)) as db, db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS technitium_redundancy_locks(
+                    group_id TEXT PRIMARY KEY,
+                    peer TEXT NOT NULL,
+                    dispatch TEXT NOT NULL,
+                    fence_token INTEGER NOT NULL,
+                    acquired REAL NOT NULL,
+                    expires REAL NOT NULL
+                )
+                """
+            )
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT peer,dispatch,fence_token,expires FROM technitium_redundancy_locks WHERE group_id=?",
