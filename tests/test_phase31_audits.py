@@ -364,6 +364,26 @@ class Phase31Audits(unittest.TestCase):
                     self.assertFalse(tick["worker_integrated"])
             drive.assert_not_called()
 
+    def test_dns_guard_requires_registered_contract_and_enrollment(self):
+        from unittest.mock import patch
+
+        args = {"database": self.lock_db, "requested_peer": "dns1",
+                "action": "restart", "dispatch": "f" * 32, "fence_token": 1,
+                "independent_peer_probe": lambda _: {"peer_healthy": True},
+                "now": self.now}
+        with patch("resolver.adapter_priority.technitium_acquire_redundancy_lock") as lock:
+            missing = technitium_redundancy_guard(**args)
+            self.assertFalse(missing["allowed"])
+            self.assertEqual(missing["reason"], "technitium_enrollment_required")
+            unsupported = technitium_redundancy_guard(
+                **args, enrollment_database=self.enroll_db,
+                device_id="dns1", resource_id="systemd:technitium.service",
+                release_commit_sha="a" * 40, emergency_stop_probe=lambda: False
+            )
+            self.assertFalse(unsupported["allowed"])
+            self.assertEqual(unsupported["reason"], "technitium_contract_not_registered")
+            lock.assert_not_called()
+
     def test_aud008_homebridge_collector(self):
         missing = collect_homebridge()
         self.assertEqual(missing["status"], "Not configured")
