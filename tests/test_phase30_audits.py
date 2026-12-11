@@ -367,8 +367,10 @@ class Phase30Audits(unittest.TestCase):
         )
         self.assertIsNotNone(driven["execution"])
         self.assertEqual(driven["execution"].get("planner_authorize_mutation"), False)
-        self.assertTrue(driven["worker_integrated"])
-        self.assertIn(driven["execution"].get("status"), ("blocked", "failed", "verified", "ok"))
+        self.assertFalse(driven["worker_integrated"])
+        self.assertEqual(driven["execution"]["status"], "blocked")
+        self.assertEqual(driven["execution"]["reason"], "guarded_transport_binding_required")
+        transport.contract_payload.assert_not_called()
 
     def test_real_collection_dispatch(self):
         out = run_real_adapter_collection("grafana_prometheus", {"probes": {"prometheus_up": True, "grafana_up": True}})
