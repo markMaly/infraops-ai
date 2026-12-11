@@ -465,7 +465,11 @@ class Phase28AuditTests(unittest.TestCase):
         dispatch_b = "b" * 32
 
         def probe_ok(_peer):
-            return healthy
+            return {**healthy, "identity": ".23" if _peer == "dns2" else ".36",
+                    "address": "192.168.7.23" if _peer == "dns2" else "192.168.7.36",
+                    "observed": self.now, "topology_generation": 1, "verifier_id": "lab",
+                    "name": "canary.lab.", "observed_a": "10.0.0.1",
+                    "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1"}
 
         def probe_down(_peer):
             return {"udp_ok": False, "tcp_ok": False, "peer_healthy": False}
@@ -477,6 +481,8 @@ class Phase28AuditTests(unittest.TestCase):
             dispatch=dispatch_a,
             fence_token=1,
             independent_peer_probe=probe_ok,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
             now=self.now,
         )
         self.assertTrue(ok["allowed"], ok)
@@ -487,6 +493,8 @@ class Phase28AuditTests(unittest.TestCase):
             dispatch=dispatch_b,
             fence_token=2,
             independent_peer_probe=probe_ok,
+            expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
+            topology_generation=1,
             now=self.now,
         )
         self.assertEqual(locked["reason"], "technitium_redundancy_lock_held")
