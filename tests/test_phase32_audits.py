@@ -48,7 +48,7 @@ class Phase32Audits(unittest.TestCase):
 
     def test_technitium_lock_release_branches(self):
         """Cover technitium_release_redundancy_lock fail-closed paths (coverage ≥85%)."""
-        dispatch = "a" * 32
+        dispatch = "a" * 64
         # Refuse release without safe terminal.
         denied = technitium_release_redundancy_lock(
             self.lock_db, peer="dns1", dispatch=dispatch, fence_token=1, terminal_ok=False
@@ -88,7 +88,7 @@ class Phase32Audits(unittest.TestCase):
         mismatch = technitium_release_redundancy_lock(
             self.lock_db,
             peer="dns2",
-            dispatch="b" * 32,
+            dispatch="b" * 64,
             fence_token=2,
             terminal_ok=True,
             now=self.now,
@@ -117,7 +117,7 @@ class Phase32Audits(unittest.TestCase):
             database=self.lock_db,
             requested_peer="dns1",
             action="stop",
-            dispatch="c" * 32,
+            dispatch="c" * 64,
             fence_token=1,
             enrollment_database=self.enroll_db,
             device_id="dns1",
@@ -152,7 +152,7 @@ class Phase32Audits(unittest.TestCase):
     def test_technitium_acquire_and_guard_input_rejects(self):
         self.assertEqual(
             technitium_acquire_redundancy_lock(
-                self.lock_db, peer="dnsX", dispatch="a" * 32, fence_token=1
+                self.lock_db, peer="dnsX", dispatch="a" * 64, fence_token=1
             )["reason"],
             "technitium_peer_invalid",
         )
@@ -164,14 +164,14 @@ class Phase32Audits(unittest.TestCase):
         )
         self.assertEqual(
             technitium_acquire_redundancy_lock(
-                self.lock_db, peer="dns1", dispatch="a" * 32, fence_token=0
+                self.lock_db, peer="dns1", dispatch="a" * 64, fence_token=0
             )["reason"],
             "fence_required",
         )
         # Caller-trust shortcuts without durable DB/probe are rejected.
         caller = technitium_redundancy_guard(
             requested_peer="dns1",
-            action="restart",
+            action="start",
             enrollment_ok=True,
             lock_holder="x",
             now=self.now,
@@ -181,7 +181,7 @@ class Phase32Audits(unittest.TestCase):
             technitium_redundancy_guard(
                 database=self.lock_db,
                 requested_peer="dns9",
-                action="restart",
+                action="start",
                 enrollment_database=self.enroll_db,
                 now=self.now,
             )["reason"],
@@ -191,12 +191,12 @@ class Phase32Audits(unittest.TestCase):
             technitium_redundancy_guard(
                 database=self.lock_db,
                 requested_peer="dns1",
-                action="restart",
+                action="start",
                 enrollment_database=self.enroll_db,
                 device_id="dns1",
                 resource_id="systemd:technitium.service",
                 release_commit_sha="e" * 40,
-                dispatch="f" * 32,
+                dispatch="f" * 64,
                 fence_token=1,
                 independent_peer_probe=lambda _p: {"udp_ok": True, "tcp_ok": True, "peer_healthy": True},
                 now=self.now,
@@ -207,9 +207,9 @@ class Phase32Audits(unittest.TestCase):
             technitium_redundancy_guard(
                 database=self.lock_db,
                 requested_peer="dns1",
-                action="restart",
+                action="start",
                 enrollment_database=self.enroll_db,
-                dispatch="f" * 32,
+                dispatch="f" * 64,
                 fence_token=1,
                 independent_peer_probe=lambda _p: {"udp_ok": True, "tcp_ok": True, "peer_healthy": True},
                 emergency_stop_probe=lambda: False,
@@ -228,7 +228,7 @@ class Phase32Audits(unittest.TestCase):
                 technitium_redundancy_guard(
                     database=None,
                     requested_peer="dns1",
-                    action="restart",
+                    action="start",
                     enrollment_database=self.enroll_db,
                     device_id="dns1",
                     resource_id="systemd:technitium.service",
@@ -242,7 +242,7 @@ class Phase32Audits(unittest.TestCase):
                 technitium_redundancy_guard(
                     database=self.lock_db,
                     requested_peer="dns1",
-                    action="restart",
+                    action="start",
                     enrollment_database=self.enroll_db,
                     device_id="dns1",
                     resource_id="systemd:technitium.service",
@@ -256,12 +256,12 @@ class Phase32Audits(unittest.TestCase):
                 technitium_redundancy_guard(
                     database=self.lock_db,
                     requested_peer="dns1",
-                    action="restart",
+                    action="start",
                     enrollment_database=self.enroll_db,
                     device_id="dns1",
                     resource_id="systemd:technitium.service",
                     release_commit_sha="e" * 40,
-                    dispatch="f" * 32,
+                    dispatch="f" * 64,
                     fence_token=1,
                     emergency_stop_probe=lambda: False,
                     now=self.now,
@@ -303,7 +303,7 @@ class Phase32Audits(unittest.TestCase):
             lock_database=self.lock_db,
             enrollment_database=self.enroll_db,
             requested_peer="dns1",
-            action="restart",
+            action="start",
             dispatch="c" * 64,
             fence_token=2,
             device_id="dns1",
@@ -348,7 +348,7 @@ class Phase32Audits(unittest.TestCase):
             lock_database=self.lock_db,
             enrollment_database=self.enroll_db,
             requested_peer="dns1",
-            action="restart",
+            action="start",
             dispatch="d" * 64,
             fence_token=3,
             device_id="dns1",
@@ -434,10 +434,10 @@ class Phase32Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 32)
+        self.assertEqual(tick["phase"], 33)
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 32)
+        self.assertEqual(snap["phase"], 33)
         self.assertEqual(snap["operating_modes"][0]["name"], "Autonomous")
 
     def test_e2e_matrix_smoke_no_duplicate_planner_authority(self):

@@ -237,12 +237,33 @@ def run_zero_touch_deploy_transaction(
         preflight_decision="GO",
         readiness_decision=readiness,
     )
-    if gates["decision"] != "GO" or shared.get("decision") != "GO":
+    # Phase XXXIII: enforce deploy_readiness_checklist inside the transaction (fail closed).
+    checklist = deploy_readiness_checklist(
+        signature_ok=signature_ok,
+        authorization=authorization if isinstance(authorization, dict) else {},
+        candidate_sha=candidate_sha,
+        authorized_sha=authorized_sha,
+        emergency_stop=stop,
+        backup_configured=backup is not None,
+        migrate_configured=migrate is not None,
+        health_configured=health is not None or callable(readiness_probe),
+        process_verify_configured=health is not None or callable(readiness_probe),
+        rollback_configured=callable(rollback),
+        quarantine_durable=True,
+        unaccepted_recovery_activation=False,
+        auto_clear_emergency_stop=False,
+    )
+    if gates["decision"] != "GO" or shared.get("decision") != "GO" or checklist.get("decision") != "GO":
         return {
             "status": "blocked",
-            "reason": "in_transaction_gates_failed",
+            "reason": (
+                "deploy_readiness_checklist_failed"
+                if checklist.get("decision") != "GO"
+                else "in_transaction_gates_failed"
+            ),
             "gates": gates,
             "shared_gates": shared,
+            "deploy_readiness": checklist,
             "emergency_stop": stop,
             "quarantined": True,
             "rolled_back": False,
@@ -395,7 +416,8 @@ def deploy_readiness_checklist(
         "requirements": list(DEPLOY_READINESS_REQUIREMENTS),
         "physical_writes_authorized": False,
         "production_registries_empty": True,
-        "phase": 32,
+        "phase": 33,
+        "enforced_in_transaction": True,
     }
 
 

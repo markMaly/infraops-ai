@@ -1034,7 +1034,7 @@ def technitium_acquire_redundancy_lock(
     """Durable Technitium redundancy-group lock (PR29) — SQLite, not caller tokens."""
     if peer not in ("dns1", "dns2"):
         return {"acquired": False, "reason": "technitium_peer_invalid"}
-    if not isinstance(dispatch, str) or len(dispatch) < 32:
+    if not isinstance(dispatch, str) or not re.fullmatch(r"[a-f0-9]{64}", dispatch):
         return {"acquired": False, "reason": "dispatch_required"}
     if type(fence_token) is not int or fence_token < 1:
         return {"acquired": False, "reason": "fence_required"}
@@ -1103,7 +1103,7 @@ def technitium_release_redundancy_lock(
         return {"released": False, "reason": "technitium_lock_requires_safe_terminal"}
     if peer not in ("dns1", "dns2"):
         return {"released": False, "reason": "technitium_peer_invalid"}
-    if not isinstance(dispatch, str) or len(dispatch) < 32:
+    if not isinstance(dispatch, str) or not re.fullmatch(r"[a-f0-9]{64}", dispatch):
         return {"released": False, "reason": "dispatch_required"}
     if type(fence_token) is not int or fence_token < 1:
         return {"released": False, "reason": "fence_required"}
@@ -1177,10 +1177,10 @@ def technitium_redundancy_guard(
     act = (action or "").lower()
     if act == "zone_wipe":
         return {"allowed": False, "reason": "technitium_zone_wipe_forbidden", "authority": "none"}
-    # Start-only contracted recovery: restart of a stopped peer maps to enrolled start.
-    if act in ("stop", "reconfigure", "force_reload"):
-        return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
-    if act not in ("restart", "start"):
+    # BUG-XXXIII-006: start-only — restart/stop/reconfigure are not contracted.
+    if act in ("stop", "restart", "reconfigure", "force_reload"):
+        return {"allowed": False, "reason": "technitium_start_only" if act == "restart" else "technitium_action_not_contracted", "authority": "none"}
+    if act != "start":
         return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
     if enrollment_ok is not None or lock_holder is not None or request_id is not None:
         # Explicitly reject trusting caller admission fields.
@@ -1347,7 +1347,8 @@ def technitium_redundancy_guard(
 
 def technitium_dual_disruptive_guard(*, dns1_action: str | None, dns2_action: str | None) -> dict:
     """Block simultaneous disruptive actions against Technitium .36/.23."""
-    disruptive = {"restart", "stop", "reconfigure", "zone_wipe", "force_reload"}
+    # start is disruptive when paired with peer stop/restart/wipe (BUG-006 start-only path).
+    disruptive = {"start", "restart", "stop", "reconfigure", "zone_wipe", "force_reload"}
     a1 = (dns1_action or "").lower()
     a2 = (dns2_action or "").lower()
     if a1 in disruptive and a2 in disruptive:

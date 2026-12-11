@@ -217,7 +217,7 @@ class Phase30Audits(unittest.TestCase):
             device_id="ccr",
             resource_id="starlink",
             release_commit_sha="a" * 40,
-            dispatch="d" * 32,
+            dispatch="d" * 64,
             fence_token=1,
             claim_id="claim-1",
             lock_database=lock_db,
@@ -234,7 +234,7 @@ class Phase30Audits(unittest.TestCase):
             device_id="ccr",
             resource_id="teltonika",
             release_commit_sha="a" * 40,
-            dispatch="e" * 32,
+            dispatch="e" * 64,
             fence_token=2,
             claim_id="claim-2",
             lock_database=lock_db,
@@ -279,8 +279,8 @@ class Phase30Audits(unittest.TestCase):
                     enrollment_database=database, device_id="dns1",
                     resource_id="systemd:technitium.service", release_commit_sha="a" * 40,
                     requested_peer="dns1",
-                    action="restart",
-                    dispatch="f" * 32,
+                    action="start",
+                    dispatch="f" * 64,
                     fence_token=7,
                     independent_peer_probe=probe,
                     expected_record={"name": "x.", "expected_a": "1.2.3.4"},
@@ -341,7 +341,7 @@ class Phase30Audits(unittest.TestCase):
             now=self.now,
         )
         self.assertFalse(tick["authorize_mutation"])
-        self.assertEqual(tick["phase"], 32)
+        self.assertEqual(tick["phase"], 33)
         self.assertEqual(tick["diagnostics"]["ccr2004"]["status"], "ok")
         self.assertFalse(tick["worker_integrated"])  # no execution handoff
 

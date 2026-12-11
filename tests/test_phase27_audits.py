@@ -330,7 +330,7 @@ class Phase27AuditTests(unittest.TestCase):
             contract={"disruptive": True, "operation": "disable_path"},
         )
         self.assertFalse(guard["allowed"])
-        dual = technitium_dual_disruptive_guard(dns1_action="restart", dns2_action="stop")
+        dual = technitium_dual_disruptive_guard(dns1_action="start", dns2_action="stop")
         self.assertFalse(dual["allowed"])
         metrics = topology_priority_metrics(
             [
@@ -427,7 +427,7 @@ class Phase27AuditTests(unittest.TestCase):
             device_id="ccr",
             resource_id="starlink",
             release_commit_sha="a" * 40,
-            dispatch="d" * 32,
+            dispatch="d" * 64,
             fence_token=1,
             lock_database=lock_db,
             now=now,
@@ -440,7 +440,7 @@ class Phase27AuditTests(unittest.TestCase):
                 contract={"disruptive": True, "operation": "disable_path"},
             )["allowed"]
         )
-        dual_ok = technitium_dual_disruptive_guard(dns1_action="restart", dns2_action="observe")
+        dual_ok = technitium_dual_disruptive_guard(dns1_action="start", dns2_action="observe")
         self.assertTrue(dual_ok["allowed"])
         uplink = discover_topology_edge(
             local_device="sw1",
@@ -605,6 +605,11 @@ class Phase27AuditTests(unittest.TestCase):
         self.assertFalse(blocked["manual_preflight_required"])
 
         state = self.base / "deploy-state.json"
+        stages = dict(
+            backup=lambda: {"ok": True},
+            migrate=lambda: {"ok": True},
+            health=lambda: {"ok": True},
+        )
         ok = ztd.run_zero_touch_deploy_transaction(
             signature_ok=True,
             authorization=auth,
@@ -613,8 +618,9 @@ class Phase27AuditTests(unittest.TestCase):
             emergency_stop_probe=lambda: False,
             readiness_probe=lambda: "GO",
             apply=lambda: {"ok": True, "version": "2.37"},
-            rollback=lambda meta: {"ok": True, "meta": meta},
+            rollback=lambda meta: {"ok": True, "meta": meta, "verified": True},
             state_path=state,
+            **stages,
         )
         self.assertEqual(ok.get("status"), "deployed")
 
@@ -626,8 +632,9 @@ class Phase27AuditTests(unittest.TestCase):
             emergency_stop_probe=lambda: False,
             readiness_probe=lambda: "GO",
             apply=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
-            rollback=lambda meta: {"ok": True, "restored": True},
+            rollback=lambda meta: {"ok": True, "restored": True, "verified": True},
             state_path=self.base / "deploy-fail.json",
+            **stages,
         )
         self.assertEqual(failed.get("status"), "quarantined")
         self.assertTrue(failed.get("rolled_back"))

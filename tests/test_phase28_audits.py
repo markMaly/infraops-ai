@@ -415,7 +415,7 @@ class Phase28AuditTests(unittest.TestCase):
                 "device_id": "ccr",
                 "resource_id": target,
                 "release_commit_sha": "a" * 40,
-                "dispatch": "d" * 32,
+                "dispatch": "d" * 64,
                 "fence_token": 1,
                 "lock_database": lock_db,
                 "now": now,
@@ -450,7 +450,7 @@ class Phase28AuditTests(unittest.TestCase):
                 "require_dual_path": True,
             },
             fence_token=2,
-            dispatch="e" * 32,
+            dispatch="e" * 64,
         )
         self.assertTrue(ok["allowed"])
 
@@ -462,8 +462,8 @@ class Phase28AuditTests(unittest.TestCase):
         healthy = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
         db = tempfile.mkdtemp()
         database = str(Path(db) / "tech.sqlite")
-        dispatch_a = "a" * 32
-        dispatch_b = "b" * 32
+        dispatch_a = "a" * 64
+        dispatch_b = "b" * 64
 
         def guard(**kwargs):
             # Simulated future registered contract, not production acceptance.
@@ -488,7 +488,7 @@ class Phase28AuditTests(unittest.TestCase):
         ok = guard(
             database=database,
             requested_peer="dns1",
-            action="restart",
+            action="start",
             dispatch=dispatch_a,
             fence_token=1,
             independent_peer_probe=probe_ok,
@@ -500,7 +500,7 @@ class Phase28AuditTests(unittest.TestCase):
         locked = guard(
             database=database,
             requested_peer="dns2",
-            action="restart",
+            action="start",
             dispatch=dispatch_b,
             fence_token=2,
             independent_peer_probe=probe_ok,
@@ -514,7 +514,7 @@ class Phase28AuditTests(unittest.TestCase):
             dns1=healthy,
             dns2=healthy,
             requested_peer="dns1",
-            action="restart",
+            action="start",
             enrollment_ok=True,
             request_id="req-1",
         )
@@ -522,7 +522,7 @@ class Phase28AuditTests(unittest.TestCase):
         no_peer = guard(
             database=database,
             requested_peer="dns1",
-            action="restart",
+            action="start",
             dispatch=dispatch_a,
             fence_token=1,
             independent_peer_probe=probe_down,
@@ -530,7 +530,7 @@ class Phase28AuditTests(unittest.TestCase):
         )
         self.assertEqual(no_peer["reason"], "technitium_healthy_peer_required")
         self.assertFalse(
-            technitium_dual_disruptive_guard(dns1_action="restart", dns2_action="stop")["allowed"]
+            technitium_dual_disruptive_guard(dns1_action="start", dns2_action="stop")["allowed"]
         )
 
     def test_aud008_adapter_inventory_separate_secondary_order(self):
@@ -579,6 +579,9 @@ class Phase28AuditTests(unittest.TestCase):
             authorized_sha=sha,
             emergency_stop_probe=lambda: False,
             readiness_probe=lambda: "GO",
+            backup=lambda: {"ok": True},
+            migrate=lambda: {"ok": True},
+            health=lambda: {"ok": True},
             apply=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
             rollback=lambda meta: True,  # boolean must not count as success
             state_path=self.base / "fail.json",
@@ -596,6 +599,9 @@ class Phase28AuditTests(unittest.TestCase):
             authorized_sha=sha,
             emergency_stop_probe=lambda: next(stops),
             readiness_probe=lambda: "GO",
+            backup=lambda: {"ok": True},
+            migrate=lambda: {"ok": True},
+            health=lambda: {"ok": True},
             apply=lambda: {"ok": True},
             rollback=lambda meta: {"ok": True, "restored": True, "verified": True},
         )

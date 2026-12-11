@@ -66,7 +66,7 @@ class Phase29Audits(unittest.TestCase):
             "device_id": "ccr",
             "resource_id": target if target in {p.get("id") for p in paths if isinstance(p, dict)} else (paths[0].get("id") if paths and isinstance(paths[0], dict) else target),
             "release_commit_sha": "a" * 40,
-            "dispatch": "d" * 32,
+            "dispatch": "d" * 64,
             "fence_token": 1,
             "now": self.now,
         }
@@ -88,7 +88,7 @@ class Phase29Audits(unittest.TestCase):
             device_id="ccr",
             resource_id="starlink",
             release_commit_sha="a" * 40,
-            dispatch="d" * 32,
+            dispatch="d" * 64,
             fence_token=1,
             now=self.now,
         )
@@ -183,8 +183,8 @@ class Phase29Audits(unittest.TestCase):
     def test_technitium_durable_lock_and_zone_wipe(self):
         tmp = tempfile.mkdtemp()
         database = str(Path(tmp) / "t.sqlite")
-        dispatch_a = "a" * 40
-        dispatch_b = "b" * 40
+        dispatch_a = "a" * 64
+        dispatch_b = "b" * 64
 
         from unittest.mock import patch
 
@@ -239,7 +239,7 @@ class Phase29Audits(unittest.TestCase):
         self.assertEqual(
             guard(
                 requested_peer="dns1",
-                action="restart",
+                action="start",
             )["reason"],
             "technitium_enrollment_required",
         )
@@ -251,7 +251,7 @@ class Phase29Audits(unittest.TestCase):
             guard(
                 database=database,
                 requested_peer="dns1",
-                action="restart",
+                action="start",
                 dispatch=dispatch_a,
                 fence_token=1,
                 independent_peer_probe=boom,
@@ -262,7 +262,7 @@ class Phase29Audits(unittest.TestCase):
             guard(
                 database=database,
                 requested_peer="dns1",
-                action="restart",
+                action="start",
                 dispatch=dispatch_a,
                 fence_token=1,
                 independent_peer_probe=lambda _p: "bad",
@@ -273,7 +273,7 @@ class Phase29Audits(unittest.TestCase):
         first = guard(
             database=database,
             requested_peer="dns1",
-            action="restart",
+            action="start",
             dispatch=dispatch_a,
             fence_token=1,
             independent_peer_probe=probe,
@@ -285,7 +285,7 @@ class Phase29Audits(unittest.TestCase):
         concurrent = guard(
             database=database,
             requested_peer="dns2",
-            action="restart",
+            action="start",
             dispatch=dispatch_b,
             fence_token=4,
             independent_peer_probe=probe,
@@ -307,7 +307,7 @@ class Phase29Audits(unittest.TestCase):
         after = guard(
             database=database,
             requested_peer="dns2",
-            action="restart",
+            action="start",
             dispatch=dispatch_b,
             fence_token=5,
             independent_peer_probe=probe,
@@ -388,15 +388,15 @@ class Phase29Audits(unittest.TestCase):
                 "device_id": "ccr",
                 "resource_id": "starlink",
                 "release_commit_sha": "a" * 40,
-                "dispatch": "d" * 32,
+                "dispatch": "d" * 64,
                 "fence_token": 9,
                 "lock_database": lock_db,
             },
             technitium={
                 "database": database,
                 "requested_peer": "dns1",
-                "action": "restart",
-                "dispatch": "d" * 32,
+                "action": "start",
+                "dispatch": "d" * 64,
                 "fence_token": 9,
                 "independent_peer_probe": probe,
                 "expected_record": {"name": "canary.lab.", "expected_a": "10.0.0.1"},
@@ -431,10 +431,10 @@ class Phase29Audits(unittest.TestCase):
             now=self.now,
         )
         # Without admission kwargs, enrollment is required → deny.
-        self.assertEqual(integrated.get("phase"), 32)
+        self.assertEqual(integrated.get("phase"), 33)
         self.assertEqual(integrated["wan_admission"]["reason"], "wan_enrollment_required")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 32)
+        self.assertEqual(snap["phase"], 33)
         self.assertTrue(snap.get("worker_integrated_requires_engine_handoff"))
         self.assertFalse(snap["worker_integrated"])
 

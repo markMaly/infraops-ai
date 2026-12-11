@@ -210,7 +210,7 @@ def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now)
     return True
 
 
-# Phase XXXII: durable reservation lifecycle (ledger states; not in-memory).
+# Phase XXXII/XXXIII: durable reservation lifecycle (ledger states; not in-memory).
 RESERVATION_LIFECYCLE_STATES = (
     "pre_dispatch",
     "claimed",
@@ -219,6 +219,72 @@ RESERVATION_LIFECYCLE_STATES = (
     "quarantined",
     "released_undispatched",
 )
+
+
+def reserve_authoritative_dns_peer(database, *, peer, incident, generation, dispatch, now=None):
+    """Authoritative DNS1/DNS2 reservation via durable orchestration ledger (Phase XXXIII)."""
+    if peer not in ("dns1", "dns2"):
+        return "peer_invalid"
+    return reserve_recovery_target(
+        database,
+        "service:" + peer,
+        incident,
+        generation,
+        dispatch,
+        now=now,
+    )
+
+
+def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_database=None, now=None):
+    """Observational durable rollback/ledger ownership — never in-memory."""
+    stamp = time.time() if now is None else float(now)
+    if not isinstance(dispatch, str) or not re.fullmatch(r"[a-f0-9]{64}", dispatch):
+        return {
+            "ok": False,
+            "reason": "dispatch_required",
+            "in_memory": False,
+            "durable_ledger": True,
+            "observed": stamp,
+            "phase": 33,
+        }
+    try:
+        from .software_recovery_ledger import is_quarantined, latest_marker, open_existing_ledger
+
+        try:
+            open_existing_ledger(ledger_database, fence_database=fence_database, readonly=True)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "reason": "ledger_unavailable",
+                "detail": type(exc).__name__,
+                "in_memory": False,
+                "durable_ledger": True,
+                "observed": stamp,
+                "phase": 33,
+            }
+        marker = latest_marker(ledger_database, dispatch, fence_database=fence_database)
+        quarantined = is_quarantined(ledger_database, dispatch, fence_database=fence_database)
+        return {
+            "ok": True,
+            "dispatch": dispatch,
+            "latest_phase": None if marker is None else marker.get("phase"),
+            "quarantined": quarantined,
+            "ownership": "durable_sqlite_ledger",
+            "in_memory": False,
+            "durable_ledger": True,
+            "observed": stamp,
+            "phase": 33,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "reason": "ledger_ownership_unavailable",
+            "detail": type(exc).__name__,
+            "in_memory": False,
+            "durable_ledger": True,
+            "observed": stamp,
+            "phase": 33,
+        }
 
 
 def reservation_lifecycle_snapshot(database, *, now=None):
@@ -278,5 +344,5 @@ def reservation_lifecycle_snapshot(database, *, now=None):
         "in_memory": False,
         "durable_ledger": True,
         "observed": stamp,
-        "phase": 32,
+        "phase": 33,
     }

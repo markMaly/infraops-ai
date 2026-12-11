@@ -467,35 +467,50 @@ def continuous_worker_adapter_tick(
                 "planner_authorize_mutation": False,
             }
         elif execution.get("technitium_autonomous") is True:
-            from .technitium_autonomous_recovery import execute_technitium_autonomous_recovery
+            from .technitium_autonomous_recovery import DISPATCH_HEX, execute_technitium_autonomous_recovery
 
             tech_kwargs = execution.get("technitium") if isinstance(execution.get("technitium"), dict) else (tech or {})
-            execution_result = execute_technitium_autonomous_recovery(
-                lock_database=tech_kwargs.get("database") or execution.get("fence_database"),
-                enrollment_database=execution["enrollment_database"],
-                requested_peer=tech_kwargs.get("requested_peer") or "dns1",
-                action=tech_kwargs.get("action") or "restart",
-                dispatch=execution["dispatch"] if len(str(execution["dispatch"])) >= 32 else tech_kwargs.get("dispatch") or execution["dispatch"],
-                fence_token=execution["fence_token"],
-                device_id=execution["device_id"],
-                resource_id=tech_kwargs.get("resource_id") or (next_case or {}).get("resource_id") or "systemd:technitium.service",
-                release_commit_sha=execution["release_commit_sha"],
-                independent_peer_probe=tech_kwargs.get("independent_peer_probe"),
-                emergency_stop_probe=tech_kwargs.get("emergency_stop_probe") or execution.get("test_stop_probe") or (lambda: False),
-                transport=execution["transport"],
-                fence_database=execution["fence_database"],
-                ledger_database=execution["ledger_database"],
-                incident=execution["incident"],
-                generation=execution["generation"],
-                expected_owner=execution["expected_owner"],
-                independent_verifier=execution.get("independent_verifier"),
-                expected_record=tech_kwargs.get("expected_record"),
-                topology_generation=tech_kwargs.get("topology_generation"),
-                peer_action_other=tech_kwargs.get("peer_action_other"),
-                test_stop_probe=execution.get("test_stop_probe"),
-                rollback_on_failure=execution.get("rollback_on_failure", True),
-                now=stamp,
-            )
+            raw_dispatch = execution.get("dispatch")
+            if not isinstance(raw_dispatch, str) or not DISPATCH_HEX.fullmatch(raw_dispatch):
+                alt = tech_kwargs.get("dispatch")
+                raw_dispatch = alt if isinstance(alt, str) and DISPATCH_HEX.fullmatch(alt) else raw_dispatch
+            if not isinstance(raw_dispatch, str) or not DISPATCH_HEX.fullmatch(raw_dispatch):
+                execution_result = {
+                    "status": "blocked",
+                    "reason": "dispatch_pad_forbidden",
+                    "authorize_mutation": False,
+                    "binds_execution": False,
+                    "planner_authorize_mutation": False,
+                    "phase": 33,
+                }
+            else:
+                execution_result = execute_technitium_autonomous_recovery(
+                    lock_database=tech_kwargs.get("database") or execution.get("fence_database"),
+                    enrollment_database=execution["enrollment_database"],
+                    requested_peer=tech_kwargs.get("requested_peer") or "dns1",
+                    action=tech_kwargs.get("action") or "start",
+                    dispatch=raw_dispatch,
+                    fence_token=execution["fence_token"],
+                    device_id=execution["device_id"],
+                    resource_id=tech_kwargs.get("resource_id") or (next_case or {}).get("resource_id") or "systemd:technitium.service",
+                    release_commit_sha=execution["release_commit_sha"],
+                    independent_peer_probe=tech_kwargs.get("independent_peer_probe"),
+                    emergency_stop_probe=tech_kwargs.get("emergency_stop_probe") or execution.get("test_stop_probe") or (lambda: False),
+                    transport=execution["transport"],
+                    fence_database=execution["fence_database"],
+                    ledger_database=execution["ledger_database"],
+                    incident=execution["incident"],
+                    generation=execution["generation"],
+                    expected_owner=execution["expected_owner"],
+                    independent_verifier=execution.get("independent_verifier"),
+                    expected_record=tech_kwargs.get("expected_record"),
+                    topology_generation=tech_kwargs.get("topology_generation"),
+                    peer_action_other=tech_kwargs.get("peer_action_other"),
+                    test_stop_probe=execution.get("test_stop_probe"),
+                    rollback_on_failure=execution.get("rollback_on_failure", True),
+                    now=stamp,
+                    reservation_database=tech_kwargs.get("reservation_database") or execution.get("reservation_database"),
+                )
         else:
             execution_result = continuous_worker_drive_accepted_recovery(
                 plan={**schedule, "authorize_mutation": False, "admission_token": token},
@@ -535,9 +550,13 @@ def continuous_worker_adapter_tick(
             and execution_result.get("status") not in (None, "blocked")
             and execution_result.get("reason") != "admission_execution_token_mismatch"
         ),
+        # BUG-002: ok ≠ verified
         "verified": bool(
             execution_result
-            and execution_result.get("status") in ("verified", "verified_automatic_repair", "ok")
+            and (
+                execution_result.get("verified") is True
+                or execution_result.get("status") in ("verified", "verified_automatic_repair")
+            )
         ),
         "authorize_mutation": False,
     }
@@ -556,18 +575,31 @@ def continuous_worker_adapter_tick(
         "execution": execution_result,
         "mode1": mode1,
         "operating_mode": operating,
+        "jira_memory": {
+            "memory_assisted_plan_selection": True,
+            "jira_lifecycle_isolated": True,
+            "production_jira": False,
+            "hermetic_only": True,
+        },
         "next_adapter": next_adapter,
         "worker_adapter_order": list(WORKER_ADAPTER_ORDER),
         "service_secondary_order": list(SERVICE_SECONDARY_ORDER),
         "physical_capabilities": physical_recovery_capabilities(),
         "authorize_mutation": False,
         "mode1_required": True,
-        "worker_integrated": False,  # This helper is not generated-runtime acceptance.
+        "worker_integrated": bool(
+            execution_result
+            and (
+                execution_result.get("handoff") == "execute_supported_software_adapter"
+                or execution_result.get("phase") in (32, 33)
+                or execution_result.get("start_only") is True
+            )
+        ),
         "engine_handoff_observed": bool(
             execution_result
             and (
                 execution_result.get("handoff") == "execute_supported_software_adapter"
-                or execution_result.get("phase") == 32
+                or execution_result.get("phase") in (32, 33)
             )
         ),
         "production_registries_empty": (
@@ -575,7 +607,7 @@ def continuous_worker_adapter_tick(
         ),
         "authority": "none",
         "automatic_write": False,
-        "phase": 32,
+        "phase": 33,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
     }
@@ -586,7 +618,7 @@ def phase29_adapter_snapshot() -> dict:
     base = adapter_priority_snapshot()
     from .operating_modes import CANONICAL_OPERATING_MODES
 
-    base["phase"] = 32
+    base["phase"] = 33
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
     base["worker_integrated"] = False  # True only when execution handoff exercised
     base["worker_integrated_requires_engine_handoff"] = True
@@ -596,8 +628,15 @@ def phase29_adapter_snapshot() -> dict:
     base["collectors"] = "production_adapter_runtime"
     base["operating_modes"] = list(CANONICAL_OPERATING_MODES)
     base["physical_capabilities"] = list(physical_recovery_capabilities().keys())
+    base["jira_memory"] = {
+        "memory_assisted_plan_selection": True,
+        "jira_lifecycle_isolated": True,
+        "production_jira": False,
+    }
     return base
 
 
 phase30_adapter_snapshot = phase29_adapter_snapshot
 phase31_adapter_snapshot = phase29_adapter_snapshot
+phase32_adapter_snapshot = phase29_adapter_snapshot
+phase33_adapter_snapshot = phase29_adapter_snapshot

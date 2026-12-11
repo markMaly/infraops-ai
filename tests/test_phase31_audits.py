@@ -139,7 +139,7 @@ class Phase31Audits(unittest.TestCase):
             device_id="ccr",
             resource_id="starlink",
             release_commit_sha="a" * 40,
-            dispatch="d" * 32,
+            dispatch="d" * 64,
             fence_token=1,
             lock_database=self.lock_db,
             now=self.now,
@@ -223,7 +223,7 @@ class Phase31Audits(unittest.TestCase):
             now=self.now,
         )
         paths = [self._path("starlink", "starlink"), self._path("teltonika", "teltonika")]
-        dispatch = "e" * 32
+        dispatch = "e" * 64
         admit = wan_mutation_guard(
             paths=paths,
             target_path="starlink",
@@ -283,7 +283,7 @@ class Phase31Audits(unittest.TestCase):
             },
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 32)
+        self.assertEqual(tick["phase"], 33)
         self.assertTrue(tick["mode1"]["planning"])
         self.assertTrue(tick["mode1"]["admitted"])
         self.assertEqual(tick["execution"]["reason"], "admission_execution_token_mismatch")
@@ -301,7 +301,7 @@ class Phase31Audits(unittest.TestCase):
             "device_id": "ccr",
             "resource_id": "starlink",
             "release_commit_sha": "a" * 40,
-            "dispatch": "f" * 32,
+            "dispatch": "f" * 64,
             "fence_token": 1,
             "claim_id": "c1",
             "lock_database": self.lock_db,
@@ -329,7 +329,7 @@ class Phase31Audits(unittest.TestCase):
             (technitium_acquire_redundancy_lock, "peer", "dns1", "dns2"),
         ):
             with self.subTest(group=key):
-                args = {"database": self.lock_db, "dispatch": "b" * 32,
+                args = {"database": self.lock_db, "dispatch": "b" * 64,
                         "fence_token": 1, "now": self.now, key: first}
                 self.assertTrue(acquire(**args)["acquired"])
                 self.assertFalse(acquire(**{**args, key: second})["acquired"])
@@ -368,7 +368,7 @@ class Phase31Audits(unittest.TestCase):
         from unittest.mock import patch
 
         args = {"database": self.lock_db, "requested_peer": "dns1",
-                "action": "restart", "dispatch": "f" * 32, "fence_token": 1,
+                "action": "start", "dispatch": "f" * 64, "fence_token": 1,
                 "independent_peer_probe": lambda _: {"peer_healthy": True},
                 "now": self.now}
         with patch("resolver.adapter_priority.technitium_acquire_redundancy_lock") as lock:
