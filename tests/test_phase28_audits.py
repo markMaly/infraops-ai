@@ -23,6 +23,7 @@ from resolver.adapter_priority import (  # noqa: E402
     classify_topology_level,
     compute_effective_priority,
     discover_topology_edge,
+    enroll_wan_mutation_path,
     inherit_hosting_tech,
     persist_topology_history,
     recalc_after_switch_move,
@@ -377,6 +378,8 @@ class Phase28AuditTests(unittest.TestCase):
 
     def test_aud006_wan_contract_fresh_dual_path(self):
         now = self.now
+        enroll_db = str(self.base / "wan-enroll.sqlite")
+        lock_db = str(self.base / "wan-lock.sqlite")
 
         def _path(pid, family, status="healthy", **extra):
             row = {
@@ -385,10 +388,40 @@ class Phase28AuditTests(unittest.TestCase):
                 "status": status,
                 "observed": now,
                 "management_ok": True,
+                "management_source": "independent_probe",
                 "reachability_ok": True,
             }
             row.update(extra)
             return row
+
+        def _admit(paths, target, **kw):
+            for p in paths:
+                if isinstance(p, dict) and p.get("family"):
+                    enroll_wan_mutation_path(
+                        enroll_db,
+                        path_id=p["id"],
+                        family=p["family"],
+                        device_id="ccr",
+                        operation="disable_path",
+                        release_commit_sha="a" * 40,
+                        now=now,
+                    )
+            args = {
+                "paths": paths,
+                "target_path": target,
+                "contract": {"disruptive": True, "operation": "disable_path"},
+                "inventory": paths,
+                "enrollment_database": enroll_db,
+                "device_id": "ccr",
+                "resource_id": target,
+                "release_commit_sha": "a" * 40,
+                "dispatch": "d" * 32,
+                "fence_token": 1,
+                "lock_database": lock_db,
+                "now": now,
+            }
+            args.update(kw)
+            return wan_mutation_guard(**args)
 
         # Heuristic action alone never authorizes.
         denied = wan_mutation_guard(
@@ -398,26 +431,26 @@ class Phase28AuditTests(unittest.TestCase):
         )
         self.assertFalse(denied["allowed"])
         # Duplicate ids do not count as two paths.
-        dup = wan_mutation_guard(
-            paths=[_path("starlink", "starlink"), _path("starlink", "starlink")],
-            target_path="starlink",
-            contract={"disruptive": True, "operation": "disable_path"},
+        dup = _admit(
+            [_path("starlink", "starlink"), _path("starlink", "starlink")],
+            "starlink",
         )
         self.assertEqual(dup["reason"], "last_healthy_wan_protected")
-        unknown = wan_mutation_guard(
-            paths=[_path("starlink", "starlink", status="unknown")],
-            target_path="starlink",
-            contract={"disruptive": True, "operation": "disable_path"},
+        unknown = _admit(
+            [_path("starlink", "starlink", status="unknown")],
+            "starlink",
         )
         self.assertEqual(unknown["reason"], "wan_path_unknown_not_safe")
-        ok = wan_mutation_guard(
-            paths=[_path("starlink", "starlink"), _path("teltonika", "teltonika")],
-            target_path="starlink",
+        ok = _admit(
+            [_path("starlink", "starlink"), _path("teltonika", "teltonika")],
+            "starlink",
             contract={
                 "disruptive": True,
                 "operation": "disable_path",
                 "require_dual_path": True,
             },
+            fence_token=2,
+            dispatch="e" * 32,
         )
         self.assertTrue(ok["allowed"])
 

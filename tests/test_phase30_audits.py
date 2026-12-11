@@ -103,18 +103,28 @@ class Phase30Audits(unittest.TestCase):
         enrollment = [
             {
                 "id": "starlink",
+                "family": "starlink",
                 "expected_active": True,
                 "probes": ["sl-a", "sl-b", "sl-c"],
                 "dns_probe": "sl-dns",
+                "management_probe": "sl-mgmt",
             },
             {
                 "id": "teltonika",
+                "family": "teltonika",
                 "expected_active": True,
                 "probes": ["tl-a", "tl-b", "tl-c"],
                 "dns_probe": "tl-dns",
+                "management_probe": "tl-mgmt",
             },
         ]
-        wan = collect_wan_paths(database=database, enrollment=enrollment, reader=reader, now=self.now)
+        wan = collect_wan_paths(
+            database=database,
+            enrollment=enrollment,
+            reader=reader,
+            management_reader=reader,
+            now=self.now,
+        )
         self.assertEqual(wan["collector"], "wan_health")
         self.assertEqual(len(wan["paths"]), 2)
         self.assertTrue(all(p.get("family") for p in wan["paths"]))
@@ -127,7 +137,7 @@ class Phase30Audits(unittest.TestCase):
                 "peer_healthy": True,
                 "address": "192.168.7.23",
                 "name": "canary.lab.",
-                "expected_a": "10.0.0.1",
+                "observed_a": "10.0.0.1",
             },
             expected_record={"name": "canary.lab.", "expected_a": "10.0.0.1"},
             topology_generation=3,
@@ -139,8 +149,11 @@ class Phase30Audits(unittest.TestCase):
         self.assertTrue(peer["peer_healthy"])
 
     def test_aud006_wan_enrollment_inventory_and_lock(self):
+        from resolver.adapter_priority import enroll_wan_mutation_path
+
         tmp = tempfile.mkdtemp()
         lock_db = str(Path(tmp) / "wanlock.sqlite")
+        enroll_db = str(Path(tmp) / "enroll.sqlite")
         paths = [
             {
                 "id": "starlink",
@@ -148,6 +161,7 @@ class Phase30Audits(unittest.TestCase):
                 "status": "healthy",
                 "observed": self.now,
                 "management_ok": True,
+                "management_source": "independent_probe",
                 "reachability_ok": True,
             },
             {
@@ -156,6 +170,7 @@ class Phase30Audits(unittest.TestCase):
                 "status": "healthy",
                 "observed": self.now,
                 "management_ok": True,
+                "management_source": "independent_probe",
                 "reachability_ok": True,
             },
         ]
@@ -163,7 +178,11 @@ class Phase30Audits(unittest.TestCase):
             paths=paths,
             target_path="starlink",
             contract={"operation": "disable_path"},
-            inventory=[{"id": "teltonika"}],
+            inventory=[{"id": "teltonika", "family": "teltonika"}],
+            enrollment_database=enroll_db,
+            device_id="ccr",
+            resource_id="starlink",
+            release_commit_sha="a" * 40,
         )
         self.assertEqual(denied["reason"], "wan_target_not_in_trusted_inventory")
         missing_enroll = wan_mutation_guard(
@@ -171,18 +190,31 @@ class Phase30Audits(unittest.TestCase):
             target_path="starlink",
             contract={"operation": "disable_path"},
             inventory=paths,
-            enrollment_database=str(Path(tmp) / "missing-enroll.sqlite"),
+            enrollment_database=enroll_db,
             device_id="ccr",
             resource_id="starlink",
             release_commit_sha="a" * 40,
         )
-        self.assertIn(missing_enroll["reason"], ("not_enrolled", "wan_not_enrolled", "enrollment_db_missing", "missing_database"))
-        # Without enrollment DB, dual healthy + lock works.
+        self.assertEqual(missing_enroll["reason"], "wan_not_enrolled")
+        for p in paths:
+            enroll_wan_mutation_path(
+                enroll_db,
+                path_id=p["id"],
+                family=p["family"],
+                device_id="ccr",
+                operation="disable_path",
+                release_commit_sha="a" * 40,
+                now=self.now,
+            )
         ok = wan_mutation_guard(
             paths=paths,
             target_path="starlink",
             contract={"operation": "disable_path", "require_dual_path": True},
             inventory=paths,
+            enrollment_database=enroll_db,
+            device_id="ccr",
+            resource_id="starlink",
+            release_commit_sha="a" * 40,
             dispatch="d" * 32,
             fence_token=1,
             claim_id="claim-1",
@@ -196,6 +228,10 @@ class Phase30Audits(unittest.TestCase):
             target_path="teltonika",
             contract={"operation": "disable_path", "require_dual_path": True},
             inventory=paths,
+            enrollment_database=enroll_db,
+            device_id="ccr",
+            resource_id="teltonika",
+            release_commit_sha="a" * 40,
             dispatch="e" * 32,
             fence_token=2,
             claim_id="claim-2",
@@ -217,7 +253,7 @@ class Phase30Audits(unittest.TestCase):
                 "peer_healthy": True,
                 "address": "192.168.7.23",
                 "name": "x.",
-                "expected_a": "1.2.3.4",
+                "observed_a": "1.2.3.4",
             }
 
         # Monkey-patch acquire to record order relative to probe.
@@ -296,7 +332,7 @@ class Phase30Audits(unittest.TestCase):
             now=self.now,
         )
         self.assertFalse(tick["authorize_mutation"])
-        self.assertEqual(tick["phase"], 30)
+        self.assertEqual(tick["phase"], 31)
         self.assertEqual(tick["diagnostics"]["ccr2004"]["status"], "ok")
         self.assertFalse(tick["worker_integrated"])  # no execution handoff
 

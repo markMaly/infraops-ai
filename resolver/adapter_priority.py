@@ -599,6 +599,112 @@ def wan_acquire_redundancy_lock(
     }
 
 
+def enroll_wan_mutation_path(
+    database: str,
+    *,
+    path_id: str,
+    family: str,
+    device_id: str,
+    operation: str,
+    release_commit_sha: str,
+    now: float | None = None,
+    lease_seconds: float = 86400.0,
+) -> dict:
+    """Authoritative WAN mutation enrollment row (PR31-AUD-001)."""
+    if family not in _WAN_FAMILIES:
+        return {"enrolled": False, "reason": "wan_family_required"}
+    if operation not in _WAN_DISRUPTIVE_OPS:
+        return {"enrolled": False, "reason": "wan_contract_operation_required"}
+    if not isinstance(path_id, str) or not path_id or not isinstance(device_id, str) or not device_id:
+        return {"enrolled": False, "reason": "wan_enrollment_identity_required"}
+    if not isinstance(release_commit_sha, str) or len(release_commit_sha) < 40:
+        return {"enrolled": False, "reason": "release_commit_required"}
+    stamp = time.time() if now is None else float(now)
+    expires = stamp + float(lease_seconds)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS wan_mutation_enrollments(
+                path_id TEXT NOT NULL,
+                family TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                release_commit_sha TEXT NOT NULL,
+                enrolled REAL NOT NULL,
+                expires REAL NOT NULL,
+                PRIMARY KEY(path_id, operation, device_id)
+            )
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO wan_mutation_enrollments(path_id,family,device_id,operation,release_commit_sha,enrolled,expires)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(path_id, operation, device_id) DO UPDATE SET
+                family=excluded.family,
+                release_commit_sha=excluded.release_commit_sha,
+                enrolled=excluded.enrolled,
+                expires=excluded.expires
+            """,
+            (path_id, family, device_id, operation, release_commit_sha, stamp, expires),
+        )
+    return {
+        "enrolled": True,
+        "path_id": path_id,
+        "family": family,
+        "device_id": device_id,
+        "operation": operation,
+        "release_commit_sha": release_commit_sha,
+        "expires": expires,
+    }
+
+
+def require_wan_mutation_enrollment(
+    database: str,
+    *,
+    path_id: str,
+    family: str,
+    device_id: str,
+    operation: str,
+    release_commit_sha: str,
+    now: float | None = None,
+) -> dict:
+    stamp = time.time() if now is None else float(now)
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            try:
+                row = db.execute(
+                    """
+                    SELECT family,release_commit_sha,expires FROM wan_mutation_enrollments
+                    WHERE path_id=? AND operation=? AND device_id=?
+                    """,
+                    (path_id, operation, device_id),
+                ).fetchone()
+            except sqlite3.OperationalError as exc:
+                # Missing table == no enrollments yet (not a DB outage).
+                if "no such table" in str(exc).lower():
+                    return {"allowed": False, "reason": "wan_not_enrolled"}
+                return {"allowed": False, "reason": "wan_enrollment_db_unavailable"}
+    except sqlite3.Error:
+        return {"allowed": False, "reason": "wan_enrollment_db_unavailable"}
+    if row is None:
+        return {"allowed": False, "reason": "wan_not_enrolled"}
+    if row[0] != family:
+        return {"allowed": False, "reason": "wan_family_mismatch"}
+    if row[1] != release_commit_sha:
+        return {"allowed": False, "reason": "release_commit_mismatch"}
+    if float(row[2]) < stamp:
+        return {"allowed": False, "reason": "wan_enrollment_expired"}
+    return {"allowed": True, "reason": "ok", "family": family}
+
+
+def mint_wan_admission_token(*, dispatch: str, fence_token: int, operation: str, target_path: str) -> str:
+    import hashlib
+
+    material = f"{dispatch}:{fence_token}:{operation}:{target_path}".encode()
+    return hashlib.sha256(material).hexdigest()
+
+
 def wan_mutation_guard(
     *,
     paths: list[dict],
@@ -617,7 +723,7 @@ def wan_mutation_guard(
     claim_id: str | None = None,
     lock_database: str | None = None,
 ) -> dict:
-    """Fail-closed WAN guard — enrollment/inventory/claim/fence bound (PR30-AUD-006).
+    """Fail-closed WAN guard — mandatory enrollment + trusted family (PR31).
 
     A supported operation name alone never authorizes. Caller shortcuts rejected.
     """
@@ -639,56 +745,65 @@ def wan_mutation_guard(
             "authority": "none",
             "automatic_write": False,
         }
-    # Trusted inventory must list the target (caller paths alone insufficient).
-    if inventory is not None:
-        if not isinstance(inventory, list):
-            return {
-                "allowed": False,
-                "reason": "wan_inventory_invalid",
-                "authority": "none",
-                "automatic_write": False,
-            }
-        inv_ids = {
-            row.get("id")
-            for row in inventory
-            if isinstance(row, dict) and isinstance(row.get("id"), str)
+    # PR31-AUD-001: enrollment is mandatory for mutation admission.
+    if (
+        enrollment_database is None
+        or not isinstance(enrollment_database, str)
+        or not device_id
+        or not resource_id
+        or not release_commit_sha
+    ):
+        return {
+            "allowed": False,
+            "reason": "wan_enrollment_required",
+            "authority": "none",
+            "automatic_write": False,
         }
-        if target_path not in inv_ids:
-            return {
-                "allowed": False,
-                "reason": "wan_target_not_in_trusted_inventory",
-                "authority": "none",
-                "automatic_write": False,
-            }
-    # Authoritative enrollment when DB provided (PR30).
-    if enrollment_database is not None:
-        if not device_id or not resource_id or not release_commit_sha:
-            return {
-                "allowed": False,
-                "reason": "wan_enrollment_identity_required",
-                "authority": "none",
-                "automatic_write": False,
-            }
-        from .enrollment_lifecycle import require_execution_enrollment
-
-        enrolled = require_execution_enrollment(
-            enrollment_database,
-            target=contract.get("target") or "wan-path",
-            version=contract.get("version") or "v1",
-            resource_id=resource_id,
-            operation=operation,
-            device_id=device_id,
-            release_commit_sha=release_commit_sha,
-            now=stamp,
-        )
-        if enrolled.get("allowed") is not True:
-            return {
-                "allowed": False,
-                "reason": enrolled.get("reason") or "wan_not_enrolled",
-                "enrollment": enrolled,
-                "authority": "none",
-                "automatic_write": False,
-            }
+    # Trusted inventory is mandatory (caller paths alone insufficient).
+    if not isinstance(inventory, list):
+        return {
+            "allowed": False,
+            "reason": "wan_inventory_required",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    inv_by_id = {
+        row.get("id"): row
+        for row in inventory
+        if isinstance(row, dict) and isinstance(row.get("id"), str)
+    }
+    if target_path not in inv_by_id:
+        return {
+            "allowed": False,
+            "reason": "wan_target_not_in_trusted_inventory",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    inv_family = inv_by_id[target_path].get("family")
+    if inv_family not in _WAN_FAMILIES:
+        return {
+            "allowed": False,
+            "reason": "wan_trusted_family_required",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    enrolled = require_wan_mutation_enrollment(
+        enrollment_database,
+        path_id=resource_id,
+        family=inv_family,
+        device_id=device_id,
+        operation=operation,
+        release_commit_sha=release_commit_sha,
+        now=stamp,
+    )
+    if enrolled.get("allowed") is not True:
+        return {
+            "allowed": False,
+            "reason": enrolled.get("reason") or "wan_not_enrolled",
+            "enrollment": enrolled,
+            "authority": "none",
+            "automatic_write": False,
+        }
     if dispatch is not None or fence_token is not None or claim_id is not None:
         if not isinstance(dispatch, str) or len(dispatch) < 32 or type(fence_token) is not int or fence_token < 1:
             return {
@@ -753,6 +868,15 @@ def wan_mutation_guard(
                 "automatic_write": False,
                 "path": path_id,
             }
+        # PR31-AUD-002: family must match trusted inventory — never text-derived.
+        if path_id in inv_by_id and inv_by_id[path_id].get("family") != family:
+            return {
+                "allowed": False,
+                "reason": "wan_family_inventory_mismatch",
+                "authority": "none",
+                "automatic_write": False,
+                "path": path_id,
+            }
         by_id[path_id] = path
         status = path.get("status")
         observed = path.get("observed")
@@ -774,11 +898,19 @@ def wan_mutation_guard(
                 "automatic_write": False,
                 "path": path_id,
             }
-        # Weak reachability / management evidence is not healthy.
+        # PR31-AUD-003: management connectivity must be independent of path reachability.
         if path.get("management_ok") is not True or path.get("reachability_ok") is not True:
             return {
                 "allowed": False,
                 "reason": "wan_management_or_reachability_unproven",
+                "authority": "none",
+                "automatic_write": False,
+                "path": path_id,
+            }
+        if path.get("management_source") != "independent_probe":
+            return {
+                "allowed": False,
+                "reason": "wan_management_not_independent",
                 "authority": "none",
                 "automatic_write": False,
                 "path": path_id,
@@ -831,8 +963,15 @@ def wan_mutation_guard(
             "automatic_write": False,
             "redundancy_group": group,
         }
+    if not isinstance(dispatch, str) or len(dispatch) < 32 or type(fence_token) is not int or fence_token < 1:
+        return {
+            "allowed": False,
+            "reason": "wan_dispatch_fence_required",
+            "authority": "none",
+            "automatic_write": False,
+        }
     lock = None
-    if lock_database and isinstance(dispatch, str) and type(fence_token) is int:
+    if lock_database:
         lock = wan_acquire_redundancy_lock(
             lock_database,
             path_id=target_path,
@@ -848,6 +987,12 @@ def wan_mutation_guard(
                 "authority": "none",
                 "automatic_write": False,
             }
+    admission_token = mint_wan_admission_token(
+        dispatch=dispatch,
+        fence_token=fence_token,
+        operation=operation,
+        target_path=target_path,
+    )
     return {
         "allowed": True,
         "reason": "ok",
@@ -856,9 +1001,11 @@ def wan_mutation_guard(
         "authority": "none",
         "automatic_write": False,
         "admission": "wan_contract",
+        "admission_token": admission_token,
         "redundancy_group": group,
         "lock": lock,
         "claim_id": claim_id,
+        "binds_execution": True,
     }
 
 

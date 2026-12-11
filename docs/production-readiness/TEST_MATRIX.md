@@ -30,6 +30,7 @@
 | Phase XXVIII effective priority / evidence | `test_phase28_audits` | P4→P5/P5→P6; trusted router; WAN contracts; stop tri-state; Technitium lock | Required |
 | Phase XXIX worker adapters / guards | `test_phase29_audits` | WAN/Technitium fail-closed; capability/diagnostics | Required |
 | Phase XXX real collectors / admission / handoff | `test_phase30_audits` | AUD-001..009 collectors; WAN inventory/lock; DNS lock-before-peer; engine handoff | Required |
+| Phase XXXI mandatory enrollment / Mode1 bind | `test_phase31_audits` | WAN enroll+family+mgmt; DNS authenticity; QNAP auth; admission→exec; Homebridge | Required |
 | Phase XXV–XXVI regressions | `test_phase25_audits` / `test_phase26_audits` | Authority seeding deny; genuine verification | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Enrollment+worker `--fail-under=95`. Readiness/contracts/root_cause/adapter_priority progress `--fail-under=70`. Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered. Last full-suite measure ~71% overall; safety-critical enrollment+worker ~96%; Phase XXI module cluster climbing via `test_phase21_coverage_gaps.py` — **≥85% overall not claimed**.

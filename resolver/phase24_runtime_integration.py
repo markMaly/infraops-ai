@@ -1574,7 +1574,8 @@ def continuous_worker_mode1_schedule(
         result["adapter_tick"] = tick
         result["wan_admission"] = tick.get("wan_admission")
         result["technitium_admission"] = tick.get("technitium_admission")
-        result["phase"] = 29
+        result["mode1"] = tick.get("mode1")
+        result["phase"] = tick.get("phase") or 31
     return result
 
 

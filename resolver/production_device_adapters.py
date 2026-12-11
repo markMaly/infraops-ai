@@ -1040,12 +1040,18 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None,o
     return _production_write_verified(final)
 
 
-def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
+def production_maintenance_write(config,device,kind,resource,dispatch,ssh,*,verify=None):
     import hashlib
     if config.get("device_fencing")!="host-helper-v1" or kind not in ("plex","certificate","fibaro","wan"):
         return False
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}",resource) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
+    # PR31: admission→execution binding when present.
+    required_token=config.get("admission_token")
+    if required_token is not None:
+        expected=config.get("expected_admission_token")
+        if not isinstance(required_token,str) or not required_token or required_token!=expected:
+            return False
     target="maintenance:"+hashlib.sha256((kind+":"+device+":"+resource).encode()).hexdigest()
     enrolled=_require_enrollment_if_configured(
         config, target=target, operation="apply", device_id=device, resource_id=resource
@@ -1102,14 +1108,21 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh):
     mutation=_typed_from_helper(applied, before=before_state, dispatched=dispatched)
     if applied is True and mutation.get("outcome") == "confirmed_applied":
         _mark_claim_verifying(claim, fence_token=token, mutation=mutation)
-    # Maintenance path has no independent verifier wired yet — finalize as
-    # ambiguous when applied, and never report API success without verify.
+    # PR31: wire independent verifier like service/docker writes.
+    verify_cb=verify if callable(verify) else config.get("verify")
+    independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
+        claim, verify=verify_cb if callable(verify_cb) else None, fence_token=token, applied=applied
+    )
     final=_finalize_production_write(
         claim,
         applied=applied,
         fence_token=token,
         dispatched=dispatched,
         mutation=mutation,
+        independent_verified=independent_verified,
+        verification=verification,
+        learning_event=learning_event,
+        jira_events=jira_events,
     )
     return _production_write_verified(final)
 

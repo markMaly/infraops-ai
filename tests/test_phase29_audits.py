@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from resolver.adapter_priority import (
+    enroll_wan_mutation_path,
     technitium_acquire_redundancy_lock,
     technitium_redundancy_guard,
     wan_mutation_guard,
@@ -26,6 +27,8 @@ from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 class Phase29Audits(unittest.TestCase):
     def setUp(self):
         self.now = time.time()
+        self.tmp = tempfile.mkdtemp()
+        self.enroll_db = str(Path(self.tmp) / "enroll.sqlite")
 
     def _wan(self, pid, family, status="healthy", **extra):
         row = {
@@ -34,72 +37,107 @@ class Phase29Audits(unittest.TestCase):
             "status": status,
             "observed": self.now,
             "management_ok": True,
+            "management_source": "independent_probe",
             "reachability_ok": True,
         }
         row.update(extra)
         return row
 
+    def _seed(self, *paths, op="disable_path", device_id="ccr"):
+        for p in paths:
+            enroll_wan_mutation_path(
+                self.enroll_db,
+                path_id=p["id"],
+                family=p["family"],
+                device_id=device_id,
+                operation=op,
+                release_commit_sha="a" * 40,
+                now=self.now,
+            )
+
+    def _guard(self, paths, target, **extra):
+        self._seed(*[p for p in paths if isinstance(p, dict) and p.get("family")])
+        base = {
+            "paths": paths,
+            "target_path": target,
+            "contract": {"operation": "disable_path"},
+            "inventory": [p for p in paths if isinstance(p, dict) and p.get("id")],
+            "enrollment_database": self.enroll_db,
+            "device_id": "ccr",
+            "resource_id": target if target in {p.get("id") for p in paths if isinstance(p, dict)} else (paths[0].get("id") if paths and isinstance(paths[0], dict) else target),
+            "release_commit_sha": "a" * 40,
+            "dispatch": "d" * 32,
+            "fence_token": 1,
+            "now": self.now,
+        }
+        base.update(extra)
+        if "contract" in extra:
+            base["contract"] = extra["contract"]
+        return wan_mutation_guard(**base)
+
     def test_wan_unknown_target_and_empty_healthy_denied(self):
-        # Unknown target never allowed.
+        paths = [self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")]
+        self._seed(*paths)
+        # Target in inventory but absent from path evidence.
         unknown_target = wan_mutation_guard(
-            paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            paths=paths,
             target_path="missing",
             contract={"operation": "disable_path"},
+            inventory=paths + [self._wan("missing", "starlink")],
+            enrollment_database=self.enroll_db,
+            device_id="ccr",
+            resource_id="starlink",
+            release_commit_sha="a" * 40,
+            dispatch="d" * 32,
+            fence_token=1,
+            now=self.now,
         )
         self.assertEqual(unknown_target["reason"], "wan_target_unknown")
-        # Empty healthy inventory never allows disruption.
-        empty = wan_mutation_guard(
-            paths=[
+        empty = self._guard(
+            [
                 self._wan("starlink", "starlink", status="down"),
                 self._wan("teltonika", "teltonika", status="down"),
             ],
-            target_path="starlink",
-            contract={"operation": "disable_path"},
+            "starlink",
+            resource_id="starlink",
         )
         self.assertEqual(empty["reason"], "wan_healthy_inventory_empty")
 
     def test_wan_family_not_text_derived_and_caller_disruptive_insufficient(self):
-        # Text-looking id without explicit family fails closed.
-        no_family = wan_mutation_guard(
-            paths=[
-                {
-                    "id": "starlink-primary",
-                    "status": "healthy",
-                    "observed": self.now,
-                    "management_ok": True,
-                    "reachability_ok": True,
-                }
-            ],
-            target_path="starlink-primary",
-            contract={"operation": "disable_path", "disruptive": True},
-        )
-        self.assertEqual(no_family["reason"], "wan_family_required")
-        # Bare disruptive without enrolled operation.
+        # Bare disruptive without enrolled operation (before enrollment gate).
         bare = wan_mutation_guard(
             paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
             target_path="starlink",
             contract={"disruptive": True},
         )
         self.assertEqual(bare["reason"], "wan_contract_operation_required")
+        # Missing enrollment is mandatory deny.
+        no_enroll = wan_mutation_guard(
+            paths=[self._wan("starlink", "starlink")],
+            target_path="starlink",
+            contract={"operation": "disable_path"},
+            inventory=[self._wan("starlink", "starlink")],
+        )
+        self.assertEqual(no_enroll["reason"], "wan_enrollment_required")
 
     def test_wan_conflicting_observations_and_weak_management(self):
-        conflict = wan_mutation_guard(
-            paths=[
+        conflict = self._guard(
+            [
                 self._wan("starlink", "starlink", status="healthy"),
                 self._wan("starlink", "starlink", status="down"),
                 self._wan("teltonika", "teltonika"),
             ],
-            target_path="starlink",
-            contract={"operation": "disable_path"},
+            "starlink",
+            resource_id="starlink",
         )
         self.assertEqual(conflict["reason"], "conflicting_path_observations")
-        weak = wan_mutation_guard(
-            paths=[
+        weak = self._guard(
+            [
                 self._wan("starlink", "starlink", management_ok=False),
                 self._wan("teltonika", "teltonika"),
             ],
-            target_path="starlink",
-            contract={"operation": "disable_path"},
+            "starlink",
+            resource_id="starlink",
         )
         self.assertEqual(weak["reason"], "wan_management_or_reachability_unproven")
         self.assertEqual(
@@ -110,45 +148,33 @@ class Phase29Audits(unittest.TestCase):
             )["reason"],
             "invalid_wan_guard_input",
         )
-        self.assertEqual(
-            wan_mutation_guard(
-                paths=["bad"],
-                target_path="starlink",
-                contract={"operation": "disable_path"},
-            )["reason"],
-            "invalid_path_evidence",
-        )
-        self.assertEqual(
-            wan_mutation_guard(
-                paths=[{"id": "", "family": "starlink"}],
-                target_path="x",
-                contract={"operation": "disable_path"},
-            )["reason"],
-            "path_id_required",
-        )
-        stale = wan_mutation_guard(
-            paths=[
+        # Invalid path evidence still requires enrollment+inventory first.
+        bad_path = self._guard(["bad"], "starlink", inventory=[self._wan("starlink", "starlink")], resource_id="starlink")
+        self.assertEqual(bad_path["reason"], "invalid_path_evidence")
+        stale = self._guard(
+            [
                 self._wan("starlink", "starlink", observed=self.now - 9999),
                 self._wan("teltonika", "teltonika"),
             ],
-            target_path="starlink",
-            contract={"operation": "disable_path"},
-            now=self.now,
+            "starlink",
+            resource_id="starlink",
         )
         self.assertEqual(stale["reason"], "wan_path_evidence_stale_or_missing")
-        mismatch = wan_mutation_guard(
-            paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
-            target_path="starlink",
+        mismatch = self._guard(
+            [self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            "starlink",
+            resource_id="starlink",
             contract={"operation": "disable_path", "redundancy_group": "a"},
             redundancy_group="b",
         )
         self.assertEqual(mismatch["reason"], "wan_redundancy_group_mismatch")
-        dual_miss = wan_mutation_guard(
-            paths=[
+        dual_miss = self._guard(
+            [
                 self._wan("starlink", "starlink"),
                 self._wan("starlink-b", "starlink"),
             ],
-            target_path="starlink",
+            "starlink",
+            resource_id="starlink",
             contract={"operation": "disable_path", "require_dual_path": True},
         )
         self.assertEqual(dual_miss["reason"], "dual_path_fresh_evidence_required")
@@ -312,12 +338,26 @@ class Phase29Audits(unittest.TestCase):
         def probe(_peer):
             return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
 
+        wan_paths = [self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")]
+        self._seed(*wan_paths)
+        enroll_db = self.enroll_db
+        lock_db = str(Path(tmp) / "wanlock.sqlite")
         tick = continuous_worker_adapter_tick(
             cases=cases,
             topology_by_device=topo,
-            wan_paths=[self._wan("starlink", "starlink"), self._wan("teltonika", "teltonika")],
+            wan_paths=wan_paths,
             wan_target="starlink",
             wan_contract={"operation": "disable_path", "require_dual_path": True},
+            wan_admission_kwargs={
+                "inventory": wan_paths,
+                "enrollment_database": enroll_db,
+                "device_id": "ccr",
+                "resource_id": "starlink",
+                "release_commit_sha": "a" * 40,
+                "dispatch": "d" * 32,
+                "fence_token": 9,
+                "lock_database": lock_db,
+            },
             technitium={
                 "database": database,
                 "requested_peer": "dns1",
@@ -338,22 +378,26 @@ class Phase29Audits(unittest.TestCase):
         self.assertEqual(tick["schedule"]["next"]["id"], "c-wan")
         self.assertTrue(tick["wan_admission"]["allowed"], tick["wan_admission"])
         self.assertTrue(tick["technitium_admission"]["allowed"], tick["technitium_admission"])
+        self.assertTrue(tick["mode1"]["planning"])
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
 
+        single = [self._wan("starlink", "starlink")]
+        self._seed(*single)
         integrated = continuous_worker_mode1_schedule(
             cases=cases,
             topology_by_device=topo,
             integrate_adapters=True,
-            wan_paths=[self._wan("starlink", "starlink")],
+            wan_paths=single,
             wan_target="starlink",
             wan_contract={"operation": "disable_path"},
             now=self.now,
         )
-        self.assertEqual(integrated.get("phase"), 29)
-        self.assertEqual(integrated["wan_admission"]["reason"], "last_healthy_wan_protected")
+        # Without admission kwargs, enrollment is required → deny.
+        self.assertEqual(integrated.get("phase"), 31)
+        self.assertEqual(integrated["wan_admission"]["reason"], "wan_enrollment_required")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 30)
+        self.assertEqual(snap["phase"], 31)
         self.assertTrue(snap.get("worker_integrated_requires_engine_handoff"))
         self.assertFalse(snap["worker_integrated"])
 

@@ -135,8 +135,19 @@ def collect_ccr2004(*, transport: Callable | None = None, enrollment: list | Non
     }
 
 
-def collect_wan_paths(*, database: str | None, enrollment: list | None = None, reader=None, now: float | None = None) -> dict:
-    """Starlink/Teltonika WAN via existing wan_health collector."""
+def collect_wan_paths(
+    *,
+    database: str | None,
+    enrollment: list | None = None,
+    reader=None,
+    management_reader=None,
+    now: float | None = None,
+) -> dict:
+    """Starlink/Teltonika WAN via existing wan_health collector.
+
+    Family comes only from enrollment ``family`` (PR31) — never id substring.
+    Management connectivity uses a distinct probe when enrolled.
+    """
     stamp = time.time() if now is None else float(now)
     if not database or not enrollment:
         return {
@@ -148,8 +159,20 @@ def collect_wan_paths(*, database: str | None, enrollment: list | None = None, r
             "automatic_write": False,
             "observed": stamp,
         }
-    from .wan_health import wan_collect, wan_snapshot
+    from .wan_health import wan_collect, wan_enrollment, wan_snapshot
 
+    try:
+        specs = wan_enrollment(enrollment)
+    except ValueError as exc:
+        return {
+            "adapter_id": "wan",
+            "status": "Not configured",
+            "reason": str(exc),
+            "paths": [],
+            "authority": "none",
+            "automatic_write": False,
+            "observed": stamp,
+        }
     kwargs = {"database": database, "enrollment": enrollment, "now": stamp}
     if reader is not None:
         kwargs["reader"] = reader
@@ -158,22 +181,33 @@ def collect_wan_paths(*, database: str | None, enrollment: list | None = None, r
     paths = []
     for row in rows:
         pid = row.get("id") or ""
-        family = None
-        low = str(pid).lower()
-        if "starlink" in low:
-            family = "starlink"
-        elif "teltonika" in low:
-            family = "teltonika"
+        spec = specs.get(pid) or {}
+        # PR31-AUD-002: trusted family from enrollment only.
+        family = spec.get("family")
         status = row.get("status")
-        healthy = status == "healthy"
+        reachability_ok = status == "healthy" and row.get("reachable_probes", 0) >= 1
+        management_ok = False
+        management_source = None
+        mgmt_probe = spec.get("management_probe")
+        if mgmt_probe and callable(management_reader):
+            try:
+                value, observed = management_reader(mgmt_probe, stamp)
+                management_ok = value == 1 and isinstance(observed, (int, float))
+                management_source = "independent_probe"
+            except Exception:
+                management_ok = False
+                management_source = "independent_probe"
+        elif mgmt_probe:
+            management_source = "not_probed"
         paths.append(
             {
                 "id": pid,
                 "family": family,
                 "status": status,
                 "observed": row.get("observed") or stamp,
-                "management_ok": healthy,
-                "reachability_ok": healthy and row.get("reachable_probes", 0) >= 1,
+                "management_ok": management_ok,
+                "management_source": management_source,
+                "reachability_ok": reachability_ok,
                 "dns_success": row.get("dns_success"),
                 "reachable_probes": row.get("reachable_probes"),
                 "fresh_probes": row.get("fresh_probes"),
@@ -255,23 +289,56 @@ def collect_technitium_peer(
         }
     udp_ok = raw.get("udp_ok") is True
     tcp_ok = raw.get("tcp_ok") is True
-    address = raw.get("address") or meta["address"]
-    expected_a = expected.get("expected_a") or raw.get("expected_a")
-    name = expected.get("name") or raw.get("name")
+    # PR31-AUD-004: observed answers come only from the probe — never fill from expected.
+    address = raw.get("address")
+    if not isinstance(address, str) or not address:
+        address = meta["address"]
+    observed_name = raw.get("name") if isinstance(raw.get("name"), str) else None
+    observed_a = raw.get("observed_a") if isinstance(raw.get("observed_a"), str) else None
+    if observed_a is None and isinstance(raw.get("answer_a"), str):
+        observed_a = raw.get("answer_a")
+    # Reject probes that echo expected_* fields as if they were observations.
+    if "expected_a" in raw and "observed_a" not in raw and "answer_a" not in raw:
+        return {
+            "peer": peer,
+            "identity": meta["label"],
+            "address": address,
+            "status": "Unknown",
+            "reason": "dns_expected_echoed_as_observed",
+            "udp_ok": udp_ok,
+            "tcp_ok": tcp_ok,
+            "peer_healthy": False,
+            "observed": stamp,
+            "authority": "none",
+        }
+    expected_name = expected.get("name") if isinstance(expected.get("name"), str) else None
+    expected_a = expected.get("expected_a") if isinstance(expected.get("expected_a"), str) else None
+    record_match = None
+    if expected_name is not None or expected_a is not None:
+        record_match = observed_name == expected_name and observed_a == expected_a
+    peer_healthy = (
+        udp_ok
+        and tcp_ok
+        and raw.get("peer_healthy") is not False
+        and (record_match is not False)
+    )
     return {
         "peer": peer,
         "identity": meta["label"],
         "address": address,
         "udp_ok": udp_ok,
         "tcp_ok": tcp_ok,
-        "peer_healthy": udp_ok and tcp_ok and raw.get("peer_healthy") is not False,
-        "expected_record": name,
+        "peer_healthy": peer_healthy,
+        "expected_record": expected_name,
         "expected_a": expected_a,
+        "observed_record": observed_name,
+        "observed_a": observed_a,
+        "record_match": record_match,
         "observed": stamp if raw.get("observed") is None else raw.get("observed"),
         "topology_generation": topology_generation if raw.get("topology_generation") is None else raw.get("topology_generation"),
         "provenance": "independent_dns_probe",
         "zone_wipe_forbidden": True,
-        "status": "ok" if udp_ok and tcp_ok else "Degraded",
+        "status": "ok" if peer_healthy else "Degraded",
         "authority": "none",
         "automatic_write": False,
     }
@@ -308,15 +375,62 @@ def collect_zyxel(*, database: str | None = None, now: float | None = None) -> d
     }
 
 
-def collect_qnap(*, session: dict | None = None, storage: dict | None = None, now: float | None = None) -> dict:
+def collect_qnap(
+    *,
+    session: dict | None = None,
+    storage: dict | None = None,
+    auth_probe: Callable | None = None,
+    profile: dict | None = None,
+    now: float | None = None,
+) -> dict:
+    """QNAP collector — real auth probe when provided (PR31-AUD-005)."""
     stamp = time.time() if now is None else float(now)
-    from .qnap_session import session_contract
+    from .qnap_session import redact_credentials, session_contract
+
+    # Prefer live authentication via existing qnap_probe-compatible callable.
+    if callable(auth_probe):
+        if not isinstance(profile, dict):
+            return {
+                "adapter_id": "qnap",
+                "status": "Not configured",
+                "reason": "qnap_auth_profile_required",
+                "destructive_storage_forbidden": True,
+                "authority": "none",
+                "automatic_write": False,
+            }
+        try:
+            ok = auth_probe(profile)
+        except Exception as exc:
+            return {
+                "adapter_id": "qnap",
+                "status": "Auth failed",
+                "reason": type(exc).__name__,
+                "destructive_storage_forbidden": True,
+                "authority": "none",
+                "automatic_write": False,
+            }
+        return {
+            "adapter_id": "qnap",
+            "asset": "TS-673A",
+            "collector": "qnap_probe/authLogin",
+            "auth_ok": ok is True,
+            "session_ok": ok is True,
+            "profile_redacted": redact_credentials(
+                {k: v for k, v in profile.items() if k != "password"}
+            ),
+            "storage": storage if isinstance(storage, dict) else {},
+            "destructive_storage_forbidden": True,
+            "status": "ok" if ok is True else "Auth failed",
+            "authority": "none",
+            "automatic_write": False,
+            "observed": stamp,
+        }
 
     if not isinstance(session, dict):
         return {
             "adapter_id": "qnap",
             "status": "Not configured",
-            "reason": "qnap_session_required",
+            "reason": "qnap_session_or_auth_probe_required",
             "destructive_storage_forbidden": True,
             "authority": "none",
             "automatic_write": False,
@@ -348,6 +462,75 @@ def collect_qnap(*, session: dict | None = None, storage: dict | None = None, no
         "storage": storage,
         "destructive_storage_forbidden": True,
         "status": "ok" if live.get("alive") is True else "Auth failed",
+        "authority": "none",
+        "automatic_write": False,
+        "observed": stamp,
+    }
+
+
+def collect_homebridge(*, enrollment: dict | None = None, http_get: Callable | None = None, now: float | None = None) -> dict:
+    """Homebridge collector from trusted enrollment health_url only (no invented paths)."""
+    stamp = time.time() if now is None else float(now)
+    if not isinstance(enrollment, dict):
+        return {
+            "adapter_id": "homebridge",
+            "status": "Not configured",
+            "reason": "homebridge_enrollment_required",
+            "homekit_pairing_reset_forbidden": True,
+            "authority": "none",
+            "automatic_write": False,
+        }
+    health_url = enrollment.get("health_url")
+    if not isinstance(health_url, str) or not health_url.startswith("http"):
+        return {
+            "adapter_id": "homebridge",
+            "status": "Not configured",
+            "reason": "homebridge_health_url_required",
+            "homekit_pairing_reset_forbidden": True,
+            "authority": "none",
+            "automatic_write": False,
+        }
+    # Only allow URLs explicitly enrolled — never synthesize /api paths.
+    if not callable(http_get):
+        return {
+            "adapter_id": "homebridge",
+            "status": "Not configured",
+            "reason": "homebridge_http_transport_required",
+            "enrolled_health_url": health_url,
+            "homekit_pairing_reset_forbidden": True,
+            "authority": "none",
+            "automatic_write": False,
+        }
+    try:
+        payload = http_get(health_url)
+    except Exception as exc:
+        return {
+            "adapter_id": "homebridge",
+            "status": "Unreachable",
+            "reason": type(exc).__name__,
+            "homekit_pairing_reset_forbidden": True,
+            "authority": "none",
+            "automatic_write": False,
+            "observed": stamp,
+        }
+    if not isinstance(payload, dict):
+        return {
+            "adapter_id": "homebridge",
+            "status": "Unknown",
+            "reason": "homebridge_payload_invalid",
+            "homekit_pairing_reset_forbidden": True,
+            "authority": "none",
+            "automatic_write": False,
+        }
+    return {
+        "adapter_id": "homebridge",
+        "collector": "enrolled_homebridge_health",
+        "bridge_ok": payload.get("bridge_ok") is True or payload.get("status") == "ok",
+        "child_bridges": payload.get("child_bridges") if isinstance(payload.get("child_bridges"), list) else [],
+        "plugins_failed": payload.get("plugins_failed") if isinstance(payload.get("plugins_failed"), list) else [],
+        "noncritical": True,
+        "homekit_pairing_reset_forbidden": True,
+        "status": "ok" if payload.get("bridge_ok") is True or payload.get("status") == "ok" else "Degraded",
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -530,6 +713,7 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
             database=ctx.get("database"),
             enrollment=ctx.get("enrollment"),
             reader=ctx.get("reader"),
+            management_reader=ctx.get("management_reader"),
             now=now,
         )
         if adapter_id in ("starlink", "teltonika"):
@@ -548,7 +732,13 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
     if adapter_id == "zyxel":
         return collect_zyxel(database=ctx.get("database"), now=now)
     if adapter_id == "qnap":
-        return collect_qnap(session=ctx.get("session"), storage=ctx.get("storage"), now=now)
+        return collect_qnap(
+            session=ctx.get("session"),
+            storage=ctx.get("storage"),
+            auth_probe=ctx.get("auth_probe"),
+            profile=ctx.get("profile"),
+            now=now,
+        )
     if adapter_id == "plex":
         return collect_plex(observation=ctx.get("observation"), qnap_ok=ctx.get("qnap_ok"), now=now)
     if adapter_id == "raspberry_pi":
@@ -561,8 +751,13 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         return collect_malachov(database=ctx.get("database"), now=now)
     if adapter_id == "grafana_prometheus":
         return collect_grafana_prometheus(probes=ctx.get("probes"), now=now)
-    if adapter_id in ("crs_priority", "homebridge"):
-        # Prefer real upstream collectors when provided; otherwise Unknown (not fake ok).
+    if adapter_id == "homebridge":
+        return collect_homebridge(
+            enrollment=ctx.get("enrollment"),
+            http_get=ctx.get("http_get") or ctx.get("transport"),
+            now=now,
+        )
+    if adapter_id == "crs_priority":
         if callable(ctx.get("transport")):
             try:
                 payload = ctx["transport"]()
@@ -574,13 +769,17 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
                     "authority": "none",
                     "automatic_write": False,
                 }
+            parsed = parse_routeros_rest_bundle(payload if isinstance(payload, dict) else {})
+            optical = payload.get("optical") if isinstance(payload, dict) else None
             return {
                 "adapter_id": adapter_id,
-                "status": "ok" if isinstance(payload, dict) and payload else "Unknown",
-                "payload": payload,
+                "assets": ["CRS310", "CRS328"],
+                "collector": "mikrotik_switch_rest",
+                "parsed": parsed,
+                "optical": optical if isinstance(optical, dict) else {},
+                "status": "ok" if parsed.get("identity") else "Unknown",
                 "authority": "none",
                 "automatic_write": False,
-                "homekit_pairing_reset_forbidden": adapter_id == "homebridge",
             }
         return {
             "adapter_id": adapter_id,
@@ -588,7 +787,6 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
             "reason": "collector_transport_required",
             "authority": "none",
             "automatic_write": False,
-            "homekit_pairing_reset_forbidden": adapter_id == "homebridge",
         }
     return {
         "adapter_id": adapter_id,

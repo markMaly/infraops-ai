@@ -405,25 +405,59 @@ def continuous_worker_adapter_tick(
         next_adapter = next_case.get("adapter") or next_case.get("kind")
 
     execution_result = None
+    # PR31-AUD-006: execution requires matching admission_token when WAN/DNS admitted.
+    required_admission = execution.get("require_admission_token") if isinstance(execution, dict) else None
     if isinstance(execution, dict) and execution.get("drive") is True:
-        execution_result = continuous_worker_drive_accepted_recovery(
-            plan={**schedule, "authorize_mutation": False},
-            adapter_id=execution["adapter_id"],
-            transport=execution["transport"],
-            dispatch=execution["dispatch"],
-            fence_token=execution["fence_token"],
-            fence_database=execution["fence_database"],
-            ledger_database=execution["ledger_database"],
-            incident=execution["incident"],
-            generation=execution["generation"],
-            expected_owner=execution["expected_owner"],
-            enrollment_database=execution["enrollment_database"],
-            device_id=execution["device_id"],
-            release_commit_sha=execution["release_commit_sha"],
-            independent_verifier=execution["independent_verifier"],
-            test_stop_probe=execution.get("test_stop_probe"),
-            rollback_on_failure=execution.get("rollback_on_failure", True),
-        )
+        token = None
+        if wan_admission and wan_admission.get("allowed") is True:
+            token = wan_admission.get("admission_token")
+        if tech_admission and tech_admission.get("allowed") is True and token is None:
+            token = (tech_admission.get("lock") or {}).get("dispatch")
+        if required_admission is not None and required_admission != token:
+            execution_result = {
+                "status": "blocked",
+                "reason": "admission_execution_token_mismatch",
+                "authorize_mutation": False,
+                "binds_execution": True,
+            }
+        else:
+            execution_result = continuous_worker_drive_accepted_recovery(
+                plan={**schedule, "authorize_mutation": False, "admission_token": token},
+                adapter_id=execution["adapter_id"],
+                transport=execution["transport"],
+                dispatch=execution["dispatch"],
+                fence_token=execution["fence_token"],
+                fence_database=execution["fence_database"],
+                ledger_database=execution["ledger_database"],
+                incident=execution["incident"],
+                generation=execution["generation"],
+                expected_owner=execution["expected_owner"],
+                enrollment_database=execution["enrollment_database"],
+                device_id=execution["device_id"],
+                release_commit_sha=execution["release_commit_sha"],
+                independent_verifier=execution["independent_verifier"],
+                test_stop_probe=execution.get("test_stop_probe"),
+                rollback_on_failure=execution.get("rollback_on_failure", True),
+            )
+
+    # PR31-AUD-007: Mode 1 continuous-worker phase distinctions.
+    mode1 = {
+        "planning": True,
+        "admitted": bool(
+            (wan_admission and wan_admission.get("allowed") is True)
+            or (tech_admission and tech_admission.get("allowed") is True)
+        ),
+        "executing": bool(
+            execution_result
+            and execution_result.get("status") not in (None, "blocked")
+            and execution_result.get("reason") != "admission_execution_token_mismatch"
+        ),
+        "verified": bool(
+            execution_result
+            and execution_result.get("status") in ("verified", "verified_automatic_repair", "ok")
+        ),
+        "authorize_mutation": False,
+    }
 
     return {
         "schedule": schedule,
@@ -432,19 +466,26 @@ def continuous_worker_adapter_tick(
         "wan_admission": wan_admission,
         "technitium_admission": tech_admission,
         "execution": execution_result,
+        "mode1": mode1,
         "next_adapter": next_adapter,
         "worker_adapter_order": list(WORKER_ADAPTER_ORDER),
         "service_secondary_order": list(SERVICE_SECONDARY_ORDER),
         "physical_capabilities": physical_recovery_capabilities(),
         "authorize_mutation": False,
         "mode1_required": True,
-        "worker_integrated": execution_result is not None,
+        "worker_integrated": bool(
+            execution_result is not None
+            and (
+                execution_result.get("handoff") is not None
+                or execution_result.get("status") not in (None, "blocked")
+            )
+        ),
         "production_registries_empty": (
             PRODUCTION_ROLLBACK_ADAPTERS == {} and PRODUCTION_MULTI_STEP_PLANS == {}
         ),
         "authority": "none",
         "automatic_write": False,
-        "phase": 30,
+        "phase": 31,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
     }
@@ -453,7 +494,7 @@ def continuous_worker_adapter_tick(
 def phase29_adapter_snapshot() -> dict:
     """Observational snapshot (XXIX preserved; XXIX→XXX worker_integrated meaning updated)."""
     base = adapter_priority_snapshot()
-    base["phase"] = 30
+    base["phase"] = 31
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
     base["worker_integrated"] = False  # True only when execution handoff exercised
     base["worker_integrated_requires_engine_handoff"] = True
@@ -465,3 +506,4 @@ def phase29_adapter_snapshot() -> dict:
 
 
 phase30_adapter_snapshot = phase29_adapter_snapshot
+phase31_adapter_snapshot = phase29_adapter_snapshot

@@ -33,6 +33,7 @@ from resolver.adapter_priority import (  # noqa: E402
     schedule_by_topology_priority,
     technitium_dual_disruptive_guard,
     topology_priority_metrics,
+    enroll_wan_mutation_path,
     wan_mutation_guard,
 )
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS  # noqa: E402
@@ -321,6 +322,7 @@ class Phase27AuditTests(unittest.TestCase):
                     "status": "healthy",
                     "observed": now,
                     "management_ok": True,
+                    "management_source": "independent_probe",
                     "reachability_ok": True,
                 }
             ],
@@ -380,31 +382,55 @@ class Phase27AuditTests(unittest.TestCase):
         self.assertGreaterEqual(metrics["counts"]["P0"], 1)
         self.assertIn("P2", metrics["counts"])
         # Cover WAN allow path + service secondary ranks + uplink UNKNOWN.
+        enroll_db = str(_private_db(self.base, "wan-enroll.sqlite"))
+        lock_db = str(_private_db(self.base, "wan-lock.sqlite"))
+        dual_paths = [
+            {
+                "id": "starlink",
+                "family": "starlink",
+                "status": "healthy",
+                "observed": now,
+                "management_ok": True,
+                "management_source": "independent_probe",
+                "reachability_ok": True,
+            },
+            {
+                "id": "teltonika",
+                "family": "teltonika",
+                "status": "healthy",
+                "observed": now,
+                "management_ok": True,
+                "management_source": "independent_probe",
+                "reachability_ok": True,
+            },
+        ]
+        for p in dual_paths:
+            enroll_wan_mutation_path(
+                enroll_db,
+                path_id=p["id"],
+                family=p["family"],
+                device_id="ccr",
+                operation="disable_path",
+                release_commit_sha="a" * 40,
+                now=now,
+            )
         allow = wan_mutation_guard(
-            paths=[
-                {
-                    "id": "starlink",
-                    "family": "starlink",
-                    "status": "healthy",
-                    "observed": now,
-                    "management_ok": True,
-                    "reachability_ok": True,
-                },
-                {
-                    "id": "teltonika",
-                    "family": "teltonika",
-                    "status": "healthy",
-                    "observed": now,
-                    "management_ok": True,
-                    "reachability_ok": True,
-                },
-            ],
+            paths=dual_paths,
             target_path="starlink",
             contract={
                 "disruptive": True,
                 "operation": "disable_path",
                 "require_dual_path": True,
             },
+            inventory=dual_paths,
+            enrollment_database=enroll_db,
+            device_id="ccr",
+            resource_id="starlink",
+            release_commit_sha="a" * 40,
+            dispatch="d" * 32,
+            fence_token=1,
+            lock_database=lock_db,
+            now=now,
         )
         self.assertTrue(allow["allowed"], allow)
         self.assertFalse(

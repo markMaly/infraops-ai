@@ -49,7 +49,9 @@ Updated through Phase XXVIII (effective priority + topology evidence on PR #3; a
 | `continuous_worker_mode1_schedule` | Runtime integrated (software) | recommend-only Mode 1 order | N/A | Never authorizes mutation; XXIX optional adapter tick |
 | `phase29_worker_adapters` | Runtime integrated (software) | Mode 1 continuous-worker tick | N/A | XXIX/XXX: discovery + collectors; `authorize_mutation=False` |
 | `production_adapter_runtime` | Runtime integrated (software) | real collectors + engine handoff | N/A | Existing transports only; drive → `execute_supported_software_adapter` |
-| `wan_mutation_guard` / `technitium_redundancy_guard` | Runtime integrated (software) | worker mutation admission | N/A | PR30: inventory/enrollment/lock; Technitium lock-before-peer |
+| `wan_mutation_guard` / `technitium_redundancy_guard` | Runtime integrated (software) | worker mutation admission | N/A | PR30/31: mandatory enrollment + inventory family + independent mgmt; Technitium lock-before-peer |
+| `mint_wan_admission_token` / Mode1 tick bind | Runtime integrated (software) | worker + maintenance writes | N/A | PR31: admission_token binds execution; mode1 phase distinctions |
+| `collect_homebridge` / `collect_qnap(auth_probe)` | Runtime integrated (software) | real collector dispatch | N/A | PR31: enrolled health_url / auth_probe only |
 | `continuous_worker_drive_accepted_recovery` | Runtime integrated (software) | planner→engine handoff | N/A | Rejects planner `authorize_mutation=True` |
 | `scripts/zero_touch_deploy.py` | Operator tooling | `auto_deploy` in-transaction gates | N/A | AUD-005 tri-state stop; AUD-009 stages + verified rollback |
 | Topology UI/Prometheus gauges | Runtime integrated | `/ready` + readiness page | N/A | Observation only |
