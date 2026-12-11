@@ -568,7 +568,7 @@ def wan_acquire_redundancy_lock(
             "SELECT path_id,dispatch,fence_token,expires FROM wan_redundancy_locks WHERE group_id=?",
             ("multi-wan",),
         ).fetchone()
-        if row and float(row[3]) > stamp and row[1] != dispatch:
+        if row and float(row[3]) > stamp and (row[0], row[1], row[2]) != (path_id, dispatch, fence_token):
             return {
                 "acquired": False,
                 "reason": "wan_redundancy_lock_held",
@@ -779,6 +779,8 @@ def wan_mutation_guard(
             "authority": "none",
             "automatic_write": False,
         }
+    if resource_id != target_path:
+        return {"allowed": False, "reason": "wan_enrollment_target_mismatch", "authority": "none", "automatic_write": False}
     inv_family = inv_by_id[target_path].get("family")
     if inv_family not in _WAN_FAMILIES:
         return {
@@ -849,7 +851,7 @@ def wan_mutation_guard(
             }
         if path_id in by_id:
             prior = by_id[path_id]
-            if prior.get("status") != path.get("status") or prior.get("observed") != path.get("observed"):
+            if prior != path:
                 return {
                     "allowed": False,
                     "reason": "conflicting_path_observations",
@@ -869,7 +871,9 @@ def wan_mutation_guard(
                 "path": path_id,
             }
         # PR31-AUD-002: family must match trusted inventory — never text-derived.
-        if path_id in inv_by_id and inv_by_id[path_id].get("family") != family:
+        if path_id not in inv_by_id:
+            return {"allowed": False, "reason": "wan_path_not_in_trusted_inventory", "authority": "none", "automatic_write": False, "path": path_id}
+        if inv_by_id[path_id].get("family") != family:
             return {
                 "allowed": False,
                 "reason": "wan_family_inventory_mismatch",
@@ -970,6 +974,8 @@ def wan_mutation_guard(
             "authority": "none",
             "automatic_write": False,
         }
+    if not isinstance(lock_database, str) or not lock_database:
+        return {"allowed": False, "reason": "wan_lock_database_required", "authority": "none", "automatic_write": False}
     lock = None
     if lock_database:
         lock = wan_acquire_redundancy_lock(
@@ -1045,7 +1051,7 @@ def technitium_acquire_redundancy_lock(
             "SELECT peer,dispatch,fence_token,expires FROM technitium_redundancy_locks WHERE group_id=?",
             ("technitium-36-23",),
         ).fetchone()
-        if row and float(row[3]) > stamp and row[1] != dispatch:
+        if row and float(row[3]) > stamp and (row[0], row[1], row[2]) != (peer, dispatch, fence_token):
             return {
                 "acquired": False,
                 "reason": "technitium_redundancy_lock_held",
