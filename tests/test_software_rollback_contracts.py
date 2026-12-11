@@ -185,7 +185,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_name"):
             DockerStartTransport("!!!", read_state=lambda: {}, start=lambda d: True, stop_if_ours=lambda d: True)
         cid = "c" * 64
-        dstate = {"Id": cid, "State": "exited"}
+        dstate = {"Id": cid, "State": "exited", "StartedAt": "old"}
         docker = DockerStartTransport(
             "app-container",
             read_state=lambda: dict(dstate),
@@ -876,6 +876,7 @@ class SoftwareRollbackContractTests(unittest.TestCase):
                 return dict(dstate)
             if argv[1] == "start":
                 dstate["State"] = "running"
+                dstate["StartedAt"] = "new"
             else:
                 dstate["State"] = "exited"
             return True
@@ -951,6 +952,48 @@ class SoftwareRollbackContractTests(unittest.TestCase):
 
         boom = contracts.ProductionSystemdTransport("infraops-agent.service", runner=boom_runner)
         self.assertEqual(boom.apply("a" * 64).outcome, "uncertain")
+
+    def test_production_rollback_rejects_changed_start_instance(self):
+        dispatch = "a" * 64
+        state = {"Id": "test.service", "ActiveState": "inactive", "InvocationID": "old"}
+        writes = []
+        def systemd_runner(argv, mutate=False):
+            if not mutate:
+                return dict(state)
+            writes.append(argv)
+            state.update(ActiveState="active", InvocationID="new")
+            return True
+        transport = contracts.ProductionSystemdTransport("test.service", runner=systemd_runner)
+        self.assertEqual(transport.rollback(dispatch).outcome, "rejected_before_dispatch")
+        self.assertEqual(transport.apply(dispatch).outcome, "confirmed_applied")
+        self.assertEqual(transport.rollback("b" * 64).outcome, "rejected_before_dispatch")
+        state["InvocationID"] = "external"
+        self.assertEqual(transport.rollback(dispatch).outcome, "rejected_before_dispatch")
+        self.assertEqual(len(writes), 1)
+
+        for conflict in ("Id", "StartedAt"):
+            with self.subTest(conflict=conflict):
+                state = {"Id": "c" * 64, "State": "exited", "StartedAt": "old"}
+                writes = []
+                def docker_runner(argv, mutate=False):
+                    if not mutate:
+                        return dict(state)
+                    writes.append(argv)
+                    state.update(State="running", StartedAt="new")
+                    return True
+                transport = contracts.ProductionDockerTransport("app1", runner=docker_runner)
+                self.assertEqual(transport.apply(dispatch).outcome, "confirmed_applied")
+                self.assertEqual(writes[0][-1], "c" * 64)
+                state[conflict] = "d" * 64 if conflict == "Id" else "external"
+                self.assertEqual(transport.rollback(dispatch).outcome, "rejected_before_dispatch")
+                self.assertEqual(len(writes), 1)
+
+    def test_docker_failed_command_is_uncertain(self):
+        transport = contracts.ProductionDockerTransport(
+            "app1", runner=lambda argv, mutate=False: False if mutate else {
+                "Id": "c" * 64, "State": "exited", "StartedAt": "old"}
+        )
+        self.assertEqual(transport.apply("a" * 64).outcome, "uncertain")
 
     def test_multi_step_requires_real_fencing(self):
         plan = contracts.SOFTWARE_MULTI_STEP_SPECS["dns-then-app-start-v1"]
