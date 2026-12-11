@@ -49,3 +49,58 @@ class LiveDnsTests(unittest.TestCase):
         from resolver.dns_live_probe import dns_direct_query
         with self.assertRaises(ValueError):
             dns_direct_query(self.rows[0],"invalid")
+
+    def test_direct_evidence_preserves_actual_answer(self):
+        from unittest.mock import patch
+        import dns.message
+        import dns.rrset
+        from resolver.dns_live_probe import dns_direct_query_evidence
+
+        def reply(request, address, **kwargs):
+            response = dns.message.make_response(request)
+            response.answer.append(dns.rrset.from_text(
+                request.question[0].name, 30, "IN", "A", "192.168.7.98"
+            ))
+            return response
+
+        for protocol in ("udp", "tcp"):
+            with self.subTest(protocol=protocol), patch("dns.query." + protocol, side_effect=reply) as query:
+                evidence = dns_direct_query_evidence(self.rows[0], protocol)
+                self.assertFalse(evidence["ok"])
+                self.assertEqual(evidence["answers"], ["192.168.7.98"])
+                self.assertEqual(evidence["queried_address"], self.rows[0]["address"])
+                self.assertEqual(evidence["transport"], protocol)
+                self.assertLessEqual(evidence["observed"], evidence["finished"])
+                query.assert_called_once()
+
+    def test_direct_collector_observes_both_protocols_without_admission(self):
+        from unittest.mock import patch
+        import time
+        import dns.message
+        import dns.rrset
+        from resolver.production_adapter_runtime import collect_technitium_peer
+
+        def reply(request, address, **kwargs):
+            response = dns.message.make_response(request)
+            response.answer.append(dns.rrset.from_text(
+                request.question[0].name, 30, "IN", "A", "192.168.7.99"
+            ))
+            return response
+
+        kwargs = {"peer": "dns1", "expected_record": {
+            "name": "canary.example.test.", "expected_a": "192.168.7.99"},
+            "topology_generation": 1}
+        with patch("dns.query.udp", side_effect=reply) as udp, patch("dns.query.tcp", side_effect=reply) as tcp:
+            result = collect_technitium_peer(**kwargs)
+            self.assertTrue(result["functional_dns_healthy"])
+            self.assertFalse(result["peer_healthy"])
+            self.assertFalse(result["automatic_write"])
+            self.assertEqual(result["authority"], "none")
+            udp.assert_called_once()
+            tcp.assert_called_once()
+        with patch("dns.query.udp", side_effect=reply), patch("dns.query.tcp", side_effect=TimeoutError):
+            result = collect_technitium_peer(**kwargs)
+            self.assertFalse(result["functional_dns_healthy"])
+            self.assertTrue(result["udp_ok"])
+            self.assertFalse(result["tcp_ok"])
+            self.assertFalse(result["peer_healthy"])
