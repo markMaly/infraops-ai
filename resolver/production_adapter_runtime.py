@@ -245,7 +245,44 @@ def collect_technitium_peer(
     if meta is None:
         return {**base, "status": "Unsupported", "reason": "technitium_peer_invalid"}
     if not callable(probe):
-        return {**base, "status": "Not configured", "reason": "independent_probe_required"}
+        # Read-only direct checks of the explicitly configured canary. The
+        # address is the queried endpoint, not authenticated device identity.
+        # This path deliberately does not produce mutation admission evidence.
+        import ipaddress
+        from .dns_live_probe import dns_direct_query_evidence
+
+        expected = expected_record if isinstance(expected_record, dict) else {}
+        name = expected.get("name")
+        answer = expected.get("expected_a")
+        if not isinstance(name, str) or not name or not isinstance(answer, str):
+            return {**base, "status": "Not configured", "reason": "independent_probe_required"}
+        try:
+            ipaddress.IPv4Address(answer)
+            target = {"address": meta["address"], "name": name, "expected_a": answer}
+            observations = {}
+            for protocol in ("udp", "tcp"):
+                try:
+                    observations[protocol] = dns_direct_query_evidence(target, protocol)
+                except Exception as exc:
+                    observations[protocol] = {"ok": False, "error": type(exc).__name__}
+            finished = time.time()
+            healthy = all(
+                row.get("ok") is True
+                and type(row.get("observed")) in (int, float)
+                and math.isfinite(row["observed"])
+                and 0 <= finished - row["observed"] <= 15
+                for row in observations.values()
+            )
+            return {**base, "status": "Observed healthy" if healthy else "Degraded",
+                    "functional_dns_healthy": healthy,
+                    "udp_ok": observations["udp"].get("ok") is True,
+                    "tcp_ok": observations["tcp"].get("ok") is True,
+                    "queried_address": meta["address"], "transport_evidence": observations,
+                    "reason": "device_identity_and_topology_not_authenticated",
+                    "provenance": "direct_dns_read_only"}
+        except (ValueError, TypeError):
+            return {**base, "status": "Unknown", "reason": "invalid_dns_canary"}
+
     try:
         raw = probe(peer)
     except Exception as exc:
