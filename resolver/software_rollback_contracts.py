@@ -977,6 +977,35 @@ def execute_software_contract(
         )
         return {"status": "blocked", "reason": fence_reason2, "outcome": "blocked"}
 
+    # Revalidate the same enrolled operation immediately before dispatch.
+    if enrollment_database is not None:
+        try:
+            current = enroll.require_execution_enrollment(
+                enrollment_database, target=contract_target, version=version,
+                resource_id=target, operation=operation, device_id=device_id,
+                release_commit_sha=release_commit_sha, contract_sha256=digest,
+            )
+            still_enrolled = current.get("allowed") is True
+            if still_enrolled and rollback_on_failure and spec is not None:
+                current_rb = enroll.require_execution_enrollment(
+                    enrollment_database, target=contract_target, version=version,
+                    resource_id=target, operation=spec.rollback_operation,
+                    device_id=device_id, release_commit_sha=release_commit_sha,
+                    contract_sha256=digest,
+                )
+                still_enrolled = current_rb.get("allowed") is True
+        except Exception:
+            still_enrolled = False
+        if not still_enrolled or stop_clear() is not True:
+            _terminal(
+                ledger_database, fence_database, dispatch=dispatch, target=target,
+                operation=operation, contract_sha256=digest, fence_token=fence_token,
+                phase="blocked", before_state=before, incident=incident,
+                generation=generation, detail="enrollment_or_stop_recheck_denied",
+            )
+            return {"status": "blocked", "reason": "enrollment_or_stop_recheck_denied",
+                    "outcome": "blocked"}
+
     mutation_started = time.time()
     try:
         if isinstance(transport, ConfigPropertyTransport):
@@ -2243,8 +2272,10 @@ class ProductionSystemdTransport(SystemdStartTransport):
         )
         if not isinstance(props, dict):
             raise ValueError("systemd_show_failed")
+        if props.get("Id") != self.unit:
+            raise ValueError("systemd_identity_unverified")
         return {
-            "Id": props.get("Id") or self.unit,
+            "Id": props["Id"],
             "ActiveState": props.get("ActiveState"),
             "InvocationID": props.get("InvocationID") or "",
             "UnitFileState": props.get("UnitFileState"),
@@ -2259,9 +2290,13 @@ class ProductionSystemdTransport(SystemdStartTransport):
             code = self._runner(["systemctl", action, self.unit], mutate=True)
         except Exception as exc:
             return TypedMutationResult("uncertain", detail=type(exc).__name__, observed=before)
-        if code is False:
-            return TypedMutationResult("confirmed_not_applied", observed=before)
-        after = self.discover_state()
+        if code is not True:
+            # A failed command does not prove that the manager did not act.
+            return TypedMutationResult("uncertain", detail="systemctl_outcome_unconfirmed", observed=before)
+        try:
+            after = self.discover_state()
+        except Exception as exc:
+            return TypedMutationResult("uncertain", detail=type(exc).__name__)
         if action == "start" and after.get("ActiveState") == "active":
             return TypedMutationResult("confirmed_applied", observed=after)
         if action == "stop" and after.get("ActiveState") != "active":
