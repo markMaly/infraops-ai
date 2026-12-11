@@ -315,6 +315,34 @@ class Phase31Audits(unittest.TestCase):
                 self.assertFalse(acquire(**{**args, "fence_token": 2})["acquired"])
                 self.assertTrue(acquire(**args)["acquired"])
 
+    def test_worker_denies_unbound_or_missing_incident_without_engine_call(self):
+        from unittest.mock import patch
+
+        ready = {"id": "i1", "device": "nuc", "phase": "ready",
+                 "generation": 1, "adapter": "systemd", "resource_id": "unit-a",
+                 "operation": "start", "next_at": 1}
+        execution = {"drive": True, "adapter_id": "systemd", "incident": "i1",
+                     "device_id": "nuc", "generation": 1}
+        scenarios = (
+            ([], execution, {}, "no_runnable_incident"),
+            ([ready], {**execution, "adapter_id": "docker"}, {}, "execution_adapter_mismatch"),
+            ([ready], {**execution, "generation": 2}, {}, "execution_case_mismatch"),
+            ([ready], execution, {"wan_paths": [], "wan_target": "starlink",
+                                  "wan_contract": {"operation": "disable_path"}}, "wan_admission_denied"),
+            ([ready], execution, {"technitium": {"requested_peer": "dns1",
+                                                "action": "zone_wipe"}}, "technitium_admission_denied"),
+            ([{**ready, "adapter": "technitium"}], execution, {}, "guarded_transport_binding_required"),
+        )
+        with patch("resolver.phase29_worker_adapters.continuous_worker_drive_accepted_recovery") as drive:
+            for cases, request, kwargs, reason in scenarios:
+                with self.subTest(reason=reason):
+                    tick = continuous_worker_adapter_tick(
+                        cases=cases, execution=request, now=self.now, **kwargs
+                    )
+                    self.assertEqual(tick["execution"]["reason"], reason)
+                    self.assertFalse(tick["worker_integrated"])
+            drive.assert_not_called()
+
     def test_aud008_homebridge_collector(self):
         missing = collect_homebridge()
         self.assertEqual(missing["status"], "Not configured")
