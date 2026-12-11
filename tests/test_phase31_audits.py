@@ -167,6 +167,8 @@ class Phase31Audits(unittest.TestCase):
                 "tcp_ok": True,
                 "peer_healthy": True,
                 "observed_a": "10.0.0.1",
+                "identity": ".23", "observed": self.now, "topology_generation": 2,
+                "verifier_id": "lab", "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1",
                 "name": "canary.",
                 "address": "192.168.7.23",
             },
@@ -177,6 +179,25 @@ class Phase31Audits(unittest.TestCase):
         self.assertTrue(good["peer_healthy"])
         self.assertEqual(good["observed_a"], "10.0.0.1")
         self.assertTrue(good["record_match"])
+
+    def test_dns_rejects_missing_stale_or_conflicting_evidence(self):
+        raw = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True,
+               "identity": ".23", "address": "192.168.7.23",
+               "observed": self.now, "topology_generation": 2, "verifier_id": "lab",
+               "name": "canary.lab.", "observed_a": "10.0.0.1",
+               "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1"}
+        args = {"peer": "dns2", "expected_record": {"name": "canary.lab.", "expected_a": "10.0.0.1"},
+                "topology_generation": 2, "now": self.now}
+        self.assertTrue(collect_technitium_peer(**args, probe=lambda _: raw)["peer_healthy"])
+        for key in raw:
+            with self.subTest(missing=key):
+                evidence = {k: v for k, v in raw.items() if k != key}
+                self.assertFalse(collect_technitium_peer(**args, probe=lambda _: evidence)["peer_healthy"])
+        for override in ({"observed": self.now - 16}, {"observed": self.now + 1},
+                         {"observed": float("nan")}, {"address": "192.168.7.36"},
+                         {"topology_generation": 3}, {"tcp_answer_a": "10.0.0.2"}):
+            with self.subTest(override=override):
+                self.assertFalse(collect_technitium_peer(**args, probe=lambda _: {**raw, **override})["peer_healthy"])
 
     def test_aud005_qnap_auth_probe(self):
         denied = collect_qnap(auth_probe=lambda p: True)
