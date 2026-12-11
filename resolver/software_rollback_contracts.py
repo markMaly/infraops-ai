@@ -859,6 +859,24 @@ def execute_software_contract(
                     "outcome": "blocked",
                 }
 
+    def rollback_enrollment_clear():
+        if enrollment_database is None:
+            return True  # isolated legacy contracts, not production admission
+        if spec is None:
+            return False
+        try:
+            return enroll.require_execution_enrollment(
+                enrollment_database, target=contract_target, version=version,
+                resource_id=target, operation=spec.rollback_operation,
+                device_id=device_id, release_commit_sha=release_commit_sha,
+                contract_sha256=digest,
+            ).get("allowed") is True
+        except Exception:
+            return False
+
+    if mode == "rollback_exercise" and not rollback_enrollment_clear():
+        return {"status": "blocked", "reason": "rollback_not_enrolled", "outcome": "blocked"}
+
     fence, fence_reason = validate_authoritative_fence(
         database=fence_database,
         fence_token=fence_token,
@@ -1319,6 +1337,7 @@ def execute_software_contract(
                 new_value=new_value,
                 independent_verifier=independent_verifier,
                 prior_result=result,
+                rollback_enrollment_clear=rollback_enrollment_clear,
             )
         return result
 
@@ -1498,6 +1517,7 @@ def execute_software_contract(
         after=after,
         new_value=new_value,
         independent_verifier=independent_verifier,
+        rollback_enrollment_clear=rollback_enrollment_clear,
     )
 
 
@@ -1521,6 +1541,7 @@ def _maybe_automatic_rollback(
     new_value,
     independent_verifier,
     prior_result,
+    rollback_enrollment_clear=None,
 ) -> dict:
     """Policy-driven automatic rollback for eligible confirmed failures only."""
     if prior_result.get("confirmed_failure") is not True:
@@ -1557,6 +1578,7 @@ def _maybe_automatic_rollback(
         new_value=new_value,
         independent_verifier=independent_verifier,
         automatic=True,
+        rollback_enrollment_clear=rollback_enrollment_clear,
     )
     return {**rb, "prior_failure": prior_result, "automatic_rollback": True}
 
@@ -1581,6 +1603,7 @@ def _perform_rollback(
     new_value,
     independent_verifier,
     automatic: bool = False,
+    rollback_enrollment_clear=None,
 ) -> dict:
     if stop_clear() is not True:
         return {"status": "blocked", "reason": "emergency_stop", "outcome": "blocked"}
@@ -1689,6 +1712,21 @@ def _perform_rollback(
     if stop_clear() is not True:
         return {"status": "blocked", "reason": "emergency_stop_recheck", "outcome": "blocked"}
 
+    # Recheck the original claim and rollback enrollment after observation
+    # and durable marker creation, immediately before the external write.
+    fresh_fence, fresh_reason = validate_authoritative_fence(
+        database=fence_database, fence_token=fence_token, dispatch=dispatch,
+        target=target, incident=incident, generation=generation,
+        operation=operation, contract_version=version,
+    )
+    if fresh_fence is None or (rollback_enrollment_clear is not None
+                               and rollback_enrollment_clear() is not True):
+        _ledger().quarantine(ledger_database, dispatch=dispatch,
+                             reason="rollback_authority_lost", fence_database=fence_database)
+        return {"status": "reconciliation_required", "outcome": "reconciliation_required",
+                "reason": "rollback_authority_lost"}
+    if stop_clear() is not True:
+        return {"status": "blocked", "reason": "emergency_stop_recheck", "outcome": "blocked"}
     rb_started = time.time()
     try:
         if isinstance(transport, ConfigPropertyTransport):
@@ -2342,9 +2380,12 @@ class ProductionDockerTransport(DockerStartTransport):
             code = self._runner(["docker", action, self.name], mutate=True)
         except Exception as exc:
             return TypedMutationResult("uncertain", detail=type(exc).__name__, observed=before)
-        if code is False:
-            return TypedMutationResult("confirmed_not_applied", observed=before)
-        after = self.discover_state()
+        if code is not True:
+            return TypedMutationResult("uncertain", detail="docker_outcome_unconfirmed", observed=before)
+        try:
+            after = self.discover_state()
+        except Exception as exc:
+            return TypedMutationResult("uncertain", detail=type(exc).__name__)
         if before.get("Id") and after.get("Id") and before.get("Id") != after.get("Id"):
             return TypedMutationResult("uncertain", detail="container_replaced", observed=after)
         if action == "start" and after.get("State") == "running":
