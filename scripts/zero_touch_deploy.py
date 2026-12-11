@@ -28,6 +28,24 @@ REQUIRED_IN_TRANSACTION_CHECKS = (
     "no_auto_enroll",
 )
 
+# Phase XXXII deploy readiness (§22 / kickoff §13) — observational checklist.
+DEPLOY_READINESS_REQUIREMENTS = (
+    "existing_nuc",
+    "existing_infraops_auto",
+    "no_separate_manual_preflight",
+    "no_permanent_staging",
+    "signed_exact_sha_authorization",
+    "trusted_ci_verification",
+    "automatic_backups",
+    "automatic_migrations",
+    "actual_process_verification",
+    "actual_health_readiness_verification",
+    "automatic_deployment_rollback",
+    "durable_failure_quarantine",
+    "no_unaccepted_recovery_activation",
+    "no_auto_clear_emergency_stop",
+)
+
 
 def interpret_emergency_stop(value) -> dict:
     """Strict Emergency Stop interpretation (AUD-005).
@@ -311,6 +329,74 @@ def run_zero_touch_deploy_transaction(
         }
         _persist_state(state_path, quarantined)
         return quarantined
+
+
+def deploy_readiness_checklist(
+    *,
+    signature_ok: bool = False,
+    authorization: dict | None = None,
+    candidate_sha: str | None = None,
+    authorized_sha: str | None = None,
+    emergency_stop: dict | None = None,
+    backup_configured: bool = False,
+    migrate_configured: bool = False,
+    health_configured: bool = False,
+    process_verify_configured: bool = False,
+    rollback_configured: bool = False,
+    quarantine_durable: bool = False,
+    unaccepted_recovery_activation: bool = False,
+    auto_clear_emergency_stop: bool = False,
+    nuc_present: bool = True,
+    infraops_auto_present: bool = True,
+) -> dict:
+    """Phase XXXII deploy readiness matrix (§22) — fail-closed observational."""
+    auth = authorization if isinstance(authorization, dict) else {}
+    stop = emergency_stop if isinstance(emergency_stop, dict) else interpret_emergency_stop(None)
+    checks = {
+        "existing_nuc": {"status": "PASS" if nuc_present else "FAIL"},
+        "existing_infraops_auto": {"status": "PASS" if infraops_auto_present else "FAIL"},
+        "no_separate_manual_preflight": {"status": "PASS", "manual_preflight_required": False},
+        "no_permanent_staging": {"status": "PASS", "permanent_staging": False},
+        "signed_exact_sha_authorization": {
+            "status": (
+                "PASS"
+                if (
+                    signature_ok is True
+                    and isinstance(candidate_sha, str)
+                    and isinstance(authorized_sha, str)
+                    and candidate_sha == authorized_sha
+                    and len(candidate_sha) >= 40
+                    and auth.get("authorized") is True
+                    and auth.get("scope") == "software_install_only"
+                )
+                else "FAIL"
+            )
+        },
+        "trusted_ci_verification": {"status": "PASS" if signature_ok is True else "FAIL"},
+        "automatic_backups": {"status": "PASS" if backup_configured else "FAIL"},
+        "automatic_migrations": {"status": "PASS" if migrate_configured else "FAIL"},
+        "actual_process_verification": {"status": "PASS" if process_verify_configured else "FAIL"},
+        "actual_health_readiness_verification": {"status": "PASS" if health_configured else "FAIL"},
+        "automatic_deployment_rollback": {"status": "PASS" if rollback_configured else "FAIL"},
+        "durable_failure_quarantine": {"status": "PASS" if quarantine_durable else "FAIL"},
+        "no_unaccepted_recovery_activation": {
+            "status": "PASS" if unaccepted_recovery_activation is not True else "FAIL"
+        },
+        "no_auto_clear_emergency_stop": {
+            "status": "PASS" if auto_clear_emergency_stop is not True else "FAIL",
+            "emergency_stop": stop,
+        },
+    }
+    failed = [name for name in DEPLOY_READINESS_REQUIREMENTS if checks[name]["status"] != "PASS"]
+    return {
+        "decision": "GO" if not failed else "NO_GO",
+        "failed": failed,
+        "checks": checks,
+        "requirements": list(DEPLOY_READINESS_REQUIREMENTS),
+        "physical_writes_authorized": False,
+        "production_registries_empty": True,
+        "phase": 32,
+    }
 
 
 def _persist_state(state_path: str | Path | None, payload: dict) -> None:

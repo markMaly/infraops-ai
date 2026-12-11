@@ -199,6 +199,17 @@ SOFTWARE_ROLLBACK_SPECS = {
         rollback_operation="stop_if_started_by_recovery",
         verification="independent_http_health",
     ),
+    # Phase XXXII: Technitium start-only recovery via enrolled hosting mechanism.
+    # production_enrolled remains False; PRODUCTION_* registries stay empty.
+    ("technitium-enrolled-start", "v1"): SoftwareContractSpec(
+        target="technitium-enrolled-start",
+        version="v1",
+        resource_type="dns_service",
+        operation="start",
+        rollback_operation="stop_if_started_by_recovery",
+        verification="independent_dns_udp_tcp",
+        production_enrolled=False,
+    ),
 }
 
 

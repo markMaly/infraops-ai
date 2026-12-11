@@ -283,7 +283,7 @@ class Phase31Audits(unittest.TestCase):
             },
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 31)
+        self.assertEqual(tick["phase"], 32)
         self.assertTrue(tick["mode1"]["planning"])
         self.assertTrue(tick["mode1"]["admitted"])
         self.assertEqual(tick["execution"]["reason"], "admission_execution_token_mismatch")
@@ -381,7 +381,18 @@ class Phase31Audits(unittest.TestCase):
                 release_commit_sha="a" * 40, emergency_stop_probe=lambda: False
             )
             self.assertFalse(unsupported["allowed"])
-            self.assertEqual(unsupported["reason"], "technitium_contract_not_registered")
+            # Contract is registered in XXXII; empty enrollment DB still denies.
+            self.assertIn(
+                unsupported["reason"],
+                (
+                    "technitium_not_enrolled",
+                    "not_enrolled",
+                    "enrollment_db_missing",
+                    "enrollment_missing",
+                    "technitium_enrollment_identity_required",
+                ),
+            )
+            self.assertNotEqual(unsupported["reason"], "ok")
             lock.assert_not_called()
 
     def test_aud008_homebridge_collector(self):

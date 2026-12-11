@@ -52,6 +52,10 @@ Updated through Phase XXVIII (effective priority + topology evidence on PR #3; a
 | `wan_mutation_guard` / `technitium_redundancy_guard` | Runtime integrated (software) | worker mutation admission | N/A | PR30/31: mandatory enrollment + inventory family + independent mgmt; Technitium lock-before-peer |
 | `mint_wan_admission_token` / Mode1 tick bind | Runtime integrated (software) | worker + maintenance writes | N/A | PR31: admission_token binds execution; mode1 phase distinctions |
 | `collect_homebridge` / `collect_qnap(auth_probe)` | Runtime integrated (software) | real collector dispatch | N/A | PR31: enrolled health_url / auth_probe only |
+| `technitium_autonomous_recovery` | Runtime integrated (software) | 21-step DNS recovery orchestrator | N/A | PR32: guard→Mode1 engine→verify→lock release |
+| `operating_modes` | Runtime integrated (software) | Mode rename aliases | N/A | Autonomous / Automatic / Monitoring Only |
+| `reservation_lifecycle_snapshot` | Runtime integrated (software) | durable reservation observation | N/A | SQLite ledger only; not in-memory |
+| `deploy_readiness_checklist` | Operator tooling | zero-touch deploy readiness | N/A | PR32 §22 checklist; no auto E-Stop clear |
 | `continuous_worker_drive_accepted_recovery` | Runtime integrated (software) | planner→engine handoff | N/A | Rejects planner `authorize_mutation=True` |
 | `scripts/zero_touch_deploy.py` | Operator tooling | `auto_deploy` in-transaction gates | N/A | AUD-005 tri-state stop; AUD-009 stages + verified rollback |
 | Topology UI/Prometheus gauges | Runtime integrated | `/ready` + readiness page | N/A | Observation only |

@@ -208,3 +208,75 @@ def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now)
     db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,? ,?)",(target,incident,generation,dispatch,"verified",now))
     db.execute("DELETE FROM recovery_reservations WHERE target=? AND dispatch=?",(target,dispatch))
     return True
+
+
+# Phase XXXII: durable reservation lifecycle (ledger states; not in-memory).
+RESERVATION_LIFECYCLE_STATES = (
+    "pre_dispatch",
+    "claimed",
+    "awaiting_executor_ack",
+    "verified",
+    "quarantined",
+    "released_undispatched",
+)
+
+
+def reservation_lifecycle_snapshot(database, *, now=None):
+    """Observational durable reservation lifecycle from SQLite ledger only."""
+    stamp = time.time() if now is None else float(now)
+    counts = {state: 0 for state in RESERVATION_LIFECYCLE_STATES}
+    active = []
+    history = []
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            recovery_reservation_schema(db)
+            for target, incident, generation, dispatch, created, state in db.execute(
+                "SELECT target,incident,generation,dispatch,created,state FROM recovery_reservations ORDER BY created"
+            ):
+                counts[state] = counts.get(state, 0) + 1
+                active.append(
+                    {
+                        "target": target,
+                        "incident": incident,
+                        "generation": generation,
+                        "dispatch": dispatch,
+                        "created": created,
+                        "state": state,
+                        "durable": True,
+                    }
+                )
+            for row in db.execute(
+                "SELECT target,incident,generation,dispatch,state,observed FROM recovery_reservation_history ORDER BY seq DESC LIMIT 50"
+            ):
+                history.append(
+                    {
+                        "target": row[0],
+                        "incident": row[1],
+                        "generation": row[2],
+                        "dispatch": row[3],
+                        "state": row[4],
+                        "observed": row[5],
+                        "durable": True,
+                    }
+                )
+                if row[4] in counts:
+                    pass
+    except sqlite3.Error as exc:
+        return {
+            "ok": False,
+            "reason": "reservation_ledger_unavailable",
+            "detail": type(exc).__name__,
+            "in_memory": False,
+            "observed": stamp,
+        }
+    return {
+        "ok": True,
+        "counts": counts,
+        "active": active,
+        "recent_history": history,
+        "states": list(RESERVATION_LIFECYCLE_STATES),
+        "in_memory": False,
+        "durable_ledger": True,
+        "observed": stamp,
+        "phase": 32,
+    }

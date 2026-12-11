@@ -37,6 +37,8 @@ Phase XXX: real collectors via `production_adapter_runtime` (RouterOS REST bundl
 
 Phase XXXI: WAN enrollment mandatory; family from enrollment only (no substring); independent management probe; DNS rejects expected→observed echo; QNAP auth_probe collector; Homebridge enrolled health_url; admission_token binds execution/maintenance; Mode 1 planning/admitted/executing/verified distinctions. Physical writes remain NO-GO; `PRODUCTION_*` empty.
 
+Phase XXXII: Technitium autonomous recovery 21-step + safety (`technitium_autonomous_recovery`); registered `technitium-enrolled-start` software contract (not PRODUCTION_*); durable lock release; operating mode rename Autonomous/Automatic/Monitoring Only; durable reservation lifecycle snapshot; deploy readiness checklist. Physical writes remain NO-GO; `PRODUCTION_*` empty.
+
 | Operator asset | Monitor | Auth | Diagnostics | Recovery transport | Indep. verify | Rollback | Runtime | UI | Live accept |
 |----------------|---------|------|-------------|--------------------|---------------|----------|---------|----|-------------|
 | MikroTik CCR2004 / CRS310 / CRS328 | Partial | Enrollment | Partial | Fail-closed stubs | Partial | Lab only | Wired stubs | Partial | **Required** |

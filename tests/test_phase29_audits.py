@@ -431,10 +431,10 @@ class Phase29Audits(unittest.TestCase):
             now=self.now,
         )
         # Without admission kwargs, enrollment is required → deny.
-        self.assertEqual(integrated.get("phase"), 31)
+        self.assertEqual(integrated.get("phase"), 32)
         self.assertEqual(integrated["wan_admission"]["reason"], "wan_enrollment_required")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 31)
+        self.assertEqual(snap["phase"], 32)
         self.assertTrue(snap.get("worker_integrated_requires_engine_handoff"))
         self.assertFalse(snap["worker_integrated"])
 

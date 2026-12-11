@@ -1015,6 +1015,13 @@ def wan_mutation_guard(
     }
 
 
+TECHNITIUM_CONTRACT_TARGET = "technitium-enrolled-start"
+TECHNITIUM_CONTRACT_VERSION = "v1"
+TECHNITIUM_ENROLL_OPERATION = "start"
+TECHNITIUM_LOCK_GROUP = "technitium-36-23"
+TECHNITIUM_PEER_ADDRESSES = {"dns1": "192.168.7.36", "dns2": "192.168.7.23"}
+
+
 def technitium_acquire_redundancy_lock(
     database: str,
     *,
@@ -1049,7 +1056,7 @@ def technitium_acquire_redundancy_lock(
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             "SELECT peer,dispatch,fence_token,expires FROM technitium_redundancy_locks WHERE group_id=?",
-            ("technitium-36-23",),
+            (TECHNITIUM_LOCK_GROUP,),
         ).fetchone()
         if row and float(row[3]) > stamp and (row[0], row[1], row[2]) != (peer, dispatch, fence_token):
             return {
@@ -1069,17 +1076,61 @@ def technitium_acquire_redundancy_lock(
                 acquired=excluded.acquired,
                 expires=excluded.expires
             """,
-            ("technitium-36-23", peer, dispatch, fence_token, stamp, expires),
+            (TECHNITIUM_LOCK_GROUP, peer, dispatch, fence_token, stamp, expires),
         )
     return {
         "acquired": True,
         "reason": "ok",
-        "group_id": "technitium-36-23",
+        "group_id": TECHNITIUM_LOCK_GROUP,
         "peer": peer,
         "dispatch": dispatch,
         "fence_token": fence_token,
         "expires": expires,
     }
+
+
+def technitium_release_redundancy_lock(
+    database: str,
+    *,
+    peer: str,
+    dispatch: str,
+    fence_token: int,
+    now: float | None = None,
+    terminal_ok: bool = False,
+) -> dict:
+    """Release redundancy lock only after safe terminal outcome (PR32)."""
+    if terminal_ok is not True:
+        return {"released": False, "reason": "technitium_lock_requires_safe_terminal"}
+    if peer not in ("dns1", "dns2"):
+        return {"released": False, "reason": "technitium_peer_invalid"}
+    if not isinstance(dispatch, str) or len(dispatch) < 32:
+        return {"released": False, "reason": "dispatch_required"}
+    if type(fence_token) is not int or fence_token < 1:
+        return {"released": False, "reason": "fence_required"}
+    stamp = time.time() if now is None else float(now)
+    try:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT peer,dispatch,fence_token,expires FROM technitium_redundancy_locks WHERE group_id=?",
+                (TECHNITIUM_LOCK_GROUP,),
+            ).fetchone()
+            if row is None:
+                return {"released": True, "reason": "already_absent", "observed": stamp}
+            if (row[0], row[1], row[2]) != (peer, dispatch, fence_token):
+                return {
+                    "released": False,
+                    "reason": "technitium_lock_owner_mismatch",
+                    "lock_holder": row[1],
+                    "peer": row[0],
+                }
+            db.execute(
+                "DELETE FROM technitium_redundancy_locks WHERE group_id=? AND peer=? AND dispatch=? AND fence_token=?",
+                (TECHNITIUM_LOCK_GROUP, peer, dispatch, fence_token),
+            )
+    except sqlite3.Error:
+        return {"released": False, "reason": "technitium_lock_db_unavailable"}
+    return {"released": True, "reason": "ok", "peer": peer, "dispatch": dispatch, "observed": stamp}
 
 
 def technitium_redundancy_guard(
@@ -1114,8 +1165,10 @@ def technitium_redundancy_guard(
     act = (action or "").lower()
     if act == "zone_wipe":
         return {"allowed": False, "reason": "technitium_zone_wipe_forbidden", "authority": "none"}
-    disruptive = {"restart", "stop", "reconfigure", "force_reload"}
-    if act not in disruptive:
+    # Start-only contracted recovery: restart of a stopped peer maps to enrolled start.
+    if act in ("stop", "reconfigure", "force_reload"):
+        return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
+    if act not in ("restart", "start"):
         return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
     if enrollment_ok is not None or lock_holder is not None or request_id is not None:
         # Explicitly reject trusting caller admission fields.
@@ -1127,16 +1180,13 @@ def technitium_redundancy_guard(
             }
     if requested_peer not in ("dns1", "dns2"):
         return {"allowed": False, "reason": "technitium_peer_invalid", "authority": "none"}
-    # No dedicated restart/stop/reconfigure contract exists in the software
-    # enrollment registry. A peer-health precheck must never grant admission.
     if enrollment_database is None:
         return {"allowed": False, "reason": "technitium_enrollment_required", "authority": "none"}
     from .enrollment_lifecycle import computed_contract_digest
-    digest = computed_contract_digest("technitium", "v1")
+
+    digest = computed_contract_digest(TECHNITIUM_CONTRACT_TARGET, TECHNITIUM_CONTRACT_VERSION)
     if not digest:
         return {"allowed": False, "reason": "technitium_contract_not_registered", "authority": "none"}
-    if act == "force_reload":
-        return {"allowed": False, "reason": "technitium_action_not_contracted", "authority": "none"}
     if not callable(emergency_stop_probe):
         return {"allowed": False, "reason": "emergency_stop_evidence_required", "authority": "none"}
     # 1–4: trusted identity + accepted op + enrollment + fence/dispatch.
@@ -1151,10 +1201,10 @@ def technitium_redundancy_guard(
 
         enrolled = require_execution_enrollment(
             enrollment_database,
-            target="technitium",
-            version="v1",
+            target=TECHNITIUM_CONTRACT_TARGET,
+            version=TECHNITIUM_CONTRACT_VERSION,
             resource_id=resource_id,
-            operation=act,
+            operation=TECHNITIUM_ENROLL_OPERATION,
             contract_sha256=digest,
             device_id=device_id,
             release_commit_sha=release_commit_sha,
@@ -1249,10 +1299,10 @@ def technitium_redundancy_guard(
 
         enrolled2 = require_execution_enrollment(
             enrollment_database,
-            target="technitium",
-            version="v1",
+            target=TECHNITIUM_CONTRACT_TARGET,
+            version=TECHNITIUM_CONTRACT_VERSION,
             resource_id=resource_id,
-            operation=act,
+            operation=TECHNITIUM_ENROLL_OPERATION,
             contract_sha256=digest,
             device_id=device_id,
             release_commit_sha=release_commit_sha,
@@ -1273,9 +1323,13 @@ def technitium_redundancy_guard(
         "authority": "none",
         "lock": lock,
         "peer": requested_peer,
+        "peer_address": TECHNITIUM_PEER_ADDRESSES.get(requested_peer),
         "healthy_peer": other_key,
         "peer_evidence": other,
+        "contract_target": TECHNITIUM_CONTRACT_TARGET,
+        "enroll_operation": TECHNITIUM_ENROLL_OPERATION,
         "mutation_pending_engine": True,
+        "binds_execution": True,
     }
 
 

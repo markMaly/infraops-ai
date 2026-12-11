@@ -425,11 +425,20 @@ def continuous_worker_adapter_tick(
             block_reason = "no_runnable_incident"
         elif wan_admission is not None and wan_admission.get("allowed") is not True:
             block_reason = "wan_admission_denied"
-        elif tech_admission is not None and tech_admission.get("allowed") is not True:
+        elif (
+            tech_admission is not None
+            and tech_admission.get("allowed") is not True
+            and execution.get("technitium_autonomous") is not True
+        ):
             block_reason = "technitium_admission_denied"
-        elif (next_adapter in guarded_adapters or requested_adapter in guarded_adapters
-              or wan_admission is not None or tech_admission is not None):
+        elif (
+            (next_adapter in guarded_adapters or requested_adapter in guarded_adapters
+             or wan_admission is not None or tech_admission is not None)
+            and execution.get("technitium_autonomous") is not True
+        ):
             block_reason = "guarded_transport_binding_required"
+        elif execution.get("technitium_autonomous") is True and requested_adapter != "technitium":
+            block_reason = "technitium_autonomous_adapter_required"
         elif next_adapter != requested_adapter:
             block_reason = "execution_adapter_mismatch"
         elif (next_case.get("incident", next_case.get("id")) != execution.get("incident")
@@ -457,6 +466,36 @@ def continuous_worker_adapter_tick(
                 "binds_execution": False,
                 "planner_authorize_mutation": False,
             }
+        elif execution.get("technitium_autonomous") is True:
+            from .technitium_autonomous_recovery import execute_technitium_autonomous_recovery
+
+            tech_kwargs = execution.get("technitium") if isinstance(execution.get("technitium"), dict) else (tech or {})
+            execution_result = execute_technitium_autonomous_recovery(
+                lock_database=tech_kwargs.get("database") or execution.get("fence_database"),
+                enrollment_database=execution["enrollment_database"],
+                requested_peer=tech_kwargs.get("requested_peer") or "dns1",
+                action=tech_kwargs.get("action") or "restart",
+                dispatch=execution["dispatch"] if len(str(execution["dispatch"])) >= 32 else tech_kwargs.get("dispatch") or execution["dispatch"],
+                fence_token=execution["fence_token"],
+                device_id=execution["device_id"],
+                resource_id=tech_kwargs.get("resource_id") or (next_case or {}).get("resource_id") or "systemd:technitium.service",
+                release_commit_sha=execution["release_commit_sha"],
+                independent_peer_probe=tech_kwargs.get("independent_peer_probe"),
+                emergency_stop_probe=tech_kwargs.get("emergency_stop_probe") or execution.get("test_stop_probe") or (lambda: False),
+                transport=execution["transport"],
+                fence_database=execution["fence_database"],
+                ledger_database=execution["ledger_database"],
+                incident=execution["incident"],
+                generation=execution["generation"],
+                expected_owner=execution["expected_owner"],
+                independent_verifier=execution.get("independent_verifier"),
+                expected_record=tech_kwargs.get("expected_record"),
+                topology_generation=tech_kwargs.get("topology_generation"),
+                peer_action_other=tech_kwargs.get("peer_action_other"),
+                test_stop_probe=execution.get("test_stop_probe"),
+                rollback_on_failure=execution.get("rollback_on_failure", True),
+                now=stamp,
+            )
         else:
             execution_result = continuous_worker_drive_accepted_recovery(
                 plan={**schedule, "authorize_mutation": False, "admission_token": token},
@@ -477,12 +516,19 @@ def continuous_worker_adapter_tick(
                 rollback_on_failure=execution.get("rollback_on_failure", True),
             )
 
-    # PR31-AUD-007: Mode 1 continuous-worker phase distinctions.
+    # PR31/PR32: Mode 1 continuous-worker phase distinctions + renamed operating modes.
+    from .operating_modes import resolve_operating_mode
+
     mode1 = {
         "planning": True,
         "admitted": bool(
             (wan_admission and wan_admission.get("allowed") is True)
             or (tech_admission and tech_admission.get("allowed") is True)
+            or (
+                execution_result
+                and execution_result.get("admission")
+                and execution_result["admission"].get("allowed") is True
+            )
         ),
         "executing": bool(
             execution_result
@@ -495,6 +541,11 @@ def continuous_worker_adapter_tick(
         ),
         "authorize_mutation": False,
     }
+    operating = resolve_operating_mode(
+        mode="mode1",
+        rollback_on_failure=(execution or {}).get("rollback_on_failure", True) if isinstance(execution, dict) else True,
+        mutations=True,
+    )
 
     return {
         "schedule": schedule,
@@ -504,6 +555,7 @@ def continuous_worker_adapter_tick(
         "technitium_admission": tech_admission,
         "execution": execution_result,
         "mode1": mode1,
+        "operating_mode": operating,
         "next_adapter": next_adapter,
         "worker_adapter_order": list(WORKER_ADAPTER_ORDER),
         "service_secondary_order": list(SERVICE_SECONDARY_ORDER),
@@ -512,14 +564,18 @@ def continuous_worker_adapter_tick(
         "mode1_required": True,
         "worker_integrated": False,  # This helper is not generated-runtime acceptance.
         "engine_handoff_observed": bool(
-            execution_result and execution_result.get("handoff") == "execute_supported_software_adapter"
+            execution_result
+            and (
+                execution_result.get("handoff") == "execute_supported_software_adapter"
+                or execution_result.get("phase") == 32
+            )
         ),
         "production_registries_empty": (
             PRODUCTION_ROLLBACK_ADAPTERS == {} and PRODUCTION_MULTI_STEP_PLANS == {}
         ),
         "authority": "none",
         "automatic_write": False,
-        "phase": 31,
+        "phase": 32,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
     }
@@ -528,13 +584,17 @@ def continuous_worker_adapter_tick(
 def phase29_adapter_snapshot() -> dict:
     """Observational snapshot (XXIX preserved; XXIX→XXX worker_integrated meaning updated)."""
     base = adapter_priority_snapshot()
-    base["phase"] = 31
+    from .operating_modes import CANONICAL_OPERATING_MODES
+
+    base["phase"] = 32
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
     base["worker_integrated"] = False  # True only when execution handoff exercised
     base["worker_integrated_requires_engine_handoff"] = True
     base["wan_guard"] = "wan_mutation_guard"
     base["technitium_guard"] = "technitium_redundancy_guard"
+    base["technitium_autonomous"] = "technitium_autonomous_recovery"
     base["collectors"] = "production_adapter_runtime"
+    base["operating_modes"] = list(CANONICAL_OPERATING_MODES)
     base["physical_capabilities"] = list(physical_recovery_capabilities().keys())
     return base
 
