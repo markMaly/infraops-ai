@@ -1,7 +1,7 @@
 # Phase XXXIII status — BUG-001..007 + durable DNS / deploy enforcement
 
 **Audited start HEAD:** `7431d05e04d3effc31f5c05d80d55201bff822f1`  
-**Software tip:** _(pending push)_  
+**Software tip:** `312ae719a60b214437f72898027eb7f9b818f682`  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-11 22:10 CET (Europe/Bratislava)  
