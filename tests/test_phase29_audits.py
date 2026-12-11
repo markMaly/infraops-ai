@@ -92,7 +92,8 @@ class Phase29Audits(unittest.TestCase):
             fence_token=1,
             now=self.now,
         )
-        self.assertEqual(unknown_target["reason"], "wan_target_unknown")
+        self.assertFalse(unknown_target["allowed"])
+        self.assertEqual(unknown_target["reason"], "wan_enrollment_target_mismatch")
         empty = self._guard(
             [
                 self._wan("starlink", "starlink", status="down"),
@@ -253,7 +254,7 @@ class Phase29Audits(unittest.TestCase):
             requested_peer="dns1",
             action="restart",
             dispatch=dispatch_a,
-            fence_token=3,
+            fence_token=1,
             independent_peer_probe=probe,
             now=self.now,
         )
@@ -273,7 +274,7 @@ class Phase29Audits(unittest.TestCase):
             database,
             peer="dns1",
             dispatch=dispatch_a,
-            fence_token=3,
+            fence_token=1,
             now=self.now + 2,
         )
         self.assertTrue(renew["acquired"])
