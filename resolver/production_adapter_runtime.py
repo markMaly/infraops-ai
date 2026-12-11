@@ -236,112 +236,74 @@ def collect_technitium_peer(
     topology_generation: int | None = None,
     now: float | None = None,
 ) -> dict:
-    """Independent Technitium peer evidence with identity/address/timestamp binding."""
-    stamp = time.time() if now is None else float(now)
+    """Validate observed DNS evidence without manufacturing missing fields."""
+    import math
+
     meta = TECHNITIUM_PEER_IDENTITY.get(peer)
+    base = {"peer": peer, "authority": "none", "automatic_write": False,
+            "peer_healthy": False, "zone_wipe_forbidden": True}
     if meta is None:
-        return {
-            "peer": peer,
-            "status": "Unsupported",
-            "reason": "technitium_peer_invalid",
-            "authority": "none",
-        }
-    expected = expected_record if isinstance(expected_record, dict) else {}
-    if probe is None:
-        return {
-            "peer": peer,
-            "identity": meta["label"],
-            "address": meta["address"],
-            "status": "Not configured",
-            "reason": "independent_probe_required",
-            "udp_ok": None,
-            "tcp_ok": None,
-            "peer_healthy": None,
-            "observed": stamp,
-            "topology_generation": topology_generation,
-            "authority": "none",
-        }
+        return {**base, "status": "Unsupported", "reason": "technitium_peer_invalid"}
+    if not callable(probe):
+        return {**base, "status": "Not configured", "reason": "independent_probe_required"}
     try:
         raw = probe(peer)
     except Exception as exc:
-        return {
-            "peer": peer,
-            "identity": meta["label"],
-            "address": meta["address"],
-            "status": "Unreachable",
-            "reason": type(exc).__name__,
-            "udp_ok": False,
-            "tcp_ok": False,
-            "peer_healthy": False,
-            "observed": stamp,
-            "topology_generation": topology_generation,
-            "authority": "none",
-        }
+        return {**base, "status": "Unreachable", "reason": type(exc).__name__}
     if not isinstance(raw, dict):
-        return {
-            "peer": peer,
-            "identity": meta["label"],
-            "address": meta["address"],
-            "status": "Unknown",
-            "reason": "probe_payload_invalid",
-            "observed": stamp,
-            "authority": "none",
-        }
-    udp_ok = raw.get("udp_ok") is True
-    tcp_ok = raw.get("tcp_ok") is True
-    # PR31-AUD-004: observed answers come only from the probe — never fill from expected.
-    address = raw.get("address")
-    if not isinstance(address, str) or not address:
-        address = meta["address"]
-    observed_name = raw.get("name") if isinstance(raw.get("name"), str) else None
-    observed_a = raw.get("observed_a") if isinstance(raw.get("observed_a"), str) else None
-    if observed_a is None and isinstance(raw.get("answer_a"), str):
-        observed_a = raw.get("answer_a")
-    # Reject probes that echo expected_* fields as if they were observations.
-    if "expected_a" in raw and "observed_a" not in raw and "answer_a" not in raw:
-        return {
-            "peer": peer,
-            "identity": meta["label"],
-            "address": address,
-            "status": "Unknown",
-            "reason": "dns_expected_echoed_as_observed",
-            "udp_ok": udp_ok,
-            "tcp_ok": tcp_ok,
-            "peer_healthy": False,
-            "observed": stamp,
-            "authority": "none",
-        }
-    expected_name = expected.get("name") if isinstance(expected.get("name"), str) else None
-    expected_a = expected.get("expected_a") if isinstance(expected.get("expected_a"), str) else None
-    record_match = None
-    if expected_name is not None or expected_a is not None:
-        record_match = observed_name == expected_name and observed_a == expected_a
-    peer_healthy = (
-        udp_ok
-        and tcp_ok
-        and raw.get("peer_healthy") is not False
-        and (record_match is not False)
-    )
-    return {
-        "peer": peer,
-        "identity": meta["label"],
-        "address": address,
-        "udp_ok": udp_ok,
-        "tcp_ok": tcp_ok,
-        "peer_healthy": peer_healthy,
+        return {**base, "status": "Unknown", "reason": "probe_payload_invalid"}
+
+    stamp = time.time() if now is None else now
+    expected = expected_record if isinstance(expected_record, dict) else {}
+    observed = raw.get("observed")
+    generation = raw.get("topology_generation")
+    name = raw.get("name")
+    answer = raw.get("observed_a", raw.get("answer_a"))
+    expected_name = expected.get("name")
+    expected_a = expected.get("expected_a")
+    result = {
+        **base,
+        "identity": raw.get("identity"),
+        "address": raw.get("address"),
+        "udp_ok": raw.get("udp_ok") is True,
+        "tcp_ok": raw.get("tcp_ok") is True,
         "expected_record": expected_name,
         "expected_a": expected_a,
-        "observed_record": observed_name,
-        "observed_a": observed_a,
-        "record_match": record_match,
-        "observed": stamp if raw.get("observed") is None else raw.get("observed"),
-        "topology_generation": topology_generation if raw.get("topology_generation") is None else raw.get("topology_generation"),
-        "provenance": "independent_dns_probe",
-        "zone_wipe_forbidden": True,
-        "status": "ok" if peer_healthy else "Degraded",
-        "authority": "none",
-        "automatic_write": False,
+        "observed_record": name,
+        "observed_a": answer,
+        "observed": observed,
+        "topology_generation": generation,
+        "verifier_id": raw.get("verifier_id"),
+        "record_match": False,
+        "status": "Degraded",
     }
+    reason = None
+    if "expected_a" in raw and answer is None:
+        reason = "dns_expected_echoed_as_observed"
+    elif not result["udp_ok"] or not result["tcp_ok"] or raw.get("peer_healthy") is not True:
+        reason = "dns_transport_unhealthy"
+    elif raw.get("identity") != meta["label"] or raw.get("address") != meta["address"]:
+        reason = "dns_peer_identity_mismatch"
+    elif (type(stamp) not in (int, float) or not math.isfinite(stamp)
+          or type(observed) not in (int, float) or not math.isfinite(observed)
+          or not 0 <= stamp - observed <= 15):
+        reason = "dns_observation_stale_or_missing"
+    elif (type(topology_generation) is not int or topology_generation < 1
+          or type(generation) is not int or generation != topology_generation):
+        reason = "dns_topology_generation_mismatch"
+    elif not isinstance(raw.get("verifier_id"), str) or not raw["verifier_id"].strip():
+        reason = "dns_verifier_identity_required"
+    elif (not isinstance(expected_name, str) or not expected_name
+          or not isinstance(expected_a, str) or not expected_a):
+        reason = "dns_expected_record_required"
+    elif (name != expected_name or answer != expected_a
+          or raw.get("udp_answer_a") != expected_a
+          or raw.get("tcp_answer_a") != expected_a):
+        reason = "dns_record_mismatch"
+    if reason:
+        return {**result, "reason": reason}
+    return {**result, "peer_healthy": True, "record_match": True,
+            "status": "ok", "provenance": "independent_dns_probe"}
 
 
 def collect_zyxel(*, database: str | None = None, now: float | None = None) -> dict:
