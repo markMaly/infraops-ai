@@ -67,6 +67,12 @@ def mode1_automatic_rollback_authorized(
     spec = contracts.SOFTWARE_ROLLBACK_SPECS.get((target, version))
     if spec is None:
         return {"allowed": False, "reason": "unknown_software_contract"}
+    if spec.rollback_operation in (None, "", "none", "no_stop"):
+        return {
+            "allowed": False,
+            "reason": "technitium_generic_rollback_forbidden",
+            "rollback_operation": spec.rollback_operation,
+        }
     start = enroll.require_execution_enrollment(
         enrollment_database,
         target=target,

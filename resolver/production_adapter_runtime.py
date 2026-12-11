@@ -813,6 +813,7 @@ def continuous_worker_drive_accepted_recovery(
     independent_verifier: Callable,
     test_stop_probe: Callable[[], bool] | None = None,
     rollback_on_failure: bool = True,
+    defer_verified_finalize: bool = False,
 ) -> dict:
     """Hand planner recommendation to existing Mode 1 execution engine.
 
@@ -830,6 +831,10 @@ def continuous_worker_drive_accepted_recovery(
         }
     from .phase24_runtime_integration import execute_supported_software_adapter
 
+    # BUG-XXXIV-006: Technitium start-only — never arm generic stop rollback.
+    if adapter_id == "technitium":
+        rollback_on_failure = False
+        defer_verified_finalize = True
     result = execute_supported_software_adapter(
         adapter_id=adapter_id,
         transport=transport,
@@ -846,6 +851,7 @@ def continuous_worker_drive_accepted_recovery(
         independent_verifier=independent_verifier,
         test_stop_probe=test_stop_probe,
         rollback_on_failure=rollback_on_failure,
+        defer_verified_finalize=defer_verified_finalize,
     )
     return {
         **result,

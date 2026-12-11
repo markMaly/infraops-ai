@@ -507,7 +507,7 @@ def continuous_worker_adapter_tick(
                     topology_generation=tech_kwargs.get("topology_generation"),
                     peer_action_other=tech_kwargs.get("peer_action_other"),
                     test_stop_probe=execution.get("test_stop_probe"),
-                    rollback_on_failure=execution.get("rollback_on_failure", True),
+                    rollback_on_failure=False,
                     now=stamp,
                     reservation_database=tech_kwargs.get("reservation_database") or execution.get("reservation_database"),
                 )
@@ -607,7 +607,7 @@ def continuous_worker_adapter_tick(
         ),
         "authority": "none",
         "automatic_write": False,
-        "phase": 33,
+        "phase": 34,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
     }
@@ -618,7 +618,7 @@ def phase29_adapter_snapshot() -> dict:
     base = adapter_priority_snapshot()
     from .operating_modes import CANONICAL_OPERATING_MODES
 
-    base["phase"] = 33
+    base["phase"] = 34
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
     base["worker_integrated"] = False  # True only when execution handoff exercised
     base["worker_integrated_requires_engine_handoff"] = True

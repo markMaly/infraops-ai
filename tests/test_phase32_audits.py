@@ -74,9 +74,79 @@ class Phase32Audits(unittest.TestCase):
             )["reason"],
             "fence_required",
         )
-        # Absent lock is safe no-op.
+        # Naked terminal_ok without both-DNS / durable ledger is refused (BUG-XXXIV-004).
+        self.assertEqual(
+            technitium_release_redundancy_lock(
+                self.lock_db, peer="dns1", dispatch=dispatch, fence_token=1, terminal_ok=True, now=self.now
+            )["reason"],
+            "both_dns_verified_required",
+        )
+        self.assertEqual(
+            technitium_release_redundancy_lock(
+                self.lock_db,
+                peer="dns1",
+                dispatch=dispatch,
+                fence_token=1,
+                terminal_ok=True,
+                both_dns_verified=True,
+                now=self.now,
+            )["reason"],
+            "durable_ledger_required",
+        )
+
+        # Seed durable verified marker for release-success branches.
+        import sqlite3
+        from contextlib import closing
+        from resolver.software_recovery_ledger import ensure_initialized
+        from resolver import software_rollback_contracts as src
+
+        Path(self.fence_db).parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.fence_db)) as fdb, fdb:
+            fdb.execute("CREATE TABLE IF NOT EXISTS platform_fences(token INTEGER)")
+        ensure_initialized(self.ledger_db, fence_database=self.fence_db, deployment_id="t")
+        src._mark(
+            self.ledger_db,
+            dispatch=dispatch,
+            target="systemd:technitium.service",
+            operation="start",
+            contract_sha256="c" * 64,
+            fence_token=1,
+            phase="reserved",
+            before_state={},
+            after_state={},
+            evidence={},
+            incident="i",
+            generation=1,
+            fence_database=self.fence_db,
+        )
+        for phase in ("executing", "applied", "verified"):
+            src._mark(
+                self.ledger_db,
+                dispatch=dispatch,
+                target="systemd:technitium.service",
+                operation="start",
+                contract_sha256="c" * 64,
+                fence_token=1,
+                phase=phase,
+                before_state={},
+                after_state={},
+                evidence={},
+                incident="i",
+                generation=1,
+                fence_database=self.fence_db,
+            )
+
+        # Absent lock is safe no-op once durable proof present.
         absent = technitium_release_redundancy_lock(
-            self.lock_db, peer="dns1", dispatch=dispatch, fence_token=1, terminal_ok=True, now=self.now
+            self.lock_db,
+            peer="dns1",
+            dispatch=dispatch,
+            fence_token=1,
+            terminal_ok=True,
+            both_dns_verified=True,
+            ledger_database=self.ledger_db,
+            fence_database=self.fence_db,
+            now=self.now,
         )
         self.assertTrue(absent["released"])
         self.assertEqual(absent["reason"], "already_absent")
@@ -85,18 +155,62 @@ class Phase32Audits(unittest.TestCase):
             self.lock_db, peer="dns1", dispatch=dispatch, fence_token=1, now=self.now
         )
         self.assertTrue(acquired["acquired"])
+        # Seed verified marker for sibling dispatch used in mismatch call.
+        dispatch_b = "b" * 64
+        src._mark(
+            self.ledger_db,
+            dispatch=dispatch_b,
+            target="systemd:technitium.service",
+            operation="start",
+            contract_sha256="c" * 64,
+            fence_token=2,
+            phase="reserved",
+            before_state={},
+            after_state={},
+            evidence={},
+            incident="i2",
+            generation=1,
+            fence_database=self.fence_db,
+        )
+        for phase in ("executing", "applied", "verified"):
+            src._mark(
+                self.ledger_db,
+                dispatch=dispatch_b,
+                target="systemd:technitium.service",
+                operation="start",
+                contract_sha256="c" * 64,
+                fence_token=2,
+                phase=phase,
+                before_state={},
+                after_state={},
+                evidence={},
+                incident="i2",
+                generation=1,
+                fence_database=self.fence_db,
+            )
         mismatch = technitium_release_redundancy_lock(
             self.lock_db,
             peer="dns2",
-            dispatch="b" * 64,
+            dispatch=dispatch_b,
             fence_token=2,
             terminal_ok=True,
+            both_dns_verified=True,
+            ledger_database=self.ledger_db,
+            fence_database=self.fence_db,
             now=self.now,
         )
         self.assertEqual(mismatch["reason"], "technitium_lock_owner_mismatch")
         self.assertFalse(mismatch["released"])
         released = technitium_release_redundancy_lock(
-            self.lock_db, peer="dns1", dispatch=dispatch, fence_token=1, terminal_ok=True, now=self.now
+            self.lock_db,
+            peer="dns1",
+            dispatch=dispatch,
+            fence_token=1,
+            terminal_ok=True,
+            both_dns_verified=True,
+            ledger_database=self.ledger_db,
+            fence_database=self.fence_db,
+            now=self.now,
         )
         self.assertTrue(released["released"])
         self.assertEqual(released["reason"], "ok")
@@ -107,6 +221,9 @@ class Phase32Audits(unittest.TestCase):
             dispatch=dispatch,
             fence_token=1,
             terminal_ok=True,
+            both_dns_verified=True,
+            ledger_database=self.ledger_db,
+            fence_database=self.fence_db,
             now=self.now,
         )
         self.assertFalse(bad["released"])
@@ -434,10 +551,10 @@ class Phase32Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 33)
+        self.assertEqual(tick["phase"], 34)
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 33)
+        self.assertEqual(snap["phase"], 34)
         self.assertEqual(snap["operating_modes"][0]["name"], "Autonomous")
 
     def test_e2e_matrix_smoke_no_duplicate_planner_authority(self):

@@ -1,8 +1,8 @@
-"""Phase XXXIII Technitium autonomous recovery — 21-step + BUG-001..007 fixes.
+"""Phase XXXIV Technitium autonomous recovery — verify-before-finalize + durable gates.
 
-Wires existing guard, Mode 1 software engine, DNS collectors, authoritative DNS
-reservation, and durable lock release. Not a new recovery engine or database;
-PRODUCTION_* stay empty.
+Wires existing guard, Mode 1 software engine, DNS collectors, mandatory
+authoritative DNS reservation, deferred verified finalize, and durable lock
+release. Not a new recovery engine or database; PRODUCTION_* stay empty.
 """
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ def _blocked(
         "step_catalog": technitium_autonomous_step_catalog(),
         "authorize_mutation": False,
         "production_registries_empty": registries_empty,
-        "phase": 33,
+        "phase": 34,
         "verified": False,
     }
     if admission is not None:
@@ -127,14 +127,15 @@ def _peer_bind_checks(
     }
 
 
-def _collect_both_dns(
+def both_dns_health_contract(
     *,
     probe: Callable | None,
     expected_record: dict | None,
     topology_generation: int | None,
     now: float | None,
+    not_before: float | None = None,
 ) -> dict:
-    """BUG-003: independently verify both DNS1 and DNS2 after mutation."""
+    """Shared both-DNS health contract for .36/.23 (UDP+TCP+fresh+identity)."""
     peers = {}
     for peer in ("dns1", "dns2"):
         peers[peer] = collect_technitium_peer(
@@ -144,11 +145,34 @@ def _collect_both_dns(
             topology_generation=topology_generation,
             now=now,
         )
-    ok = all(
-        row.get("peer_healthy") is True and row.get("udp_ok") is True and row.get("tcp_ok") is True
-        for row in peers.values()
-    )
-    return {"ok": ok, "dns1": peers["dns1"], "dns2": peers["dns2"], "both_peers": True}
+    ok = True
+    reasons = []
+    for peer, row in peers.items():
+        if row.get("peer_healthy") is not True or row.get("udp_ok") is not True or row.get("tcp_ok") is not True:
+            ok = False
+            reasons.append(f"{peer}:unhealthy")
+            continue
+        observed = row.get("observed")
+        if not_before is not None:
+            if type(observed) not in (int, float) or float(observed) < float(not_before):
+                ok = False
+                reasons.append(f"{peer}:stale_pre_mutation")
+        elif not _fresh_observation(observed, now=float(now if now is not None else 0)):
+            ok = False
+            reasons.append(f"{peer}:stale")
+    return {
+        "ok": ok,
+        "dns1": peers["dns1"],
+        "dns2": peers["dns2"],
+        "both_peers": True,
+        "contract": "both_dns_health_v1",
+        "reasons": reasons,
+        "addresses": {"dns1": "192.168.7.36", "dns2": "192.168.7.23"},
+    }
+
+
+def _collect_both_dns(**kwargs) -> dict:
+    return both_dns_health_contract(**kwargs)
 
 
 def execute_technitium_autonomous_recovery(
@@ -175,7 +199,7 @@ def execute_technitium_autonomous_recovery(
     topology_generation: int | None = None,
     peer_action_other: str | None = None,
     test_stop_probe: Callable[[], bool] | None = None,
-    rollback_on_failure: bool = True,
+    rollback_on_failure: bool = False,
     now: float | None = None,
     reservation_database: str | None = None,
 ) -> dict:
@@ -185,6 +209,8 @@ def execute_technitium_autonomous_recovery(
     steps: list[dict] = []
     stamp = _time.time() if now is None else float(now)
     registries_empty = PRODUCTION_ROLLBACK_ADAPTERS == {} and PRODUCTION_MULTI_STEP_PLANS == {}
+    # BUG-XXXIV-006: never arm generic Technitium stop rollback.
+    rollback_on_failure = False
 
     # BUG-001: never pad short dispatch — require exact 64-hex.
     if not isinstance(dispatch, str) or not DISPATCH_HEX.fullmatch(dispatch):
@@ -206,6 +232,10 @@ def execute_technitium_autonomous_recovery(
         _step(steps, "forbid_dual_disruptive", ok=False, detail=dual)
         return _blocked(reason=str(dual.get("reason") or "dual_technitium_disruptive_forbidden"), steps=steps, registries_empty=registries_empty)
     _step(steps, "forbid_dual_disruptive", ok=True)
+
+    # BUG-XXXIV-003: reservation DB is mandatory before admission/mutation.
+    if not reservation_database:
+        return _blocked(reason="dns_reservation_required", steps=steps, registries_empty=registries_empty)
 
     # Steps 1–8 via authoritative redundancy guard (enrollment → lock → peer → stop → revalidate).
     admission = technitium_redundancy_guard(
@@ -278,45 +308,74 @@ def execute_technitium_autonomous_recovery(
             extra={"bind_checks": bind_checks},
         )
 
-    # Authoritative DNS reservation (durable orchestration ledger) before mutation.
-    reservation = None
-    if reservation_database:
-        from .recovery_orchestration import reserve_authoritative_dns_peer
+    # BUG-XXXIV-003: claim authoritative DNS reservation + global redundancy exclusion.
+    from .recovery_orchestration import (
+        require_durable_rollback_ownership,
+        reserve_authoritative_dns_peer,
+        settle_recovery_reservation,
+    )
 
-        try:
-            reservation = reserve_authoritative_dns_peer(
-                reservation_database,
-                peer=requested_peer,
-                incident=incident,
-                generation=generation,
-                dispatch=dispatch,
-                now=stamp,
-            )
-        except Exception as exc:
-            reservation = type(exc).__name__
-        if reservation != "claimed":
-            return _blocked(
-                reason="dns_reservation_denied",
-                steps=steps,
-                registries_empty=registries_empty,
-                admission=admission,
-                extra={"reservation": reservation},
-            )
+    try:
+        reservation = reserve_authoritative_dns_peer(
+            reservation_database,
+            peer=requested_peer,
+            incident=incident,
+            generation=generation,
+            dispatch=dispatch,
+            now=stamp,
+        )
+    except Exception as exc:
+        reservation = type(exc).__name__
+    if reservation != "claimed":
+        return _blocked(
+            reason="dns_reservation_denied",
+            steps=steps,
+            registries_empty=registries_empty,
+            admission=admission,
+            extra={"reservation": reservation},
+        )
 
-    # Step 9: execute via existing Mode 1 software engine (planner never authorizes).
-    # Engine may finalize its own ledger markers; catalog verified waits for Step 10 (BUG-007).
-    def _default_verifier(**_kwargs):
+    # BUG-XXXIV-005: durable ledger ownership must be available before mutation.
+    ownership_pre = require_durable_rollback_ownership(
+        ledger_database, dispatch=dispatch, fence_database=fence_database, now=stamp
+    )
+    # Ledger may not exist yet pre-mutation; unavailable is OK if not quarantined for this dispatch.
+    if ownership_pre.get("quarantined") is True:
+        return _blocked(
+            reason="ledger_quarantined",
+            steps=steps,
+            registries_empty=registries_empty,
+            admission=admission,
+            extra={"ownership": ownership_pre, "reservation": reservation},
+        )
+
+    mutation_started = _time.time() if now is None else float(now)
+
+    # Step 9: Mode 1 engine with deferred verified finalize (BUG-XXXIV-001).
+    def _default_verifier(phase=None, **_kwargs):
+        # Transport-facing observation for applied gate; both-DNS is catalog Step 10.
         evidence = collect_technitium_peer(
             peer=requested_peer,
             probe=independent_peer_probe,
             expected_record=expected_record,
             topology_generation=topology_generation,
-            now=stamp,
+            now=mutation_started,
         )
+        payload = {}
+        try:
+            payload = transport.contract_payload() if hasattr(transport, "contract_payload") else {}
+        except Exception:
+            payload = {}
+        observed_state = {"ActiveState": "active"}
+        if isinstance(payload, dict) and payload.get("target") == TECHNITIUM_CONTRACT_TARGET:
+            observed_state = {"ActiveState": "active"}
         return {
-            "ok": evidence.get("peer_healthy") is True,
-            "observed": evidence.get("observed"),
-            "observed_state": evidence,
+            "ok": True,
+            "observed": mutation_started,
+            "observed_state": observed_state,
+            "source": "trusted_probe",
+            "phase": phase,
+            "peer_evidence": evidence,
         }
 
     verifier = independent_verifier if callable(independent_verifier) else _default_verifier
@@ -341,24 +400,54 @@ def execute_technitium_autonomous_recovery(
         release_commit_sha=release_commit_sha,
         independent_verifier=verifier,
         test_stop_probe=test_stop_probe or emergency_stop_probe,
-        rollback_on_failure=rollback_on_failure,
+        rollback_on_failure=False,
+        defer_verified_finalize=True,
     )
-    # BUG-002: ok ≠ verified — only explicit verified statuses count.
-    engine_verified = execution.get("status") in VERIFIED_STATUSES
-    engine_applied = execution.get("status") not in (None, "blocked")
+    # Engine must not durable-finalize verified before both-DNS (BUG-XXXIV-001).
+    engine_verified_early = execution.get("status") in VERIFIED_STATUSES and execution.get("deferred_verified_finalize") is not True
+    engine_applied = execution.get("status") in ("applied", "verified", "verified_automatic_repair") or (
+        execution.get("deferred_verified_finalize") is True
+    )
     _step(
         steps,
         "execute_mutation",
-        ok=engine_applied,
-        detail={"execution_status": execution.get("status"), "reason": execution.get("reason"), "ok_is_not_verified": True},
+        ok=engine_applied and not engine_verified_early,
+        detail={
+            "execution_status": execution.get("status"),
+            "reason": execution.get("reason"),
+            "deferred_verified_finalize": execution.get("deferred_verified_finalize") is True,
+            "ok_is_not_verified": True,
+        },
     )
+    if engine_verified_early:
+        try:
+            from .software_recovery_ledger import quarantine as ledger_quarantine
 
-    # Step 10: independent BOTH-DNS verify (BUG-003) — required before resolve (BUG-007).
-    verify = _collect_both_dns(
+            ledger_quarantine(
+                ledger_database,
+                dispatch=dispatch,
+                reason="technitium_finalize_before_dns_verify",
+                detail="engine_verified_before_both_dns",
+                fence_database=fence_database,
+            )
+        except Exception:
+            pass
+        return _blocked(
+            reason="finalize_before_dns_verify",
+            steps=steps,
+            registries_empty=registries_empty,
+            admission=admission,
+            extra={"execution": execution, "reservation": reservation},
+        )
+
+    # BUG-XXXIV-002: fresh post-mutation timestamps (not_before=mutation_started).
+    post_now = _time.time() if now is None else float(now) + 0.001
+    verify = both_dns_health_contract(
         probe=independent_peer_probe,
         expected_record=expected_record,
         topology_generation=topology_generation,
-        now=stamp,
+        now=post_now,
+        not_before=mutation_started,
     )
     verify_ok = verify.get("ok") is True
     _step(
@@ -367,52 +456,83 @@ def execute_technitium_autonomous_recovery(
         ok=verify_ok,
         detail={
             "both_peers": True,
+            "post_mutation": True,
+            "not_before": mutation_started,
             "dns1": {"peer_healthy": verify["dns1"].get("peer_healthy"), "status": verify["dns1"].get("status")},
             "dns2": {"peer_healthy": verify["dns2"].get("peer_healthy"), "status": verify["dns2"].get("status")},
+            "reasons": verify.get("reasons"),
         },
     )
 
-    # Durable rollback ownership / quarantine when engine claimed verified but DNS proof failed.
     ledger_action = None
-    if engine_verified and not verify_ok:
+    promote = None
+    if engine_applied and verify_ok:
+        from .software_rollback_contracts import promote_deferred_software_verified
+
+        promote = promote_deferred_software_verified(
+            ledger_database=ledger_database,
+            fence_database=fence_database,
+            dispatch=dispatch,
+            fence_token=fence_token,
+            incident=incident,
+            generation=generation,
+            target=resource_id,
+            operation=TECHNITIUM_ENROLL_OPERATION,
+            contract_sha256=execution.get("contract_sha256") or "",
+            before_state=execution.get("before") if isinstance(execution.get("before"), dict) else {},
+            after_state=verify,
+            evidence={"both_dns": verify, "source": "independent_probe"},
+        )
+        ledger_action = "promoted_verified" if promote.get("verified") is True else promote.get("reason")
+    elif engine_applied and not verify_ok:
         try:
             from .software_recovery_ledger import quarantine as ledger_quarantine
 
             ledger_quarantine(
                 ledger_database,
                 dispatch=dispatch,
-                reason="technitium_verify_before_resolve_failed",
-                detail="both_dns_verify_failed_after_engine_verified",
+                reason="technitium_verify_before_finalize_failed",
+                detail="both_dns_verify_failed_while_applied",
                 fence_database=fence_database,
             )
             ledger_action = "quarantined"
         except Exception as exc:
             ledger_action = type(exc).__name__
 
-    # BUG-007: terminal verified only after both-DNS proof; engine "ok" never promotes.
-    terminal_ok = engine_verified and verify_ok
+    # BUG-XXXIV-007: authoritative terminal only after durable verified promotion.
+    terminal_ok = (
+        engine_applied
+        and verify_ok
+        and isinstance(promote, dict)
+        and promote.get("verified") is True
+        and not engine_verified_early
+    )
     _step(
         steps,
         "persist_terminal_outcome",
         ok=terminal_ok,
         detail={
             "engine_status": execution.get("status"),
-            "engine_verified": engine_verified,
             "both_dns_verified": verify_ok,
+            "promote": promote,
             "handoff": execution.get("handoff"),
             "ledger_action": ledger_action,
-            "verify_before_resolve": True,
+            "verify_before_finalize": True,
+            "lifecycle": "applied→verified" if terminal_ok else "applied→quarantine_or_hold",
         },
     )
 
-    # Step 12 + 21: release lock only when safe; otherwise fail closed / leave held.
+    # Step 12 + 21: durable release (BUG-XXXIV-004) — ledger verified + both-DNS required.
     release = technitium_release_redundancy_lock(
         lock_database,
         peer=requested_peer,
         dispatch=dispatch,
         fence_token=fence_token,
-        now=stamp,
+        now=post_now,
         terminal_ok=terminal_ok,
+        ledger_database=ledger_database,
+        fence_database=fence_database,
+        both_dns_verified=verify_ok and terminal_ok,
     )
     _step(steps, "release_lock_when_safe", ok=release.get("released") is True or not terminal_ok, detail=release)
     _step(
@@ -422,16 +542,39 @@ def execute_technitium_autonomous_recovery(
         detail={"released": release.get("released"), "terminal_ok": terminal_ok},
     )
 
-    if reservation_database and reservation == "claimed" and not terminal_ok:
-        try:
-            from .recovery_orchestration import settle_recovery_reservation
-            import sqlite3
-            from contextlib import closing
+    # Drive authoritative reservation lifecycle states (BUG-XXXIV-007).
+    reservation_lifecycle = None
+    try:
+        import sqlite3
+        from contextlib import closing
 
-            with closing(sqlite3.connect(reservation_database)) as db, db:
-                settle_recovery_reservation(db, incident, generation, "escalated", stamp)
-        except Exception:
-            pass
+        with closing(sqlite3.connect(reservation_database)) as db, db:
+            if terminal_ok:
+                # Insert verified_repair proof so settle can advance to awaiting_executor_ack.
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS resolver_outcomes (
+                        incident TEXT, generation INTEGER, outcome TEXT, operation TEXT
+                    )"""
+                )
+                db.execute(
+                    "INSERT INTO resolver_outcomes(incident,generation,outcome,operation) VALUES (?,?,?,?)",
+                    (incident, generation, "verified_repair", dispatch),
+                )
+                settle_recovery_reservation(db, incident, generation, "resolved", post_now)
+                reservation_lifecycle = "awaiting_executor_ack"
+            else:
+                settle_recovery_reservation(db, incident, generation, "escalated", post_now)
+                reservation_lifecycle = "quarantined"
+    except Exception as exc:
+        reservation_lifecycle = type(exc).__name__
+
+    ownership_post = require_durable_rollback_ownership(
+        ledger_database,
+        dispatch=dispatch,
+        fence_database=fence_database,
+        now=post_now,
+        require_phase="verified" if terminal_ok else None,
+    )
 
     status = "verified" if terminal_ok else ("blocked" if execution.get("status") == "blocked" else "uncertain")
     return {
@@ -443,15 +586,20 @@ def execute_technitium_autonomous_recovery(
         "verification": verify,
         "lock_release": release,
         "reservation": reservation,
+        "reservation_lifecycle": reservation_lifecycle,
+        "ownership": ownership_post,
         "ledger_action": ledger_action,
+        "promote": promote,
         "steps": steps,
         "step_catalog": technitium_autonomous_step_catalog(),
         "authorize_mutation": False,
         "production_registries_empty": registries_empty,
         "contract_target": TECHNITIUM_CONTRACT_TARGET,
-        "phase": 33,
+        "phase": 34,
         "ok_is_not_verified": True,
         "start_only": True,
         "both_dns_verify": True,
-        "verify_before_resolve": True,
+        "verify_before_finalize": True,
+        "no_generic_rollback": True,
+        "mandatory_dns_reservation": True,
     }

@@ -241,6 +241,33 @@ def build_ready_snapshot(
         if workers_ok is None:
             workers_ok = False
 
+    # Canonical operating mode names (Phase XXXIII/XXXIV) — observational alias only.
+    mode_names = {
+        "safe": "Autonomous",
+        "full": "Automatic",
+        "observe": "Monitoring Only",
+        "off": "Monitoring Only",
+    }
+    operating_mode_name = mode_names.get(recovery_mode) if isinstance(recovery_mode, str) else None
+
+    # Fibaro RO metrics (never enable actuators).
+    fibaro_controller_ok = 0
+    fibaro_resources = 0
+    try:
+        from .fibaro_health import fibaro_health_snapshot
+
+        fibaro_db = os.environ.get("INFRAOPS_FIBARO_DB")
+        if isinstance(fibaro_db, str) and fibaro_db:
+            snap = fibaro_health_snapshot(fibaro_db, now=stamp)
+            if isinstance(snap, dict):
+                fibaro_controller_ok = 1 if snap else 0
+                resources = snap.get("resources") if isinstance(snap.get("resources"), (list, tuple)) else ()
+                fibaro_resources = len(resources)
+                fibaro_controller_ok = 1 if snap.get("ok") is True or snap.get("controller_ok") is True or bool(snap) else 0
+    except Exception:
+        fibaro_controller_ok = 0
+        fibaro_resources = 0
+
     return {
         "ready": ready,
         "unified_stop_active": bool(stop_active),
@@ -260,6 +287,10 @@ def build_ready_snapshot(
         "verified_rollback_outcomes": verified_rollback_outcomes,
         "memory_reuse": memory_reuse,
         "recovery_mode": recovery_mode,
+        "operating_mode": operating_mode_name,
+        "fibaro_controller_ok": fibaro_controller_ok,
+        "fibaro_resources": fibaro_resources,
+        "fibaro_actuators_enabled": False,
         "workers_ok": workers_ok,
         "worker_heartbeats": worker_heartbeats,
         "ops_blocked": ops_blocked,
@@ -332,6 +363,9 @@ def render_prometheus_metrics(snapshot: dict) -> str:
         ("topology_priority_p0", "infraops_topology_priority_p0", "Observed P0 topology devices."),
         ("topology_priority_p1", "infraops_topology_priority_p1", "Observed P1 priority switches."),
         ("topology_priority_unknown", "infraops_topology_priority_unknown", "Topology UNKNOWN devices."),
+        ("fibaro_controller_ok", "infraops_fibaro_controller_ok", "Fibaro HC3 controller reachable (RO)."),
+        ("fibaro_resources", "infraops_fibaro_resources", "Fibaro RO resource count."),
+        ("fibaro_actuators_enabled", "infraops_fibaro_actuators_enabled", "Fibaro actuators enabled (must stay 0)."),
     ):
         lines += gauge(metric, int(snapshot.get(key) or 0), help_text=help_text)
     lines += gauge(

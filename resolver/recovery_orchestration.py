@@ -222,10 +222,30 @@ RESERVATION_LIFECYCLE_STATES = (
 
 
 def reserve_authoritative_dns_peer(database, *, peer, incident, generation, dispatch, now=None):
-    """Authoritative DNS1/DNS2 reservation via durable orchestration ledger (Phase XXXIII)."""
+    """Authoritative DNS1/DNS2 reservation with global Technitium redundancy exclusion."""
     if peer not in ("dns1", "dns2"):
         return "peer_invalid"
-    return reserve_recovery_target(
+    sibling = "dns2" if peer == "dns1" else "dns1"
+    now = time.time() if now is None else now
+    # Global redundancy exclusion: any active dns1/dns2 reservation blocks the other peer.
+    with closing(sqlite3.connect(database)) as db, db:
+        recovery_reservation_schema(db)
+        conflict = db.execute(
+            "SELECT target,state FROM recovery_reservations WHERE target IN (?,?) LIMIT 1",
+            ("service:dns1", "service:dns2"),
+        ).fetchone()
+        if conflict:
+            return "redundancy_exclusion"
+        # Also block when sibling alias appears under docker: or prior quarantine rows for the pair.
+        hist = db.execute(
+            """SELECT 1 FROM recovery_reservation_history
+               WHERE target IN (?,?) AND state IN ('claimed','awaiting_executor_ack','quarantined')
+               AND dispatch=? LIMIT 1""",
+            ("service:dns1", "service:dns2", dispatch),
+        ).fetchone()
+        if hist:
+            return "duplicate"
+    claimed = reserve_recovery_target(
         database,
         "service:" + peer,
         incident,
@@ -233,6 +253,36 @@ def reserve_authoritative_dns_peer(database, *, peer, incident, generation, disp
         dispatch,
         now=now,
     )
+    if claimed != "claimed":
+        return claimed
+    # Re-check sibling was not inserted concurrently under a different incident.
+    with closing(sqlite3.connect(database)) as db, db:
+        sibling_row = db.execute(
+            "SELECT 1 FROM recovery_reservations WHERE target=? LIMIT 1",
+            ("service:" + sibling,),
+        ).fetchone()
+        if sibling_row:
+            return "redundancy_exclusion"
+    return claimed
+
+
+def require_durable_rollback_ownership(ledger_database, *, dispatch, fence_database=None, now=None, require_phase=None):
+    """Gate path on durable ledger ownership (BUG-XXXIV-005) — fail closed."""
+    snap = durable_rollback_ownership_snapshot(
+        ledger_database, dispatch=dispatch, fence_database=fence_database, now=now
+    )
+    if snap.get("ok") is not True:
+        return {**snap, "allowed": False}
+    if snap.get("quarantined") is True and require_phase != "quarantined":
+        return {**snap, "allowed": False, "reason": "ledger_quarantined"}
+    if require_phase is not None and snap.get("latest_phase") != require_phase:
+        return {
+            **snap,
+            "allowed": False,
+            "reason": "durable_phase_mismatch",
+            "expected_phase": require_phase,
+        }
+    return {**snap, "allowed": True, "reason": "ok"}
 
 
 def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_database=None, now=None):
@@ -245,7 +295,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
             "in_memory": False,
             "durable_ledger": True,
             "observed": stamp,
-            "phase": 33,
+            "phase": 34,
         }
     try:
         from .software_recovery_ledger import is_quarantined, latest_marker, open_existing_ledger
@@ -260,7 +310,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
                 "in_memory": False,
                 "durable_ledger": True,
                 "observed": stamp,
-                "phase": 33,
+                "phase": 34,
             }
         marker = latest_marker(ledger_database, dispatch, fence_database=fence_database)
         quarantined = is_quarantined(ledger_database, dispatch, fence_database=fence_database)
@@ -273,7 +323,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
             "in_memory": False,
             "durable_ledger": True,
             "observed": stamp,
-            "phase": 33,
+            "phase": 34,
         }
     except Exception as exc:
         return {
@@ -283,7 +333,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
             "in_memory": False,
             "durable_ledger": True,
             "observed": stamp,
-            "phase": 33,
+            "phase": 34,
         }
 
 
@@ -344,5 +394,5 @@ def reservation_lifecycle_snapshot(database, *, now=None):
         "in_memory": False,
         "durable_ledger": True,
         "observed": stamp,
-        "phase": 33,
+        "phase": 34,
     }

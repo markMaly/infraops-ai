@@ -1097,8 +1097,11 @@ def technitium_release_redundancy_lock(
     fence_token: int,
     now: float | None = None,
     terminal_ok: bool = False,
+    ledger_database: str | None = None,
+    fence_database: str | None = None,
+    both_dns_verified: bool = False,
 ) -> dict:
-    """Release redundancy lock only after safe terminal outcome (PR32)."""
+    """Release redundancy lock only after durable verified proof (BUG-XXXIV-004)."""
     if terminal_ok is not True:
         return {"released": False, "reason": "technitium_lock_requires_safe_terminal"}
     if peer not in ("dns1", "dns2"):
@@ -1107,6 +1110,26 @@ def technitium_release_redundancy_lock(
         return {"released": False, "reason": "dispatch_required"}
     if type(fence_token) is not int or fence_token < 1:
         return {"released": False, "reason": "fence_required"}
+    # Naked terminal_ok is insufficient — require durable ledger verified + both-DNS.
+    if both_dns_verified is not True:
+        return {"released": False, "reason": "both_dns_verified_required"}
+    if not ledger_database:
+        return {"released": False, "reason": "durable_ledger_required"}
+    from .recovery_orchestration import require_durable_rollback_ownership
+
+    ownership = require_durable_rollback_ownership(
+        ledger_database,
+        dispatch=dispatch,
+        fence_database=fence_database or database,
+        now=now,
+        require_phase="verified",
+    )
+    if ownership.get("allowed") is not True:
+        return {
+            "released": False,
+            "reason": ownership.get("reason") or "durable_verified_required",
+            "ownership": ownership,
+        }
     stamp = time.time() if now is None else float(now)
     try:
         with closing(sqlite3.connect(database)) as db, db:

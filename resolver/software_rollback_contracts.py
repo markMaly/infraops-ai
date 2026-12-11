@@ -206,7 +206,8 @@ SOFTWARE_ROLLBACK_SPECS = {
         version="v1",
         resource_type="dns_service",
         operation="start",
-        rollback_operation="stop_if_started_by_recovery",
+        # BUG-XXXIV-006: Technitium must not use generic stop rollback.
+        rollback_operation="none",
         verification="independent_dns_udp_tcp",
         production_enrolled=False,
     ),
@@ -778,6 +779,7 @@ def execute_software_contract(
     enrollment_database: str | Path | None = None,
     device_id: str | None = None,
     release_commit_sha: str | None = None,
+    defer_verified_finalize: bool = False,
 ) -> dict:
     """Execute software recovery with mandatory durable authority.
 
@@ -852,7 +854,12 @@ def execute_software_contract(
             }
         # Mode 1 automatic rollback requires a separately enrolled rollback_operation.
         # Never infer rollback authority from start enrollment alone.
-        if rollback_on_failure and spec is not None:
+        # BUG-XXXIV-006: Technitium / rollback_operation="none" never enrolls stop rollback.
+        if (
+            rollback_on_failure
+            and spec is not None
+            and spec.rollback_operation not in (None, "", "none", "no_stop")
+        ):
             rb = enroll.require_execution_enrollment(
                 enrollment_database,
                 target=contract_target,
@@ -869,6 +876,12 @@ def execute_software_contract(
                     "reason": "mode1_rollback_not_enrolled:" + str(rb.get("reason") or "denied"),
                     "outcome": "blocked",
                 }
+        if rollback_on_failure and spec is not None and spec.rollback_operation in ("none", "no_stop"):
+            return {
+                "status": "blocked",
+                "reason": "technitium_generic_rollback_forbidden",
+                "outcome": "blocked",
+            }
 
     def rollback_enrollment_clear():
         if enrollment_database is None:
@@ -1446,7 +1459,7 @@ def execute_software_contract(
 
     journal(dispatch=dispatch, phase="applied", before=before, after=after, fence=fence_token, contract=digest)
     try:
-        _mark(
+        applied_marker = _mark(
             ledger_database,
             dispatch=dispatch,
             target=target,
@@ -1461,6 +1474,27 @@ def execute_software_contract(
             generation=generation,
             fence_database=fence_database,
         )
+        # BUG-XXXIV-001: defer durable verified finalize until caller proves both-DNS.
+        if defer_verified_finalize is True and mode == "recovery":
+            return {
+                "status": "applied",
+                "outcome": "applied",
+                "contract_sha256": digest,
+                "production_enrolled": False,
+                "observed": post_evidence["observed"],
+                "before": before,
+                "after": post_evidence["observed_state"],
+                "fence": fence_token,
+                "mode": mode,
+                "mutation": mutation.outcome,
+                "automatic_repair": False,
+                "verification": post_evidence,
+                "markers": _ledger().load_markers(ledger_database, dispatch, fence_database=fence_database),
+                "applied_marker": applied_marker,
+                "verified": False,
+                "deferred_verified_finalize": True,
+                "verify_before_finalize": True,
+            }
         verified_marker = _mark(
             ledger_database,
             dispatch=dispatch,
@@ -1530,6 +1564,61 @@ def execute_software_contract(
         independent_verifier=independent_verifier,
         rollback_enrollment_clear=rollback_enrollment_clear,
     )
+
+
+def promote_deferred_software_verified(
+    *,
+    ledger_database: str | Path,
+    fence_database: str | Path,
+    dispatch: str,
+    fence_token: int,
+    incident: str,
+    generation: int,
+    target: str,
+    operation: str,
+    contract_sha256: str,
+    before_state: dict | None,
+    after_state: dict | None,
+    evidence: dict | None,
+) -> dict:
+    """Promote applied → verified only after caller completed DNS verify-before-finalize."""
+    if not DISPATCH.fullmatch(dispatch):
+        return {"status": "blocked", "reason": "invalid_dispatch", "verified": False}
+    latest = _ledger().latest_marker(ledger_database, dispatch, fence_database=fence_database)
+    if not isinstance(latest, dict) or latest.get("phase") != "applied":
+        return {
+            "status": "blocked",
+            "reason": "applied_marker_required",
+            "latest_phase": None if not isinstance(latest, dict) else latest.get("phase"),
+            "verified": False,
+        }
+    if _ledger().is_quarantined(ledger_database, dispatch, fence_database=fence_database):
+        return {"status": "blocked", "reason": "ledger_quarantined", "verified": False}
+    try:
+        marker = _mark(
+            ledger_database,
+            dispatch=dispatch,
+            target=target,
+            operation=operation,
+            contract_sha256=contract_sha256,
+            fence_token=fence_token,
+            phase="verified",
+            before_state=before_state or {},
+            after_state=after_state or {},
+            evidence=evidence or {},
+            incident=incident,
+            generation=generation,
+            fence_database=fence_database,
+        )
+    except Exception as exc:
+        return {"status": "uncertain", "reason": type(exc).__name__, "verified": False}
+    return {
+        "status": "verified",
+        "verified": True,
+        "verified_marker": marker,
+        "verify_before_finalize": True,
+        "deferred_verified_finalize": False,
+    }
 
 
 def _maybe_automatic_rollback(

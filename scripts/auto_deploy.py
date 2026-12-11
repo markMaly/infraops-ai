@@ -166,8 +166,28 @@ def main():
                     readiness_decision='GO',
                     auto_enroll_attempted=False,
                 )
+                # Phase XXXIV: enforce deploy_readiness_checklist parity with zero_touch transaction.
+                checklist = zero_touch_deploy.deploy_readiness_checklist(
+                    signature_ok=True,
+                    authorization=auth2 if isinstance(auth2, dict) else {},
+                    candidate_sha=plan['commit'],
+                    authorized_sha=commit,
+                    emergency_stop=stop,
+                    backup_configured=True,
+                    migrate_configured=True,
+                    health_configured=True,
+                    process_verify_configured=True,
+                    rollback_configured=True,
+                    quarantine_durable=True,
+                    unaccepted_recovery_activation=False,
+                    auto_clear_emergency_stop=False,
+                )
                 if zt.get('decision') != 'GO':
                     raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
+                if checklist.get('decision') != 'GO':
+                    raise PermissionError(
+                        'deploy_readiness_checklist_failed:' + ','.join(checklist.get('failed') or [])
+                    )
                 # AUD-009: existing deploy.install performs backup/quiesce/migrate/health.
                 backup = deploy.install(config, plan, sources)
             print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)

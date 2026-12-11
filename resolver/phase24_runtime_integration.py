@@ -1151,6 +1151,7 @@ def execute_supported_software_adapter(
     independent_verifier: Callable,
     test_stop_probe: Callable[[], bool] | None = None,
     rollback_on_failure: bool = False,
+    defer_verified_finalize: bool = False,
 ) -> dict:
     """Run an enrolled software adapter through Mode 1 contracts (registries empty).
 
@@ -1160,6 +1161,14 @@ def execute_supported_software_adapter(
     """
     assert_production_registries_empty()
     supported = {"systemd", "docker", "http_external", "technitium"}
+    # BUG-XXXIV-006: Technitium never uses generic Mode 1 stop rollback.
+    if adapter_id == "technitium" and rollback_on_failure is True:
+        return {
+            "status": "blocked",
+            "reason": "technitium_generic_rollback_forbidden",
+            "adapter_id": adapter_id,
+            "production_registries_empty": True,
+        }
     if adapter_id not in supported:
         return {
             "status": "blocked",
@@ -1248,6 +1257,7 @@ def execute_supported_software_adapter(
         enrollment_database=str(enrollment_database),
         device_id=device_id,
         release_commit_sha=release_commit_sha,
+        defer_verified_finalize=defer_verified_finalize is True or adapter_id == "technitium",
     )
     assert_production_registries_empty()
     return {**result, "adapter_id": adapter_id, "preflight": pre, "production_registries_empty": True}

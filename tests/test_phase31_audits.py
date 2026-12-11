@@ -283,7 +283,7 @@ class Phase31Audits(unittest.TestCase):
             },
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 33)
+        self.assertEqual(tick["phase"], 34)
         self.assertTrue(tick["mode1"]["planning"])
         self.assertTrue(tick["mode1"]["admitted"])
         self.assertEqual(tick["execution"]["reason"], "admission_execution_token_mismatch")

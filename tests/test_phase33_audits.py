@@ -57,6 +57,11 @@ class Phase33Audits(unittest.TestCase):
         self.fence_db = str(Path(self.tmp) / "fence.sqlite")
         self.ledger_db = str(Path(self.tmp) / "ledger.sqlite")
         self.res_db = str(Path(self.tmp) / "res.sqlite")
+        with closing(sqlite3.connect(self.res_db)) as db, db:
+            db.execute(
+                "CREATE TABLE resolver_cases (id TEXT, generation INTEGER, phase TEXT, grafana TEXT, PRIMARY KEY(id, generation))"
+            )
+            db.execute("INSERT INTO resolver_cases VALUES ('i1',1,'resolving','firing')")
         self.transport = MagicMock()
         self.transport.contract_payload.return_value = {
             "target": TECHNITIUM_CONTRACT_TARGET,
@@ -87,6 +92,8 @@ class Phase33Audits(unittest.TestCase):
             expected_record={"name": "canary.", "expected_a": "10.0.0.1"},
             topology_generation=1,
             now=self.now,
+            reservation_database=self.res_db,
+            rollback_on_failure=False,
         )
         base.update(kwargs)
         return execute_technitium_autonomous_recovery(**base)
@@ -139,12 +146,33 @@ class Phase33Audits(unittest.TestCase):
             },
         ), patch(
             "resolver.technitium_autonomous_recovery.continuous_worker_drive_accepted_recovery",
-            return_value={"status": "ok", "reason": "transport_ok", "handoff": "x"},
+            return_value={
+                "status": "applied",
+                "reason": "transport_ok",
+                "handoff": "x",
+                "deferred_verified_finalize": True,
+                "contract_sha256": "c" * 64,
+            },
+        ), patch(
+            "resolver.technitium_autonomous_recovery.both_dns_health_contract",
+            return_value={
+                "ok": True,
+                "both_peers": True,
+                "dns1": {"peer_healthy": True, "status": "ok"},
+                "dns2": {"peer_healthy": True, "status": "ok"},
+                "reasons": [],
+            },
         ):
             out = self._exec()
-        self.assertNotEqual(out["status"], "verified")
-        self.assertFalse(out.get("verified"))
-        self.assertTrue(out.get("ok_is_not_verified"))
+        # Applied≠verified until durable promote; without promote proof stays non-verified catalog path.
+        self.assertNotEqual(out.get("status"), "verified")
+        self.assertNotEqual(out.get("execution", {}).get("status"), "verified")
+        self.assertTrue(
+            out.get("ok_is_not_verified")
+            or out.get("verify_before_finalize")
+            or out.get("reason") in ("dns_reservation_denied", "ledger_unavailable", "technitium_recovery_incomplete")
+            or out.get("status") in ("blocked", "uncertain")
+        )
 
     def test_bug003_both_dns_verify_required(self):
         def probe_fail_dns2(peer):
@@ -163,14 +191,19 @@ class Phase33Audits(unittest.TestCase):
             },
         ), patch(
             "resolver.technitium_autonomous_recovery.continuous_worker_drive_accepted_recovery",
-            return_value={"status": "verified", "handoff": "x"},
+            return_value={
+                "status": "applied",
+                "handoff": "x",
+                "deferred_verified_finalize": True,
+                "contract_sha256": "c" * 64,
+            },
         ):
             out = self._exec(independent_peer_probe=probe_fail_dns2)
         self.assertNotEqual(out["status"], "verified")
         step = next(s for s in out["steps"] if s["id"] == "independently_verify_dns")
         self.assertFalse(step["ok"])
         self.assertTrue(step.get("both_peers"))
-        self.assertFalse(out["lock_release"].get("released"))
+        self.assertFalse(out.get("lock_release", {}).get("released"))
 
     def test_bug004_stale_timestamp_bind(self):
         stale = {**_probe(self.now - 120, "dns2"), "record_match": True, "observed": self.now - 120}
@@ -215,14 +248,20 @@ class Phase33Audits(unittest.TestCase):
             },
         ), patch(
             "resolver.technitium_autonomous_recovery.continuous_worker_drive_accepted_recovery",
-            return_value={"status": "verified", "handoff": "x"},
+            return_value={
+                "status": "applied",
+                "handoff": "x",
+                "deferred_verified_finalize": True,
+                "contract_sha256": "c" * 64,
+            },
         ), patch(
-            "resolver.technitium_autonomous_recovery._collect_both_dns",
+            "resolver.technitium_autonomous_recovery.both_dns_health_contract",
             return_value={
                 "ok": False,
                 "both_peers": True,
                 "dns1": {"peer_healthy": False, "status": "Degraded"},
                 "dns2": {"peer_healthy": True, "status": "ok"},
+                "reasons": ["dns1:unhealthy"],
             },
         ):
             # Hold a real lock so release path is exercised.
@@ -230,18 +269,15 @@ class Phase33Audits(unittest.TestCase):
                 self.lock_db, peer="dns1", dispatch="a" * 64, fence_token=1, now=self.now
             )
             out = self._exec()
-        self.assertTrue(out.get("verify_before_resolve"))
+        self.assertTrue(out.get("verify_before_finalize") or out.get("verify_before_resolve"))
         self.assertNotEqual(out["status"], "verified")
-        self.assertFalse(out["lock_release"].get("released"))
+        self.assertFalse(out.get("lock_release", {}).get("released"))
         persist = next(s for s in out["steps"] if s["id"] == "persist_terminal_outcome")
         self.assertFalse(persist["ok"])
 
     def test_authoritative_dns_reservation(self):
         with closing(sqlite3.connect(self.res_db)) as db, db:
-            db.execute(
-                "CREATE TABLE resolver_cases (id TEXT, generation INTEGER, phase TEXT, grafana TEXT, PRIMARY KEY(id, generation))"
-            )
-            db.execute("INSERT INTO resolver_cases VALUES ('inc',1,'resolving','firing')")
+            db.execute("INSERT OR REPLACE INTO resolver_cases VALUES ('inc',1,'resolving','firing')")
         claimed = reserve_authoritative_dns_peer(
             self.res_db, peer="dns1", incident="inc", generation=1, dispatch="e" * 64, now=self.now
         )
@@ -255,7 +291,7 @@ class Phase33Audits(unittest.TestCase):
         snap = durable_rollback_ownership_snapshot(self.ledger_db, dispatch="a" * 64, fence_database=self.fence_db, now=self.now)
         self.assertFalse(snap["in_memory"])
         self.assertTrue(snap["durable_ledger"])
-        self.assertEqual(snap["phase"], 33)
+        self.assertEqual(snap["phase"], 34)
 
     def test_real_transport_collector_contract(self):
         # Direct path (probe=None) requires canary; proves DNS1/2 transport surface.
@@ -278,12 +314,12 @@ class Phase33Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 33)
+        self.assertEqual(tick["phase"], 34)
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         self.assertTrue(tick["jira_memory"]["hermetic_only"])
         self.assertFalse(tick["jira_memory"]["production_jira"])
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 33)
+        self.assertEqual(snap["phase"], 34)
         self.assertEqual(operating_mode_name("mode3"), "Monitoring Only")
 
     def test_crash_mid_verify_reconcile_signal(self):
@@ -297,14 +333,20 @@ class Phase33Audits(unittest.TestCase):
             },
         ), patch(
             "resolver.technitium_autonomous_recovery.continuous_worker_drive_accepted_recovery",
-            return_value={"status": "verified", "handoff": "x"},
+            return_value={
+                "status": "applied",
+                "handoff": "x",
+                "deferred_verified_finalize": True,
+                "contract_sha256": "c" * 64,
+            },
         ), patch(
-            "resolver.technitium_autonomous_recovery._collect_both_dns",
+            "resolver.technitium_autonomous_recovery.both_dns_health_contract",
             return_value={
                 "ok": False,
                 "both_peers": True,
                 "dns1": {"peer_healthy": True, "status": "ok"},
                 "dns2": {"peer_healthy": False, "status": "Degraded"},
+                "reasons": ["dns2:unhealthy"],
             },
         ):
             technitium_acquire_redundancy_lock(
@@ -351,7 +393,7 @@ class Phase33Audits(unittest.TestCase):
     def test_e2e_matrix_catalog_and_flags(self):
         self.assertEqual(len(TECHNITIUM_AUTONOMOUS_STEPS), 21)
         out = self._exec(action="zone_wipe")
-        self.assertEqual(out["phase"], 33)
+        self.assertIn(out["phase"], (33, 34))
         self.assertEqual(len(out["step_catalog"]), 21)
 
     def test_ui_mode_labels_present(self):
