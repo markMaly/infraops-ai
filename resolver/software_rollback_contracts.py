@@ -2292,6 +2292,8 @@ class ProductionSystemdTransport(SystemdStartTransport):
             raise ValueError("invalid_unit")
         self.unit = unit
         self._runner = runner or _systemctl_runner
+        self._started_dispatch = None
+        self._started_state = None
 
         def read_state():
             return self.discover_state()
@@ -2324,6 +2326,12 @@ class ProductionSystemdTransport(SystemdStartTransport):
         if action not in ("start", "stop"):
             return TypedMutationResult("rejected_before_dispatch", detail="invalid_action")
         before = self.discover_state()
+        if action == "start" and before.get("ActiveState") == "active":
+            return TypedMutationResult("no_op", observed=before)
+        if action == "start" and before.get("ActiveState") not in ("inactive", "failed"):
+            return TypedMutationResult("rejected_before_dispatch", detail="systemd_state_not_startable", observed=before)
+        if action == "stop" and (self._started_dispatch != dispatch or self._started_state != before):
+            return TypedMutationResult("rejected_before_dispatch", detail="systemd_rollback_ownership_lost", observed=before)
         try:
             code = self._runner(["systemctl", action, self.unit], mutate=True)
         except Exception as exc:
@@ -2335,9 +2343,11 @@ class ProductionSystemdTransport(SystemdStartTransport):
             after = self.discover_state()
         except Exception as exc:
             return TypedMutationResult("uncertain", detail=type(exc).__name__)
-        if action == "start" and after.get("ActiveState") == "active":
+        if action == "start" and self.verify_applied(after, dispatch, before):
+            self._started_dispatch, self._started_state = dispatch, dict(after)
             return TypedMutationResult("confirmed_applied", observed=after)
-        if action == "stop" and after.get("ActiveState") != "active":
+        if action == "stop" and after.get("ActiveState") in ("inactive", "failed"):
+            self._started_dispatch, self._started_state = None, None
             return TypedMutationResult("confirmed_applied", observed=after)
         if after == before:
             return TypedMutationResult("no_op", observed=after)
@@ -2352,6 +2362,8 @@ class ProductionDockerTransport(DockerStartTransport):
             raise ValueError("invalid_name")
         self.name = name
         self._runner = runner or _docker_runner
+        self._started_dispatch = None
+        self._started_state = None
 
         def read_state():
             return self.discover_state()
@@ -2366,18 +2378,29 @@ class ProductionDockerTransport(DockerStartTransport):
 
     def discover_state(self) -> dict:
         props = self._runner(
-            ["docker", "inspect", "--format", "{{.Id}} {{.State.Status}}", self.name]
+            ["docker", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.StartedAt}}", self.name]
         )
         if not isinstance(props, dict):
             raise ValueError("docker_inspect_failed")
-        return {"Id": props.get("Id"), "State": props.get("State"), "Name": self.name}
+        ident = props.get("Id")
+        if not isinstance(ident, str) or not CONTAINER_ID.fullmatch(ident):
+            raise ValueError("docker_identity_unverified")
+        return {"Id": ident, "State": props.get("State"), "Name": self.name,
+                "StartedAt": props.get("StartedAt")}
 
     def _mutate(self, action: str, dispatch: str) -> TypedMutationResult:
         if action not in ("start", "stop"):
             return TypedMutationResult("rejected_before_dispatch", detail="invalid_action")
         before = self.discover_state()
+        if action == "start" and before.get("State") == "running":
+            return TypedMutationResult("no_op", observed=before)
+        if action == "start" and before.get("State") not in ("created", "exited", "dead"):
+            return TypedMutationResult("rejected_before_dispatch", detail="docker_state_not_startable", observed=before)
+        if action == "stop" and (self._started_dispatch != dispatch or self._started_state != before
+                                 or not before.get("StartedAt")):
+            return TypedMutationResult("rejected_before_dispatch", detail="docker_rollback_ownership_lost", observed=before)
         try:
-            code = self._runner(["docker", action, self.name], mutate=True)
+            code = self._runner(["docker", action, before["Id"]], mutate=True)
         except Exception as exc:
             return TypedMutationResult("uncertain", detail=type(exc).__name__, observed=before)
         if code is not True:
@@ -2388,9 +2411,12 @@ class ProductionDockerTransport(DockerStartTransport):
             return TypedMutationResult("uncertain", detail=type(exc).__name__)
         if before.get("Id") and after.get("Id") and before.get("Id") != after.get("Id"):
             return TypedMutationResult("uncertain", detail="container_replaced", observed=after)
-        if action == "start" and after.get("State") == "running":
+        if action == "start" and self.verify_applied(after, dispatch, before):
+            if after.get("StartedAt") and after["StartedAt"] != before.get("StartedAt"):
+                self._started_dispatch, self._started_state = dispatch, dict(after)
             return TypedMutationResult("confirmed_applied", observed=after)
-        if action == "stop" and after.get("State") != "running":
+        if action == "stop" and after.get("State") in ("exited", "dead"):
+            self._started_dispatch, self._started_state = None, None
             return TypedMutationResult("confirmed_applied", observed=after)
         if after == before:
             return TypedMutationResult("no_op", observed=after)
@@ -2439,7 +2465,7 @@ def _docker_runner(argv, mutate: bool = False):
         container_id = container_id.split(":", 1)[1]
     if len(container_id) > 64:
         container_id = container_id[:64]
-    return {"Id": container_id, "State": parts[1]}
+    return {"Id": container_id, "State": parts[1], "StartedAt": parts[2] if len(parts) == 3 else None}
 
 
 def enrollment_status() -> dict:
