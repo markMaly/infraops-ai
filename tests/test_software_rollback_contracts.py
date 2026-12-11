@@ -674,6 +674,40 @@ class SoftwareRollbackContractTests(unittest.TestCase):
         )
         self.assertEqual(uncertain["outcome"], "uncertain")
 
+    def test_rejected_rollback_preserves_quarantine_after_restart(self):
+        from resolver import software_recovery_ledger as ledger
+
+        state = {"ActiveState": "inactive", "InvocationID": "inv-0", "Id": "unit"}
+        dispatch = "9" * 64
+        calls = []
+
+        def start(d):
+            state.update(ActiveState="active", InvocationID="inv-1")
+            return TypedMutationResult("confirmed_applied")
+
+        def stop(d):
+            calls.append(d)
+            return TypedMutationResult("rejected_before_dispatch", detail="ownership_lost")
+
+        transport = SystemdStartTransport(
+            "infraops-agent.service", read_state=lambda: dict(state),
+            start=start, stop_if_ours=stop,
+        )
+        fence = _fence(self.tmp.name, 1, dispatch, transport.resource_id())
+        result = contracts.execute_software_contract(
+            transport=transport, dispatch=dispatch, stop_clear=lambda: True,
+            journal=lambda **k: None, fence_token=1, ledger_database=self.ledger,
+            fence_database=fence, incident="INC-1", generation=1,
+            independent_verifier=_verifier(lambda: dict(state)), mode="rollback_exercise",
+        )
+        self.assertEqual(result["outcome"], "failed", result)
+        self.assertEqual(calls, [dispatch])
+        self.assertEqual(state["ActiveState"], "active")
+        self.assertTrue(ledger.is_quarantined(self.ledger, dispatch, fence_database=fence))
+        recovered = ledger.reconcile_incomplete(self.ledger, dispatch, fence_database=fence)
+        self.assertEqual(recovered["action"], "preserve_quarantine")
+        self.assertFalse(recovered["replay_safe"])
+
     def test_observation_helpers_and_no_op_classification(self):
         transport = SystemdStartTransport(
             "infraops-agent.service",
