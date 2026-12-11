@@ -1710,6 +1710,8 @@ def _perform_rollback(
         return {"status": "blocked", "reason": str(exc), "outcome": "blocked"}
 
     if stop_clear() is not True:
+        _ledger().quarantine(ledger_database, dispatch=dispatch,
+                             reason="rollback_interrupted_by_stop", fence_database=fence_database)
         return {"status": "blocked", "reason": "emergency_stop_recheck", "outcome": "blocked"}
 
     # Recheck the original claim and rollback enrollment after observation
@@ -1726,6 +1728,8 @@ def _perform_rollback(
         return {"status": "reconciliation_required", "outcome": "reconciliation_required",
                 "reason": "rollback_authority_lost"}
     if stop_clear() is not True:
+        _ledger().quarantine(ledger_database, dispatch=dispatch,
+                             reason="rollback_interrupted_by_stop", fence_database=fence_database)
         return {"status": "blocked", "reason": "emergency_stop_recheck", "outcome": "blocked"}
     rb_started = time.time()
     try:
@@ -1786,6 +1790,12 @@ def _perform_rollback(
             "mutation": rb.outcome,
         }
     if rb.outcome != "confirmed_applied":
+        # The forward mutation may still be applied. A rejected or failed
+        # rollback must retain durable quarantine, including ownership loss.
+        _ledger().quarantine(
+            ledger_database, dispatch=dispatch, reason="rollback_not_restored",
+            detail=rb.detail or rb.outcome, fence_database=fence_database,
+        )
         _terminal(
             ledger_database,
             fence_database,
