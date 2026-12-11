@@ -3,7 +3,7 @@
 **Audited start HEAD:** `bad3211c69b940cd36e023d9a4c716e6f8dc479b`  
 **Software tip:** `0ebe6f9fd74705e9724406a5b8bfd265f3b6d055`  
 **CI-green tip:** `a973749abd156fefd96a65fcb59e1afad98da97e` (**15/15**)  
-**Evidence tip:** _(this commit)_  
+**Evidence tip:** `11e06681193a50ea79e296a0cd59403270b995c6`  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-11 23:25 CET (Europe/Bratislava)  
