@@ -186,6 +186,17 @@ class Phase29Audits(unittest.TestCase):
         dispatch_a = "a" * 40
         dispatch_b = "b" * 40
 
+        from unittest.mock import patch
+
+        def guard(**kwargs):
+            # Simulate a future accepted contract solely for lock/probe tests.
+            if kwargs.get("database"):
+                kwargs.update(enrollment_database=database, device_id=kwargs["requested_peer"],
+                              resource_id="systemd:technitium.service", release_commit_sha="a" * 40,
+                              emergency_stop_probe=lambda: False)
+            with patch("resolver.enrollment_lifecycle.computed_contract_digest", return_value="b" * 64), patch("resolver.enrollment_lifecycle.require_execution_enrollment", return_value={"allowed": True}):
+                return technitium_redundancy_guard(**kwargs)
+
         def probe(_peer):
             return {"udp_ok": True, "tcp_ok": True, "peer_healthy": True,
                     "identity": ".23" if _peer == "dns2" else ".36",
@@ -195,7 +206,7 @@ class Phase29Audits(unittest.TestCase):
                     "name": "canary.lab.", "observed_a": "10.0.0.1",
                     "udp_answer_a": "10.0.0.1", "tcp_answer_a": "10.0.0.1"}
 
-        wipe = technitium_redundancy_guard(
+        wipe = guard(
             database=database,
             requested_peer="dns1",
             action="zone_wipe",
@@ -207,7 +218,7 @@ class Phase29Audits(unittest.TestCase):
         )
         self.assertEqual(wipe["reason"], "technitium_zone_wipe_forbidden")
         self.assertEqual(
-            technitium_redundancy_guard(
+            guard(
                 database=database,
                 requested_peer="dns1",
                 action="observe",
@@ -226,18 +237,18 @@ class Phase29Audits(unittest.TestCase):
             "technitium_peer_invalid",
         )
         self.assertEqual(
-            technitium_redundancy_guard(
+            guard(
                 requested_peer="dns1",
                 action="restart",
             )["reason"],
-            "technitium_lock_database_required",
+            "technitium_enrollment_required",
         )
 
         def boom(_peer):
             raise RuntimeError("probe down")
 
         self.assertEqual(
-            technitium_redundancy_guard(
+            guard(
                 database=database,
                 requested_peer="dns1",
                 action="restart",
@@ -248,7 +259,7 @@ class Phase29Audits(unittest.TestCase):
             "technitium_peer_probe_failed",
         )
         self.assertEqual(
-            technitium_redundancy_guard(
+            guard(
                 database=database,
                 requested_peer="dns1",
                 action="restart",
@@ -259,7 +270,7 @@ class Phase29Audits(unittest.TestCase):
             "technitium_peer_probe_invalid",
         )
 
-        first = technitium_redundancy_guard(
+        first = guard(
             database=database,
             requested_peer="dns1",
             action="restart",
@@ -271,7 +282,7 @@ class Phase29Audits(unittest.TestCase):
             now=self.now,
         )
         self.assertTrue(first["allowed"], first)
-        concurrent = technitium_redundancy_guard(
+        concurrent = guard(
             database=database,
             requested_peer="dns2",
             action="restart",
@@ -293,7 +304,7 @@ class Phase29Audits(unittest.TestCase):
         )
         self.assertTrue(renew["acquired"])
         # Expired lock releases for peer.
-        after = technitium_redundancy_guard(
+        after = guard(
             database=database,
             requested_peer="dns2",
             action="restart",
@@ -402,7 +413,8 @@ class Phase29Audits(unittest.TestCase):
         self.assertTrue(tick["production_registries_empty"])
         self.assertEqual(tick["schedule"]["next"]["id"], "c-wan")
         self.assertTrue(tick["wan_admission"]["allowed"], tick["wan_admission"])
-        self.assertTrue(tick["technitium_admission"]["allowed"], tick["technitium_admission"])
+        self.assertFalse(tick["technitium_admission"]["allowed"])
+        self.assertEqual(tick["technitium_admission"]["reason"], "technitium_enrollment_required")
         self.assertTrue(tick["mode1"]["planning"])
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
