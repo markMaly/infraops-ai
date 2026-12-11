@@ -268,6 +268,53 @@ class Phase31Audits(unittest.TestCase):
         self.assertEqual(tick["execution"]["reason"], "admission_execution_token_mismatch")
         self.assertFalse(tick["authorize_mutation"])
 
+    def test_wan_requires_exact_resource_inventory_and_lock(self):
+        self._enroll()
+        paths = [self._path("starlink", "starlink"), self._path("teltonika", "teltonika")]
+        args = {
+            "paths": paths,
+            "target_path": "starlink",
+            "contract": {"operation": "disable_path"},
+            "inventory": paths,
+            "enrollment_database": self.enroll_db,
+            "device_id": "ccr",
+            "resource_id": "starlink",
+            "release_commit_sha": "a" * 40,
+            "dispatch": "f" * 32,
+            "fence_token": 1,
+            "claim_id": "c1",
+            "lock_database": self.lock_db,
+            "now": self.now,
+        }
+        for override, reason in (
+            ({"resource_id": "teltonika"}, "wan_enrollment_target_mismatch"),
+            ({"inventory": paths[:1]}, "wan_path_not_in_trusted_inventory"),
+            ({"lock_database": None}, "wan_lock_database_required"),
+            ({"paths": paths + [dict(paths[0], management_ok=False)]}, "conflicting_path_observations"),
+        ):
+            with self.subTest(reason=reason):
+                result = wan_mutation_guard(**{**args, **override})
+                self.assertFalse(result["allowed"], result)
+                self.assertEqual(result["reason"], reason)
+
+    def test_redundancy_lock_cannot_change_target_or_fence_on_same_dispatch(self):
+        from resolver.adapter_priority import (
+            technitium_acquire_redundancy_lock,
+            wan_acquire_redundancy_lock,
+        )
+
+        for acquire, key, first, second in (
+            (wan_acquire_redundancy_lock, "path_id", "starlink", "teltonika"),
+            (technitium_acquire_redundancy_lock, "peer", "dns1", "dns2"),
+        ):
+            with self.subTest(group=key):
+                args = {"database": self.lock_db, "dispatch": "b" * 32,
+                        "fence_token": 1, "now": self.now, key: first}
+                self.assertTrue(acquire(**args)["acquired"])
+                self.assertFalse(acquire(**{**args, key: second})["acquired"])
+                self.assertFalse(acquire(**{**args, "fence_token": 2})["acquired"])
+                self.assertTrue(acquire(**args)["acquired"])
+
     def test_aud008_homebridge_collector(self):
         missing = collect_homebridge()
         self.assertEqual(missing["status"], "Not configured")
