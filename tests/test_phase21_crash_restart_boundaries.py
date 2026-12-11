@@ -265,6 +265,37 @@ class Phase21CrashRestartBoundaryTests(unittest.TestCase):
         self.assertEqual(terminal.get("status"), "terminal")
         self.assertEqual(terminal.get("action"), "none")
 
+    def test_terminal_failure_and_partial_rollback_are_not_replay_safe(self):
+        # Exercise the actual persisted lifecycle, not a mock classifier.
+        fence = self.base / "replay-fence.sqlite"
+        fence.touch()
+        os.chmod(fence, 0o600)
+        contracts._ensure_ledger(self.ledger, str(fence.resolve()))
+        sequences = [
+            ("reserved", "blocked"),
+            ("reserved", "executing", "failed"),
+            ("reserved", "executing", "confirmed_no_op"),
+            ("reserved", "executing", "replay_blocked"),
+            ("reserved", "executing", "applied", "verified", "rollback_executing", "rolled_back"),
+        ]
+        for index, phases in enumerate(sequences):
+            dispatch = format(index + 1, "064x")
+            for phase in phases:
+                ledger.persist_marker(
+                    self.ledger, dispatch=dispatch, target="systemd:infraops-agent.service",
+                    operation="rollback" if phase in ("rollback_executing", "rolled_back") else "start",
+                    contract_sha256="d" * 64, fence_token=1,
+                    phase=phase, before_state={"ActiveState": "failed"},
+                    incident="INC-CRASH", generation=1, fence_database=str(fence.resolve()),
+                )
+            result = ledger.reconcile_incomplete(
+                self.ledger, dispatch, fence_database=str(fence.resolve())
+            )
+            self.assertFalse(result["replay_safe"], result)
+            if phases[-1] == "rolled_back":
+                self.assertEqual(result["action"], "require_independent_rollback_verification")
+
+
 
 if __name__ == "__main__":
     unittest.main()
