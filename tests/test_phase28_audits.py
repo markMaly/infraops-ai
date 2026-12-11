@@ -456,6 +456,7 @@ class Phase28AuditTests(unittest.TestCase):
 
     def test_aud007_technitium_redundancy_lock(self):
         import tempfile
+        from unittest.mock import patch
         from pathlib import Path
 
         healthy = {"udp_ok": True, "tcp_ok": True, "peer_healthy": True}
@@ -463,6 +464,16 @@ class Phase28AuditTests(unittest.TestCase):
         database = str(Path(db) / "tech.sqlite")
         dispatch_a = "a" * 32
         dispatch_b = "b" * 32
+
+        def guard(**kwargs):
+            # Simulated future registered contract, not production acceptance.
+            if kwargs.get("database"):
+                kwargs.update(enrollment_database=database, device_id=kwargs["requested_peer"],
+                              resource_id="systemd:technitium.service", release_commit_sha="a" * 40,
+                              emergency_stop_probe=lambda: False)
+            with patch("resolver.enrollment_lifecycle.computed_contract_digest", return_value="b" * 64), \
+                 patch("resolver.enrollment_lifecycle.require_execution_enrollment", return_value={"allowed": True}):
+                return technitium_redundancy_guard(**kwargs)
 
         def probe_ok(_peer):
             return {**healthy, "identity": ".23" if _peer == "dns2" else ".36",
@@ -474,7 +485,7 @@ class Phase28AuditTests(unittest.TestCase):
         def probe_down(_peer):
             return {"udp_ok": False, "tcp_ok": False, "peer_healthy": False}
 
-        ok = technitium_redundancy_guard(
+        ok = guard(
             database=database,
             requested_peer="dns1",
             action="restart",
@@ -486,7 +497,7 @@ class Phase28AuditTests(unittest.TestCase):
             now=self.now,
         )
         self.assertTrue(ok["allowed"], ok)
-        locked = technitium_redundancy_guard(
+        locked = guard(
             database=database,
             requested_peer="dns2",
             action="restart",
@@ -499,7 +510,7 @@ class Phase28AuditTests(unittest.TestCase):
         )
         self.assertEqual(locked["reason"], "technitium_redundancy_lock_held")
         # Caller enrollment/lock shortcuts alone never authorize.
-        rejected = technitium_redundancy_guard(
+        rejected = guard(
             dns1=healthy,
             dns2=healthy,
             requested_peer="dns1",
@@ -508,7 +519,7 @@ class Phase28AuditTests(unittest.TestCase):
             request_id="req-1",
         )
         self.assertEqual(rejected["reason"], "technitium_caller_admission_rejected")
-        no_peer = technitium_redundancy_guard(
+        no_peer = guard(
             database=database,
             requested_peer="dns1",
             action="restart",
