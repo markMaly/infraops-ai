@@ -336,16 +336,73 @@ def pending_path(config):
 	return Path(config['state_path'] + '.pending')
 
 
-def require_no_pending(config):
-	marker = pending_path(config)
-	if marker.exists() or marker.is_symlink():
-		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: {marker}')
+def apply_lock_path(config):
+	return Path(config['state_path'] + '.lock')
 
 
 def clear_pending(config):
 	marker = pending_path(config)
 	marker.unlink()
 	sync_directory(marker.parent)
+
+
+def reconcile_interrupted_deploy(config):
+	"""Safe auto-recovery for interrupted software installs.
+
+	Auto-clears a pending marker only when live sources still match the
+	pre-mutate ``original_hashes`` and candidate startup was never attempted.
+	Any candidate write/start ambiguity fails closed for operator review.
+	"""
+	marker = pending_path(config)
+	lock = apply_lock_path(config)
+	if not marker.exists() and not marker.is_symlink() and not lock.exists():
+		return {'status': 'clean', 'pending': False, 'lock': False}
+	if marker.is_symlink() or (lock.exists() and lock.is_symlink()):
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: untrusted marker/lock at {marker}')
+	if not marker.exists():
+		# Stale empty apply lock without a pending marker — clear if empty dir.
+		if lock.is_dir() and not any(lock.iterdir()):
+			lock.rmdir()
+			sync_directory(lock.parent)
+			return {'status': 'cleared_stale_lock', 'pending': False, 'lock': False}
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: apply lock held: {lock}')
+	private_file(marker)
+	payload = json.loads(marker.read_text(encoding='utf-8'))
+	if not isinstance(payload, dict) or payload.get('schema') != 1:
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: invalid pending marker {marker}')
+	if payload.get('candidate_start_attempted') is True:
+		raise RuntimeError(
+			f'Interrupted deployment requires manual reconciliation: candidate startup attempted ({marker})'
+		)
+	original = payload.get('original_hashes')
+	if not isinstance(original, dict) or not original:
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: missing original hashes ({marker})')
+	live = {key: digest(value) for key, value in installed_sources(config).items()}
+	if live != original:
+		raise RuntimeError(
+			f'Interrupted deployment requires manual reconciliation: live sources drifted from pre-mutate hashes ({marker})'
+		)
+	clear_pending(config)
+	if lock.is_dir():
+		if any(lock.iterdir()):
+			raise RuntimeError(f'Interrupted deployment requires manual reconciliation: non-empty apply lock {lock}')
+		lock.rmdir()
+		sync_directory(lock.parent)
+	return {
+		'status': 'auto_recovered',
+		'pending': False,
+		'lock': False,
+		'commit': payload.get('commit'),
+		'backup': payload.get('backup'),
+	}
+
+
+def require_no_pending(config):
+	# Safe auto-recovery first; ambiguous interruptions still fail closed.
+	reconcile_interrupted_deploy(config)
+	marker = pending_path(config)
+	if marker.exists() or marker.is_symlink():
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: {marker}')
 
 
 def make_plan(repo, config, ref):
@@ -872,7 +929,7 @@ class ApplyLock:
 	"""Crash-safe exclusive apply lock (directory mkdir). Leaves pending marker alone."""
 
 	def __init__(self, config):
-		self.path = Path(config['state_path'] + '.lock')
+		self.path = apply_lock_path(config)
 		self._held = False
 
 	def __enter__(self):

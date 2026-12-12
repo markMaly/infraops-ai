@@ -69,7 +69,7 @@ python3 -B /opt/infraops-auto/scripts/deploy.py \
 
 Last preflight report (history/API): `$state_path` sibling `last-preflight.json` under the deploy state directory.
 
-`scripts/deploy.py` writes a pending marker before mutating live sources; interrupted installs require manual reconciliation and never silently replay. Concurrent applies use crash-safe `$state_path.lock` (`ApplyLock`); if the lock cannot be cleared cleanly, install fails closed for operator review.
+`scripts/deploy.py` writes a pending marker before mutating live sources. **Safe auto-recovery** (`reconcile_interrupted_deploy`) clears pending + empty apply lock when live sources still match pre-mutate hashes and candidate startup was never attempted. Any candidate write/start ambiguity **fails closed** for manual reconciliation and never silently replays. Concurrent applies use crash-safe `$state_path.lock` (`ApplyLock`).
 
 ### Rollback (application version)
 

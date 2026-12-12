@@ -20,9 +20,11 @@
 - [ ] `INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1 bash deploy/install.sh "$CANDIDATE"`
 - [ ] Unified preflight inside `deploy.py` admits (`GO` / authorized `GO_SOFTWARE_ONLY`)
 - [ ] Signed exact-SHA authorization matches candidate (interactive `DEPLOY <sha>` only if `--require-interactive-confirm`)
-- [ ] Apply lock released; no pending marker left behind
+- [ ] Apply lock released; no pending marker left behind (safe auto-recovery may clear pre-mutate interruptions)
+- [ ] If pending shows `candidate_start_attempted`, do **not** auto-retry — manual reconcile only
 - [ ] `last-preflight.json` recorded under deploy state dir
 - [ ] `production_readiness.py --scope production` PASS for expected commit
+- [ ] Hybrid AI advisory/WoL SLA = 1800s (assist only; mutation deadline unchanged)
 
 ## Activate
 

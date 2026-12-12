@@ -372,7 +372,8 @@ class DeploymentTests(unittest.TestCase):
 			lifecycle.assert_not_called()
 
 
-	def test_interrupted_deployment_marker_blocks_replay(self):
+	def test_interrupted_pre_mutate_auto_recovers(self):
+		"""Interrupt before candidate write: live hashes still original → auto-clear pending."""
 		plan=self.plan()
 		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
 		with mock.patch.object(DEPLOY,'lifecycle',side_effect=KeyboardInterrupt):
@@ -383,12 +384,30 @@ class DeploymentTests(unittest.TestCase):
 		data=json.loads(marker.read_text())
 		self.assertEqual(data['commit'],plan['commit'])
 		self.assertTrue(Path(data['backup']).is_dir())
+		# Safe auto-recovery: originals intact, no candidate_start_attempted.
+		report=DEPLOY.reconcile_interrupted_deploy(self.config)
+		self.assertEqual(report['status'],'auto_recovered')
+		self.assertFalse(marker.exists())
+		retry=self.plan()
+		self.assertEqual(retry['commit'],plan['commit'])
+
+	def test_interrupted_after_candidate_start_blocks_auto_recover(self):
+		plan=self.plan()
+		marker=DEPLOY.pending_path(self.config)
+		original={key:DEPLOY.digest(value) for key,value in DEPLOY.installed_sources(self.config).items()}
+		marker.write_text(json.dumps({
+			'schema':1,
+			'commit':plan['commit'],
+			'backup':str(self.base/'backup'),
+			'original_hashes':original,
+			'candidate_hashes':original,
+			'candidate_start_attempted':True,
+		}),encoding='utf-8')
+		marker.chmod(0o600)
+		with self.assertRaisesRegex(RuntimeError,'candidate startup attempted'):
+			DEPLOY.reconcile_interrupted_deploy(self.config)
 		with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
 			self.plan()
-		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
-			with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
-				DEPLOY.install(self.config,plan,sources)
-			lifecycle.assert_not_called()
 
 	def test_pending_marker_cleared_only_after_success_or_complete_rollback(self):
 		for health,remain in (([None],False),([RuntimeError('offline'),None],True),([RuntimeError('offline'),RuntimeError('still offline')],True)):
