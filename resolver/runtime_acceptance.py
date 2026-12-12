@@ -1,4 +1,7 @@
-"""Canonical runtime acceptance surfaces (formerly ``phase23_acceptance``)."""
+"""Canonical runtime acceptance surfaces.
+
+Implementation lives in ``resolver.application.acceptance.software_acceptance``.
+"""
 from __future__ import annotations
 
-from .phase23_acceptance import *  # noqa: F401,F403
+from resolver.application.acceptance.software_acceptance import *  # noqa: F401,F403

@@ -34,7 +34,7 @@ from resolver.adapter_priority import (  # noqa: E402
     validate_topology_evidence,
     wan_mutation_guard,
 )
-from resolver import phase24_runtime_integration as p24  # noqa: E402
+from resolver import runtime_integration as p24  # noqa: E402
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS  # noqa: E402
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS  # noqa: E402
 from scripts import zero_touch_deploy as ztd  # noqa: E402

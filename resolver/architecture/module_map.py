@@ -1,18 +1,27 @@
-"""Canonical module names for phase-/wave-named production surfaces.
+"""Canonical module map after Clean Architecture migration.
 
-Historical phase modules remain importable for backward compatibility.
-New code should import the canonical names below.
+Phase-named production modules were moved into domain/application/infrastructure
+packages. Short aliases under ``resolver.*`` remain for convenience.
 """
 from __future__ import annotations
 
-# legacy phase module → canonical domain module
 CANONICAL_MODULE_MAP: dict[str, str] = {
-    "resolver.phase23_dns_transport": "resolver.dns_transport",
-    "resolver.phase23_acceptance": "resolver.runtime_acceptance",
-    "resolver.phase24_runtime_integration": "resolver.runtime_integration",
-    "resolver.phase29_worker_adapters": "resolver.worker_adapters",
+    "resolver.infrastructure.transports.dns_peer": "resolver.dns_transport",
+    "resolver.application.acceptance.software_acceptance": "resolver.runtime_acceptance",
+    "resolver.application.orchestration.runtime_integration": "resolver.runtime_integration",
+    "resolver.application.workers.continuous_adapters": "resolver.worker_adapters",
     "resolver.technitium_autonomous_recovery": "resolver.technitium_recovery",
 }
+
+# Forbidden production module basenames (historical phase/wave naming).
+FORBIDDEN_PRODUCTION_BASENAMES = frozenset(
+    {
+        "phase23_acceptance",
+        "phase23_dns_transport",
+        "phase24_runtime_integration",
+        "phase29_worker_adapters",
+    }
+)
 
 
 def canonical_import_path(module: str) -> str:
@@ -20,4 +29,5 @@ def canonical_import_path(module: str) -> str:
 
 
 def legacy_phase_modules() -> list[str]:
-    return sorted(CANONICAL_MODULE_MAP.keys())
+    """Historical names — must not exist as production modules anymore."""
+    return sorted(FORBIDDEN_PRODUCTION_BASENAMES)

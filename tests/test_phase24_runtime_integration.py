@@ -21,8 +21,8 @@ from phase25_test_fixtures import (  # noqa: E402
 )
 from resolver import enrollment_lifecycle as enroll  # noqa: E402
 from resolver import execution_admission as admission  # noqa: E402
-from resolver import phase23_acceptance as p23  # noqa: E402
-from resolver import phase24_runtime_integration as p24  # noqa: E402
+from resolver import runtime_acceptance as p23  # noqa: E402
+from resolver import runtime_integration as p24  # noqa: E402
 from resolver import readiness_observability as ready  # noqa: E402
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS  # noqa: E402
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS  # noqa: E402

@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from resolver import phase23_acceptance as p23
-from resolver import phase23_dns_transport as dns_tx
+from resolver import runtime_acceptance as p23
+from resolver import dns_transport as dns_tx
 from resolver import readiness_observability as ready
 from resolver.adapter_priority import adapter_priority_snapshot
 

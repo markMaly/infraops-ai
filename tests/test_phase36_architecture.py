@@ -213,7 +213,7 @@ class Phase36Architecture(unittest.TestCase):
         self.assertEqual(boundaries.main(), 0)
 
     def test_worker_phase36(self):
-        from resolver.worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
+        from resolver.worker_adapters import continuous_worker_adapter_tick, worker_adapter_snapshot
 
         tick = continuous_worker_adapter_tick(
             cases=[{"id": "c0", "device": "core", "phase": "ready", "adapter": "systemd", "next_at": 1}],
@@ -221,7 +221,31 @@ class Phase36Architecture(unittest.TestCase):
             now=time.time(),
         )
         self.assertEqual(tick["phase"], 36)
-        self.assertEqual(phase29_adapter_snapshot()["phase"], 36)
+        self.assertEqual(worker_adapter_snapshot()["phase"], 36)
+
+    def test_phase_named_modules_removed_from_resolver_root(self):
+        root = Path(__file__).resolve().parents[1] / "resolver"
+        for name in (
+            "phase23_acceptance.py",
+            "phase23_dns_transport.py",
+            "phase24_runtime_integration.py",
+            "phase29_worker_adapters.py",
+        ):
+            self.assertFalse((root / name).exists(), name)
+
+    def test_domain_contracts_and_bootstrap_wiring(self):
+        from resolver.bootstrap.wiring import bootstrap_application
+        from resolver.domain.contracts import RecoveryDispatch
+        from resolver.domain.policies import default_freeze_policy
+
+        self.assertTrue(default_freeze_policy().intact())
+        dispatch = RecoveryDispatch("a" * 64)
+        self.assertEqual(dispatch.value, "a" * 64)
+        with self.assertRaises(ValueError):
+            RecoveryDispatch("short")
+        boot = bootstrap_application(environ={"INFRAOPS_DEPLOYMENT": "test"})
+        self.assertTrue(boot["ok"])
+        self.assertFalse(boot["authorize_mutation"])
 
 
 if __name__ == "__main__":

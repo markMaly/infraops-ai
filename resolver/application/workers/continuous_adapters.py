@@ -1,7 +1,7 @@
 """Continuous-worker adapter surfaces — capability discovery + real collectors.
 
-Compatibility module retained for historical imports and CI coverage gates.
-New code should import ``resolver.worker_adapters`` (canonical name).
+Canonical location: ``resolver.application.workers.continuous_adapters``.
+Prefer ``resolver.worker_adapters`` for short imports.
 Planner remains recommend-only. PRODUCTION_* registries stay empty.
 """
 from __future__ import annotations
@@ -9,20 +9,20 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .adapter_priority import (
+from resolver.adapter_priority import (
     ADAPTER_PRIORITY,
     SERVICE_SECONDARY_ORDER,
     adapter_priority_snapshot,
     technitium_redundancy_guard,
     wan_mutation_guard,
 )
-from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
-from .production_adapter_runtime import (
+from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+from resolver.production_adapter_runtime import (
     continuous_worker_drive_accepted_recovery,
     run_real_adapter_collection,
 )
-from .production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, physical_recovery_capabilities
-from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+from resolver.production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, physical_recovery_capabilities
+from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 
 
 WORKER_ADAPTER_ORDER = (
@@ -341,7 +341,7 @@ def continuous_worker_adapter_tick(
     ``authorize_mutation`` remains False at the planning boundary. When
     ``execution`` is provided, hands off to ``execute_supported_software_adapter``.
     """
-    from .adapter_priority import schedule_by_topology_priority
+    from resolver.adapter_priority import schedule_by_topology_priority
 
     stamp = time.time() if now is None else float(now)
     ordered = schedule_by_topology_priority(
@@ -467,7 +467,7 @@ def continuous_worker_adapter_tick(
                 "planner_authorize_mutation": False,
             }
         elif execution.get("technitium_autonomous") is True:
-            from .technitium_autonomous_recovery import DISPATCH_HEX, execute_technitium_autonomous_recovery
+            from resolver.technitium_recovery import DISPATCH_HEX, execute_technitium_autonomous_recovery
 
             tech_kwargs = execution.get("technitium") if isinstance(execution.get("technitium"), dict) else (tech or {})
             raw_dispatch = execution.get("dispatch")
@@ -532,7 +532,7 @@ def continuous_worker_adapter_tick(
             )
 
     # PR31/PR32: Mode 1 continuous-worker phase distinctions + renamed operating modes.
-    from .operating_modes import resolve_operating_mode
+    from resolver.operating_modes import resolve_operating_mode
 
     mode1 = {
         "planning": True,
@@ -613,10 +613,10 @@ def continuous_worker_adapter_tick(
     }
 
 
-def phase29_adapter_snapshot() -> dict:
-    """Observational snapshot (XXIX preserved; XXIX→XXX worker_integrated meaning updated)."""
+def worker_adapter_snapshot() -> dict:
+    """Observational worker/adapter snapshot (no phase-named public API)."""
     base = adapter_priority_snapshot()
-    from .operating_modes import CANONICAL_OPERATING_MODES
+    from resolver.operating_modes import CANONICAL_OPERATING_MODES
 
     base["phase"] = 36
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
@@ -624,7 +624,7 @@ def phase29_adapter_snapshot() -> dict:
     base["worker_integrated_requires_engine_handoff"] = True
     base["wan_guard"] = "wan_mutation_guard"
     base["technitium_guard"] = "technitium_redundancy_guard"
-    base["technitium_autonomous"] = "technitium_autonomous_recovery"
+    base["technitium_autonomous"] = "technitium_recovery"
     base["collectors"] = "production_adapter_runtime"
     base["operating_modes"] = list(CANONICAL_OPERATING_MODES)
     base["physical_capabilities"] = list(physical_recovery_capabilities().keys())
@@ -636,7 +636,9 @@ def phase29_adapter_snapshot() -> dict:
     return base
 
 
-phase30_adapter_snapshot = phase29_adapter_snapshot
-phase31_adapter_snapshot = phase29_adapter_snapshot
-phase32_adapter_snapshot = phase29_adapter_snapshot
-phase33_adapter_snapshot = phase29_adapter_snapshot
+# Temporary aliases for historical audit tests — prefer worker_adapter_snapshot.
+phase29_adapter_snapshot = worker_adapter_snapshot
+phase30_adapter_snapshot = worker_adapter_snapshot
+phase31_adapter_snapshot = worker_adapter_snapshot
+phase32_adapter_snapshot = worker_adapter_snapshot
+phase33_adapter_snapshot = worker_adapter_snapshot

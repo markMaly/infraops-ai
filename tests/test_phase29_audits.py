@@ -13,8 +13,8 @@ from resolver.adapter_priority import (
     wan_mutation_guard,
 )
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
-from resolver.phase24_runtime_integration import continuous_worker_mode1_schedule
-from resolver.phase29_worker_adapters import (
+from resolver.runtime_integration import continuous_worker_mode1_schedule
+from resolver.worker_adapters import (
     WORKER_ADAPTER_ORDER,
     continuous_worker_adapter_tick,
     discover_adapter_capability,

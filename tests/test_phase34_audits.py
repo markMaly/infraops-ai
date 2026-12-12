@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from resolver.adapter_priority import TECHNITIUM_CONTRACT_TARGET, technitium_release_redundancy_lock
-from resolver.phase29_worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
+from resolver.worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
 from resolver.recovery_orchestration import reserve_authoritative_dns_peer
 from resolver.technitium_autonomous_recovery import (
     both_dns_health_contract,
@@ -165,7 +165,7 @@ class Phase34Audits(unittest.TestCase):
         self.assertEqual(gate["reason"], "technitium_generic_rollback_forbidden")
 
     def test_bug006_adapter_blocks_rollback_on_failure(self):
-        from resolver.phase24_runtime_integration import execute_supported_software_adapter
+        from resolver.runtime_integration import execute_supported_software_adapter
 
         blocked = execute_supported_software_adapter(
             adapter_id="technitium",

@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from resolver import enrollment_lifecycle as enroll
-from resolver import phase23_acceptance as p23
-from resolver import phase23_dns_transport as dns_tx
+from resolver import runtime_acceptance as p23
+from resolver import dns_transport as dns_tx
 from resolver import readiness_observability as ready
 from resolver.adapter_priority import ADAPTER_PRIORITY, adapter_priority_snapshot
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS

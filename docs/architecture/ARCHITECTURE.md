@@ -15,17 +15,17 @@
 
 Domain/application modules must not import HTTP frameworks or cloud SDKs listed in `FORBIDDEN_DOMAIN_IMPORTS`.
 
-## Canonical vs legacy modules
+## Canonical module locations
 
-| Legacy (compatibility) | Canonical |
-|------------------------|-----------|
-| `phase23_dns_transport` | `dns_transport` |
-| `phase23_acceptance` | `runtime_acceptance` |
-| `phase24_runtime_integration` | `runtime_integration` |
-| `phase29_worker_adapters` | `worker_adapters` |
-| `technitium_autonomous_recovery` | `technitium_recovery` |
+| Short alias | Implementation |
+|-------------|----------------|
+| `resolver.dns_transport` | `infrastructure/transports/dns_peer.py` |
+| `resolver.runtime_acceptance` | `application/acceptance/software_acceptance.py` |
+| `resolver.runtime_integration` | `application/orchestration/runtime_integration.py` |
+| `resolver.worker_adapters` | `application/workers/continuous_adapters.py` |
+| `resolver.technitium_recovery` | `technitium_autonomous_recovery.py` (short alias) |
 
-Legacy modules remain for CI coverage gates and historical imports. New code uses canonical names.
+Phase-named production modules (`phase23_*`, `phase24_*`, `phase29_*`) have been **removed** from `resolver/`.
 
 ## Remediation lifecycle (15 steps)
 

@@ -1,18 +1,10 @@
 """Software acceptance orchestration (hermetic, registries empty).
 
-Compatibility module retained for historical imports and CI coverage gates.
-New code should import ``resolver.runtime_acceptance`` (canonical name).
+Canonical location: ``resolver.application.acceptance.software_acceptance``.
+Prefer ``resolver.runtime_acceptance`` for short imports.
 
 Implements remaining software surfaces without filling PRODUCTION_* or
-performing NUC/physical writes:
-
-1. External HTTP app recovery (real sockets, not JSON-only stubs)
-2. Mode 1 inverse rollback gated by Emergency Stop + fencing
-3. Multi-step DNS→app with actual UDP+TCP DNS peer verify
-4. Enrollment bound to generated agent/executor artifact hashes
-5. Stateful isolated Jira lifecycle hooks
-6. Incident Memory fingerprint reuse gate
-7. Crash-safe single-flight mutation journal (zero duplicate mutations)
+performing NUC/physical writes.
 """
 from __future__ import annotations
 
@@ -27,11 +19,11 @@ from pathlib import Path
 from typing import Callable
 from urllib import error, request
 
-from . import enrollment_lifecycle as enroll
-from . import mode1_runtime_registration as mode1
-from . import phase23_dns_transport as dns_tx
-from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
-from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+from resolver import enrollment_lifecycle as enroll
+from resolver import mode1_runtime_registration as mode1
+from resolver.infrastructure.transports import dns_peer as dns_tx
+from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 
 
 def production_registries_empty() -> bool:
@@ -374,7 +366,7 @@ def mode1_emergency_stop_and_fence_gate(
         and isinstance(incident, str)
         and isinstance(generation, int)
     ):
-        from .phase24_runtime_integration import authoritative_mode1_preflight
+        from resolver.application.orchestration.runtime_integration import authoritative_mode1_preflight
 
         if not isinstance(expected_owner, str) or not expected_owner:
             return {
@@ -386,7 +378,7 @@ def mode1_emergency_stop_and_fence_gate(
         def _stop():
             if emergency_stop_active is not None:
                 return emergency_stop_active is True
-            from .executor_guard import unified_executor_stop_active
+            from resolver.executor_guard import unified_executor_stop_active
 
             return unified_executor_stop_active() is True
 
@@ -616,7 +608,7 @@ class IsolatedJiraLifecycle:
             def do_GET(self):
                 path = self.path.split("?")[0]
                 if path == "/rest/api/3/myself":
-                    return self._write(200, {"accountId": "phase23-acct"})
+                    return self._write(200, {"accountId": "acceptance-acct"})
                 if path.startswith("/rest/api/3/issue/"):
                     key = path.rsplit("/", 1)[-1]
                     issue = parent.issues.get(key)

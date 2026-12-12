@@ -379,7 +379,7 @@ def execute_technitium_autonomous_recovery(
 
     # Step 9: Mode 1 engine with deferred verified finalize; real DNS verifier (BUG-XXXV-001).
     def _default_verifier(phase=None, **_kwargs):
-        from .phase24_runtime_integration import DNS_CONTRACT_EXPECTED_STATE
+        from resolver.application.orchestration.runtime_integration import DNS_CONTRACT_EXPECTED_STATE
 
         observed_at = _time.time()
         evidence = collect_technitium_peer(

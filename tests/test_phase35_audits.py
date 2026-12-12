@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from resolver.adapter_priority import TECHNITIUM_CONTRACT_TARGET
-from resolver.phase29_worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
+from resolver.worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
 from resolver.recovery_orchestration import (
     reserve_authoritative_dns_peer,
     settle_authoritative_dns_reservation,

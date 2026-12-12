@@ -15,7 +15,7 @@ from resolver.adapter_priority import (
 )
 from resolver.enrollment_lifecycle import computed_contract_digest
 from resolver.operating_modes import CANONICAL_OPERATING_MODES, operating_mode_name, resolve_operating_mode
-from resolver.phase29_worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
+from resolver.worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
 from resolver.recovery_orchestration import reservation_lifecycle_snapshot, reserve_recovery_target
 from resolver.technitium_autonomous_recovery import (
     TECHNITIUM_AUTONOMOUS_STEPS,

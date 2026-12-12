@@ -12,7 +12,7 @@ from resolver.adapter_priority import (
     technitium_redundancy_guard,
     wan_mutation_guard,
 )
-from resolver.phase29_worker_adapters import continuous_worker_adapter_tick, discover_adapter_capability
+from resolver.worker_adapters import continuous_worker_adapter_tick, discover_adapter_capability
 from resolver.production_adapter_runtime import (
     collect_homebridge,
     collect_qnap,
@@ -354,7 +354,7 @@ class Phase31Audits(unittest.TestCase):
                                                 "action": "zone_wipe"}}, "technitium_admission_denied"),
             ([{**ready, "adapter": "technitium"}], execution, {}, "guarded_transport_binding_required"),
         )
-        with patch("resolver.phase29_worker_adapters.continuous_worker_drive_accepted_recovery") as drive:
+        with patch("resolver.worker_adapters.continuous_worker_drive_accepted_recovery") as drive:
             for cases, request, kwargs, reason in scenarios:
                 with self.subTest(reason=reason):
                     tick = continuous_worker_adapter_tick(

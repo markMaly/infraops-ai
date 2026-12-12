@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from resolver.adapter_priority import technitium_redundancy_guard, wan_mutation_guard
-from resolver.phase29_worker_adapters import (
+from resolver.worker_adapters import (
     continuous_worker_adapter_tick,
     discover_adapter_capability,
     run_adapter_diagnostics,

@@ -13,7 +13,7 @@
 |------|-------------|
 | XXXVI.1 Audit | Store inventory `phase36-architecture-inventory.md`; CRITICAL/HIGH fixed |
 | XXXVI.2 Clean architecture | `resolver/architecture/` layers + boundaries |
-| XXXVI.3 Phase artifacts | Canonical facades; legacy modules retained as compatibility |
+| XXXVI.3 Phase artifacts | Phase23/24/29 modules **physically moved** into application/infrastructure; root phase files removed |
 | XXXVI.4 Lifecycle | 15-step registry with safety gates |
 | XXXVI.5 Devices | Full catalog; unknown ≠ healthy |
 | XXXVI.6 Config/security | Startup validation; freeze assert; CI gate |

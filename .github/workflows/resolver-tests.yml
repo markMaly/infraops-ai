@@ -49,16 +49,16 @@ jobs:
           coverage report -m --fail-under=70 \
             --include='scripts/production_readiness.py,resolver/software_rollback_contracts.py,resolver/readiness_observability.py,resolver/root_cause.py,resolver/adapter_priority.py' \
             | tee -a safety-critical-coverage.txt
-          # Phase XXIII/XXIV acceptance surfaces: climb/hold ≥85% without lowering global 70.
+          # Acceptance/DNS transport surfaces (moved out of phase-named modules).
           coverage report -m --fail-under=85 \
-            --include='resolver/phase23_acceptance.py,resolver/phase23_dns_transport.py,resolver/adapter_priority.py' \
+            --include='resolver/application/acceptance/software_acceptance.py,resolver/infrastructure/transports/dns_peer.py,resolver/adapter_priority.py' \
             | tee -a safety-critical-coverage.txt
           coverage report -m --fail-under=70 \
-            --include='resolver/phase24_runtime_integration.py' \
+            --include='resolver/application/orchestration/runtime_integration.py' \
             | tee -a safety-critical-coverage.txt
-          # Phase XXV: production hardening of phase24 helpers (no parallel engine).
+          # Runtime integration + readiness (no parallel engine).
           coverage report -m --fail-under=70 \
-            --include='resolver/phase24_runtime_integration.py,resolver/readiness_observability.py' \
+            --include='resolver/application/orchestration/runtime_integration.py,resolver/readiness_observability.py' \
             | tee -a safety-critical-coverage.txt
           # Phase XXVII: topology priority + zero-touch deploy helpers.
           coverage report -m --fail-under=70 \

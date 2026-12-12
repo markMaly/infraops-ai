@@ -1,7 +1,7 @@
 """Real UDP/TCP DNS peer verification for multi-step recovery.
 
-Compatibility module retained for historical imports and CI coverage gates.
-New code should import ``resolver.dns_transport`` (canonical name).
+Canonical location: ``resolver.infrastructure.transports.dns_peer``.
+Prefer ``resolver.dns_transport`` for short imports.
 
 Spins an isolated DNS responder in-process and proves both UDP and TCP
 transports return the enrolled canary A record. Observation only — never

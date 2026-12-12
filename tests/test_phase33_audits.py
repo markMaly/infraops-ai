@@ -17,7 +17,7 @@ from resolver.adapter_priority import (
     technitium_release_redundancy_lock,
 )
 from resolver.operating_modes import operating_mode_name
-from resolver.phase29_worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
+from resolver.worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
 from resolver.production_adapter_runtime import collect_technitium_peer
 from resolver.recovery_orchestration import (
     durable_rollback_ownership_snapshot,

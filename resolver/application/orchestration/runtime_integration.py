@@ -1,25 +1,11 @@
 """Production-facing recovery helpers (no synthetic authority).
 
-Compatibility module retained for historical imports and CI coverage gates.
-New code should import ``resolver.runtime_integration`` (canonical name).
+Canonical location: ``resolver.application.orchestration.runtime_integration``.
+Prefer ``resolver.runtime_integration`` for short imports.
 
-Uses existing enrollment, authoritative fencing, execution claims, software
-rollback contracts, Mode 1 registration, DNS transports, Jira sync hooks, and
-incident memory — without a parallel mutation ledger and without filling
-PRODUCTION_* registries.
-
-Phase XXV: never seed missing reservations/fences/cases; never authorize from
-Incident Memory; Emergency Stop and fence owner are mandatory; DNS recovery
-mutates the isolated DNS service; HTTP rollback uses the inverse HTTP API;
-multi-step paths finalize claims authoritatively.
-
-Phase XXVI: finalize requires genuine independent verification evidence;
-production-capable adapters require enrollment + fence; multi-step mutations
-each carry their own authority lifecycle; no transport.read_state auto-success.
-
-Phase XXVII: trusted contract expected_state; typed mutation_outcome; terminal
-persistence confirmation; per-step enrollment revalidation; topology-aware
-memory/Jira context.
+Uses existing enrollment, fencing, claims, software rollback contracts, Mode 1
+registration, DNS transports, Jira sync hooks, and incident memory — without a
+parallel mutation ledger and without filling PRODUCTION_* registries.
 """
 from __future__ import annotations
 
@@ -29,14 +15,14 @@ from pathlib import Path
 from typing import Callable
 from urllib import request
 
-from . import execution_admission as admission
-from . import mode1_runtime_registration as mode1
-from . import phase23_acceptance as p23
-from . import phase23_dns_transport as dns_tx
-from .executor_guard import unified_executor_stop_active
-from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
-from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
-from .software_rollback_contracts import (
+from resolver import execution_admission as admission
+from resolver import mode1_runtime_registration as mode1
+from resolver.application.acceptance import software_acceptance as p23
+from resolver.infrastructure.transports import dns_peer as dns_tx
+from resolver.executor_guard import unified_executor_stop_active
+from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+from resolver.software_rollback_contracts import (
     SystemdStartTransport,
     TypedMutationResult,
     execute_software_contract,
@@ -1543,7 +1529,7 @@ def continuous_worker_mode1_schedule(
     capability discovery and WAN/Technitium fail-closed admission.
     """
     assert_production_registries_empty()
-    from .adapter_priority import schedule_by_topology_priority
+    from resolver.adapter_priority import schedule_by_topology_priority
 
     ordered = schedule_by_topology_priority(
         cases,
@@ -1568,7 +1554,7 @@ def continuous_worker_mode1_schedule(
         "production_registries_empty": True,
     }
     if integrate_adapters or wan_paths is not None or technitium is not None or adapter_configs is not None:
-        from .phase29_worker_adapters import continuous_worker_adapter_tick
+        from resolver.application.workers.continuous_adapters import continuous_worker_adapter_tick
 
         tick = continuous_worker_adapter_tick(
             cases=cases,

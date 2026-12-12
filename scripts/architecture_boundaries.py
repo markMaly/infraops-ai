@@ -64,11 +64,37 @@ def check_lifecycle() -> list[str]:
     return []
 
 
+def check_phase_named_modules_removed() -> list[str]:
+    sys.path.insert(0, str(ROOT))
+    from resolver.architecture.module_map import FORBIDDEN_PRODUCTION_BASENAMES
+
+    errors = []
+    for name in sorted(FORBIDDEN_PRODUCTION_BASENAMES):
+        path = RESOLVER / f"{name}.py"
+        if path.is_file():
+            errors.append(f"phase_named_module_present:{name}")
+    # Production packages must not import forbidden basenames.
+    for path in _iter_py_files(RESOLVER):
+        if path.name == "module_map.py":
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for name in FORBIDDEN_PRODUCTION_BASENAMES:
+            if (
+                f"from resolver.{name} " in text
+                or f"from resolver.{name} import" in text
+                or f"from .{name} import" in text
+                or f"import resolver.{name}" in text
+            ):
+                errors.append(f"{path.relative_to(ROOT)}:imports_forbidden:{name}")
+    return errors
+
+
 def main() -> int:
     errors = []
     errors.extend(check_domain_imports())
     errors.extend(check_freeze())
     errors.extend(check_lifecycle())
+    errors.extend(check_phase_named_modules_removed())
     if errors:
         print("ARCHITECTURE_BOUNDARY_FAIL")
         for err in errors:

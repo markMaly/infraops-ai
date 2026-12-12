@@ -829,7 +829,7 @@ def continuous_worker_drive_accepted_recovery(
             "authorize_mutation": False,
             "production_registries_empty": True,
         }
-    from .phase24_runtime_integration import execute_supported_software_adapter
+    from resolver.application.orchestration.runtime_integration import execute_supported_software_adapter
 
     # BUG-XXXIV-006: Technitium start-only — never arm generic stop rollback.
     if adapter_id == "technitium":

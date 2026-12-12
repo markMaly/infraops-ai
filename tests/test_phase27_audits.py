@@ -24,7 +24,7 @@ from phase25_test_fixtures import (  # noqa: E402
     seed_isolated_claim_prerequisites,
 )
 from resolver import execution_admission as admission  # noqa: E402
-from resolver import phase24_runtime_integration as p24  # noqa: E402
+from resolver import runtime_integration as p24  # noqa: E402
 from resolver.adapter_priority import (  # noqa: E402
     ADAPTER_PRIORITY,
     classify_topology_level,

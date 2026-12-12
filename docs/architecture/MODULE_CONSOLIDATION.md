@@ -1,31 +1,38 @@
 # Module consolidation log (Phase XXXVI)
 
-## Added
+## Added / moved (Clean Architecture)
 
 | Path | Role |
 |------|------|
-| `resolver/architecture/` | Clean-architecture façade (layers, lifecycle, catalog, freeze, AI, config) |
-| `resolver/dns_transport.py` | Canonical re-export of phase23 DNS transport |
-| `resolver/runtime_acceptance.py` | Canonical re-export of phase23 acceptance |
-| `resolver/runtime_integration.py` | Canonical re-export of phase24 integration |
-| `resolver/worker_adapters.py` | Canonical re-export of phase29 worker adapters |
-| `resolver/technitium_recovery.py` | Canonical re-export of Technitium recovery |
-| `scripts/architecture_boundaries.py` | CI boundary + freeze + lifecycle check |
-| `pyproject.toml` | Ruff/mypy/coverage tool config |
-| `tests/test_phase36_architecture.py` | Architecture / freeze / concurrency regression |
-| `docs/architecture/ARCHITECTURE.md` | Architecture overview |
-| `docs/production-readiness/PHASE36_STATUS.md` | Phase status |
+| `resolver/domain/contracts/` | Pure recovery contracts (no infra deps) |
+| `resolver/domain/policies/` | Freeze policy |
+| `resolver/application/ports/` | Recovery ports (DIP) |
+| `resolver/application/acceptance/software_acceptance.py` | **Moved from** `phase23_acceptance.py` |
+| `resolver/application/orchestration/runtime_integration.py` | **Moved from** `phase24_runtime_integration.py` |
+| `resolver/application/workers/continuous_adapters.py` | **Moved from** `phase29_worker_adapters.py` |
+| `resolver/infrastructure/transports/dns_peer.py` | **Moved from** `phase23_dns_transport.py` |
+| `resolver/infrastructure/persistence/recovery_gateway.py` | Consolidated reservation gateway |
+| `resolver/bootstrap/wiring.py` | Explicit DI wiring (no auto enroll) |
+| `resolver/architecture/` | Lifecycle, catalog, freeze, AI seams |
+| Short aliases | `dns_transport`, `runtime_acceptance`, `runtime_integration`, `worker_adapters`, `technitium_recovery` |
 
-## Retained (compatibility / audit)
+## Removed from production tree
 
-Phase-named modules (`phase23_*`, `phase24_*`, `phase29_*`, `technitium_autonomous_recovery`) kept as implementation + compatibility surfaces. Historical `PHASE*_STATUS.md` retained for audit evidence.
+| Former path | Status |
+|-------------|--------|
+| `resolver/phase23_acceptance.py` | Removed (moved) |
+| `resolver/phase23_dns_transport.py` | Removed (moved) |
+| `resolver/phase24_runtime_integration.py` | Removed (moved) |
+| `resolver/phase29_worker_adapters.py` | Removed (moved) |
 
-## Removed
+CI `architecture_boundaries.py` fails if these basenames reappear or are imported by production code.
 
-None in XXXVI (obsolete files deleted only after proven unused — not yet safe for large phase modules).
+## Retained for audit
+
+Historical `docs/production-readiness/PHASE*_STATUS.md` and Git history. Hermetic test fixture hostnames may still contain historical labels (not production modules).
 
 ## Deferred splits (tech debt)
 
 - `resolver/runtime.py` (~3.5k LOC)
 - `resolver/software_rollback_contracts.py` (~2.6k LOC)
-- Further extraction of `adapter_priority.py` / `phase24_runtime_integration.py`
+- Deeper vendor adapter package splits under `infrastructure/adapters/*`
