@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "d77370fcff8533cd7d9e1735848dd333c025ea33",
+  "commit": "69b1334fdd57eed55ce4798de65b9dad66c0f65c",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-d77370fcff85 d77370fcff8533cd7d9e1735848dd333c025ea33 -m \"InfraOps AI RC 2.37 d77370fcff8533cd7d9e1735848dd333c025ea33\""
+    "tag_instruction": "git tag -s rc-2.37-69b1334fdd57 69b1334fdd57eed55ce4798de65b9dad66c0f65c -m \"InfraOps AI RC 2.37 69b1334fdd57eed55ce4798de65b9dad66c0f65c\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "91e8095616774a57bd5754798b28ba909ce8aa90519c7cfc534ac91cf437813a",
+      "sha256": "96191b770c9fce6c64c1c1725ffcd7d416c416189ff1b029eb87645b5f562ad5",
       "bytes": 2682
     },
     "deploy/install.sh": {
@@ -141,17 +141,17 @@
       "bytes": 8300
     },
     "requirements-integrations.txt": {
-      "sha256": "7e2ceb2e749bbde53336263ab17d15ca6bff515189a51421c6003961c555603d",
-      "bytes": 176
+      "sha256": "0c20d99f2f335ee51c778249510c4596f289b45fb09907d7882b73f6fb1e40e6",
+      "bytes": 218
     },
     "requirements-integrations.lock.txt": {
       "sha256": "e2b02e93b730528334af95fc76116e34054f9f8c9847ed8746090b53ed0157e1",
       "bytes": 282
     }
   },
-  "package_sha256": "c6b1beac1c5171a4e6c8a694c491383d18d39fdea02b7c41469b5575dc60c078",
+  "package_sha256": "b666783991df70ee5a218d3545e51b7c6cc32bc5f34abdfa15409be2cfe2def9",
   "dependencies": {
-    "requirements_integrations": "7e2ceb2e749bbde53336263ab17d15ca6bff515189a51421c6003961c555603d",
+    "requirements_integrations": "0c20d99f2f335ee51c778249510c4596f289b45fb09907d7882b73f6fb1e40e6",
     "requirements_integrations_lock": "e2b02e93b730528334af95fc76116e34054f9f8c9847ed8746090b53ed0157e1"
   },
   "freeze": {

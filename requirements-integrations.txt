@@ -1,3 +1,6 @@
-# Prefer the lock file for production installs.
-# requirements-integrations.lock.txt pins exact versions for reproducible NUC deploys.
--r requirements-integrations.lock.txt
+# Pinned production integration dependencies (InfraOps AI 2.37 RC).
+# Keep in sync with requirements-integrations.lock.txt.
+# Do not loosen pins to clear CI.
+cryptography==51.0.1
+paramiko==5.1.0
+dnspython==2.9.2
