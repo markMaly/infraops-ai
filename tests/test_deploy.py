@@ -601,6 +601,14 @@ class DeploymentTests(unittest.TestCase):
 		self.assertNotIn('/var/run/docker.sock',argv)
 		self.assertNotIn('/root',argv)
 		self.assertEqual(run.call_args.kwargs['timeout'],300)
+		# Explicit deployment-sandbox context marker for nested-test exclusion.
+		marker_pairs=list(zip(argv,argv[1:]))
+		self.assertIn(('--setenv',DEPLOY.DEPLOYMENT_SANDBOX_MARKER),marker_pairs)
+		idx=argv.index(DEPLOY.DEPLOYMENT_SANDBOX_MARKER)
+		self.assertEqual(argv[idx-1],'--setenv')
+		self.assertEqual(argv[idx+1],DEPLOY.DEPLOYMENT_SANDBOX_VALUE)
+		self.assertTrue(DEPLOY.in_deployment_sandbox({DEPLOY.DEPLOYMENT_SANDBOX_MARKER:DEPLOY.DEPLOYMENT_SANDBOX_VALUE}))
+		self.assertFalse(DEPLOY.in_deployment_sandbox({}))
 
 	def test_candidate_output_rejects_symlink_and_hardlink(self):
 		target=self.base/'target.py'

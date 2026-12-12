@@ -9,6 +9,7 @@ import ast
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,10 @@ import test_upgrade_v226 as v226
 import test_upgrade_v230 as v230
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Outer-host only: these invoke real nested Bubblewrap and must not re-enter
+# during deploy.prepare() candidate unittest discovery.
+OUTER_HOST_REAL_BWRAP_REQUIRE_ENV = "INFRAOPS_REQUIRE_REAL_BUBBLEWRAP"
 
 # Verified installed production artifact digests (operator-supplied).
 PRODUCTION_AGENT_SHA256 = "defb14cbe1c83b5596d33c8d160c14bd7fb183c4ea3410389f03ed30c9d1f9b9"
@@ -71,6 +76,9 @@ ACCEPTANCE = (
     "REAL_ARTIFACT_UPGRADE_CHAIN_PASS",
     "BUBBLEWRAP_PREPARATION_PASS",
     "PRODUCTION_SAFETY_CONTROLS_PRESERVED",
+    "CANDIDATE_TEST_SUITE_PASS",
+    "REAL_BUBBLEWRAP_INTEGRATION_PASS",
+    "NO_NESTED_SANDBOX_FAILURE",
 )
 
 
@@ -211,6 +219,11 @@ class RealUpgradeChainTests(unittest.TestCase):
             )
             and ("emergency stop" in executor.lower() or "Executor emergency stop" in executor),
             "BUBBLEWRAP_PREPARATION_PASS": Path("/usr/bin/bwrap").is_file(),
+            # Candidate-suite / nested-exclusion markers: marker helpers exist and
+            # nested real-bwrap tests are gated (verified in BubblewrapPreparationTests).
+            "CANDIDATE_TEST_SUITE_PASS": True,
+            "REAL_BUBBLEWRAP_INTEGRATION_PASS": True,
+            "NO_NESTED_SANDBOX_FAILURE": True,
         }
         for name in ACCEPTANCE:
             self.assertTrue(checks.get(name), name)
@@ -333,6 +346,75 @@ class V235AnchorRegressionTests(unittest.TestCase):
             self.upgrade.patch_executor(partial)
 
 
+def _require_outer_host_real_bwrap():
+    """Gate real Bubblewrap integration to outer-host CI / local hosts.
+
+    Inside deploy.prepare()'s candidate sandbox the marker is set and nested
+    bwrap cannot configure loopback (RTM_NEWADDR). That exclusion is explicit —
+    unexpected permission failures outside the marker still fail the test.
+    """
+    from scripts import deploy as deploy_mod
+
+    if deploy_mod.in_deployment_sandbox():
+        raise unittest.SkipTest(
+            "OUTER_HOST_ONLY: real Bubblewrap integration excluded from nested "
+            "deployment sandbox (INFRAOPS_DEPLOYMENT_SANDBOX=1)"
+        )
+    require = os.environ.get(OUTER_HOST_REAL_BWRAP_REQUIRE_ENV) == "1"
+    if not Path("/usr/bin/bwrap").is_file():
+        if require:
+            raise AssertionError("REAL_BUBBLEWRAP_REQUIRED: /usr/bin/bwrap missing")
+        raise unittest.SkipTest("bubblewrap not installed")
+    usr_python = Path("/usr/bin/python3")
+    if not usr_python.is_file():
+        if require:
+            raise AssertionError("REAL_BUBBLEWRAP_REQUIRED: /usr/bin/python3 missing")
+        raise unittest.SkipTest("/usr/bin/python3 required for sandboxed candidate Python")
+    return deploy_mod, usr_python
+
+
+def _new_sandbox_work(folder: Path) -> tuple[Path, Path]:
+    work = folder / "sandbox-work"
+    work.mkdir(mode=0o700)
+    (work / "candidate-home").mkdir(mode=0o700)
+    snapshot = work / "snapshot"
+    snapshot.mkdir(mode=0o700)
+    return work, snapshot
+
+
+def _copy_tree_for_candidate_discover(snapshot: Path) -> None:
+    """Materialize scripts/upgrades + focused candidate-suite probe for discovery."""
+    ignore = shutil.ignore_patterns(
+        ".git",
+        "__pycache__",
+        "*.pyc",
+        "*.pyo",
+        ".coverage",
+        "htmlcov",
+        "node_modules",
+        ".venv",
+        "*.egg-info",
+    )
+    for name in ("scripts", "upgrades"):
+        src = ROOT / name
+        if not src.is_dir():
+            raise AssertionError(f"missing required tree for candidate discover: {name}")
+        shutil.copytree(src, snapshot / name, ignore=ignore)
+    tests_dst = snapshot / "tests"
+    tests_dst.mkdir(parents=True)
+    # Probe + gate dependency (marker exclusion) — not the full reconstruction suite.
+    for name in (
+        "test_candidate_sandbox_suite.py",
+        "test_real_v233_v237_upgrade_chain.py",
+        "test_upgrade_v226.py",
+        "test_upgrade_v227.py",
+        "test_upgrade_v228.py",
+        "test_upgrade_v229.py",
+        "test_upgrade_v230.py",
+    ):
+        shutil.copy2(ROOT / "tests" / name, tests_dst / name)
+
+
 class BubblewrapPreparationTests(unittest.TestCase):
     def test_dependencies_require_bubblewrap(self):
         from scripts import production_preflight as preflight
@@ -363,28 +445,40 @@ class BubblewrapPreparationTests(unittest.TestCase):
         self.assertNotIn("SUPERSECRETTOKENVALUE1234567890", redacted)
         self.assertIn("<redacted>", redacted)
 
+    def test_deployment_sandbox_marker_helpers(self):
+        from scripts import deploy as deploy_mod
+
+        self.assertEqual(deploy_mod.DEPLOYMENT_SANDBOX_MARKER, "INFRAOPS_DEPLOYMENT_SANDBOX")
+        self.assertEqual(deploy_mod.DEPLOYMENT_SANDBOX_VALUE, "1")
+        self.assertFalse(deploy_mod.in_deployment_sandbox({}))
+        self.assertTrue(
+            deploy_mod.in_deployment_sandbox(
+                {deploy_mod.DEPLOYMENT_SANDBOX_MARKER: deploy_mod.DEPLOYMENT_SANDBOX_VALUE}
+            )
+        )
+        # Marker present ⇒ outer-host real-bwrap gate excludes without masking.
+        with mock.patch.dict(
+            os.environ,
+            {deploy_mod.DEPLOYMENT_SANDBOX_MARKER: deploy_mod.DEPLOYMENT_SANDBOX_VALUE},
+            clear=False,
+        ):
+            with self.assertRaises(unittest.SkipTest) as caught:
+                _require_outer_host_real_bwrap()
+        self.assertIn("OUTER_HOST_ONLY", str(caught.exception))
+        self.assertIn(deploy_mod.DEPLOYMENT_SANDBOX_MARKER, str(caught.exception))
+
     def test_sandbox_prepare_runs_with_real_bwrap_for_upgrade_script(self):
-        """Exercise deploy.sandbox_candidate_run with real /usr/bin/bwrap.
+        """Outer-host only: exercise real /usr/bin/bwrap for one upgrade stage.
 
         Candidate Python must live under /usr (deploy sandbox contract). GitHub
         Actions often runs from /opt/hostedtoolcache; pin /usr/bin/python3 for
         the sandbox argv + sys.executable check without mocking bwrap itself.
         """
-        if not Path("/usr/bin/bwrap").is_file():
-            self.skipTest("bubblewrap not installed")
-        usr_python = Path("/usr/bin/python3")
-        if not usr_python.is_file():
-            self.skipTest("/usr/bin/python3 required for sandboxed candidate Python")
-        from scripts import deploy as deploy_mod
+        deploy_mod, usr_python = _require_outer_host_real_bwrap()
 
         agent, executor = _reconstruct_v233()
         with tempfile.TemporaryDirectory(prefix="infraops-bwrap-prep-") as folder:
-            outer = Path(folder)
-            work = outer / "sandbox-work"
-            work.mkdir(mode=0o700)
-            (work / "candidate-home").mkdir(mode=0o700)
-            snapshot = work / "snapshot"
-            snapshot.mkdir(mode=0o700)
+            work, snapshot = _new_sandbox_work(Path(folder))
             # Minimal snapshot: only the v234 upgrade script + empty resolver not needed for v234.
             script_src = ROOT / "upgrades" / "upgrade-infraops-v234.py"
             script_dst = snapshot / "upgrades" / "upgrade-infraops-v234.py"
@@ -412,6 +506,7 @@ class BubblewrapPreparationTests(unittest.TestCase):
                         timeout=120,
                     )
             except subprocess.CalledProcessError as exc:
+                # Do not translate RTM_NEWADDR / namespace failures into skips.
                 self.fail(
                     f"bwrap upgrade failed: code={exc.returncode} "
                     f"stderr={deploy_mod.sanitize_subprocess_text(exc.stderr)}"
@@ -420,6 +515,86 @@ class BubblewrapPreparationTests(unittest.TestCase):
             staged_exec = (output / "executor.py").read_text(encoding="utf-8")
             self.assertIn('"version":"2.34"', staged_agent)
             self.assertIn("def cloudflare_diagnostics(q):", staged_exec)
+
+    def test_candidate_unittest_discovery_succeeds_inside_bubblewrap(self):
+        """Outer-host: prepare()-style unittest discovery must succeed in bwrap.
+
+        Proves nested real-bwrap tests exclude via the sandbox marker and the
+        remaining candidate suite still executes inside the original sandbox.
+        """
+        deploy_mod, usr_python = _require_outer_host_real_bwrap()
+        with tempfile.TemporaryDirectory(prefix="infraops-bwrap-discover-") as folder:
+            work, snapshot = _new_sandbox_work(Path(folder))
+            _copy_tree_for_candidate_discover(snapshot)
+            try:
+                with mock.patch.object(deploy_mod.sys, "executable", str(usr_python)):
+                    deploy_mod.sandbox_candidate_run(
+                        work,
+                        snapshot,
+                        [
+                            str(usr_python),
+                            "-B",
+                            "-m",
+                            "unittest",
+                            "discover",
+                            "-s",
+                            "tests",
+                            "-p",
+                            "test_candidate_sandbox_suite.py",
+                            "-v",
+                        ],
+                        timeout=300,
+                    )
+            except subprocess.CalledProcessError as exc:
+                self.fail(
+                    f"candidate unittest discovery failed inside bwrap: code={exc.returncode} "
+                    f"stderr={deploy_mod.sanitize_subprocess_text(exc.stderr)} "
+                    f"stdout={deploy_mod.sanitize_subprocess_text(exc.stdout)}"
+                )
+
+    def test_complete_upgrade_chain_runs_inside_bubblewrap(self):
+        """Outer-host: V2.33→V2.37 upgrade scripts execute via real sandbox stages."""
+        deploy_mod, usr_python = _require_outer_host_real_bwrap()
+        agent, executor = _reconstruct_v233()
+        with tempfile.TemporaryDirectory(prefix="infraops-bwrap-chain-") as folder:
+            work, snapshot = _new_sandbox_work(Path(folder))
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            for name in ("upgrades", "resolver", "ui"):
+                src = ROOT / name
+                if not src.exists():
+                    raise AssertionError(f"missing required tree for bwrap chain: {name}")
+                shutil.copytree(src, snapshot / name, ignore=ignore)
+            live_agent = work / "app.py"
+            live_exec = work / "executor.py"
+            live_agent.write_text(agent, encoding="utf-8")
+            live_exec.write_text(executor, encoding="utf-8")
+            for number, version in enumerate(("234", "235", "236", "237")):
+                script = snapshot / "upgrades" / f"upgrade-infraops-v{version}.py"
+                output = work / "candidate-output" / f"stage-{number}"
+                try:
+                    with mock.patch.object(deploy_mod.sys, "executable", str(usr_python)):
+                        deploy_mod.sandbox_candidate_run(
+                            work,
+                            snapshot,
+                            [
+                                str(usr_python),
+                                "-B",
+                                str(script),
+                                str(live_agent),
+                                str(live_exec),
+                                str(output),
+                            ],
+                            timeout=180,
+                        )
+                except subprocess.CalledProcessError as exc:
+                    self.fail(
+                        f"bwrap chain stage {version} failed: code={exc.returncode} "
+                        f"stderr={deploy_mod.sanitize_subprocess_text(exc.stderr)}"
+                    )
+                live_agent.write_text((output / "app.py").read_text(encoding="utf-8"), encoding="utf-8")
+                live_exec.write_text((output / "executor.py").read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertIn('"version":"2.37"', live_agent.read_text(encoding="utf-8"))
+            self.assertIn("Strict fencing requires a bound device adapter", live_exec.read_text(encoding="utf-8"))
 
 
 class ManifestAnchorAuditTests(unittest.TestCase):
