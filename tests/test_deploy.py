@@ -57,8 +57,12 @@ class DeploymentTests(unittest.TestCase):
 		self.quiescence=patcher.start()
 		self.addCleanup(patcher.stop)
 		# Fixtures enroll a synthetic docker quiescence id without a live engine.
-		self.addCleanup(mock.patch.object(DEPLOY,'disable_docker_restarts_for_quiescence',return_value=[]).start())
-		self.addCleanup(mock.patch.object(DEPLOY,'restore_docker_permanent_restart_policies',return_value=[]).start())
+		disable_patcher=mock.patch.object(DEPLOY,'disable_docker_restarts_for_quiescence',return_value=[])
+		restore_patcher=mock.patch.object(DEPLOY,'restore_docker_permanent_restart_policies',return_value=[])
+		disable_patcher.start()
+		restore_patcher.start()
+		self.addCleanup(disable_patcher.stop)
+		self.addCleanup(restore_patcher.stop)
 		self.config['command_cwd'] = str(self.base)
 		self.config['stop_commands'] = [['true', 'stop']]
 		self.config['start_commands'] = [['true', 'start']]

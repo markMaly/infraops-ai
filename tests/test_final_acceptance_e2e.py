@@ -70,12 +70,16 @@ class FinalAcceptanceE2ETests(unittest.TestCase):
         patcher = mock.patch.object(DEPLOY, "observe_quiescence")
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.addCleanup(
-            mock.patch.object(DEPLOY, "disable_docker_restarts_for_quiescence", return_value=[]).start()
+        disable_patcher = mock.patch.object(
+            DEPLOY, "disable_docker_restarts_for_quiescence", return_value=[]
         )
-        self.addCleanup(
-            mock.patch.object(DEPLOY, "restore_docker_permanent_restart_policies", return_value=[]).start()
+        restore_patcher = mock.patch.object(
+            DEPLOY, "restore_docker_permanent_restart_policies", return_value=[]
         )
+        disable_patcher.start()
+        restore_patcher.start()
+        self.addCleanup(disable_patcher.stop)
+        self.addCleanup(restore_patcher.stop)
 
     def test_sla_1800_seconds_in_production_config(self):
         cfg = json.loads(
