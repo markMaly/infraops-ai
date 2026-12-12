@@ -226,7 +226,9 @@ def start_prepared_agent(config, prepared, *, run):
         if len(argv) > 3 and argv[0] in ("docker", DOCKER) and argv[1] == "compose" and "up" in argv:
             command = tuple(arg for arg in argv if arg != "--build")
             if "--no-build" not in command:
-                command = (*command[:-1], "--no-build", "--pull", "never", command[-1])
+                command = (*command[:-1], "--no-build", command[-1])
+            if "--pull" not in command:
+                command = (*command[:-1], "--pull", "never", command[-1])
         else:
             command = argv
         _run(run, list(command), "candidate_service_start",
@@ -363,7 +365,7 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
     _run(run, ["/usr/bin/systemctl", "daemon-reload"], "runtime_systemd_reload", timeout=30)
     effective = _run(run, ["/usr/bin/systemctl", "show", "-p", "EnvironmentFiles", "--value", unit],
                      "runtime_executor_env_verify", timeout=10).decode()
-    if not effective.strip().splitlines()[-1].startswith(str(executor_env) + " "):
+    if not effective.strip() or not effective.strip().splitlines()[-1].startswith(str(executor_env) + " "):
         raise RuntimeDependencyError("runtime_executor_env_order")
     # Persist the override in the existing command list, not in unrelated Compose services.
     for key in ("start_commands", "stop_commands"):
