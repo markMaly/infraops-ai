@@ -6,6 +6,7 @@ during dependency preparation. Build an isolated, credential-free context.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -112,6 +113,9 @@ class PreparedAgent:
     image_name: str
     compose_up: tuple[str, ...]
     agent_sha256: str
+    compose_prefix: tuple[str, ...] = ()
+    pids_limit: int = 512
+    memory_limit: int = 2147483648
 
 
 def _compose_recipe(config, *, run):
@@ -166,7 +170,7 @@ def _compose_recipe(config, *, run):
     if actual != name:
         raise RuntimeDependencyError("compose_enrolled_image_mismatch")
     return name, tuple([*prefix, "up", "-d", "--force-recreate", "--no-deps",
-                        "--no-build", "--pull", "never", service])
+                        "--no-build", "--pull", "never", service]), tuple(prefix)
 
 
 def prepare_agent(config, plan, sources, work, lock, *, run):
@@ -174,7 +178,7 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     if config["process_identity"]["agent"]["kind"] != "docker":
         return None
     validate_lock(lock)
-    name, compose_up = _compose_recipe(config, run=run)
+    name, compose_up, prefix = _compose_recipe(config, run=run)
     context = Path(work) / "runtime-image"
     context.mkdir(mode=0o700)
     agent = sources["agent_path"]
@@ -197,7 +201,20 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
                 "--user", "65534:65534", "--entrypoint", "python", image]
     _run(run, [*isolated, "-B", "-c", check], "docker_import_smoke_test", timeout=90)
     _run(run, [*isolated, "-m", "pip", "check"], "docker_pip_check", timeout=90)
-    return PreparedAgent(image, name, compose_up, expected)
+    workers = sum(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                  and n.func.id in ("start_observed_worker", "Thread")
+                  for n in ast.walk(ast.parse(agent)))
+    pids = max(512, 4 * (workers + 16))
+    if pids > 4096:
+        raise RuntimeDependencyError("worker_budget_excessive")
+    thread_probe = ("import threading; e=threading.Event(); "
+                    "ts=[threading.Thread(target=e.wait,daemon=True) for _ in range("
+                    + str(workers + 32) + ")]; "
+                    "[t.start() for t in ts]; e.set(); [t.join() for t in ts]")
+    # Exercise bounded thread creation with the same resource budget as deployment.
+    _run(run, [*isolated[:2], "--pids-limit", str(pids), "--memory", "2g",
+               *isolated[2:], "-B", "-c", thread_probe], "docker_thread_budget", timeout=90)
+    return PreparedAgent(image, name, compose_up, expected, prefix, pids)
 
 
 def start_prepared_agent(config, prepared, *, run):
