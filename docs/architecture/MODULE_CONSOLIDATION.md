@@ -29,7 +29,7 @@ CI `architecture_boundaries.py` fails if these basenames reappear or are importe
 
 ## Retained for audit
 
-Historical `docs/production-readiness/PHASE*_STATUS.md` and Git history. Hermetic test fixture hostnames may still contain historical labels (not production modules).
+Historical `PHASE*_STATUS.md` documents were archived to `docs/archive/phase-status/` (JARVIS Next Generation FR-01). Git history retains prior paths. Hermetic test fixture hostnames may still contain historical labels (not production modules).
 
 ## DNS reservation consolidation
 

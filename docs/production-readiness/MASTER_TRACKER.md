@@ -1,5 +1,7 @@
 # Production readiness master tracker
 
+> Active feature release tracking moved to `docs/jarvis-next-generation/RELEASE_TRACKER.md` on branch `feature/jarvis-next-generation`. Historical phase status docs live under `docs/archive/phase-status/`.
+
 Branch: `fix/bug-201-202-forward-quarantine`  
 Audited baseline: `981b6152df2939db682ebd1d64f1bc7519a3b696`  
 Phase VIII audited HEAD: `2787de3be8a73610c16f770abae49a38dc3e70d3`  
