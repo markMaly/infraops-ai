@@ -32,6 +32,8 @@ PACKAGE_PATHS = (
     "scripts/runtime_dependencies.py",
     "scripts/m610_deployment_readiness.py",
     "scripts/production_preflight.py",
+    "scripts/production_readiness.py",
+    "scripts/production_runtime_profile.py",
     "scripts/shadow_acceptance.py",
     "scripts/release_artifacts.py",
     "requirements-integrations.txt",

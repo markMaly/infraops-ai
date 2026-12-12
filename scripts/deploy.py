@@ -1632,8 +1632,11 @@ def bind_production_runtime_profile(config, *, production_config_path=None, comm
 	operating = str(cfg.get('operating_mode') or 'shadow')
 	deploy_block = cfg.get('deploy') if isinstance(cfg.get('deploy'), dict) else {}
 	agent_env = Path(deploy_block.get('agent_env_file') or '/etc/infraops/agent.env')
+	runtime_bind = {}
 	if prepared_agent is not None:
-		runtime_dependencies.configure_runtime(config, prepared_agent, commit, path, agent_env, backup, run=run, atomic_write=atomic_write)
+		runtime_bind = runtime_dependencies.configure_runtime(
+			config, prepared_agent, commit, path, agent_env, backup, run=run, atomic_write=atomic_write
+		)
 	env_result = profile.ensure_agent_env_profile(
 		agent_env_file=agent_env,
 		production_config_path=path,
@@ -1657,6 +1660,8 @@ def bind_production_runtime_profile(config, *, production_config_path=None, comm
 		'production_config_path': str(path),
 		'operating_mode': operating,
 		'agent_env': env_result,
+		'runtime_config_paths': list(runtime_bind.get('runtime_config_paths') or ()),
+		'created_runtime_configs': list(runtime_bind.get('created_runtime_configs') or ()),
 		'agent_env_file': str(agent_env),
 		'physical_writes_authorized': False,
 	}
@@ -1912,6 +1917,7 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 	candidate_start_attempted = False
 	docker_mounts = None
 	docker_restarts_disabled = False
+	runtime_bind = None
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
@@ -1976,6 +1982,7 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				'operating_mode': runtime_bind.get('operating_mode'),
 				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
 				'physical_writes_authorized': False,
+				'runtime_config_paths': runtime_bind.get('runtime_config_paths') or [],
 			}
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 			# Persist the boundary before startup: the candidate may migrate the
@@ -2019,6 +2026,7 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				'operating_mode': runtime_bind.get('operating_mode'),
 				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
 				'physical_writes_authorized': False,
+				'runtime_config_paths': runtime_bind.get('runtime_config_paths') or [],
 			}
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 		check_health(config, plan['target'])
@@ -2071,6 +2079,16 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 						atomic_write(Path(config[key]), data, metadata[key])
 					except Exception as failure:
 						failures.append(key + ': ' + type(failure).__name__ + ':' + str(failure))
+		# Safe path only: restore managed runtime configs mutated before candidate start
+		# (covers metadata-only binds where sources were never rewritten).
+		if (runtime_bind and runtime_bind.get('runtime_config_paths')
+		    and not candidate_start_attempted and not failures):
+			try:
+				runtime_dependencies.restore_runtime_configs(
+					backup, runtime_bind['runtime_config_paths'], run=run, atomic_write=atomic_write
+				)
+			except Exception as failure:
+				failures.append('runtime_config: ' + type(failure).__name__ + ':' + str(failure))
 		try:
 			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
@@ -2619,8 +2637,14 @@ if __name__ == '__main__':
 		raise SystemExit(1) from None
 	except runtime_dependencies.RuntimeDependencyError as error:
 		print('ERROR: ' + str(error), file=sys.stderr)
+		diagnostic = getattr(error, 'diagnostic', None)
+		if isinstance(diagnostic, dict):
+			print(json.dumps({'install_diagnostic': diagnostic}, indent=2), file=sys.stderr)
 		raise SystemExit(1) from None
 	except (ValueError, RuntimeError, OSError, PermissionError, subprocess.SubprocessError) as error:
 		# Child stderr and argv can contain credentials. Never forward them to journald.
 		print('ERROR: deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
+		diagnostic = getattr(error, 'diagnostic', None)
+		if isinstance(diagnostic, dict):
+			print(json.dumps({'install_diagnostic': diagnostic}, indent=2), file=sys.stderr)
 		raise SystemExit(1)

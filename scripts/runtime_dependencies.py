@@ -388,5 +388,35 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
                 if action in argv and str(override) not in argv:
                     idx = argv.index(action)
                     config[key][i] = [*argv[:idx], "-f", str(override), *argv[idx:]]
-    return tuple([*prefix, "up", "-d", "--force-recreate", "--no-deps", "--no-build",
-                  "--pull", "never", service])
+    return {
+        "compose_up": tuple([*prefix, "up", "-d", "--force-recreate", "--no-deps", "--no-build",
+                             "--pull", "never", service]),
+        "runtime_config_paths": tuple(str(item) for item in files),
+        "created_runtime_configs": tuple(
+            str(item) for index, item in enumerate(files)
+            if not (Path(backup) / ("runtime-config-%s.bak" % index)).is_file()
+        ),
+    }
+
+
+def restore_runtime_configs(backup, paths, *, run, atomic_write):
+    """Roll back managed runtime env/drop-in/override files after a failed install."""
+    backup = Path(backup)
+    restored = []
+    removed = []
+    for index, raw in enumerate(paths):
+        path = Path(raw)
+        bak = backup / ("runtime-config-%s.bak" % index)
+        if bak.is_file() and not bak.is_symlink():
+            info = bak.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RuntimeDependencyError("runtime_backup_untrusted")
+            atomic_write(path, bak.read_bytes())
+            restored.append(str(path))
+            continue
+        if path.exists() or path.is_symlink():
+            path.unlink()
+            removed.append(str(path))
+    if any(str(path).endswith(".conf") for path in restored + removed):
+        _run(run, ["/usr/bin/systemctl", "daemon-reload"], "runtime_rollback_systemd_reload", timeout=30)
+    return {"restored": restored, "removed": removed}
