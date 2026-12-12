@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from resolver.application.workers.continuous_adapters import (
     WORKER_ADAPTER_ORDER,
+    continuous_worker_drive_accepted_recovery,
     discover_adapter_capability,
     run_adapter_diagnostics,
+    run_real_adapter_collection,
     ccr2004_readonly_diagnostics,
     starlink_wan_monitor,
     teltonika_wan_monitor,
@@ -32,8 +34,10 @@ from resolver.application.workers.continuous_adapters import (
 
 __all__ = [
     "WORKER_ADAPTER_ORDER",
+    "continuous_worker_drive_accepted_recovery",
     "discover_adapter_capability",
     "run_adapter_diagnostics",
+    "run_real_adapter_collection",
     "ccr2004_readonly_diagnostics",
     "starlink_wan_monitor",
     "teltonika_wan_monitor",
