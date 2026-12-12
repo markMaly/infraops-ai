@@ -1,7 +1,7 @@
 # Phase XXXVII status — deep bug hunt & architecture integrity
 
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
-**Updated:** 2026-12-12 10:10 CET (Europe/Bratislava)  
+**Updated:** 2026-12-12 10:16 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no new engine
 
 ## Tips
@@ -12,6 +12,7 @@
 | Prior fencing tip CI-green | `e069f65383519bf0a188db18bb8ff5d37fc38918` |
 | Prior CI-green tip | `abf9d3f89047fabfb1298b16f04865ca0e830670` |
 | Software tip (monolith/TOCTOU) | `63d25c737b80949eda34b88424d0bb8d4b148d19` |
+| CI-green tip (hashlib fix) | `1fbccb975af760d6c55eb47c559c0553ee09e195` |
 | XXXVIII follow-on | see `PHASE38_STATUS.md` |
 
 ## BUG outcomes (summary)
