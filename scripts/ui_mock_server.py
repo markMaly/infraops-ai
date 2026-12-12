@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Shared mock agent HTTP server for UI screenshots and Playwright E2E."""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+UI = ROOT / "ui"
+
+FIXTURES = {
+    "/health": {"status": "ok", "version": "2.37"},
+    "/health/inventory": {"devices": 14},
+    "/device-operations": [{"id": "op-1", "status": "pending", "summary": "Approve DNS TTL change"}],
+    "/incidents": [
+        {
+            "id": "inc-1",
+            "state": "open",
+            "event": {"labels": {"alertname": "WANLatencyHigh", "severity": "critical", "jira": "OPS-42"}},
+            "resolver": {
+                "phase": "resolving",
+                "attempts": 1,
+                "grafana": "pending",
+                "generation": 3,
+                "detail": "Planning multi-WAN fail-over verification.",
+            },
+            "resolver_journal": [{"step": "detected"}, {"step": "diagnosing"}],
+            "root_cause_candidates": [{"id": "starlink", "score": 0.62}],
+            "recurrence": {"occurrences": 2},
+        }
+    ],
+    "/budget": {
+        "monthly": 12.5,
+        "daily": 1.2,
+        "forecast": 18.0,
+        "remaining": 37.5,
+        "measured": 10.0,
+        "reserved": 2.5,
+        "model": "hybrid",
+        "calls": 42,
+        "timezone": "Europe/Bratislava",
+        "settings": {
+            "monthly": 50,
+            "daily": 5,
+            "incident": 2,
+            "calls": 500,
+            "attempts": 3,
+            "interval": 15,
+            "steps": 8,
+            "reasoning_mode": 1,
+            "eur_per_usd": 0.92,
+            "prior_month_usd": 0,
+            "prior_today_usd": 0,
+        },
+        "tokens": {},
+        "days": {},
+        "recent": [],
+        "groups": {},
+        "tariff": {},
+        "weekly": {},
+        "total": 12.5,
+    },
+    "/resolver": {
+        "settings": {
+            "ai_mode": "hybrid",
+            "auto_mode": "safe",
+            "emergency_stop": False,
+            "analysis_model": "gpt-local",
+            "resolution_model": "gpt-local",
+            "verification_model": "gpt-local",
+            "local_model": "qwen2.5:7b",
+            "max_attempts": 3,
+            "retry_seconds": 3600,
+            "verify_seconds": 60,
+            "deadline_seconds": 7200,
+        },
+        "models": ["gpt-local", "cloud-default"],
+        "runbooks": [{"id": "alloy-start", "execution_status": "enrolled", "rollback_tested": True}],
+        "workers": {"resolver": {"status": "ok", "age_seconds": 12, "consecutive_errors": 0}},
+        "local_backend": {"status": "ok", "model": "qwen2.5:7b"},
+    },
+    "/ready": {
+        "ready": True,
+        "agent_version": "2.37",
+        "available_version": "2.37",
+        "release_sha": "df11bbaaeef407bd74aadb07c68f49fd725c6898",
+        "unified_stop_active": False,
+        "unresolved_claims": 0,
+        "quarantined_claims": 0,
+    },
+    "/sessions": [{"id": "legacy", "title": "Default"}],
+    "/history": [],
+    "/integrations": {
+        "schemas": {
+            "ssh": {"help": "SSH private key stays server-side.", "fields": ["username", "private_key"]},
+            "jira": {"help": "Create API token in Jira account settings.", "fields": ["email", "token", "project"]},
+        },
+        "profiles": [
+            {
+                "integration": "jira",
+                "device": "ops",
+                "connection": {"status": "ok", "checked_at": 1765540000},
+            }
+        ],
+    },
+    "/approvals": [],
+    "/knowledge": [],
+    "/policy": {"chat_auto": False, "incident_auto": False},
+    "/topology": {"nodes": [], "edges": []},
+    "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
+    "/ai-quality": {"score": 0.9},
+    "/model-registry": {"models": []},
+    "/personal-automation": {"rules": []},
+    "/platform-reliability": {"ok": True},
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # noqa: A003
+        return
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/sw.js":
+            return self._send(200, (UI / "sw.js").read_bytes(), "application/javascript; charset=utf-8")
+        if path == "/manifest.webmanifest":
+            return self._send(200, (UI / "manifest.webmanifest").read_bytes(), "application/manifest+json")
+        if path == "/ui-icon.svg":
+            return self._send(200, (UI / "icon.svg").read_bytes(), "image/svg+xml")
+        if path == "/offline.html":
+            return self._send(200, (UI / "offline.html").read_bytes(), "text/html; charset=utf-8")
+        if path in FIXTURES:
+            return self._send(200, json.dumps(FIXTURES[path]).encode(), "application/json")
+        return self._send(404, b'{"error":"not_found"}', "application/json")
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        _ = self.rfile.read(length)
+        path = urlparse(self.path).path
+        if path in FIXTURES or path in {"/chat", "/decision", "/device-decision", "/resolver-local-test"}:
+            return self._send(200, json.dumps({"status": "ok"}).encode(), "application/json")
+        return self._send(404, b'{"error":"not_found"}', "application/json")
+
+
+def start_mock_server(host: str = "127.0.0.1", port: int = 0) -> tuple[ThreadingHTTPServer, str]:
+    server = ThreadingHTTPServer((host, port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    bound = server.server_address[1]
+    return server, f"http://{host}:{bound}"

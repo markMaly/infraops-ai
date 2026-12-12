@@ -1,0 +1,2 @@
+# Final release candidate browser E2E only (not required for hermetic unittest discover).
+playwright==1.49.1

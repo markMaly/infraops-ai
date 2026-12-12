@@ -172,3 +172,33 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Real isolated candidate smoke test
         run: sudo /usr/bin/python3 -B tests/sandbox_integration_smoke.py
+
+  ui-playwright-e2e:
+    # Final release candidate: real browser interactions against mock agent + SPA.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Playwright E2E deps
+        run: |
+          set -euo pipefail
+          pip install -r requirements-ui-e2e.txt
+          python -m playwright install --with-deps chromium
+      - name: Run final release candidate Playwright suite
+        env:
+          INFRAOPS_PLAYWRIGHT: '1'
+          INFRAOPS_PLAYWRIGHT_SHOTS: '${{ runner.temp }}/final-rc-playwright'
+          PYTHONPATH: 'tests:.:scripts'
+        run: |
+          set -euo pipefail
+          python -B -m unittest tests.test_final_release_candidate_playwright -v
+          test -d "${INFRAOPS_PLAYWRIGHT_SHOTS}"
+          test "$(find "${INFRAOPS_PLAYWRIGHT_SHOTS}" -name '*.png' | wc -l)" -ge 8
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-rc-playwright-screenshots
+          path: ${{ runner.temp }}/final-rc-playwright
+          if-no-files-found: ignore
