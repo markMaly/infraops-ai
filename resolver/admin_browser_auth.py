@@ -229,7 +229,12 @@ def initialize_admin_password(
     }
     _atomic_write_json(cfg.state_path, payload)
     if force and existing:
-        revoke_all_sessions(cfg.username, config=cfg)
+        # Invalidate every browser session for the previous and new username.
+        previous = str(existing.get("username") or "")
+        if previous:
+            revoke_all_sessions(previous, config=cfg)
+        if cfg.username != previous:
+            revoke_all_sessions(cfg.username, config=cfg)
     audit(
         "admin_password_initialized" if not existing else "admin_password_reset",
         username=cfg.username,
@@ -586,6 +591,13 @@ def csrf_cookie_header(csrf: str, *, max_age: int, secure: bool = True) -> str:
 
 def clear_session_cookie_header(*, secure: bool = True) -> str:
     parts = [f"{COOKIE_NAME}=", "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=0"]
+    if secure:
+        parts.append("Secure")
+    return "; ".join(parts)
+
+
+def clear_csrf_cookie_header(*, secure: bool = True) -> str:
+    parts = [f"{CSRF_COOKIE}=", "Path=/", "SameSite=Strict", "Max-Age=0"]
     if secure:
         parts.append("Secure")
     return "; ".join(parts)

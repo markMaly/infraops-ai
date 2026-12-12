@@ -113,7 +113,10 @@ AUTH_ROUTE_POST = '''
             if sid:
                 revoke_session(sid)
             secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
-            return self.respond(200,json.dumps({'ok':True}),headers=[('Set-Cookie',clear_session_cookie_header(secure=secure))])
+            return self.respond(200,json.dumps({'ok':True}),headers=[
+                ('Set-Cookie',clear_session_cookie_header(secure=secure)),
+                ('Set-Cookie',clear_csrf_cookie_header(secure=secure)),
+            ])
         if self.path=='/auth/password':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -164,8 +167,21 @@ def patch_agent(source: str) -> str:
             "def application_admin_authorized(self):\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
         )
 
-    # Extend respond() to accept optional headers when not already present.
-    if "def respond(self, code, body='{}', content='application/json; charset=utf-8', headers=None):" not in source:
+    # Extend respond() to accept optional Set-Cookie headers.
+    # Staged V2.37 inherits source/app.py: respond(self,status,data,ctype=...).
+    if "def respond(self,status,data,ctype='application/json',headers=None):" not in source and \
+       "def respond(self, status, data, ctype='application/json', headers=None):" not in source:
+        source = once_if_present(
+            source,
+            "def respond(self,status,data,ctype='application/json'):\n        self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())",
+            "def respond(self,status,data,ctype='application/json',headers=None):\n        self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers();self.wfile.write(data.encode())",
+        )
+        source = once_if_present(
+            source,
+            "def respond(self, status, data, ctype='application/json'):\n        self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff'); self.end_headers(); self.wfile.write(data.encode())",
+            "def respond(self, status, data, ctype='application/json', headers=None):\n        self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff');\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers(); self.wfile.write(data.encode())",
+        )
+        # Legacy / alternate compact helpers seen in some fixtures.
         source = once_if_present(
             source,
             "def respond(self, code, body='{}', content='application/json; charset=utf-8'):\n        body=body.encode(); self.send_response(code); self.send_header('Content-Type', content); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)",

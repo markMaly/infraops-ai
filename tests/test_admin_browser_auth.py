@@ -131,6 +131,19 @@ class AdminBrowserAuthTests(unittest.TestCase):
         with self.assertRaises(auth.AuthDenied):
             auth.initialize_admin_password("AnotherPassword!!", force=False)
 
+    def test_force_reset_revokes_previous_username_sessions(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        with mock.patch.dict(os.environ, {"JARVIS_ADMIN_USERNAME": "opsadmin"}, clear=False):
+            cfg = auth.load_auth_config()
+            auth.initialize_admin_password(
+                "ReplacementPassword!!",
+                config=cfg,
+                force=True,
+                operator="cli",
+            )
+        self.assertIsNone(auth.validate_session(session["session_id"], require_csrf=False))
+
 
 if __name__ == "__main__":
     unittest.main()

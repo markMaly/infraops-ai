@@ -360,20 +360,11 @@ automationPage=async function automationPage(root){
  }catch(e){root.append(el('p','Resolver automation state unavailable: '+e.message,'error'));}
  const snap=card('Scheduled jobs & active operations');
  snap.append(button('Load personal automation snapshot',async()=>{
-  
-  try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation',undefined,token)));}
+  try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation')));}
   catch(err){toast(err.message);}
  },'primary'));
  snap.append(button('Pending approvals',()=>navigate('approvals')));
  root.append(snap);
- // preserve prior automation builder panel
- try{
-  const token=(null);
-  if(token){
-   const data=await request('/personal-automation',undefined,token);
-   root.append(jsonDetails('Automation builder evidence',data));
-  }
- }catch(_){/* optional */}
 };
 integrationsPage=async function integrationsPage(root){
  head(root,'Integrations','Guided credential workflows. Stored secrets are never returned to the browser.');
@@ -399,7 +390,7 @@ async function deploymentPage(root){
  prog.append(list);root.append(prog);
  const status=card('Release status');
  const grid=el('div',undefined,'widget-grid');
- const cards=[['Installed version','—'],['Available version','—'],['Release SHA','—'],['Authorization','Admin token required'],['Last success','—']];
+ const cards=[['Installed version','—'],['Available version','—'],['Release SHA','—'],['Authorization','Administrator session'],['Last success','—']];
  const nodes=cards.map(([t,v])=>{const c=card(t);const m=el('div',v,'metric');c.append(m);grid.append(c);return m;});
  status.append(grid);root.append(status);
  try{
@@ -426,9 +417,6 @@ async function deploymentPage(root){
  const go=button('Authorize & show install path',async()=>{
   if(!sha.value.trim()||sha.value.trim().length<7){toast('Enter the exact release SHA.');return;}
   if(!confirm('Confirm authorized deployment acknowledgement for SHA '+sha.value.trim()+'? This UI does not mutate production hosts.'))return;
-  const token=null;
-  if(!token){toast('Administrator authorization required.');return;}
-  
   try{await request('/resolver');}catch(e){toast('Authorization failed: '+e.message);return;}
   for(const row of list.children){row.dataset.state='done';row.lastChild.textContent='Acknowledged';}
   list.children[list.children.length-1].dataset.state='active';

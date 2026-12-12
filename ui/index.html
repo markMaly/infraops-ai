@@ -118,6 +118,8 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 
 
 
+
+
 /* __UX_OVERHAUL_CSS__ */
 /* Production UI/UX overhaul — additive styles */
 .sidebar.collapsed{width:72px}.sidebar.collapsed .brand,.sidebar.collapsed footer,.sidebar.collapsed .nav-button{font-size:0;padding:10px}.sidebar.collapsed .nav-button{text-align:center}
@@ -334,6 +336,8 @@ function toast(text){const n=document.getElementById('toast');n.textContent=text
 let jarvisCsrf='';
 let jarvisUser='';
 let authReady=false;
+// Optional explicit Bearer for rare M2M-from-browser cases; browser admin uses session cookies.
+let token=undefined;
 function readCookie(name){return document.cookie.split(';').map(s=>s.trim()).find(s=>s.startsWith(name+'='))?.slice(name.length+1)||'';}
 function syncCsrfFromCookie(){const v=readCookie('jarvis_csrf');if(v)jarvisCsrf=decodeURIComponent(v);}
 function showLogin(errorText,nextHash){
@@ -774,6 +778,8 @@ const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,inc
 
 
 
+
+
 /* __UX_OVERHAUL_JS__ */
 /* Production UI/UX overhaul — overrides + new workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
@@ -1137,20 +1143,11 @@ automationPage=async function automationPage(root){
  }catch(e){root.append(el('p','Resolver automation state unavailable: '+e.message,'error'));}
  const snap=card('Scheduled jobs & active operations');
  snap.append(button('Load personal automation snapshot',async()=>{
-  
-  try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation',undefined,token)));}
+  try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation')));}
   catch(err){toast(err.message);}
  },'primary'));
  snap.append(button('Pending approvals',()=>navigate('approvals')));
  root.append(snap);
- // preserve prior automation builder panel
- try{
-  const token=(null);
-  if(token){
-   const data=await request('/personal-automation',undefined,token);
-   root.append(jsonDetails('Automation builder evidence',data));
-  }
- }catch(_){/* optional */}
 };
 integrationsPage=async function integrationsPage(root){
  head(root,'Integrations','Guided credential workflows. Stored secrets are never returned to the browser.');
@@ -1176,7 +1173,7 @@ async function deploymentPage(root){
  prog.append(list);root.append(prog);
  const status=card('Release status');
  const grid=el('div',undefined,'widget-grid');
- const cards=[['Installed version','—'],['Available version','—'],['Release SHA','—'],['Authorization','Admin token required'],['Last success','—']];
+ const cards=[['Installed version','—'],['Available version','—'],['Release SHA','—'],['Authorization','Administrator session'],['Last success','—']];
  const nodes=cards.map(([t,v])=>{const c=card(t);const m=el('div',v,'metric');c.append(m);grid.append(c);return m;});
  status.append(grid);root.append(status);
  try{
@@ -1203,9 +1200,6 @@ async function deploymentPage(root){
  const go=button('Authorize & show install path',async()=>{
   if(!sha.value.trim()||sha.value.trim().length<7){toast('Enter the exact release SHA.');return;}
   if(!confirm('Confirm authorized deployment acknowledgement for SHA '+sha.value.trim()+'? This UI does not mutate production hosts.'))return;
-  const token=null;
-  if(!token){toast('Administrator authorization required.');return;}
-  
   try{await request('/resolver');}catch(e){toast('Authorization failed: '+e.message);return;}
   for(const row of list.children){row.dataset.state='done';row.lastChild.textContent='Acknowledged';}
   list.children[list.children.length-1].dataset.state='active';
@@ -1387,6 +1381,8 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  const profile=document.getElementById('profile-button');
  if(profile&&jarvisUser)profile.textContent=jarvisUser;
 })();
+
+
 
 
 
