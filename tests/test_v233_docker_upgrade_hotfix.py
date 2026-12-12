@@ -113,8 +113,8 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
                 },
             },
         ).start()
-        mock.patch.object(DEPLOY, "disable_docker_restarts_for_quiescence", return_value=[]).start()
-        mock.patch.object(DEPLOY, "restore_docker_permanent_restart_policies", return_value=[]).start()
+        # Do not mock disable/restore restart helpers here — several tests exercise them
+        # for real with local docker inspect/update patches.
         self.addCleanup(mock.patch.stopall)
 
     def git(self, *args):
