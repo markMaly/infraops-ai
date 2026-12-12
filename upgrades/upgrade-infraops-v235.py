@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Stage V2.35 self-contained agent changes; no live service calls."""
 import argparse
 import ast
