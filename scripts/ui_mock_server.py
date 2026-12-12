@@ -118,7 +118,13 @@ FIXTURES = {
         "nodes": ["ccr2004", "crs310", "starlink", "technitium"],
         "edges": [
             {"source": "ccr2004", "target": "crs310", "confidence": "reciprocal", "kind": "neighbor"},
-            {"source": "ccr2004", "target": "starlink", "confidence": "single_sided", "kind": "mapping"},
+            {
+                "source": "ccr2004",
+                "target": "starlink",
+                "confidence": "single_sided",
+                "kind": "mapping",
+                "inferred": True,
+            },
             {"source": "ccr2004", "target": "technitium", "kind": "enrolled_dependency"},
         ],
         "dependency_status": "observed",

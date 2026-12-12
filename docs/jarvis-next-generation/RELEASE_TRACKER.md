@@ -37,9 +37,9 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-03 | Authentication & onboarding | `in_progress` | `admin_browser_auth.py`, guided Integrations wizard in `ux-overhaul.js` | auth tests + Playwright integrations | Session auth solid; interactive Connection wizard (choose→credentials→test→capabilities) |
 | FR-04 | Intelligent incident management | `in_progress` | `incident_explanations.py` + UI claim cards | `test_incident_explanations.py` | Human-readable Confirmed/Hypothesis/Unknown explanations; no parallel resolver |
 | FR-05 | Predictive monitoring | `in_progress` | `capacity_predictions.py` use case + contracts | `test_capacity_predictions_use_case.py` | Telemetry-gated forecasts; empty when disabled — never invented |
-| FR-06 | Dynamic infrastructure topology | `partial` | topology APIs, discovery, UI topology | topology + discovery tests | Bernolákovo/Malachov catalog; mark inferred links |
+| FR-06 | Dynamic infrastructure topology | `in_progress` | topology UI + discovery | topology + discovery tests | Inferred/single-sided links labeled in canvas + drawer; never as physical fact |
 | FR-07 | Autonomous network optimization | `partial` | WAN/adaptive routing, MikroTik adapters | WAN / network tests | Starlink preference + Teltonika failover; no unenrolled writes |
-| FR-08 | Infrastructure Digital Twin | `partial` | `desired_state.py`, simulation/change_impact | simulation tests | Observed vs desired; blast radius in UI |
+| FR-08 | Infrastructure Digital Twin | `in_progress` | `digital_twin_brief.py`, topology twin card | `test_digital_twin_brief.py` | Observed vs desired briefing; blast radius claims; UI twin card on Topology tab |
 | FR-09 | Continuous learning | `partial` | `continuous_learning.py`, knowledge store | learning / replay tests | Verified outcomes only; version knowledge base |
 | FR-10 | Smart Home Intelligence | `partial` | Fibaro/Hue/… adapters, assistant never-list | smart-home health tests | Capability discovery; sensitive ops require explicit policy |
 | FR-11 | Self-healing control plane | `partial` | watchdog, heartbeats, backup/restore | platform health tests | Prevent restart loops; offline mode |

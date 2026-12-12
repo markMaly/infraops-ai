@@ -138,6 +138,8 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 
 
 
+
+
 /* __UX_OVERHAUL_CSS__ */
 /* Production UI/UX overhaul — design tokens + reusable components */
 
@@ -912,6 +914,8 @@ const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,inc
 
 
 
+
+
 /* __UX_OVERHAUL_JS__ */
 /* Production UI/UX overhaul — design system + workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
@@ -1341,9 +1345,11 @@ function renderTopologyCanvas(graph,host){
    const a=pos.get(e.source),b=pos.get(e.target);
    const line=document.createElementNS(ns,'line');
    line.setAttribute('x1',a.x);line.setAttribute('y1',a.y);line.setAttribute('x2',b.x);line.setAttribute('y2',b.y);
-   line.setAttribute('stroke',e.kind==='enrolled_dependency'?'#4ea1ff':(e.confidence==='reciprocal'?'#3ecf8e':'#8b98a8'));
+   const inferred=e.inferred===true||e.confidence==='single_sided'||e.confidence==='inferred'||e.kind==='mapping';
+   line.setAttribute('stroke',e.kind==='enrolled_dependency'?'#4ea1ff':(e.confidence==='reciprocal'&&!inferred?'#3ecf8e':'#8b98a8'));
    line.setAttribute('stroke-width','2');
-   if(e.kind==='enrolled_dependency'||e.confidence==='single_sided')line.setAttribute('stroke-dasharray','6 4');
+   if(e.kind==='enrolled_dependency'||inferred)line.setAttribute('stroke-dasharray','6 4');
+   if(inferred)line.setAttribute('data-inferred','1');
    svg.append(line);
   }
   for(const n of visible){
@@ -1356,14 +1362,23 @@ function renderTopologyCanvas(graph,host){
    label.setAttribute('x',p.x);label.setAttribute('y',p.y+4);label.setAttribute('text-anchor','middle');label.setAttribute('fill','#e5edf7');label.setAttribute('font-size','11');
    label.textContent=String(n).length>22?String(n).slice(0,20)+'…':String(n);
    g.append(box,label);
-   g.addEventListener('click',()=>openDrawer(String(n),[el('p','Observed identity from backend topology.','muted'),jsonDetails('Links',edges.filter(e=>e.source===n||e.target===n)),statusBadge('Observed','running')]));
+   g.addEventListener('click',()=>{
+    const links=edges.filter(e=>e.source===n||e.target===n);
+    const inferredCount=links.filter(e=>e.inferred===true||e.confidence==='single_sided'||e.confidence==='inferred'||e.kind==='mapping').length;
+    openDrawer(String(n),[
+     el('p','Observed identity from backend topology.','muted'),
+     statusBadge(inferredCount?`${inferredCount} inferred link(s)`:'Observed links only',inferredCount?'warning':'running'),
+     el('p','Inferred / single-sided links are marked — never presented as confirmed physical wiring.','muted'),
+     jsonDetails('Links',links)
+    ]);
+   });
    svg.append(g);
   }
   canvas.replaceChildren(svg);
   if(nodes.length>80)canvas.append(el('p','Showing first 80 identities; filter to inspect others.','muted'));
  }
  search.oninput=()=>draw(search.value);draw('');
- host.append(canvas,el('p','Solid green: reciprocal · dashed blue: enrolled dependency · gray: mapping. Connections are never invented.','muted'));
+ host.append(canvas,el('p','Solid green: reciprocal (observed) · dashed blue: enrolled dependency · dashed gray: inferred/mapping. Inferred links are always labeled — never invented as physical fact.','muted'));
 }
 infrastructurePage=async function infrastructurePage(root){
  pageHeader(root,'Infrastructure','Inventory + discovered topology. Missing evidence stays unknown.');
@@ -1418,6 +1433,12 @@ infrastructurePage=async function infrastructurePage(root){
  try{
   const graph=await request('/topology');
   renderTopologyCanvas(graph,topoHost);
+  const twin=card('Digital twin','Observed inventory vs desired state. Simulations stay advisory.');
+  const inferredLinks=(graph.edges||[]).filter(e=>e.inferred===true||e.confidence==='single_sided'||e.kind==='mapping').length;
+  twin.append(el('p',`Observed nodes: ${(graph.nodes||[]).length} · links: ${(graph.edges||[]).length} · inferred: ${inferredLinks}`,'muted'));
+  twin.append(el('p','Desired-state and blast-radius panels load when twin APIs are enrolled — missing evidence stays unavailable.','muted'));
+  twin.append(button('Open simulation lab',()=>navigate('simulation'),'primary'));
+  panes.topology.append(twin);
   const wifi=card('Wi-Fi associations');
   const clients=(graph.wifi_clients||graph.wlan_clients||[]);
   if(!clients.length)wifi.append(el('p','No Wi-Fi client associations reported by the backend.','muted'));
@@ -2016,6 +2037,8 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  const profile=document.getElementById('profile-button');
  if(profile&&jarvisUser)profile.textContent=jarvisUser;
 })();
+
+
 
 
 
