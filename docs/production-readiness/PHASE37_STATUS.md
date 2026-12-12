@@ -11,7 +11,7 @@
 | Prior architecture CI-green | `fcbd9adb56b3f5910acefbc1f8271b745bcd04b5` |
 | Prior fencing tip CI-green | `e069f65383519bf0a188db18bb8ff5d37fc38918` |
 | Prior CI-green tip | `abf9d3f89047fabfb1298b16f04865ca0e830670` |
-| Software tip (monolith/TOCTOU) | `PENDING` |
+| Software tip (monolith/TOCTOU) | `63d25c737b80949eda34b88424d0bb8d4b148d19` |
 | XXXVIII follow-on | see `PHASE38_STATUS.md` |
 
 ## BUG outcomes (summary)
