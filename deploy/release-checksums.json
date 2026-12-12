@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8",
+  "commit": "0dbff52f8c599b78d50c07d63abecc02b526ff95",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-e6cca2ffc8b4 e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8 -m \"InfraOps AI RC 2.37 e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8\""
+    "tag_instruction": "git tag -s rc-2.37-0dbff52f8c59 0dbff52f8c599b78d50c07d63abecc02b526ff95 -m \"InfraOps AI RC 2.37 0dbff52f8c599b78d50c07d63abecc02b526ff95\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
