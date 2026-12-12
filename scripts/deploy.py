@@ -1739,6 +1739,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 		raise ValueError('Candidate source set differs from installed source set')
 	if not plan['route'] and sources != original:
 		raise ValueError('Metadata-only deployment cannot change source hashes')
+	if prepared_agent is not None and prepared_agent.agent_sha256 != digest(sources['agent_path']):
+		raise runtime_dependencies.RuntimeDependencyError('prepared_agent_source_mismatch')
 	estimates=[]
 	ledgers=[]
 	if plan['route']:
@@ -1756,6 +1758,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 	if previous_state is not None:
 		atomic_write(backup / 'state.json.bak', previous_state)
 	manifest = {**plan, 'backup_hashes': {key + '.bak': digest(data) for key, data in original.items()}}
+	if prepared_agent is not None:
+		manifest['prepared_agent_image'] = {'id': prepared_agent.image_id, 'agent_sha256': prepared_agent.agent_sha256}
 	if previous_state is not None:
 		manifest['backup_hashes']['state.json.bak'] = digest(previous_state)
 	atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
@@ -1844,6 +1848,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			marker['candidate_start_attempted']=True
 			marker['candidate_hashes']=candidate_hashes
 			marker['production_runtime_bind']=manifest['production_runtime_bind']
+			if prepared_agent is not None:
+				marker['prepared_agent_image'] = manifest['prepared_agent_image']
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			if prepared_agent is not None:
