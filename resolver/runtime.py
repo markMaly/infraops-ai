@@ -682,6 +682,41 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		allowed=set()
 	else:
 		allowed={'local','cloud'}
+	# Prefer Hybrid AI Engine when available (advisory only). Fall back to legacy loop.
+	hybrid_bridge=globals().get('hybrid_advisory_report')
+	if hybrid_bridge is None:
+		try:
+			from resolver.application.use_cases.jarvis_ai_bridge import hybrid_advisory_report as hybrid_bridge
+		except ImportError:
+			hybrid_bridge=None
+	if callable(hybrid_bridge) and mode!='offline' and allowed:
+		try:
+			labels_for_hybrid=json.loads(case.get('event','{}')).get('labels',{}) if isinstance(case.get('event'),str) else {}
+			incident_for_hybrid={
+				'labels':labels_for_hybrid if isinstance(labels_for_hybrid,dict) else {},
+				'fingerprint':case.get('fingerprint'),
+				'id':case.get('id'),
+			}
+			hybrid_report=hybrid_bridge(
+				prompt=prompt,
+				stage=stage,
+				mode=mode,
+				incident=incident_for_hybrid,
+				database=DB,
+				local_call=local if 'local' in allowed and local_ready else None,
+				cloud_call=cloud if 'cloud' in allowed and cloud_ready else None,
+				local_configured=local_ready,
+				cloud_configured=cloud_ready,
+				session=session,
+			)
+			if isinstance(hybrid_report,str) and hybrid_report.strip():
+				validator=globals().get('adaptive_report_valid')
+				if not validator or validator(hybrid_report):
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,case['id'],'ai_backend',{'backend':'hybrid_engine','stage':stage,'outcome':'success'})
+					return hybrid_report
+		except Exception:
+			pass
 	backends=[]
 	for name in dict.fromkeys(decision['backends']):
 		if name not in allowed:

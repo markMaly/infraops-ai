@@ -1,6 +1,6 @@
 [project]
 name = "infraops-ai"
-version = "2.37.0"
+version = "2.38.0"
 description = "InfraOps AI autonomous recovery (production freeze active)"
 requires-python = ">=3.12"
 

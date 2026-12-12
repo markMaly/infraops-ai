@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from resolver.application.use_cases.jarvis_ai_bridge import (
+    grounded_assistant_answer,
+    hybrid_advisory_report,
+)
+from resolver.hybrid_ai_engine import ensure_hybrid_ai_schema
+
+
+class JarvisAiBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.tmp.name) / "bridge.db")
+        ensure_hybrid_ai_schema(self.db)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_hybrid_advisory_returns_report(self):
+        report = hybrid_advisory_report(
+            prompt="Diagnostika: WAN latency evidence only; no mutation authorized here.",
+            stage="analysis",
+            mode="cloud_only",
+            incident={"labels": {"alertname": "WANLatencyHigh", "severity": "critical"}},
+            database=self.db,
+            local_call=None,
+            cloud_call=lambda: (
+                "Diagnostika: observed WAN latency on enrolled probe; "
+                "no mutation authorized here."
+            ),
+            local_configured=False,
+            cloud_configured=True,
+        )
+        self.assertIsInstance(report, str)
+        self.assertIn("WAN", report)
+
+    def test_hybrid_advisory_falls_back_when_engine_missing(self):
+        with mock.patch(
+            "resolver.application.use_cases.jarvis_ai_bridge._load_run_hybrid_ai",
+            return_value=None,
+        ):
+            self.assertIsNone(
+                hybrid_advisory_report(
+                    prompt="x",
+                    stage="analysis",
+                    mode="hybrid",
+                    incident={},
+                    database=None,
+                    local_call=lambda: "ok",
+                    cloud_call=None,
+                    local_configured=True,
+                    cloud_configured=False,
+                )
+            )
+
+    def test_grounded_assistant_answer(self):
+        answer = grounded_assistant_answer(
+            "What happened overnight?",
+            inventory={"status": "unavailable"},
+            incidents=[],
+            telemetry=None,
+        )
+        self.assertIsNotNone(answer)
+        self.assertTrue(answer["ok"])
+        self.assertEqual(answer["authority"], "none")
+        self.assertIn("Confirmed:", answer["answer"])
+        self.assertFalse(answer["invented_data"])
+
+
+if __name__ == "__main__":
+    unittest.main()

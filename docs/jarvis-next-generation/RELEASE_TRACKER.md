@@ -4,9 +4,18 @@
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft (single PR; do not merge without operator authorization)  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
-**Updated:** 2026-12-12 (Europe/Bratislava)
+**Updated:** 2026-12-12 (Europe/Bratislava)  
+**Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`
 
 This is the **single in-repository release tracker** for all JARVIS Next Generation epics (FR-01…FR-15). Update this file on every meaningful commit; do not open additional PRs.
+
+## Priority queue (from capability audit)
+
+1. Wire Hybrid AI Engine + Infrastructure Assistant into runtime (FR-13 / FR-12) — **in progress**
+2. Reduce UI catalog duplication; prefer live discovery/topology evidence (FR-02 / FR-06)
+3. Unify incident correlators behind one façade (FR-04) without parallel engines
+4. Predictive `/capacity-predictions` presentation + telemetry gates (FR-05)
+5. Version/release alignment + tip CI green (FR-14 / FR-15)
 
 ## Status legend
 
@@ -33,9 +42,9 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-09 | Continuous learning | `partial` | `continuous_learning.py`, knowledge store | learning / replay tests | Verified outcomes only; version knowledge base |
 | FR-10 | Smart Home Intelligence | `partial` | Fibaro/Hue/… adapters, assistant never-list | smart-home health tests | Capability discovery; sensitive ops require explicit policy |
 | FR-11 | Self-healing control plane | `partial` | watchdog, heartbeats, backup/restore | platform health tests | Prevent restart loops; offline mode |
-| FR-12 | Personal AI assistant | `partial` | `infrastructure_assistant.py` | `test_infrastructure_assistant_v238.py` | Expand briefing/Q&A with evidence citations |
-| FR-13 | Hybrid AI | `partial` | `hybrid_ai_engine.py`, AI providers | `test_hybrid_ai_engine_v238.py` | Cloud-only-without-GPU preserved; never bypass safety |
-| FR-14 | Release engineering | `partial` | `deploy/`, `scripts/release_artifacts.py`, preflight | phase39 release tests | Deterministic checksums; version/SHA in UI |
+| FR-12 | Personal AI assistant | `in_progress` | `infrastructure_assistant.py`, `jarvis_ai_bridge.py` | `test_infrastructure_assistant_v238.py`, `test_jarvis_ai_bridge.py` | Bridge exposes grounded Confirmed/Hypothesis/Unknown answers to runtime |
+| FR-13 | Hybrid AI | `in_progress` | `hybrid_ai_engine.py`, `jarvis_ai_bridge.py`, `runtime.resolver_ai` | `test_hybrid_ai_engine_v238.py`, `test_jarvis_ai_bridge.py` | `resolver_ai` prefers Hybrid Engine when available; legacy fallback preserved |
+| FR-14 | Release engineering | `in_progress` | `deploy/`, `scripts/release_artifacts.py`, preflight | phase39 release tests | Align pyproject + production.config example to 2.38; checksums on tip |
 | FR-15 | Quality & acceptance | `in_progress` | `tests/`, Playwright, architecture CI | tip CI must be green on final commit | Fix UI E2E; expand coverage per epic |
 
 ## Definition of Done (release)
@@ -57,6 +66,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-12 | Start from latest `main` (V2.38 merged). Single branch `feature/jarvis-next-generation`. Draft PR only. |
 | 2026-12-12 | UI boot: under `'use strict'`, new Command Center page handlers must be function declarations (not undeclared assignments). |
 | 2026-12-12 | No NUC / physical writes. Staging grafana secret remains local placeholder (`staging-local-only-change-me`). |
+| 2026-12-12 | Capability audit matrix imported; prioritize hybrid/assistant runtime wiring over new parallel modules. |
+| 2026-12-12 | `resolver_ai` calls Hybrid AI Engine via `jarvis_ai_bridge` first; failures fall back to legacy backend loop. |
 
 ## Commit plan (logical slices)
 

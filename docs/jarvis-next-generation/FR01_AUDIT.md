@@ -4,6 +4,8 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Date:** 2026-12-12 (Europe/Bratislava)
 
+Full capability matrix (all epics): `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`.
+
 ## Findings summary
 
 | Area | Finding | Action |
