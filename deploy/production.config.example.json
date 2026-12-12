@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "release_version": "2.37",
+  "operating_mode": "shadow",
+  "freeze": {
+    "merge": true,
+    "nuc_deploy": true,
+    "physical_writes": true,
+    "production_registries_must_remain_empty": true,
+    "note": "Flip only after explicit operator authorization lifts the freeze."
+  },
+  "wan_policy": {
+    "primary": "starlink",
+    "backup": "teltonika_5g",
+    "preserve_existing_mikrotik_routing": true,
+    "auto_change_on_transient_latency": false
+  },
+  "dns_policy": {
+    "never_disrupt_both_peers": true,
+    "primary": "technitium_dns1",
+    "secondary": "technitium_dns2"
+  },
+  "integrations": {
+    "mikrotik_ccr2004": {
+      "host": "MISSING_OR_REUSE_EXISTING",
+      "api_port": 8728,
+      "username_env": "MIKROTIK_CCR2004_USER",
+      "password_env": "MIKROTIK_CCR2004_PASSWORD",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "BLOCKED_UNTIL_PHYSICAL_ACCEPTANCE"
+    },
+    "mikrotik_crs310": {
+      "host": "MISSING_OR_REUSE_EXISTING",
+      "username_env": "MIKROTIK_CRS310_USER",
+      "password_env": "MIKROTIK_CRS310_PASSWORD",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "BLOCKED_UNTIL_PHYSICAL_ACCEPTANCE"
+    },
+    "mikrotik_crs328": {
+      "host": "MISSING_OR_REUSE_EXISTING",
+      "username_env": "MIKROTIK_CRS328_USER",
+      "password_env": "MIKROTIK_CRS328_PASSWORD",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "BLOCKED_UNTIL_PHYSICAL_ACCEPTANCE"
+    },
+    "starlink_wan": {
+      "health_url_env": "STARLINK_HEALTH_URL",
+      "role": "primary_wan",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "NO_AUTOMATIC_DISH_CONTROL"
+    },
+    "teltonika_5g": {
+      "health_url_env": "TELTONIKA_HEALTH_URL",
+      "role": "backup_wan",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "OBSERVATION_ONLY_UNTIL_ACCEPTED"
+    },
+    "technitium_dns1": {
+      "address": "192.168.7.36",
+      "peer_id": "dns1",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "START_ONLY_AFTER_ENROLLMENT_AND_ACCEPTANCE"
+    },
+    "technitium_dns2": {
+      "address": "192.168.7.23",
+      "peer_id": "dns2",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "START_ONLY_AFTER_ENROLLMENT_AND_ACCEPTANCE"
+    },
+    "zyxel_nwa210ax": {
+      "controller_or_host": "MISSING_OR_REUSE_EXISTING",
+      "credential_env": "ZYXEL_API_TOKEN",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "DISABLED_MISSING_CONFIGURATION"
+    },
+    "qnap_ts673a": {
+      "host": "MISSING_OR_REUSE_EXISTING",
+      "asset": "TS-673A",
+      "username_env": "QNAP_USER",
+      "password_env": "QNAP_PASSWORD",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "BLOCKED_UNTIL_PHYSICAL_ACCEPTANCE"
+    },
+    "grafana": {
+      "url_env": "GRAFANA_URL",
+      "token_env": "GRAFANA_API_TOKEN",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "MONITORING_ONLY"
+    },
+    "prometheus": {
+      "url_env": "PROMETHEUS_URL",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "SCRAPES_ONLY"
+    },
+    "cloudflare_tunnel": {
+      "metrics_url_env": "CLOUDFLARE_TUNNEL_METRICS_URL",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "NO_TUNNEL_MUTATION_IN_FREEZE"
+    },
+    "ubuntu_nuc": {
+      "host": "192.168.7.25",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "BLOCKED_UNTIL_DEPLOY_AUTHORIZATION"
+    },
+    "raspberry_pi": {
+      "hosts": "MISSING_OR_REUSE_EXISTING",
+      "api_base_env": "RASPBERRY_PI_API_BASE",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "DISABLED_MISSING_CONFIGURATION"
+    },
+    "fibaro_hc3": {
+      "host": "MISSING_OR_REUSE_EXISTING",
+      "token_env": "FIBARO_TOKEN",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "ACTUATORS_DISABLED"
+    },
+    "jira": {
+      "base_url_env": "JIRA_BASE_URL",
+      "user_env": "JIRA_USER",
+      "api_token_env": "JIRA_API_TOKEN",
+      "capability_target": "READY_READ_ONLY",
+      "remediation": "SYNC_ONLY_LIVE_SAAS_REQUIRES_AUTHORIZATION"
+    }
+  },
+  "missing_credentials_policy": "Leave MISSING_* placeholders; populate only via private EnvironmentFile owned by root. Never commit secrets.",
+  "deploy": {
+    "config_path": "/root/infraops-deploy.json",
+    "authorization_path": "/root/infraops-release-authorization.json",
+    "signers_path": "/etc/infraops-allowed-signers",
+    "agent_env_file": "/etc/infraops/agent.env"
+  }
+}

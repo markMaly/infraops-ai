@@ -1,0 +1,41 @@
+# InfraOps AI — Short deployment checklist
+
+**Candidate SHA:** `________________` (40-char)  
+**Release:** 2.37  
+**Freeze lift authorized by:** `________________` **at:** `________________`
+
+## Before touch
+
+- [ ] Candidate matches CI-green tip (Resolver + Staging + Security + M6.9)
+- [ ] `python3 -B scripts/release_artifacts.py --verify` PASS
+- [ ] `/root/infraops-deploy.json` filled from example
+- [ ] `/root/infraops-production.config.json` filled (no invented secrets)
+- [ ] `/etc/infraops/agent.env` private EnvironmentFile
+- [ ] `/etc/infraops-allowed-signers` present
+- [ ] Release authorization written for **exact** candidate (`software_install_only`)
+- [ ] GitHub branch protection verified in UI (record outside app)
+- [ ] Backup capacity confirmed / existing agent recoverable plan understood
+
+## Install
+
+- [ ] `production_preflight.py` → `GO` / authorized `GO_SOFTWARE_ONLY`
+- [ ] `INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1 bash deploy/install.sh "$CANDIDATE"`
+- [ ] Typed `DEPLOY <full-sha>` when prompted
+- [ ] No pending marker left behind
+- [ ] `production_readiness.py --scope production` PASS for expected commit
+
+## Activate
+
+- [ ] Shadow mode (`INFRAOPS_OPERATING_MODE=shadow`) + `shadow_acceptance.py`
+- [ ] Live shadow probes recorded per integration
+- [ ] Per-adapter automatic resolving only after acceptance (`adapter_activation_matrix.json`)
+- [ ] Confirm Starlink primary / Teltonika backup unchanged
+- [ ] Confirm Technitium dual-disrupt still forbidden
+- [ ] Emergency stop behavior verified (fail-closed)
+
+## Rollback ready
+
+- [ ] Know latest `$BACKUP_ID` under `/var/lib/infraops-deploy/backups`
+- [ ] `bash deploy/rollback.sh "$BACKUP_ID"` tested in dry-run discussion / prior rehearsal
+
+**Do not merge, deploy, or mutate production until freeze is explicitly lifted.**

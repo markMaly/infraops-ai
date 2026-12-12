@@ -1,0 +1,164 @@
+{
+  "schema": 1,
+  "release_version": "2.37",
+  "commit": "a1480b55bd3cf0cb6742d7fdfa4df175481b9807",
+  "generated_by": "scripts/release_artifacts.py",
+  "signing": {
+    "method": "git_ssh_allowed_signers",
+    "signers_path_production": "/etc/infraops-allowed-signers",
+    "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
+    "tag_instruction": "git tag -s rc-2.37-a1480b55bd3c a1480b55bd3cf0cb6742d7fdfa4df175481b9807 -m \"InfraOps AI RC 2.37 a1480b55bd3cf0cb6742d7fdfa4df175481b9807\""
+  },
+  "upgrades": {
+    "upgrades/upgrade-infraops-v222.py": {
+      "sha256": "8d93a40d0079ea7a5e542c013f626ebd319996736132437f727563833b950f11",
+      "bytes": 19819,
+      "version": "2.22"
+    },
+    "upgrades/upgrade-infraops-v223.py": {
+      "sha256": "114bc23c1b372ae6e8141e76310dd15b54011f1396ba9f7c879c01a846a67b82",
+      "bytes": 9730,
+      "version": "2.23"
+    },
+    "upgrades/upgrade-infraops-v224.py": {
+      "sha256": "ea85746d90c48d3e656bc1e7782fa2c9a22e2fb0c044467cffd02675734b8278",
+      "bytes": 5461,
+      "version": "2.24"
+    },
+    "upgrades/upgrade-infraops-v225.py": {
+      "sha256": "8b8fc567fe79031432d95674ceb6d4256acee222721b0e24df437f1753351db0",
+      "bytes": 10995,
+      "version": "2.25"
+    },
+    "upgrades/upgrade-infraops-v226.py": {
+      "sha256": "96fd7cf09e98e76bc2784e012f17a38b3d64a09e9a6aca456e9a70509225b1ff",
+      "bytes": 11262,
+      "version": "2.26"
+    },
+    "upgrades/upgrade-infraops-v227.py": {
+      "sha256": "b2c0205ae0ba5ee774ca4f572daf10629615a68672c9af81ce1b9a6498d21234",
+      "bytes": 14680,
+      "version": "2.27"
+    },
+    "upgrades/upgrade-infraops-v228.py": {
+      "sha256": "40f735473d95fd3774382505ba57379419fd82c2505ea6434d5240f3cebb1622",
+      "bytes": 17277,
+      "version": "2.28"
+    },
+    "upgrades/upgrade-infraops-v229.py": {
+      "sha256": "12c7bd4f29482d47af7deb49323fdcb7823fc2aed0f3f08ce9bf5e99f1a61f79",
+      "bytes": 11341,
+      "version": "2.29"
+    },
+    "upgrades/upgrade-infraops-v230.py": {
+      "sha256": "cf8e1e75351a74b08985e58478af23ef870f6f0694fd409e4c18dcfeebfe7d8b",
+      "bytes": 12061,
+      "version": "2.30"
+    },
+    "upgrades/upgrade-infraops-v231.py": {
+      "sha256": "41f463270cd54691f34f42f5ec11d2f4af755048a9d3f16b807c3aa5fe528305",
+      "bytes": 2628,
+      "version": "2.31"
+    },
+    "upgrades/upgrade-infraops-v232.py": {
+      "sha256": "fb90a05bcc0a8cb1e872d58752c54617ecf7a09fa1903d4e5af32ac04941d2c3",
+      "bytes": 4125,
+      "version": "2.32"
+    },
+    "upgrades/upgrade-infraops-v233.py": {
+      "sha256": "ab7b037a62889d85921edf5a1058115dc67130502029c72df910cfe60b293bd7",
+      "bytes": 2640,
+      "version": "2.33"
+    },
+    "upgrades/upgrade-infraops-v234.py": {
+      "sha256": "05459d7044c19ef72d77dec12151699c3c01c2ba02d127fdf80ca96ea27e0f0f",
+      "bytes": 7238,
+      "version": "2.34"
+    },
+    "upgrades/upgrade-infraops-v235.py": {
+      "sha256": "089b8d82849c943670c2c9e185641eff2bee2e8aca96a666f650c84ce5c7f8e2",
+      "bytes": 78745,
+      "version": "2.35"
+    },
+    "upgrades/upgrade-infraops-v236.py": {
+      "sha256": "f054459a6ccf2aa3df23b9fdac730052b73b62adc4a80fc7640521e5411aa75c",
+      "bytes": 3501,
+      "version": "2.36"
+    },
+    "upgrades/upgrade-infraops-v237.py": {
+      "sha256": "08b1bb142470602dbbdd3e88ac8f6959a61bab0c52680d6dc662b399b9cc2fc4",
+      "bytes": 20071,
+      "version": "2.37"
+    }
+  },
+  "package_files": {
+    "deploy/manifest.json": {
+      "sha256": "4cade2f05487459ad869ad030a17de233e73c2fcf541a37974381e2f2a006fb8",
+      "bytes": 2682
+    },
+    "deploy/install.sh": {
+      "sha256": "4862f1bed25ffbc6ec5c652f46333b69b48cc53d49a72dd9268d13d178728d3b",
+      "bytes": 2382
+    },
+    "deploy/rollback.sh": {
+      "sha256": "7ced96a78542180ce9ff485f47c4c3060ecac79303da617a265125f2e74a0eae",
+      "bytes": 640
+    },
+    "deploy/infraops-deploy.json.example": {
+      "sha256": "817511cf642f7342b493b63546ff5e1b00566c7a1bb41ccc6e6b794e21fba208",
+      "bytes": 1247
+    },
+    "deploy/agent.env.example": {
+      "sha256": "ee114a37450d4ec1346463000f7e4de7392b3c3a7161cf0c61234fb1aa56bb79",
+      "bytes": 1328
+    },
+    "deploy/production.config.example.json": {
+      "sha256": "076b7dbf9a39e1d6b79157d3e62b32fe36016e4edcb0035b746196293a13c867",
+      "bytes": 4642
+    },
+    "deploy/adapter_activation_matrix.json": {
+      "sha256": "a7f2966bed55feff9b56e3ee16439179091109a7094923f64bcd582c763b8594",
+      "bytes": 3374
+    },
+    "scripts/deploy.py": {
+      "sha256": "2f0224525fb9cebff8e7c4168644d0e9b4bf3d858f50c0916b02a86b5148b6bf",
+      "bytes": 42815
+    },
+    "scripts/m610_deployment_readiness.py": {
+      "sha256": "a8728f5c4fc9410465b7f0842005a741dc8460dbffc8c0a6e1f3591c961711ea",
+      "bytes": 18282
+    },
+    "scripts/production_preflight.py": {
+      "sha256": "935705e2ce3029b442dc6233d81e9194aa8790d0cb797787f9e1f1ccdb16c775",
+      "bytes": 13256
+    },
+    "scripts/shadow_acceptance.py": {
+      "sha256": "cec7c75ea103328cff94b64f9f3661d3232ef3bc1e941e65aeab84af745de7b5",
+      "bytes": 4580
+    },
+    "scripts/release_artifacts.py": {
+      "sha256": "039831d866a41288ace192328ce3ac8fe2f1166ba4bffb1cfd4c37742c698132",
+      "bytes": 8300
+    },
+    "requirements-integrations.txt": {
+      "sha256": "7e2ceb2e749bbde53336263ab17d15ca6bff515189a51421c6003961c555603d",
+      "bytes": 176
+    },
+    "requirements-integrations.lock.txt": {
+      "sha256": "e2b02e93b730528334af95fc76116e34054f9f8c9847ed8746090b53ed0157e1",
+      "bytes": 282
+    }
+  },
+  "package_sha256": "48ebc14c5be1df6bac366c63780235ba160f65a05ef716ffa029a6d2076b78ea",
+  "dependencies": {
+    "requirements_integrations": "7e2ceb2e749bbde53336263ab17d15ca6bff515189a51421c6003961c555603d",
+    "requirements_integrations_lock": "e2b02e93b730528334af95fc76116e34054f9f8c9847ed8746090b53ed0157e1"
+  },
+  "freeze": {
+    "merge": false,
+    "nuc_deploy": false,
+    "physical_writes": false,
+    "production_registries_empty": true
+  },
+  "artifact_checksums_updated": true
+}

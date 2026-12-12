@@ -1,3 +1,3 @@
-cryptography>=44
-paramiko>=3.5
-dnspython>=2.7
+# Prefer the lock file for production installs.
+# requirements-integrations.lock.txt pins exact versions for reproducible NUC deploys.
+-r requirements-integrations.lock.txt
