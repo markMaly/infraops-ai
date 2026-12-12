@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "release_version": "2.37",
+  "policy": {
+    "no_global_remediation_enable": true,
+    "per_adapter_acceptance_required": true,
+    "starlink_primary_teltonika_backup": true,
+    "technitium_never_dual_disrupt": true,
+    "emergency_stop_fail_closed": true,
+    "production_registries_remain_empty_until_authorization": true
+  },
+  "adapters": [
+    {
+      "id": "mikrotik_ccr2004",
+      "shadow": "PENDING_CONFIG",
+      "automatic_resolving": "BLOCKED",
+      "requires": ["physical_acceptance", "enrollment", "rollback_evidence"]
+    },
+    {
+      "id": "mikrotik_crs310",
+      "shadow": "PENDING_CONFIG",
+      "automatic_resolving": "BLOCKED",
+      "requires": ["physical_acceptance"]
+    },
+    {
+      "id": "mikrotik_crs328",
+      "shadow": "PENDING_CONFIG",
+      "automatic_resolving": "BLOCKED",
+      "requires": ["physical_acceptance"]
+    },
+    {
+      "id": "starlink_wan",
+      "shadow": "READY_WHEN_CONFIGURED",
+      "automatic_resolving": "BLOCKED_NO_DISH_CONTROL",
+      "requires": ["health_url"]
+    },
+    {
+      "id": "teltonika_5g",
+      "shadow": "READY_WHEN_CONFIGURED",
+      "automatic_resolving": "BLOCKED_UNTIL_FAILOVER_ACCEPTANCE",
+      "requires": ["health_url", "preserve_routing_policy"]
+    },
+    {
+      "id": "technitium_dns1",
+      "shadow": "READY_WHEN_REACHABLE",
+      "automatic_resolving": "START_ONLY_AFTER_ACCEPTANCE",
+      "requires": ["enrollment", "peer_evidence", "redundancy_lock", "independent_verify"]
+    },
+    {
+      "id": "technitium_dns2",
+      "shadow": "READY_WHEN_REACHABLE",
+      "automatic_resolving": "START_ONLY_AFTER_ACCEPTANCE",
+      "requires": ["enrollment", "peer_evidence", "redundancy_lock", "independent_verify"]
+    },
+    {
+      "id": "zyxel_nwa210ax",
+      "shadow": "PENDING_CONFIG",
+      "automatic_resolving": "BLOCKED",
+      "requires": ["controller_path"]
+    },
+    {
+      "id": "qnap_ts673a",
+      "shadow": "PENDING_CONFIG",
+      "automatic_resolving": "BLOCKED",
+      "requires": ["physical_acceptance", "enrollment"]
+    },
+    {
+      "id": "grafana",
+      "shadow": "READY_WHEN_CONFIGURED",
+      "automatic_resolving": "N_A_MONITORING_ONLY",
+      "requires": ["url", "token_if_required"]
+    },
+    {
+      "id": "prometheus",
+      "shadow": "READY_WHEN_CONFIGURED",
+      "automatic_resolving": "N_A_SCRAPES_ONLY",
+      "requires": ["url"]
+    },
+    {
+      "id": "cloudflare_tunnel",
+      "shadow": "READY_WHEN_CONFIGURED",
+      "automatic_resolving": "BLOCKED_NO_TUNNEL_MUTATION",
+      "requires": ["metrics_url"]
+    },
+    {
+      "id": "ubuntu_nuc",
+      "shadow": "READY_WHEN_DEPLOYED",
+      "automatic_resolving": "ENROLLED_HELPERS_ONLY_AFTER_ACCEPTANCE",
+      "requires": ["deploy_authorization", "enrollment"]
+    },
+    {
+      "id": "raspberry_pi",
+      "shadow": "PENDING_CONFIG",
+      "automatic_resolving": "BLOCKED",
+      "requires": ["api_inventory"]
+    },
+    {
+      "id": "fibaro_hc3",
+      "shadow": "READY_WHEN_CONFIGURED",
+      "automatic_resolving": "BLOCKED_ACTUATORS_DISABLED",
+      "requires": ["ro_token"]
+    },
+    {
+      "id": "jira",
+      "shadow": "READY_WHEN_AUTHORIZED",
+      "automatic_resolving": "N_A_ITSM_SYNC",
+      "requires": ["live_saas_authorization"]
+    }
+  ]
+}

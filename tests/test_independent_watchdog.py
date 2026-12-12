@@ -159,7 +159,7 @@ class WatchdogBoundaryTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(ValueError):
                 w.private_watchdog_file(link)
-            with patch.object(w,"STOP",path),patch.dict(os.environ,{"INFRAOPS_EXECUTOR_STOP_FILE":str(path)}):
+            with patch.object(w,"STOP",path),patch.object(w,"watchdog_deployment_blocked",return_value=False),patch.dict(os.environ,{"INFRAOPS_EXECUTOR_STOP_FILE":str(path)}):
                 self.assertTrue(w.watchdog_stopped())
                 path.unlink()
                 with patch("resolver.distributed_stop.distributed_stop_active",return_value=False) as remote:
@@ -167,3 +167,40 @@ class WatchdogBoundaryTests(unittest.TestCase):
                     remote.assert_called_once_with("watchdog")
                 with patch.dict(os.environ,{"INFRAOPS_EXECUTOR_STOP_FILE":"relative"}):
                     self.assertTrue(w.watchdog_stopped())
+
+    def test_deployment_markers_and_untrusted_state_block_watchdog(self):
+        import os
+        import stat
+        from unittest.mock import patch,Mock
+        from resolver import independent_watchdog as w
+        state=Path("/var/lib/infraops-deploy/state.json")
+        directory=Mock(st_mode=stat.S_IFDIR|0o700,st_uid=0)
+        regular=Mock(st_mode=stat.S_IFREG|0o600,st_uid=0,st_nlink=1)
+        for marker in (None,".pending",".lock"):
+            def lstat(path):
+                if path==state:
+                    return regular
+                if path in state.parents:
+                    return directory
+                if marker is not None and path==Path(str(state)+marker):
+                    return regular
+                raise FileNotFoundError(path)
+            with patch.object(Path,"lstat",lstat),patch.dict(os.environ,{"INFRAOPS_DEPLOY_STATE_PATH":str(state)}):
+                self.assertEqual(w.watchdog_deployment_blocked(),marker is not None)
+        with patch.object(w,"watchdog_deployment_blocked",return_value=True),patch("resolver.distributed_stop.distributed_stop_active") as authority:
+            self.assertTrue(w.watchdog_stopped())
+            authority.assert_not_called()
+
+    def test_unresolved_watchdog_write_blocks_other_monitoring_container(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"db"
+            cfg={"mode":"full","services":{"grafana":"http://127.0.0.1:3000/api/health"}}
+            inspect=Mock(return_value=("a"*64,"exited",False))
+            probe=Mock(return_value="down")
+            start=Mock()
+            watchdog_tick(db,cfg,inspect,probe,start,lambda:False,lambda:1000,lambda _:None)
+            with sqlite3.connect(db) as conn:
+                conn.execute("INSERT INTO watchdog_attempts(service,container,created,status) VALUES ('prometheus',?,1,'uncertain')",("b"*64,))
+            result=watchdog_tick(db,cfg,inspect,probe,start,lambda:False,lambda:1060,lambda _:None)
+            self.assertEqual(result[0]["status"],"quarantined_or_cooldown")
+            start.assert_not_called()

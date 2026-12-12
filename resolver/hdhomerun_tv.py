@@ -1,4 +1,6 @@
 """F86: HDHomeRun FLEX QUATRO television infrastructure via documented local discover interfaces."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -104,6 +106,13 @@ def project_hdhomerun(spec, observation):
 
 
 def hdhomerun_collect(database, enrollment, observations=None, reader=None, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = hdhomerun_enrollment(enrollment)
     index = {}
@@ -157,11 +166,9 @@ def hdhomerun_tv_worker():
             if os.environ.get("INFRAOPS_HDHOMERUN_ENABLED") == "1":
                 hdhomerun_collect(
                     DB,
-                    json.loads(os.environ.get("INFRAOPS_HDHOMERUN_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_HDHOMERUN_OBSERVATIONS", "[]"))
-                    if os.environ.get("INFRAOPS_HDHOMERUN_OBSERVATIONS")
-                    else None,
+                    env_json("INFRAOPS_HDHOMERUN_ENROLLMENT", "[]"),
+                    live_payload_or_skip("INFRAOPS_HDHOMERUN_TEST_INJECT", "INFRAOPS_HDHOMERUN_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("HDHomeRun:", type(exc).__name__, flush=True)
+            log_worker_failure('hdhomerun', exc)
         time.sleep(120)

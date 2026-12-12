@@ -65,7 +65,8 @@ class P1WorkflowTests(unittest.TestCase):
         parent={"phase":"verifying","grafana":"firing"}
         self.assertGreater(dependency_hold(child,[parent],110),0)
         self.assertEqual(fixture.calls,[])
-        self.assertEqual(dependency_hold(child,[dict(parent,grafana="resolved")],120),0)
+        self.assertGreater(dependency_hold(child,[dict(parent,grafana="resolved")],120),0)
+        self.assertEqual(dependency_hold(child,[dict(parent,phase="resolved",grafana="resolved")],120),0)
         fixture.registry["two"]["verify"]=lambda:False
         self.assertEqual(fixture.run_plan(),"rolled_back")
         self.assertEqual(fixture.calls,[("apply","one"),("apply","two"),("restore","two"),("restore","one")])

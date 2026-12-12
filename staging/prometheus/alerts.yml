@@ -1,0 +1,87 @@
+groups:
+  - name: infraops-staging-safety
+    rules:
+      - alert: UnresolvedExecutionClaim
+        expr: infraops_recovery_execution_claims{state=~"executing|verifying|uncertain|quarantined"} > 0
+        for: 2m
+        labels:
+          severity: page
+          recovery_safe: "false"
+        annotations:
+          summary: Unresolved recovery execution claim
+          description: Claims in non-terminal states require reconciliation; do not auto-retry mutations.
+
+      - alert: FailedFinalization
+        expr: increase(infraops_recovery_finalize_failures_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: page
+          recovery_safe: "false"
+        annotations:
+          summary: Recovery finalization failed after mutation path
+
+      - alert: AmbiguousExternalMutation
+        expr: infraops_recovery_mutation_outcome{outcome="UNCERTAIN"} > 0
+        for: 0m
+        labels:
+          severity: page
+          recovery_safe: "false"
+        annotations:
+          summary: Ambiguous external mutation requires quarantine
+
+      - alert: OrphanedExecutionMarker
+        expr: infraops_lab_multi_step_markers{status="executing"} > 0
+        for: 2m
+        labels:
+          severity: warning
+          recovery_safe: "false"
+        annotations:
+          summary: Orphaned multi-step executing marker
+
+      - alert: StaleVerifier
+        expr: time() - infraops_verifier_last_success_timestamp > 120
+        for: 2m
+        labels:
+          severity: warning
+          recovery_safe: "false"
+        annotations:
+          summary: Independent verifier is stale
+
+      - alert: StaleWorker
+        expr: time() - infraops_worker_heartbeat_timestamp > 90
+        for: 2m
+        labels:
+          severity: warning
+          recovery_safe: "false"
+        annotations:
+          summary: Staging worker heartbeat is stale
+          # Informational only — must not drive recovery loops.
+
+      - alert: JiraAmbiguousOutbox
+        expr: infraops_jira_outbox{status="ambiguous"} > 0
+        for: 0m
+        labels:
+          severity: page
+          recovery_safe: "false"
+        annotations:
+          summary: Jira outbox entry is ambiguous after possible write
+
+      - alert: TargetStorageCorruption
+        expr: infraops_recovery_target_storage_ok == 0
+        for: 0m
+        labels:
+          severity: page
+          recovery_safe: "false"
+        annotations:
+          summary: Recovery target storage integrity failed
+          description: Fail closed; do not mutate until storage is healthy.
+
+      - alert: EmergencyStopActive
+        expr: infraops_emergency_stop == 1
+        for: 0m
+        labels:
+          severity: page
+          recovery_safe: "false"
+        annotations:
+          summary: Emergency Stop is active
+          description: Informational safety signal; must not auto-clear or trigger recovery.

@@ -1,0 +1,9 @@
+{
+  "containers": [
+    "infraops-ai-agent"
+  ],
+  "databases": [
+    "/REPLACE_WITH_DISCOVERED_STAGING_PATH/history.db"
+  ],
+  "queue_database": "/REPLACE_WITH_DISCOVERED_STAGING_PATH/history.db"
+}

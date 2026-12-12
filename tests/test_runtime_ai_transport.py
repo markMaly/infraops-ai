@@ -42,6 +42,25 @@ class RuntimeTransportTests(unittest.TestCase):
         req=self.opener.open.call_args.args[0]
         self.assertIn("private jira",json.loads(req.data)["messages"][1]["content"])
         self.env["reserve_cost"].assert_not_called()
+    def test_policy_change_to_local_only_denies_cloud_fallback(self):
+        self.settings["ai_mode"]="local_first"
+        def fail_local(*args,**kwargs):
+            self.settings["ai_mode"]="local_only"
+            raise TimeoutError()
+        self.opener.open.side_effect=fail_local
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_called_once()
+        self.env["reserve_cost"].assert_not_called()
+
+    def test_routing_plugin_cannot_add_cloud_to_local_only(self):
+        self.settings["ai_mode"]="local_only"
+        self.env["adaptive_route"]=lambda *_:{"backends":["cloud"],"reason":"invalid_plugin"}
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_not_called()
+        self.env["reserve_cost"].assert_not_called()
+
     def test_cloud_payload_excludes_private_data(self):
         self.settings["ai_mode"]="cloud_first"
         self.opener.open.return_value=self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})

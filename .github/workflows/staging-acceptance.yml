@@ -1,0 +1,267 @@
+name: Staging acceptance
+on:
+  push:
+    branches: ["fix/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python test dependencies
+        run: pip install -r requirements-integrations.txt
+
+      - name: Validate Compose
+        run: docker compose -f staging/docker-compose.yml config
+
+      - name: Guard against runtime safety mocks
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          banned = re.compile(r"from\s+unittest\.mock\s+import|import\s+unittest\.mock|mock\.patch\(|@patch\(")
+          targets = [
+              Path("staging/agent_entrypoint.py"),
+              Path("resolver/production_device_adapters.py"),
+              Path("resolver/recovery_authority.py"),
+          ]
+          offenders = []
+          for path in targets:
+              text = path.read_text(encoding="utf-8")
+              if banned.search(text):
+                  offenders.append(str(path))
+          if offenders:
+              raise SystemExit("runtime safety mock bypass detected: " + ", ".join(offenders))
+          print("runtime mock guard ok")
+          PY
+
+      - name: Build staging images
+        run: docker compose -f staging/docker-compose.yml build agent recovery-target executor
+
+      - name: Start staging stack
+        run: |
+          docker compose -f staging/docker-compose.yml up -d \
+            agent executor dns1 dns2 jira-mock app-target recovery-target \
+            verify-probe prometheus grafana textfile-exporter
+
+      - name: Wait for agent readiness
+        run: |
+          set -euo pipefail
+          # Probe from inside the agent container so internal:true networks still work
+          # even when host port publishing is unavailable on the runner.
+          DEADLINE=$((SECONDS + 120))
+          READY_FILE=/tmp/ready.json
+          while (( SECONDS < DEADLINE )); do
+            set +e
+            docker compose -f staging/docker-compose.yml exec -T agent \
+              python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=2).read().decode())" \
+              >"$READY_FILE" 2>/tmp/ready_err.txt
+            RC=$?
+            set -e
+            if [[ "$RC" -eq 0 && -s "$READY_FILE" ]]; then
+              set +e
+              python - <<'PY'
+          import json, sys
+          raw=open("/tmp/ready.json","r",encoding="utf-8").read().strip()
+          try:
+              ready=json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print("invalid_json", exc); sys.exit(4)
+          if ready.get("ready") is True and ready.get("mock_bypass") is False:
+              print("ready_ok", ready)
+              sys.exit(0)
+          print("not_ready", ready)
+          sys.exit(5)
+          PY
+              PY_RC=$?
+              set -e
+              if [[ "$PY_RC" -eq 0 ]]; then
+                exit 0
+              fi
+              echo "readiness poll py_rc=$PY_RC body=$(head -c 2000 "$READY_FILE")"
+            else
+              echo "readiness exec failed rc=$RC err=$(head -c 500 /tmp/ready_err.txt 2>/dev/null || true)"
+            fi
+            sleep 3
+          done
+          echo "=== agent inspect ==="
+          docker compose -f staging/docker-compose.yml ps
+          docker inspect "$(docker compose -f staging/docker-compose.yml ps -q agent)" || true
+          echo "=== agent logs ==="
+          docker compose -f staging/docker-compose.yml logs --no-color --tail=200 agent || true
+          echo "=== recovery-target logs ==="
+          docker compose -f staging/docker-compose.yml logs --no-color --tail=80 recovery-target || true
+          echo "=== dependency logs ==="
+          docker compose -f staging/docker-compose.yml logs --no-color --tail=80 dns1 dns2 jira-mock || true
+          exit 1
+
+      - name: Verify supporting services
+        run: |
+          set -euo pipefail
+          # CoreDNS and WireMock images are minimal — probe from the agent container.
+          for svc in agent dns1 dns2 jira-mock app-target recovery-target; do
+            cid=$(docker compose -f staging/docker-compose.yml ps -q "$svc")
+            test -n "$cid"
+            state=$(docker inspect -f '{{.State.Running}}' "$cid")
+            test "$state" = "true"
+            echo "$svc running"
+          done
+          docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          import os, urllib.request
+          from pathlib import Path
+          db=Path(os.environ["INFRAOPS_AGENT_STOP_DATABASE"])
+          assert db.exists(), db
+          mode=db.stat().st_mode
+          assert mode & 0o077 == 0, oct(mode)
+          print("trusted_db_mode_ok", oct(mode))
+          with urllib.request.urlopen("http://jira-mock:8080/__admin/mappings", timeout=5) as resp:
+              assert resp.status == 200
+              body=resp.read(65536)
+              assert body, "empty jira admin"
+          print("jira_mock_ok")
+          with urllib.request.urlopen("http://10.89.0.20/", timeout=5) as resp:
+              assert 200 <= resp.status < 500
+          print("app_target_ok")
+          with urllib.request.urlopen("http://10.89.0.21:8092/identity", timeout=5) as resp:
+              assert resp.status == 200
+          print("recovery_target_ok")
+          with urllib.request.urlopen("http://prometheus:9090/-/ready", timeout=5) as resp:
+              assert resp.status == 200
+          print("prometheus_ready_ok")
+          PY
+
+      - name: Health and authority checks
+        run: |
+          set -euo pipefail
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=5).read().decode())" \
+            | tee /tmp/ready-final.json
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5).read().decode())"
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/v1/authority/inventory', timeout=5).read().decode())"
+          docker compose -f staging/docker-compose.yml exec -T agent \
+            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/v1/workers', timeout=5).read().decode())"
+          # Run smoke + scenarios + isolation probe on the isolated compose network.
+          set +e
+          docker compose -f staging/docker-compose.yml --profile acceptance run --rm acceptance \
+            2>&1 | tee /tmp/acceptance-scenarios.txt
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [[ "$RC" -ne 0 ]]; then
+            echo "acceptance failed rc=$RC"
+            echo "::error::staging acceptance scenarios failed"
+            sed -n '1,40p' /tmp/acceptance-scenarios.txt || true
+            cat /tmp/ready-final.json || true
+            docker compose -f staging/docker-compose.yml logs --no-color --tail=120 agent || true
+            {
+              echo "## Staging acceptance failure"
+              echo '```'
+              cat /tmp/acceptance-scenarios.txt || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$RC"
+          fi
+
+      - name: Unit regression for Phase IV gates
+        run: |
+          set -euo pipefail
+          set +e
+          python -m unittest \
+            tests.test_recovery_authority \
+            tests.test_dns_operator_release \
+            tests.test_emergency_stop_write_paths \
+            tests.test_lab_rollback_adapters \
+            tests.test_lab_multi_step \
+            tests.test_execution_admission \
+            tests.test_recovery_target \
+            tests.test_phase6_execution_safety \
+            tests.test_process_crash_reconciliation \
+            tests.test_real_process_crash_matrix \
+            tests.test_observed_before_state_authority \
+            tests.test_transport_mutation_contract \
+            tests.test_jira_generation_binding \
+            tests.test_restore_replay_protection \
+            tests.test_incident_closure_ack \
+            tests.test_crash_checkpoints \
+            tests.test_independent_verify_false_positive \
+            tests.test_staging_backup_restore \
+            tests.test_m610_deployment_readiness \
+            tests.test_release_authorization \
+            tests.test_production_readiness \
+            tests.test_upgrade_v236_safety_modules \
+            tests.test_ubuntu_host_adapter \
+            tests.test_ubuntu_self_heal_worker \
+            tests.test_m69_collect_once \
+            tests.test_qnap_session \
+            tests.test_integration_adapters_security \
+            tests.test_staging_runtime_guards \
+            -v 2>&1 | tee /tmp/unit-regression.txt
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [[ "$RC" -ne 0 ]]; then
+            echo "::error::unit regression failed"
+            {
+              echo "## Unit regression failure"
+              echo '```'
+              tail -n 80 /tmp/unit-regression.txt || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$RC"
+          fi
+
+      - name: Emergency Stop smoke
+        run: |
+          set -euo pipefail
+          docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          from pathlib import Path
+          Path("/run/infraops-executor/emergency-stop").write_text("stop\n")
+          PY
+          docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          import json, urllib.error, urllib.request
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8090/ready", timeout=5)
+              raise SystemExit("expected_503")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 503, exc.code
+              body=json.loads(exc.read().decode())
+              assert body.get("ready") is False
+              print("stop_ready_503_ok", body.get("emergency_stop"))
+          PY
+          docker compose -f staging/docker-compose.yml exec -T agent rm -f /run/infraops-executor/emergency-stop
+          docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
+          import json, sqlite3
+          from pathlib import Path
+          db=Path("/var/lib/infraops/agent.sqlite")
+          with sqlite3.connect(db) as conn:
+              settings=json.loads(conn.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()[0])
+              settings["emergency_stop"]=False
+              conn.execute("UPDATE resolver_settings SET data=? WHERE id=1", (json.dumps(settings),))
+          PY
+
+      - name: Collect logs
+        if: always()
+        run: |
+          docker compose -f staging/docker-compose.yml logs --no-color > staging-logs.txt || true
+          cp /tmp/acceptance-scenarios.txt staging-acceptance-scenarios.txt 2>/dev/null || true
+          cp /tmp/ready-final.json staging-ready-final.json 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-logs
+          path: |
+            staging-logs.txt
+            staging-acceptance-scenarios.txt
+            staging-ready-final.json
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f staging/docker-compose.yml down -v

@@ -11,20 +11,30 @@ class WorkerSupervisor:
         self.threads={}
         self.last_start={}
         self.lock=threading.Lock()
+        self.tick_lock=threading.Lock()
+        self.last_tick=None
         self.heartbeat=heartbeat
         self.limits=dict(limits or {})
         if any(name not in self.targets or type(limit) not in (int,float) or not math.isfinite(limit) or limit<=0 for name,limit in self.limits.items()):
             raise ValueError('Invalid heartbeat limit')
         self.on_stale=on_stale or (lambda name: None)
         self.health={}
+        self.published_health={}
         self.notified=set()
 
     def snapshot(self):
         with self.lock:
-            return {name:dict(value) for name,value in self.health.items()}
+            result={name:dict(value) for name,value in self.published_health.items()}
+            stamp=self.last_tick
+        age=self.clock()-stamp if stamp is not None else None
+        if age is None or not math.isfinite(age) or not 0<=age<=30:
+            for name in self.targets:
+                result.setdefault(name,{})['status']='supervisor_unobservable'
+        return result
 
     def tick(self):
-        with self.lock:
+        # A stuck reconciliation must not block HTTP health readers.
+        with self.tick_lock:
             failures=[]
             for name,target in self.targets.items():
                 try:
@@ -46,9 +56,14 @@ class WorkerSupervisor:
                                 if name not in self.notified:
                                     self.on_stale(name)
                                     self.notified.add(name)
-                            elif not stale:
+                            elif stale:
+                                # Do not publish a previous responsive state during grace.
+                                self.health[name]={'status':'starting','replacement_started':False,'heartbeat_age_seconds':age}
+                            else:
                                 self.notified.discard(name)
                                 self.health[name]={'status':'responsive','replacement_started':False,'heartbeat_age_seconds':age}
+                        else:
+                            self.health[name]={'status':'alive_unverified','replacement_started':False}
                         continue
                     if previous is not None and now-self.last_start[name]<60:
                         self.health[name]={'status':'terminated_restart_cooldown','replacement_started':False}
@@ -64,6 +79,9 @@ class WorkerSupervisor:
                 except Exception as exc:
                     failures.append(exc)
                     self.health[name]={'status':'supervisor_error','replacement_started':False,'error_type':type(exc).__name__}
+            with self.lock:
+                self.published_health={name:dict(value) for name,value in self.health.items()}
+                self.last_tick=self.clock()
             if failures:
                 raise failures[0]
 

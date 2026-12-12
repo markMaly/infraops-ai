@@ -113,7 +113,7 @@ class DistributedIncidentTests(unittest.TestCase):
             {"incident_id": "i2", "site_id": "malachov", "resource_id": "dns", "scope": "global", "depends_on": ["cloudflare"]},
             {"incident_id": "i3", "site_id": "malachov", "resource_id": "hue", "scope": "local", "depends_on": []},
         ])
-        result = coordinate_incidents(enrollment, {"shared_causes": [{"dependency": "cloudflare", "kind": "dns_outage"}]})
+        result = coordinate_incidents(enrollment, {"shared_causes": [{"dependency": "cloudflare", "kind": "dns_outage","verified":True,"observed":50}]},now=50)
         self.assertEqual(len(result["groups"]), 1)
         self.assertEqual(len(result["groups"][0]["incidents"]), 2)
         self.assertEqual(len(result["local_incidents"]), 1)
@@ -121,7 +121,7 @@ class DistributedIncidentTests(unittest.TestCase):
         self.assertTrue(result["globally_unique_ids"])
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "db"
-            distributed_incidents_collect(db, enrollment, {"shared_causes": [{"dependency": "cloudflare", "kind": "dns_outage"}]}, 50)
+            distributed_incidents_collect(db, enrollment, {"shared_causes": [{"dependency": "cloudflare", "kind": "dns_outage","verified":True,"observed":50}]}, 50)
             snap = distributed_incidents_snapshot(db, 50)
             self.assertEqual(len(snap["groups"]), 1)
 

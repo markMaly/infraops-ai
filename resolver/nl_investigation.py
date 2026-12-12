@@ -1,4 +1,6 @@
 """F94: natural-language investigation mapped to bounded diagnostic workflows over real evidence."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -104,6 +106,8 @@ def translate_question(question, enrollment, evidence_packs):
 
 
 def nl_investigation_collect(database, enrollment, question, evidence_packs, now=None):
+    if evidence_packs is None:
+        return {"status": "unavailable", "reason": "live_collector_not_configured", "authority": "none", "fabricated": False}
     now = time.time() if now is None else now
     result = translate_question(question, enrollment, evidence_packs)
     with closing(sqlite3.connect(database)) as db, db:
@@ -143,8 +147,8 @@ def nl_investigation_worker():
                         DB,
                         json.loads(os.environ.get("INFRAOPS_NL_INVESTIGATION_ENROLLMENT", "[]")),
                         question,
-                        json.loads(os.environ.get("INFRAOPS_NL_INVESTIGATION_EVIDENCE", "{}")),
+                        live_payload_or_skip("INFRAOPS_NL_INVESTIGATION_TEST_INJECT", "INFRAOPS_NL_INVESTIGATION_EVIDENCE", "{}"),
                     )
         except Exception as exc:
-            print("NL investigation:", type(exc).__name__, flush=True)
+            log_worker_failure('nl_investigation', exc)
         time.sleep(60)

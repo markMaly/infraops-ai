@@ -51,6 +51,38 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(self.f.case()["phase"],"escalated")
         self.assertEqual(self.f.rows("recovery_reservations")[0][-1],"quarantined")
         self.f.rpc.assert_not_called()
+    def test_multi_dispatch_rechecks_live_stop_after_claim(self):
+        from unittest.mock import patch
+        self.f.event()
+        self.f.phase("resolving")
+        case=self.f.case()
+        binding={"plan":"test","contract_sha256":"a"*64}
+        probes={"test":True}
+        policy={"auto_mode":"full","emergency_stop":False}
+        def move(*args,**kwargs):
+            if args[2]=="dispatching":
+                policy["emergency_stop"]=True
+            return True
+        current=dict(case,phase="dispatching",attempts=1,operation=None,grafana="firing")
+        rpc=Mock(return_value={"status":"ready","plan":"test","contract_sha256":"a"*64,"authority":"none"})
+        with patch.dict(self.env,{"resolver_settings":lambda:dict(policy),"resolver_multi_health_probes":lambda *_:probes,"resolver_multi_enrollment":lambda *_:binding,"resolver_bind_multi_dispatch":lambda *_:True,"resolver_move":move,"resolver_case":lambda *_:current,"device_rpc":rpc}):
+            self.env["resolver_multi_dispatch_tick"](case,binding)
+        rpc.assert_called_once_with({"_ui":"multi_repair_readiness","plan":"test","contract_sha256":"a"*64})
+
+    def test_verification_proof_failure_rolls_back_phase(self):
+        self.f.event()
+        self.f.phase("verifying")
+        move=self.env["resolver_move"]
+        def fail(db):
+            db.execute("INSERT INTO resolver_journal(incident,ts,phase,data) VALUES ('alert-1',1,'proof_test','{}')")
+            raise sqlite3.OperationalError("simulated proof failure")
+        with self.assertRaises(sqlite3.OperationalError):
+            move("alert-1",1,"verification_review","proof",expected_phase="verifying",verification_writer=fail)
+        self.assertEqual(self.f.case()["phase"],"verifying")
+        self.assertFalse(any(row[3]=="proof_test" for row in self.f.rows("resolver_journal")))
+        self.assertFalse(move("alert-1",1,"verification_review","proof",expected_phase="verifying",verification_writer=lambda db:False))
+        self.assertEqual(self.f.case()["phase"],"verifying")
+
     def test_out_of_order_plan_transition_never_dispatches(self):
         self.f.event()
         self.f.phase("resolving")

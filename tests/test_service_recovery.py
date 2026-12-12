@@ -97,3 +97,28 @@ class ServiceRecoveryTests(unittest.TestCase):
         for results in (None,{},{"process_verified":True},{"process_verified":True,"transaction_status":"uncertain"}):
             self.assertEqual(service_operation_identity(dict(op,results=results),self.target,ident,ident,"dns.service"),"mismatch")
         self.assertEqual(service_operation_identity(dict(op,results={"process_verified":True,"transaction_status":"process_verified"}),self.target,ident,ident,"dns.service"),"matched")
+
+    def test_duplicate_physical_service_enrollment_rejected(self):
+        for device in ("dns1","DNS1"):
+            with self.subTest(device=device),self.assertRaises(ValueError):
+                service_recovery_enrollment([self.target,dict(self.target,instance="other:9100",device=device)])
+
+    def test_distinct_units_can_be_enrolled(self):
+        result=service_recovery_enrollment([self.target,dict(self.target,instance="other:9100",unit="other.service")])
+        self.assertEqual(len(result),2)
+
+    def test_invalid_exit_code_never_verifies_service(self):
+        for code in (False,0.0,"0",None):
+            rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":code,"service":{"LoadState":"loaded","ActiveState":"active"}})
+            dns=Mock()
+            self.assertEqual(service_recovery_observe(self.target,rpc,dns),{"status":"unknown"})
+            dns.assert_not_called()
+
+    def test_mixed_dns_answers_and_invalid_rcode_never_verify_service(self):
+        rpc=Mock(return_value={"device":"dns1","unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
+        for answers,rcode in ((["192.168.7.36","192.168.7.1"],0),(["192.168.7.36"],False),(["192.168.7.36"],0.0),([],0)):
+            with self.subTest(answers=answers,rcode=rcode):
+                dns=Mock(return_value={"server":"dns1","rcode":rcode,"truncated":False,"answers":answers})
+                result=service_recovery_observe(self.target,rpc,dns)
+                self.assertEqual(result["status"],"unknown")
+                self.assertFalse(result["independent_health"])

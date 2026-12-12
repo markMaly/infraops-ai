@@ -60,3 +60,19 @@ class TrainingPrivacyTests(unittest.TestCase):
         self.assertEqual(manifest["row_schema_version"],7)
         with self.assertRaises(ValueError):
             training_export_manifest(a,-1,"f"*64)
+
+    def test_forward_observation_round_trips_without_authority(self):
+        import io,json
+        from resolver.training_privacy import training_export_manifest
+        from resolver.training_manifest_validator import validate_training_manifest
+        key=b"k"*32
+        row=dict(self.row(),schema_version=7,record_type="forward_recovery_observation",label="forward_resolved_observed",scenario="dns-redundancy-v2",acknowledged_starts=2,causal_attribution=False,eligible_for_positive_review=False,write_authorization=False,sequence_hash="a"*64)
+        projected=training_private_row(row,key)
+        self.assertNotIn("sequence_hash",projected)
+        self.assertFalse(projected["eligible_for_positive_review"])
+        line=(json.dumps(projected)+"\n").encode()
+        manifest=training_export_manifest(key,1,hashlib.sha256(line).hexdigest())
+        self.assertEqual(validate_training_manifest(io.BytesIO(line+(json.dumps(manifest)+"\n").encode()))["row_count"],1)
+        for field in ("causal_attribution","eligible_for_positive_review","write_authorization"):
+            with self.assertRaises(ValueError):
+                training_private_row(dict(row,**{field:True}),key)

@@ -22,8 +22,11 @@ def match_cloudflare_auto(labels,bindings,diagnostics):
     return {**diag,"service":"cloudflared"}
 def cloudflare_auto_observe(target,rpc,probe,after,now=None):
     import time
-    now=time.time() if now is None else now
+    clock=time.time if now is None else lambda:now
+    now=clock()
     base={"status":"unknown"}
+    if type(after) not in (int,float) or not math.isfinite(after) or after>now or type(now) not in (int,float) or not math.isfinite(now):
+        return base
     try:
         state=rpc({"_ui":"docker_service_status","service":"cloudflared"})
         if not isinstance(state,dict) or state.get("service")!="cloudflared" or not isinstance(state.get("id"),str) or not re.fullmatch(r"[a-f0-9]{64}",state["id"]):
@@ -32,17 +35,23 @@ def cloudflare_auto_observe(target,rpc,probe,after,now=None):
         row=tunnel.get("result")
         if not isinstance(row,dict) or row.get("id")!=target["tunnel_id"] or tunnel.get("error"):
             return base
+        keys=("origin_probe","dns_probe","tls_probe","public_probe")
+        if len({target[k] for k in keys})!=4:
+            return base
         checks={}
-        for k in ("origin_probe","dns_probe","tls_probe","public_probe"):
+        for k in keys:
             sample=probe(target[k],after)
             t=sample.get("sample_time")
             if type(t) not in (int,float) or not math.isfinite(t) or t<=after or not -5<=now-t<=120 or sample.get("status") not in ("healthy","unhealthy"):
                 return base
             checks[k]=sample
-        if state.get("running") is True and row.get("status")=="healthy" and all(x["status"]=="healthy" for x in checks.values()):
+        # Re-evaluate freshness after the entire slow network read sequence.
+        if any(not -5<=clock()-x["sample_time"]<=120 for x in checks.values()):
+            return base
+        if state.get("running") is True and state.get("status")=="running" and row.get("status")=="healthy" and all(x["status"]=="healthy" for x in checks.values()):
             return {"status":"healthy","id":state["id"],"sample_time":min(x["sample_time"] for x in checks.values())}
         if state.get("running") is False and state.get("status")=="exited" and row.get("status")=="down" and checks["origin_probe"]["status"]=="healthy" and checks["dns_probe"]["status"]=="healthy" and checks["public_probe"]["status"]=="unhealthy":
-            return {"status":"repair_candidate","id":state["id"]}
+            return {"status":"repair_candidate","id":state["id"],"sample_time":min(x["sample_time"] for x in checks.values())}
         return base
     except Exception:
         return base

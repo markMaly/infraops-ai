@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect InfraOps staging soak metrics every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+AccuracySec=1s
+Unit=infraops-soak-collector.service
+
+[Install]
+WantedBy=timers.target

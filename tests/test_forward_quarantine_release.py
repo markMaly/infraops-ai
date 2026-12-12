@@ -48,7 +48,10 @@ class ForwardQuarantineReleaseTests(unittest.TestCase):
             db.execute("INSERT INTO recovery_sequence_steps VALUES (?,?,?,?,10)",(self.sequence,0,self.dispatch,"uncertain"))
             db.execute("INSERT INTO forward_sequence_bindings VALUES (?,'case',1,?)",(self.sequence,json.dumps({"dns1":self.target},sort_keys=True,separators=(",",":"))))
             token=db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,'case',1,?,'forward_claimed',10)",(self.target,self.dispatch)).lastrowid
-            db.execute("INSERT INTO forward_step_tokens VALUES (?,?,?,?,0)",(self.dispatch,self.target,token,self.sequence))
+            db.execute(
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
+                (self.dispatch,self.target,token,self.sequence),
+            )
             db.execute("""CREATE TABLE forward_reconciliation (
                 sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,
                 previous_state TEXT NOT NULL,disposition TEXT NOT NULL,observed REAL NOT NULL)""")

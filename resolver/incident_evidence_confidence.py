@@ -1,4 +1,6 @@
 """F145: classify incident evidence confidence/freshness — AI score never replaces physical evidence."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -40,13 +42,19 @@ def incident_evidence_enrollment(entries):
 
 def classify_observation(observation, now=None):
     now = time.time() if now is None else now
+    # BUG-228: missing/non-finite timestamps cannot become independent evidence.
     if not isinstance(observation, dict):
-        return {"class": "unknown", "freshness": None, "ai_confidence_accepted_as_physical": False}
+        return {"class": "unknown", "freshness": None, "ai_confidence_accepted_as_physical": False, "valid": False}
     stamp = observation.get("observed")
-    fresh = type(stamp) in (int, float) and -5 <= now - stamp <= 300
+    import math
+    if type(stamp) not in (int, float) or not math.isfinite(stamp):
+        return {"class": "unknown", "freshness": None, "ai_confidence_accepted_as_physical": False, "valid": False, "reason": "missing_timestamp"}
+    if stamp > now + 5:
+        return {"class": "stale", "freshness": stamp, "ai_confidence_accepted_as_physical": False, "valid": False, "reason": "future_timestamp"}
+    fresh = -5 <= now - stamp <= 300
     if observation.get("contradicts") is True:
         klass = "contradictory"
-    elif not fresh and stamp is not None:
+    elif not fresh:
         klass = "stale"
     elif observation.get("independently_verified") is True:
         klass = "independently_verified"
@@ -60,21 +68,63 @@ def classify_observation(observation, now=None):
         klass = "unknown"
     return {
         "class": klass,
-        "freshness": stamp if type(stamp) in (int, float) else None,
+        "freshness": stamp,
         "ai_score": observation.get("ai_score") if type(observation.get("ai_score")) in (int, float) else None,
         "ai_confidence_accepted_as_physical": False,
+        "valid": True,
+        "target": observation.get("target") if isinstance(observation.get("target"), str) else None,
     }
 
 
-def evaluate_evidence_gate(enrollment, action, observations, now=None):
+def evaluate_evidence_gate(enrollment, action, observations, now=None, *, required_target=None):
     policies = {e["action"]: e for e in incident_evidence_enrollment(enrollment)}
     if action not in policies:
         raise ValueError("Unenrolled action")
     if not isinstance(observations, list) or len(observations) > 64:
         raise ValueError("Invalid observations")
+    # Reject non-dict observations instead of crashing on attribute access.
+    for o in observations:
+        if not isinstance(o, dict):
+            raise ValueError("Invalid observation")
     classified = [classify_observation(o, now) for o in observations]
     present = {c["class"] for c in classified}
     required = set(policies[action]["minimum_classes"])
+    if any(c.get("valid") is not True for c in classified):
+        return {
+            "action": action,
+            "required": sorted(required),
+            "present": sorted(present),
+            "observations": classified,
+            "allowed": False,
+            "ai_confidence_accepted_as_physical": False,
+            "reason": "invalid_or_missing_timestamp",
+            "authority": "none",
+        }
+    if "contradictory" in present:
+        return {
+            "action": action,
+            "required": sorted(required),
+            "present": sorted(present),
+            "observations": classified,
+            "allowed": False,
+            "ai_confidence_accepted_as_physical": False,
+            "reason": "unresolved_contradiction",
+            "authority": "none",
+        }
+    if required_target is not None:
+        if not isinstance(required_target, str) or not _ID.fullmatch(required_target):
+            raise ValueError("Invalid required_target")
+        if any(c.get("target") != required_target for c in classified):
+            return {
+                "action": action,
+                "required": sorted(required),
+                "present": sorted(present),
+                "observations": classified,
+                "allowed": False,
+                "ai_confidence_accepted_as_physical": False,
+                "reason": "target_mismatch",
+                "authority": "none",
+            }
     # High AI confidence cannot substitute for physical evidence.
     ai_only = all(
         (o.get("ai_score") is not None) and o.get("independently_verified") is not True and o.get("direct_device") is not True
@@ -97,14 +147,24 @@ def evaluate_evidence_gate(enrollment, action, observations, now=None):
 
 
 def incident_evidence_collect(database, enrollment, action, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = evaluate_evidence_gate(enrollment, action, observations, now)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS incident_evidence_latest (action TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM incident_evidence_latest WHERE action=?", (action,)).fetchone()
+        prior = db.execute("SELECT observed,result FROM incident_evidence_latest WHERE action=?", (action,)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "ai_confidence_accepted_as_physical": False, "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO incident_evidence_latest VALUES (?,?,?)",
             (action, now, json.dumps(result)),
@@ -121,8 +181,13 @@ def incident_evidence_snapshot(database, now=None):
     actions = []
     for action, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 3600:
+        if not -5 <= now - stamp <= 300 or any(
+            type(o.get("freshness")) not in (int, float) or not -5 <= now - o["freshness"] <= 300
+            for o in value.get("observations", [])
+        ):
             value["status"] = "stale"
+            value["allowed"] = False
+            value["reason"] = "expired_evidence"
         value["authority"] = "none"
         value["ai_confidence_accepted_as_physical"] = False
         actions.append({"action": action, "observed": stamp, **value})
@@ -140,8 +205,8 @@ def incident_evidence_confidence_worker():
                         DB,
                         json.loads(os.environ.get("INFRAOPS_INCIDENT_EVIDENCE_ENROLLMENT", "[]")),
                         action,
-                        json.loads(os.environ.get("INFRAOPS_INCIDENT_EVIDENCE_OBSERVATIONS", "[]")),
+                        live_payload_or_skip("INFRAOPS_INCIDENT_EVIDENCE_TEST_INJECT", "INFRAOPS_INCIDENT_EVIDENCE_OBSERVATIONS", "[]"),
                     )
         except Exception as exc:
-            print("Incident evidence confidence:", type(exc).__name__, flush=True)
+            log_worker_failure('incident_evidence_confidence', exc)
         time.sleep(60)

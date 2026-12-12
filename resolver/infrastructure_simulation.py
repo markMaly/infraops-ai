@@ -2,6 +2,8 @@
 
 Simulation results are never physical acceptance evidence.
 """
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -300,9 +302,12 @@ def infrastructure_simulation_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS infrastructure_simulation_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM infrastructure_simulation_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM infrastructure_simulation_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "physical_acceptance_evidence": False, "automatic_write": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO infrastructure_simulation_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -331,7 +336,13 @@ def infrastructure_simulation_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_INFRASTRUCTURE_SIMULATION_ENABLED") == "1":
-                infrastructure_simulation_collect(DB, json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_SIMULATION_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_INFRASTRUCTURE_SIMULATION_TEST_INJECT",
+                    "INFRAOPS_INFRASTRUCTURE_SIMULATION_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    infrastructure_simulation_collect(DB, payload)
         except Exception as exc:
-            print("Infrastructure simulation:", type(exc).__name__, flush=True)
+            log_worker_failure('infrastructure_simulation', exc)
         time.sleep(120)

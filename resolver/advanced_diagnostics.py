@@ -2,6 +2,8 @@
 
 AI-generated runbooks require explicit promotion. Replay never re-executes physical operations.
 """
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -307,9 +309,12 @@ def advanced_diagnostics_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS advanced_diagnostics_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM advanced_diagnostics_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM advanced_diagnostics_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "automatic_write": False, "reexecutes_physical_operations": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO advanced_diagnostics_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -338,7 +343,13 @@ def advanced_diagnostics_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_ADVANCED_DIAGNOSTICS_ENABLED") == "1":
-                advanced_diagnostics_collect(DB, json.loads(os.environ.get("INFRAOPS_ADVANCED_DIAGNOSTICS_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_ADVANCED_DIAGNOSTICS_TEST_INJECT",
+                    "INFRAOPS_ADVANCED_DIAGNOSTICS_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    advanced_diagnostics_collect(DB, payload)
         except Exception as exc:
-            print("Advanced diagnostics:", type(exc).__name__, flush=True)
+            log_worker_failure('advanced_diagnostics', exc)
         time.sleep(120)

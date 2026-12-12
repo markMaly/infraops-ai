@@ -1,0 +1,59 @@
+name: Release security audit
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated audit environments
+        run: |
+          python -m venv "$RUNNER_TEMP/audit-tools"
+          python -m venv "$RUNNER_TEMP/application"
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install pip-audit
+          "$RUNNER_TEMP/application/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/application/bin/python" -m pip install --only-binary=:all: -r requirements-integrations.txt
+      - name: Capture resolved dependency inventory
+        run: |
+          mkdir -p security-evidence
+          "$RUNNER_TEMP/application/bin/python" -m pip check
+          "$RUNNER_TEMP/application/bin/python" -m pip freeze --all > security-evidence/resolved-dependencies.txt
+          git rev-parse HEAD > security-evidence/revision.txt
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip freeze --all > security-evidence/audit-tools.txt
+      - name: Generate CycloneDX SBOM and audit dependencies
+        run: |
+          set +e
+          "$RUNNER_TEMP/audit-tools/bin/pip-audit" --strict --requirement security-evidence/resolved-dependencies.txt --no-deps --format cyclonedx-json --output security-evidence/sbom.json
+          result=$?
+          if [ "$result" -ne 0 ]; then
+            "$RUNNER_TEMP/audit-tools/bin/pip-audit" --strict --requirement security-evidence/resolved-dependencies.txt --no-deps --format columns
+          fi
+          exit "$result"
+      - name: Upload dependency evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-security-evidence
+          path: security-evidence/
+          retention-days: 30
+  source-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B scripts/m610_source_security.py --repo .
+      - run: python -B -m unittest discover -s tests -p test_m610_source_security.py -v

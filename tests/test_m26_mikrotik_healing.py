@@ -31,14 +31,22 @@ class PortRecoveryTests(unittest.TestCase):
             "expected_enabled": True, "role": "uplink",
         }])
         result = evaluate_port_recovery(enrollment[0], {"link_down": True}, independent_path=False)
+        self.assertFalse(result["recovery_candidate"])
         self.assertFalse(result["automatic_recover"])
+        self.assertFalse(result["automatic_write"])
         self.assertFalse(result["bounce_core_uplink"])
         access = mikrotik_port_recovery_enrollment([{
             "instance": "crs1:ether8", "device": "crs1", "interface": "ether8",
             "expected_enabled": True, "role": "access",
         }])[0]
-        ok = evaluate_port_recovery(access, {"disabled": True})
-        self.assertTrue(ok["automatic_recover"])
+        ok = evaluate_port_recovery(access, {"link_down": True})
+        self.assertTrue(ok["recovery_candidate"])
+        self.assertFalse(ok["automatic_recover"])
+        self.assertFalse(ok["automatic_write"])
+        hist = evaluate_port_recovery(access, {"crc_errors": 50})
+        self.assertFalse(hist["recovery_candidate"])
+        self.assertFalse(hist["automatic_recover"])
+        self.assertEqual(hist["blocked_reason"], "historical_counters_only")
 
 
 class PoeRecoveryTests(unittest.TestCase):
@@ -48,19 +56,23 @@ class PoeRecoveryTests(unittest.TestCase):
             "max_attempts": 2, "cooldown_seconds": 120, "redundant_group": "wifi",
         }])[0]
         denied = evaluate_poe_recovery(spec, {
-            "endpoint_unreachable": True, "endpoint_mapped": False, "independent_app_ok": False, "now": 1000,
+            "endpoint_unreachable": True, "endpoint_mapped": False, "independent_app_ok": False, "now": 1000, "observed": 999,
         })
+        self.assertFalse(denied["recovery_candidate"])
         self.assertFalse(denied["automatic_recover"])
         self.assertFalse(denied["power_cycle_unknown"])
         allowed = evaluate_poe_recovery(spec, {
             "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-            "independent_app_ok": False, "now": 1000, "unknown_device": False,
+            "independent_app_ok": False, "now": 1000, "observed": 999, "unknown_device": False,
         }, attempt_history=[], active_group_recoveries=[])
-        self.assertTrue(allowed["automatic_recover"])
+        self.assertTrue(allowed["recovery_candidate"])
+        self.assertFalse(allowed["automatic_recover"])
+        self.assertFalse(allowed["automatic_write"])
         blocked_group = evaluate_poe_recovery(spec, {
             "endpoint_unreachable": True, "endpoint_mapped": True, "endpoint": "ap1",
-            "independent_app_ok": False, "now": 1000,
+            "independent_app_ok": False, "now": 1000, "observed": 999,
         }, active_group_recoveries=["wifi"])
+        self.assertFalse(blocked_group["recovery_candidate"])
         self.assertFalse(blocked_group["automatic_recover"])
 
 
@@ -103,12 +115,19 @@ class ManagementPathTests(unittest.TestCase):
         blocked = gate_network_modification(
             enrollment,
             {"executor_id": "nuc", "target_kind": "interface", "target_name": "bridge-lan"},
-            {"independent_recovery": False},
+            {"independent_recovery": False, "graph_complete": True, "graph_fresh": True},
         )
         self.assertFalse(blocked["allowed"])
         self.assertEqual(blocked["reason"], "would_disconnect_executor")
         allowed = gate_network_modification(
             enrollment,
             {"executor_id": "nuc", "target_kind": "interface", "target_name": "ether8"},
+            {"independent_recovery": False, "graph_complete": True, "graph_fresh": True},
         )
         self.assertTrue(allowed["allowed"])
+        unverified = gate_network_modification(
+            enrollment,
+            {"executor_id": "nuc", "target_kind": "interface", "target_name": "ether8"},
+            {"independent_recovery": True, "graph_complete": True, "graph_fresh": True},
+        )
+        self.assertFalse(unverified["allowed"])

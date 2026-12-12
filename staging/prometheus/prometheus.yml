@@ -1,0 +1,49 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: staging-agent
+    metrics_path: /metrics
+    scheme: http
+    static_configs:
+      - targets: ["agent:8090"]
+        labels:
+          env: staging
+          service: infraops-agent
+
+  - job_name: staging-executor
+    metrics_path: /metrics
+    scheme: http
+    static_configs:
+      - targets: ["executor:8091"]
+        labels:
+          env: staging
+          service: infraops-executor
+
+  - job_name: textfile-exporter
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["textfile-exporter:9100"]
+        labels:
+          env: staging
+          service: textfile
+
+  - job_name: app-target
+    metrics_path: /
+    static_configs:
+      - targets: ["app-target:80"]
+        labels:
+          env: staging
+          service: app-target
+
+  - job_name: recovery-target
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["recovery-target:8092"]
+        labels:
+          env: staging
+          service: recovery-target

@@ -1,4 +1,5 @@
 """F95: owner-context dashboard widgets prioritizing real critical incidents."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -133,5 +134,5 @@ def personal_dashboard_worker():
                     json.loads(os.environ.get("INFRAOPS_PERSONAL_DASHBOARD_PACKS", "{}")),
                 )
         except Exception as exc:
-            print("Personal dashboard:", type(exc).__name__, flush=True)
+            log_worker_failure('personal_dashboard', exc)
         time.sleep(120)

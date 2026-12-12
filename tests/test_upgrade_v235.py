@@ -17,15 +17,15 @@ class V235StagingTests(unittest.TestCase):
         agent=v226.load_upgrade('233').patch_agent(agent)
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
-            (base/'app.py').write_text(agent)
-            (base/'executor.py').write_text(executor)
+            (base/'app.py').write_text(agent,encoding='utf-8')
+            (base/'executor.py').write_text(executor,encoding='utf-8')
             with mock.patch.object(sys,'argv',['upgrade',str(base/'app.py'),str(base/'executor.py'),str(base/'v234')]):
                 v226.load_upgrade('234').main()
             upgrade=v226.load_upgrade('235')
             with mock.patch.object(sys,'argv',['upgrade',str(base/'v234/app.py'),str(base/'v234/executor.py'),str(base/'v235')]):
                 upgrade.main()
-            staged=(base/'v235/app.py').read_text()
-            guard=(base/'v235/executor.py').read_text()
+            staged=(base/'v235/app.py').read_text(encoding='utf-8')
+            guard=(base/'v235/executor.py').read_text(encoding='utf-8')
             compile(staged,'app.py','exec')
             compile(guard,'executor.py','exec')
             self.assertIn('"version":"2.35"',staged)
@@ -37,11 +37,11 @@ class V235StagingTests(unittest.TestCase):
             self.assertIn('def preventive_maintenance_worker():',staged)
             self.assertIn("if self.path=='/maintenance':",staged)
             self.assertIn("if self.path=='/certificate-health':",staged)
-            self.assertIn('threading.Thread(target=certificate_health_worker,daemon=True).start()',staged)
+            self.assertIn("start_observed_worker('certificate_health_worker',certificate_health_worker)",staged)
             # The full V2.34 -> V2.35 staging path must register each worker
             # and each endpoint once, not apply overlapping incremental hooks.
             import re
-            workers=re.findall(r"threading\.Thread\(target=([a-z_]+_worker),daemon=True\)\.start\(\)",staged)
+            workers=re.findall(r"start_observed_worker\('([a-z_]+_worker)',\1\)",staged)
             for name in ("netatmo_heating_worker","smarthome_dependency_worker","hdhomerun_tv_worker","cross_site_dr_worker","maintenance_calendar_worker","infrastructure_evolution_worker","continuous_inspection_worker","recovery_eligibility_worker","mikrotik_router_health_worker","mikrotik_management_path_worker","wan_autonomous_healing_worker","offline_independence_worker","platform_reliability_worker","advanced_diagnostics_worker","operational_memory_advanced_worker","infrastructure_simulation_worker","personal_automation_worker"):
                 self.assertEqual(workers.count(name),1,name)
             for route in ("netatmo-heating","smarthome-dependency","hdhomerun-tv","cross-site-dr","maintenance-calendar","infrastructure-evolution","continuous-inspection","recovery-eligibility","mikrotik-router-health","mikrotik-management-path","wan-autonomous","offline-independence","platform-reliability","advanced-diagnostics","operational-memory","infrastructure-simulation","personal-automation"):
@@ -97,6 +97,22 @@ class V235StagingTests(unittest.TestCase):
                     self.assertEqual(ns["check_rpc"]({"_ui":"propose_routeros_command"})["status"],"blocked")
                 with mock.patch.dict("os.environ",{"INFRAOPS_REQUIRE_DEVICE_FENCING":"0","INFRAOPS_ALLOW_UNFENCED_WRITES":"1"},clear=False):
                     self.assertEqual(ns["check_rpc"]({"_ui":"incident_runbook"}),"continue")
+            stop_gate=dispatch.body[dispatch.body.index(first)+1]
+            self.assertIn("executor_rpc_stop_admitted",ast.unparse(stop_gate))
+            wrapper=ast.parse("def check_stop(q):\n    pass")
+            wrapper.body[0].body=[stop_gate,ast.Return(value=ast.Constant("continue"))]
+            ns={"executor_rpc_stop_admitted":executor_guard.executor_rpc_stop_admitted}
+            exec(compile(ast.fix_missing_locations(wrapper),"rpc_stop_guard","exec"),ns)
+            for stop_value in (True,None):
+                with mock.patch.object(executor_guard,"unified_executor_stop_active",return_value=stop_value):
+                    for op in ("full_auto_service_start","full_auto_docker_start","full_auto_poe_cycle","full_auto_port_bounce","multi_repair","forward_recovery_step","propose_bound_ssh_service_restart","incident_runbook","unknown"):
+                        self.assertEqual(ns["check_stop"]({"_ui":op})["status"],"blocked",op)
+                    for op in ("list","routeros_topology_read","multi_repair_audit"):
+                        self.assertEqual(ns["check_stop"]({"_ui":op}),"continue",op)
+            with mock.patch.object(executor_guard,"unified_executor_stop_active",side_effect=OSError):
+                self.assertEqual(ns["check_stop"]({"_ui":"forward_recovery_step"})["status"],"blocked")
+            with mock.patch.object(executor_guard,"unified_executor_stop_active",return_value=False),mock.patch.object(executor_guard,"executor_distributed_quarantine_active",return_value=False):
+                self.assertEqual(ns["check_stop"]({"_ui":"full_auto_service_start"}),"continue")
             manual=next(n for n in ast.walk(decide) if isinstance(n,ast.If) and "Multi-step write quarantine active" in ast.unparse(n))
             wrapper=ast.parse("def check_manual(action):\n    pass")
             wrapper.body[0].body=[manual,ast.Return(value=ast.Constant("continue"))]
@@ -104,6 +120,45 @@ class V235StagingTests(unittest.TestCase):
             exec(compile(ast.fix_missing_locations(wrapper),"manual_gate","exec"),ns)
             self.assertEqual(ns["check_manual"]("approve")["status"],"blocked")
             self.assertEqual(ns["check_manual"]("reject"),"continue")
-            self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
+            # BUG-227: staged app must keep unique top-level defs (legacy
+            # allowlisted overlaps only) and retain critical symbols (prefer AST).
+            staged_tree=ast.parse(staged)
+            handler=next(n for n in staged_tree.body if isinstance(n,ast.ClassDef) and n.name=="Handler")
+            auth=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="application_admin_authorized")
+            ns={"os":__import__("os")}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[auth],type_ignores=[])),"api_guard","exec"),ns)
+            from email.message import Message
+            h=mock.Mock()
+            h.valid.return_value=True
+            h.headers=Message()
+            with mock.patch.dict("os.environ",{"INFRAOPS_INTEGRATION_ADMIN_TOKEN":"x"*32}):
+                self.assertFalse(ns["application_admin_authorized"](h))
+                h.headers["Authorization"]="Bearer "+"x"*32
+                self.assertTrue(ns["application_admin_authorized"](h))
+                h.headers["Authorization"]="Bearer "+"x"*32
+                self.assertFalse(ns["application_admin_authorized"](h))
+            get=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="do_GET")
+            post=next(n for n in handler.body if isinstance(n,ast.FunctionDef) and n.name=="do_POST")
+            self.assertIn("application_admin_authorized",ast.unparse(get.body[0]))
+            self.assertIn("application_admin_authorized",ast.unparse(get.body[2]))
+            self.assertIn("application_admin_authorized",ast.unparse(post.body[1]))
+
+            top_names=[]
+            for node in staged_tree.body:
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                    top_names.append(node.name)
+            allowlist={
+                "_ingest","alert_evidence","device_rpc","healing_worker",
+                "incident_worker","incidents_list","km_context","locate_host",
+            }
+            duplicates=sorted({name for name in top_names if top_names.count(name)>1 and name not in allowlist})
+            self.assertEqual(duplicates,[],f"duplicate top-level names: {duplicates}")
+            symbol_names=set(top_names)
+            for required in ("remote_site_agent_snapshot","mikrotik_poe_snapshot","resolver_jira_worker","poe_write_accepted","port_write_accepted","mikrotik_physical_write_accepted","operator_config_request"):
+                self.assertGreaterEqual(staged.count(required),1,required)
+                self.assertIn(required,symbol_names,required)
+            self.assertGreaterEqual(staged.count("if self.path=='/operator-config':"),1)
+            if sys.platform != "win32":
+                self.assertEqual((base/'v235/app.py').stat().st_mode & 0o777,0o600)
             with self.assertRaises(ValueError):
                 upgrade.patch_agent(staged)

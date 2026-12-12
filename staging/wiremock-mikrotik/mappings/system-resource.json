@@ -1,0 +1,8 @@
+{
+  "request": { "method": "GET", "urlPath": "/rest/system/resource" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": [{ "uptime": "1d", "version": "7.16", "board-name": "mock-crs" }]
+  }
+}

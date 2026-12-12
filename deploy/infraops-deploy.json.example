@@ -1,0 +1,58 @@
+{
+  "database_paths": [
+    "/var/lib/infraops/history.db"
+  ],
+  "executor_ledger_paths": [
+    "/var/lib/infraops-executor/audit/operations.jsonl"
+  ],
+  "quiescence_targets": [
+    {
+      "kind": "systemd",
+      "id": "infraops-agent.service"
+    },
+    {
+      "kind": "systemd",
+      "id": "infraops-executor.service"
+    }
+  ],
+  "agent_path": "/opt/infraops/app.py",
+  "executor_path": "/opt/infraops/executor.py",
+  "state_path": "/var/lib/infraops-deploy/state.json",
+  "backup_root": "/var/lib/infraops-deploy/backups",
+  "command_cwd": "/opt/infraops",
+  "stop_commands": [
+    [
+      "systemctl",
+      "stop",
+      "infraops-agent.service"
+    ],
+    [
+      "systemctl",
+      "stop",
+      "infraops-executor.service"
+    ]
+  ],
+  "start_commands": [
+    [
+      "systemctl",
+      "start",
+      "infraops-executor.service"
+    ],
+    [
+      "systemctl",
+      "start",
+      "infraops-agent.service"
+    ]
+  ],
+  "health_url": "http://127.0.0.1:8090/health",
+  "process_identity": {
+    "agent": {
+      "kind": "systemd",
+      "unit": "infraops-agent.service"
+    },
+    "executor": {
+      "kind": "systemd",
+      "unit": "infraops-executor.service"
+    }
+  }
+}

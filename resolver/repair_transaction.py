@@ -41,6 +41,10 @@ def execute_repair_transaction(database,dispatch_id,mode,operation,checks,apply,
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
+        db.execute("BEGIN IMMEDIATE")
+        # A missing summary row must not resurrect a previously consumed dispatch.
+        if db.execute("SELECT 1 FROM repair_transaction_journal WHERE dispatch_id=? LIMIT 1",(dispatch_id,)).fetchone():
+            return "duplicate"
         stamp=time.time()
         claim=db.execute("INSERT OR IGNORE INTO repair_transactions VALUES (?,'claimed',?)",(dispatch_id,stamp))
         if claim.rowcount!=1:
@@ -112,7 +116,8 @@ def record_blocked_without_write(database,dispatch_id,now=None):
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("CREATE TABLE IF NOT EXISTS repair_transactions (dispatch_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS repair_transaction_journal (seq INTEGER PRIMARY KEY,dispatch_id TEXT,state TEXT,observed REAL)")
-        if db.execute("SELECT 1 FROM repair_transactions WHERE dispatch_id=?",(dispatch_id,)).fetchone():
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM repair_transactions WHERE dispatch_id=? UNION ALL SELECT 1 FROM repair_transaction_journal WHERE dispatch_id=? LIMIT 1",(dispatch_id,dispatch_id)).fetchone():
             return False
         db.execute("INSERT INTO repair_transactions VALUES (?,'blocked',?)",(dispatch_id,now))
         db.execute("INSERT INTO repair_transaction_journal(dispatch_id,state,observed) VALUES (?,'blocked',?)",(dispatch_id,now))

@@ -1,4 +1,6 @@
 """F150: MikroTik config drift repair — property-level only; never full RouterOS overwrite."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 import json
 import re
 import sqlite3
@@ -48,8 +50,20 @@ def evaluate_config_drift(enrollment, observed, approved):
     if not isinstance(observed, dict) or not isinstance(approved, dict):
         raise ValueError("Invalid observed/approved maps")
     repairs, blocked = [], []
+    # Legacy flat evidence is keyed only by property_id. Never attribute the
+    # same evidence to multiple routers when property names collide.
+    counts = {}
     for spec in specs:
         key = spec["property_id"]
+        counts[key] = counts.get(key, 0) + 1
+    for spec in specs:
+        key = spec["property_id"]
+        if counts[key] > 1:
+            blocked.append({"device": spec["device"], "property_id": key,
+                            "kind": spec["kind"], "reason": "ambiguous_device_evidence",
+                            "automatic_restore": False, "full_config_overwrite": False,
+                            "authority": "none"})
+            continue
         actual = observed.get(key)
         expect = approved.get(key)
         if actual is None or expect is None or actual == expect:
@@ -85,9 +99,12 @@ def mikrotik_config_drift_collect(database, enrollment, observed, approved, now=
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_config_drift_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM mikrotik_config_drift_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM mikrotik_config_drift_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"repairs": [], "blocked": [], "authority": "none", "full_config_overwrite": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO mikrotik_config_drift_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -115,12 +132,23 @@ def mikrotik_config_drift_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_ENABLED") == "1":
-                mikrotik_config_drift_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_OBSERVED", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_CONFIG_DRIFT_APPROVED", "{}")),
+                observed = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_OBSERVED",
+                    "{}",
                 )
+                approved = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_CONFIG_DRIFT_APPROVED",
+                    "{}",
+                )
+                if substantive_payload(observed) and approved is not None:
+                    mikrotik_config_drift_collect(
+                        DB,
+                        env_json("INFRAOPS_MIKROTIK_CONFIG_DRIFT_ENROLLMENT", "[]"),
+                        observed,
+                        approved,
+                    )
         except Exception as exc:
-            print("MikroTik config drift:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_config_drift', exc)
         time.sleep(300)

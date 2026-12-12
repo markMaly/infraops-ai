@@ -1,0 +1,351 @@
+groups:
+  - name: infraops-soak
+    interval: 30s
+    rules:
+      - alert: InfraOpsSoakCollectorMissing
+        expr: "absent(infraops_soak_sample_timestamp_seconds{job=\"infraops-soak\"})"
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "No soak samples received"
+      - alert: InfraOpsSoakCollectorStale
+        expr: "time() - infraops_soak_sample_timestamp_seconds{job=\"infraops-soak\"} > 180"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Soak sample is stale"
+      - alert: InfraOpsSoakResourceUnavailable
+        expr: "infraops_soak_containers_up{job=\"infraops-soak\"} == 0 or infraops_soak_databases_up{job=\"infraops-soak\"} == 0"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Resource sample unavailable"
+      - alert: InfraOpsSoakMemoryPressure
+        expr: "infraops_soak_containers_memory_bytes{job=\"infraops-soak\"} / infraops_soak_containers_memory_limit_bytes{job=\"infraops-soak\"} >= 0.9"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Container memory pressure"
+      - alert: InfraOpsSoakMemoryGrowth
+        expr: "delta(infraops_soak_containers_memory_bytes{job=\"infraops-soak\"}[1h]) > 134217728"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Container memory increased by 128 MiB"
+      - alert: InfraOpsSoakFDGrowth
+        expr: "delta(infraops_soak_containers_main_fds{job=\"infraops-soak\"}[1h]) > 32"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "File descriptor count increased"
+      - alert: InfraOpsSoakThreadGrowth
+        expr: "delta(infraops_soak_containers_main_threads{job=\"infraops-soak\"}[1h]) > 16"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Thread count increased"
+      - alert: InfraOpsSoakRestartChanged
+        expr: "changes(infraops_soak_containers_restart_count{job=\"infraops-soak\"}[1h]) > 0"
+        for: 0m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Restart count changed"
+      - alert: InfraOpsSoakDiskLow
+        expr: "infraops_soak_databases_disk_free_bytes{job=\"infraops-soak\"} < 2147483648"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Database filesystem has less than 2 GiB free"
+      - alert: InfraOpsSoakDatabaseGrowth
+        expr: "delta(infraops_soak_databases_bytes{job=\"infraops-soak\"}[1h]) + delta(infraops_soak_databases_wal_bytes{job=\"infraops-soak\"}[1h]) > 1073741824"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Database and WAL grew by over 1 GiB"
+      - alert: InfraOpsQueueMissing
+        expr: "absent(infraops_soak_queue_up{job=\"infraops-soak\"}) or infraops_soak_queue_up{job=\"infraops-soak\"} == 0"
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Queue collector missing or unavailable"
+      - alert: InfraOpsQueueOverdue
+        expr: "infraops_soak_queue_oldest_due_seconds{job=\"infraops-soak\"} > 600"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Incident scheduling overdue"
+      - alert: InfraOpsQueueHeartbeatStale
+        expr: "infraops_soak_queue_heartbeat_fresh{job=\"infraops-soak\"} == 0"
+        for: 3m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Persisted worker heartbeat missing, stale or unhealthy"
+      - alert: InfraOpsJiraBacklog
+        expr: "infraops_soak_queue_jira_oldest_pending_seconds{job=\"infraops-soak\"} > 1800"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Jira backlog aging"
+      - alert: InfraOpsJiraUncertain
+        expr: "infraops_soak_queue_jira_delivery{job=\"infraops-soak\",state=\"uncertain\"} > 0"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Jira delivery requires reconciliation"
+      - alert: InfraOpsCollectorFailed
+        expr: "infraops_soak_collector_success{job=\"infraops-soak\"} != 1"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector reports unsuccessful diagnostics"
+      - alert: InfraOpsCollectorCompletionMissing
+        expr: "up{job=\"infraops-soak\"} unless on(job,instance) infraops_soak_collector_completed_timestamp_seconds{job=\"infraops-soak\"}"
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector completion evidence missing"
+      - alert: InfraOpsCollectorCompletionInvalid
+        expr: "time() - infraops_soak_collector_completed_timestamp_seconds{job=\"infraops-soak\"} > 180 or infraops_soak_collector_completed_timestamp_seconds{job=\"infraops-soak\"} - time() > 5"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector completion timestamp stale or in future"
+      - alert: InfraOpsDatabaseIntegrityFailed
+        expr: "infraops_soak_queue_database_integrity_ok{job=\"infraops-soak\"} == 0"
+        for: 0m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "SQLite integrity check failed; operator review required"
+      - alert: InfraOpsDatabaseLocked
+        expr: "infraops_soak_queue_database_locked{job=\"infraops-soak\"} == 1"
+        for: 2m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "SQLite remains locked"
+      - alert: InfraOpsExecutionClaimsStale
+        expr: "infraops_soak_queue_execution_claims_stale{job=\"infraops-soak\"} > 0"
+        for: 1m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Unresolved physical execution claim; retain quarantine"
+      - alert: InfraOpsSoakScrapeFailed
+        expr: "up{job=\"infraops-soak\"} == 0"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Soak exporter scrape failed"
+      - alert: InfraOpsAgentEmergencyStopActive
+        expr: "infraops_soak_queue_agent_stop_active{job=\"infraops-soak\"} == 1"
+        for: 0m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Agent emergency stop is active; do not clear automatically"
+      - alert: InfraOpsAgentEmergencyStopUnknown
+        expr: "infraops_soak_queue_agent_stop_observed{job=\"infraops-soak\"} == 0 or (infraops_soak_queue_up{job=\"infraops-soak\"} == 1 unless on(job,instance) infraops_soak_queue_agent_stop_observed{job=\"infraops-soak\"})"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Persisted agent emergency stop evidence unavailable"
+      - alert: InfraOpsQuarantineClaimsPresent
+        expr: "infraops_soak_queue_quarantine_claims{job=\"infraops-soak\"} > 0"
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Quarantine ledger claims require operator reconciliation"
+      - alert: InfraOpsAdapterChecksFailed
+        expr: "infraops_soak_queue_adapter_profiles{job=\"infraops-soak\",status=\"check_failed\"} > 0"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Integration connection checks failed"
+      - alert: InfraOpsAdapterEvidenceStale
+        expr: "infraops_soak_queue_adapter_profiles{job=\"infraops-soak\",status=~\"stale|unknown\"} > 0"
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Integration health evidence stale or unknown"
+      - alert: InfraOpsAIBackendRecentFailures
+        expr: "infraops_soak_queue_ai_backend_recent_events{job=\"infraops-soak\",outcome=\"failed\"} >= 3"
+        for: 2m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Recent AI backend failures; availability not independently verified"
+      - alert: InfraOpsAIBackendCircuitObserved
+        expr: "infraops_soak_queue_ai_backend_recent_events{job=\"infraops-soak\",outcome=\"circuit_open\"} > 0"
+        for: 1m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Recent AI circuit breaker rejection; current state not independently verified"
+      - alert: InfraOpsForwardQuarantineActive
+        expr: 'infraops_soak_queue_forward_quarantine_active{job="infraops-soak"} == 1'
+        for: 2m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Forward write-domain quarantine active; operator reconciliation required"
+      - alert: InfraOpsForwardQuarantineEvidenceMissing
+        expr: 'infraops_soak_queue_forward_quarantine_evidence_available{job="infraops-soak"} == 0 or (infraops_soak_queue_up{job="infraops-soak"} == 1 unless on(job,instance) infraops_soak_queue_forward_quarantine_evidence_available{job="infraops-soak"})'
+        for: 2m
+        labels:
+          severity: warning
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Forward quarantine evidence unavailable; do not infer write authority"
+      - alert: InfraOpsHostEvidenceMissing
+        expr: 'infraops_soak_collector_success{job="infraops-soak"} == 1 unless on(job,instance) infraops_soak_host_up{job="infraops-soak"}'
+        for: 3m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Collector success without host evidence group"
+      - alert: InfraOpsHostMemoryLow
+        expr: 'infraops_soak_host_memory_available_bytes{job="infraops-soak"} / infraops_soak_host_memory_total_bytes{job="infraops-soak"} < 0.1'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host available memory below 10%"
+      - alert: InfraOpsHostSwapPressure
+        expr: 'infraops_soak_host_swap_total_bytes{job="infraops-soak"} > 0 and (infraops_soak_host_swap_free_bytes{job="infraops-soak"} / infraops_soak_host_swap_total_bytes{job="infraops-soak"}) < 0.2'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host swap free below 20%"
+      - alert: InfraOpsHostMemoryPressure
+        expr: 'infraops_soak_host_memory_pressure_some_avg10_percent{job="infraops-soak"} > 20 or infraops_soak_host_memory_pressure_full_avg10_percent{job="infraops-soak"} > 5'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host PSI memory pressure elevated"
+      - alert: InfraOpsHostOOMKillIncrease
+        expr: 'increase(infraops_soak_host_oom_kills_total{job="infraops-soak"}[15m]) > 0'
+        for: 0m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Host OOM kill counter increased"
+      - alert: InfraOpsHostDiskLow
+        expr: 'infraops_soak_host_filesystem_available_bytes{job="infraops-soak"} / infraops_soak_host_filesystem_total_bytes{job="infraops-soak"} < 0.1'
+        for: 5m
+        labels:
+          severity: critical
+          component: infraops-soak
+        annotations:
+          summary: "Host filesystem free below 10%"
+      - alert: InfraOpsHostInodesLow
+        expr: 'infraops_soak_host_inode_up{job="infraops-soak"} == 1 and (infraops_soak_host_inodes_available{job="infraops-soak"} / infraops_soak_host_inodes_total{job="infraops-soak"}) < 0.1'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host inode availability below 10%"
+      - alert: InfraOpsHostFilesystemReadOnly
+        expr: 'infraops_soak_host_filesystem_read_only{job="infraops-soak"} == 1'
+        for: 0m
+        labels:
+          severity: critical
+          component: infraops-soak
+          remediation: manual_review
+        annotations:
+          summary: "Host filesystem reported read-only"
+      - alert: InfraOpsHostLoadHigh
+        expr: 'infraops_soak_host_load1{job="infraops-soak"} > 8'
+        for: 10m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host load average elevated"
+      - alert: InfraOpsHostFileHandlesPressure
+        expr: 'infraops_soak_host_file_handles_up{job="infraops-soak"} == 1 and (infraops_soak_host_file_handles_allocated{job="infraops-soak"} / infraops_soak_host_file_handles_maximum{job="infraops-soak"}) > 0.9'
+        for: 5m
+        labels:
+          severity: warning
+          component: infraops-soak
+        annotations:
+          summary: "Host file handle allocation above 90%"

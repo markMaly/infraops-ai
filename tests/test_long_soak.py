@@ -42,6 +42,7 @@ class LongSoakTests(unittest.TestCase):
                 baseline=tracemalloc.get_traced_memory()[0]
                 deadline=time.monotonic()+seconds
                 cycles=0
+                started=time.monotonic()
                 while time.monotonic()<deadline:
                     batch(cycles)
                     gc.collect()
@@ -52,15 +53,18 @@ class LongSoakTests(unittest.TestCase):
                         print("soak cycles",cycles,"retained bytes",retained,flush=True)
                     time.sleep(max(0,min(interval,deadline-time.monotonic())))
                 self.assertGreater(cycles,0)
+                with legacy.connect(f.db) as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+                print("soak completed", cycles, "cycles", round(time.monotonic()-started,2), "seconds", flush=True)
                 f.rpc.assert_not_called()
             finally:
                 tracemalloc.stop()
 
     def test_short_soak_smoke(self):
-        self.exercise(1,0.01)
+        self.exercise(int(os.environ.get("INFRAOPS_SOAK_SMOKE_SECONDS", "1")),0.01)
 
     @unittest.skipUnless(os.environ.get("INFRAOPS_SOAK_SECONDS"),"Explicit long soak opt-in")
     def test_long_soak(self):
         seconds=int(os.environ["INFRAOPS_SOAK_SECONDS"])
-        self.assertTrue(60<=seconds<=86400)
+        self.assertTrue(60<=seconds<=259200)
         self.exercise(seconds,5)

@@ -1,5 +1,9 @@
 import unittest
-from resolver.cloudflare_recovery import cloudflare_recovery_enrollment,cloudflare_recovery_diagnose
+from resolver.cloudflare_recovery import (
+    cloudflare_recovery_diagnose,
+    cloudflare_recovery_enrollment,
+    independent_public_endpoint_verify,
+)
 
 class CloudflareRecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -7,6 +11,7 @@ class CloudflareRecoveryTests(unittest.TestCase):
         self.tunnel={"result":{"id":self.target["tunnel_id"],"status":"down"}}
         self.probes={p:{"status":"healthy","sample_time":990} for p in ("origin","dns","tls","public")}
         self.probes["public"]["status"]="unhealthy"
+        self.probes["public"]["endpoint"]="https://app.example.test/health"
     def result(self):
         return cloudflare_recovery_diagnose(self.target,self.tunnel,self.probes,1000)
     def test_down_tunnel_review_only(self):
@@ -42,3 +47,30 @@ class CloudflareRecoveryTests(unittest.TestCase):
                 cloudflare_recovery_enrollment([t])
         with self.assertRaises(ValueError):
             cloudflare_recovery_enrollment([self.target,self.target])
+
+    def test_independent_public_endpoint_verify(self):
+        ok = independent_public_endpoint_verify(
+            {
+                "source": "public",
+                "endpoint": "https://app.example.test/health",
+                "status": "healthy",
+                "sample_time": 990,
+            },
+            now=1000,
+        )
+        self.assertTrue(ok["verified"])
+        self.assertFalse(ok["automatic_write"])
+        stale = independent_public_endpoint_verify(
+            {
+                "source": "public",
+                "endpoint": "https://app.example.test/health",
+                "status": "healthy",
+                "sample_time": 1,
+            },
+            now=1000,
+        )
+        self.assertFalse(stale["verified"])
+        with self.assertRaises(ValueError):
+            independent_public_endpoint_verify({"source": "public"}, now=1000)
+        result = self.result()
+        self.assertEqual(result["public_verify"]["status"], "unhealthy")

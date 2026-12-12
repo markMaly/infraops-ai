@@ -1,4 +1,5 @@
 """F101: infrastructure-specific model evaluation dataset from sanitized incident records."""
+from .worker_diagnostics import log_worker_failure
 import hashlib
 import json
 import re
@@ -177,5 +178,5 @@ def infra_model_evaluation_worker():
                     json.loads(os.environ.get("INFRAOPS_INFRA_MODEL_EVAL_OUTPUTS", "{}")),
                 )
         except Exception as exc:
-            print("Infra model evaluation:", type(exc).__name__, flush=True)
+            log_worker_failure('infra_model_evaluation', exc)
         time.sleep(600)

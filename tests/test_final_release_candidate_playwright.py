@@ -1,0 +1,181 @@
+"""Playwright E2E for final release candidate — usability, deploy center, regression."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+ENABLED = os.environ.get("INFRAOPS_PLAYWRIGHT") == "1"
+SHOT_DIR = Path(
+    os.environ.get(
+        "INFRAOPS_PLAYWRIGHT_SHOTS",
+        "/opt/cursor/artifacts/final-rc-playwright",
+    )
+)
+
+try:
+    from playwright.sync_api import expect, sync_playwright
+except ImportError:  # pragma: no cover - optional until CI job installs
+    sync_playwright = None
+    expect = None
+
+from ui_mock_server import start_mock_server  # noqa: E402
+
+
+@unittest.skipUnless(
+    ENABLED and sync_playwright is not None,
+    "set INFRAOPS_PLAYWRIGHT=1 and install requirements-ui-e2e.txt",
+)
+class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server, cls.base = start_mock_server()
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        cls._pw = sync_playwright().start()
+        cls.browser = cls._pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls._pw.stop()
+        cls.server.shutdown()
+
+    def setUp(self):
+        self.context = self.browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            color_scheme="light",
+        )
+        self.page = self.context.new_page()
+
+    def tearDown(self):
+        self.context.close()
+
+    def _goto(self, hash_name: str = "home"):
+        self.page.goto(f"{self.base}/#{hash_name}", wait_until="domcontentloaded")
+        self.page.wait_for_selector("#main", state="visible", timeout=15000)
+        # SPA finishes first navigate + overhaul chrome.
+        self.page.wait_for_timeout(600)
+
+    def _shot(self, name: str):
+        path = SHOT_DIR / f"{name}.png"
+        self.page.screenshot(path=str(path), full_page=False)
+        self.assertGreater(path.stat().st_size, 1000)
+
+    def test_01_overview_and_sidebar_workspaces(self):
+        self._goto("home")
+        expect(self.page.locator("#navigation")).to_contain_text("Overview")
+        for label in (
+            "Infrastructure",
+            "Incidents",
+            "JARVIS AI",
+            "Automations",
+            "Integrations",
+            "Deployment",
+            "Settings",
+        ):
+            expect(self.page.locator("#navigation")).to_contain_text(label)
+        expect(self.page.locator("#main")).to_contain_text("Operational")
+        self._shot("desktop-overview")
+
+    def test_02_find_device_in_infrastructure(self):
+        self._goto("infrastructure")
+        expect(self.page.locator("#main")).to_contain_text("MikroTik CCR2004")
+        self.page.locator("#main .filter-bar input[type=search]").fill("Technitium")
+        expect(self.page.locator("#main")).to_contain_text("Technitium DNS")
+        self.page.locator("#main").get_by_role("button", name="Technitium DNS").first.click()
+        expect(self.page.locator("#main")).to_contain_text("Single device workspace")
+        self._shot("desktop-infrastructure-device")
+
+    def test_03_find_incident_and_phase_rail(self):
+        self._goto("incidents")
+        expect(self.page.locator("#main")).to_contain_text("WANLatencyHigh")
+        expect(self.page.locator("#main")).to_contain_text("resolving")
+        self._shot("desktop-incidents")
+
+    def test_04_jarvis_ai_control_modes(self):
+        self._goto("jarvis")
+        self.page.get_by_role("button", name="AI control").click()
+        expect(self.page.locator("#main")).to_contain_text("AI routing mode")
+        body = self.page.locator("#main").inner_text().lower()
+        for token in ("local first", "local only", "cloud first", "cloud only", "hybrid", "offline"):
+            self.assertIn(token, body)
+        self._shot("desktop-jarvis-control")
+
+    def test_05_automations_emergency_stop(self):
+        self._goto("automations")
+        expect(self.page.locator("#main")).to_contain_text("Emergency stop")
+        self.page.locator("#stop-button").click()
+        self.page.wait_for_timeout(500)
+        expect(self.page.locator("#main")).to_contain_text("Emergency")
+        self._shot("desktop-automations")
+
+    def test_06_integrations_wizard(self):
+        self._goto("integrations")
+        expect(self.page.locator("#main")).to_contain_text("Connection wizard")
+        expect(self.page.locator("#main")).to_contain_text("Unlock integration settings")
+        self._shot("desktop-integrations")
+
+    def test_07_deployment_center_authorized_path(self):
+        self._goto("deployment")
+        expect(self.page.locator("#main")).to_contain_text("Deployment Center")
+        expect(self.page.locator("#main")).to_contain_text("Validation")
+        expect(self.page.locator("#main")).to_contain_text("signed")
+        expect(self.page.locator("#main")).to_contain_text("install.sh")
+        self.page.fill('input[placeholder*="release SHA"]', "df11bbaaeef407bd74aadb07c68f49fd725c6898")
+        self._shot("desktop-deployment")
+
+    def test_08_settings_categories_and_search(self):
+        self._goto("settings")
+        expect(self.page.locator("#main")).to_contain_text("Appearance")
+        expect(self.page.locator("#main")).to_contain_text("Safety")
+        self.page.fill('input[placeholder="Search settings…"]', "budget")
+        expect(self.page.locator(".settings-nav button", has_text="AI budgets")).to_be_visible()
+        self._shot("desktop-settings")
+
+    def test_09_global_search_and_command_palette(self):
+        self._goto("home")
+        search = self.page.locator("#global-search")
+        search.fill("MikroTik")
+        expect(self.page.locator("#search-results")).to_contain_text("MikroTik")
+        self.page.keyboard.press("Control+k")
+        expect(self.page.locator("#command-palette")).to_be_visible()
+        self.page.locator("#command-input").fill("deploy")
+        listing = self.page.locator("#command-list").inner_text().lower()
+        self.assertIn("deploy", listing)
+        self.page.keyboard.press("Escape")
+        self._shot("desktop-search-palette")
+
+    def test_10_mobile_viewport_no_horizontal_page_scroll(self):
+        self.context.close()
+        self.context = self.browser.new_context(
+            viewport={"width": 375, "height": 812},
+            is_mobile=True,
+            has_touch=True,
+            color_scheme="light",
+        )
+        self.page = self.context.new_page()
+        self._goto("home")
+        expect(self.page.locator("#bottom-nav")).to_be_visible()
+        overflow = self.page.evaluate(
+            "() => ({doc: document.documentElement.scrollWidth, win: window.innerWidth})"
+        )
+        self.assertLessEqual(overflow["doc"], overflow["win"] + 2)
+        self.page.locator('#bottom-nav [data-page="infrastructure"]').click()
+        self.page.wait_for_timeout(500)
+        expect(self.page.locator("#main")).to_contain_text("Infrastructure")
+        self._shot("mobile-375-infrastructure")
+        self.page.locator('#bottom-nav [data-page="more"]').click()
+        self.page.wait_for_timeout(500)
+        expect(self.page.locator("#main")).to_contain_text("Deployment")
+        self._shot("mobile-375-more")
+
+
+if __name__ == "__main__":
+    unittest.main()

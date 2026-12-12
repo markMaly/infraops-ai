@@ -1,4 +1,6 @@
 """F83: NUC control-plane health from independent host probes (not Grafana/Prometheus alone)."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 import json
 import re
 import sqlite3
@@ -114,11 +116,17 @@ def nuc_control_plane_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_NUC_CONTROL_PLANE_ENABLED") == "1":
-                nuc_control_plane_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_NUC_CONTROL_PLANE_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_NUC_CONTROL_PLANE_OBSERVATION", "{}")),
+                observation = live_payload_or_skip(
+                    "INFRAOPS_NUC_CONTROL_PLANE_TEST_INJECT",
+                    "INFRAOPS_NUC_CONTROL_PLANE_OBSERVATION",
+                    "{}",
                 )
+                if substantive_payload(observation):
+                    nuc_control_plane_collect(
+                        DB,
+                        env_json("INFRAOPS_NUC_CONTROL_PLANE_ENROLLMENT", "[]"),
+                        observation,
+                    )
         except Exception as exc:
-            print("NUC control plane:", type(exc).__name__, flush=True)
+            log_worker_failure('nuc_control_plane', exc)
         time.sleep(60)

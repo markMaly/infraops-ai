@@ -2,6 +2,8 @@
 
 Never claims tamper-proof storage under privileged local admin rewrite. Never deletes unresolved physical claims.
 """
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import hashlib
 import json
 import re
@@ -301,9 +303,12 @@ def platform_reliability_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS platform_reliability_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM platform_reliability_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM platform_reliability_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "automatic_write": False, "tamper_proof_claimed": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO platform_reliability_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -332,7 +337,13 @@ def platform_reliability_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_PLATFORM_RELIABILITY_ENABLED") == "1":
-                platform_reliability_collect(DB, json.loads(os.environ.get("INFRAOPS_PLATFORM_RELIABILITY_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_PLATFORM_RELIABILITY_TEST_INJECT",
+                    "INFRAOPS_PLATFORM_RELIABILITY_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    platform_reliability_collect(DB, payload)
         except Exception as exc:
-            print("Platform reliability:", type(exc).__name__, flush=True)
+            log_worker_failure('platform_reliability', exc)
         time.sleep(120)

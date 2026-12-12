@@ -2,6 +2,8 @@
 
 Never grants write authority. Never weakens firewall/auth for convenience. No plaintext credentials in packages.
 """
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import hashlib
 import json
 import re
@@ -206,9 +208,12 @@ def offline_independence_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS offline_independence_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM offline_independence_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM offline_independence_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "automatic_write": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO offline_independence_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -236,7 +241,13 @@ def offline_independence_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_OFFLINE_INDEPENDENCE_ENABLED") == "1":
-                offline_independence_collect(DB, json.loads(os.environ.get("INFRAOPS_OFFLINE_INDEPENDENCE_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_OFFLINE_INDEPENDENCE_TEST_INJECT",
+                    "INFRAOPS_OFFLINE_INDEPENDENCE_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    offline_independence_collect(DB, payload)
         except Exception as exc:
-            print("Offline independence:", type(exc).__name__, flush=True)
+            log_worker_failure('offline_independence', exc)
         time.sleep(120)

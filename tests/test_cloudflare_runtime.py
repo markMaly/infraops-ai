@@ -101,3 +101,18 @@ class CloudflareRuntimeTests(unittest.TestCase):
         self.f.tick()
         self.assertEqual(self.f.case()["phase"],"verifying")
         self.assertEqual(self.f.rows("resolver_memory"),[])
+
+    def test_connector_recovers_between_claim_and_dispatch(self):
+        self.prepare()
+        observe=self.env["cloudflare_auto_observe"]
+        calls=[]
+        def changed(*args,**kwargs):
+            calls.append(1)
+            if len(calls)>1:
+                self.running=True
+            return observe(*args,**kwargs)
+        self.env["cloudflare_auto_observe"]=changed
+        self.f.tick()
+        self.assertEqual(self.f.case()["phase"],"escalated")
+        self.assertIsNone(self.dispatch)
+        self.assertFalse(any(c.args[0]["_ui"]=="full_auto_docker_start" for c in self.f.rpc.call_args_list))

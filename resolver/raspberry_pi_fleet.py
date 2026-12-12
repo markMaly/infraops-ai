@@ -1,4 +1,6 @@
 """F81: Raspberry Pi fleet management for enrolled DNS1/DNS2 style hosts."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -80,6 +82,13 @@ def project_pi_health(spec, observation):
 
 
 def raspberry_pi_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = raspberry_pi_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 32:
@@ -134,8 +143,8 @@ def raspberry_pi_fleet_worker():
                 raspberry_pi_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_RASPBERRY_PI_FLEET_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_RASPBERRY_PI_FLEET_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_RASPBERRY_PI_FLEET_TEST_INJECT", "INFRAOPS_RASPBERRY_PI_FLEET_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Raspberry Pi fleet:", type(exc).__name__, flush=True)
+            log_worker_failure('raspberry_pi_fleet', exc)
         time.sleep(120)

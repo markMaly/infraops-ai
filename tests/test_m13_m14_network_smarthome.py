@@ -100,6 +100,31 @@ class ZyxelWifiTests(unittest.TestCase):
             self.assertTrue(any(d["kind"] == "weak_coverage" for d in snap["sites"][0]["detections"]))
             self.assertFalse(snap["sites"][0]["automatic_repair"])
 
+    def test_collects_wlan_settings_and_site_clients(self):
+        entries = [{
+            "device": "nebula",
+            "site_id": "site1",
+            "reads": ["online-status", "site-clients", "wlan-settings"],
+        }]
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "db"
+            service = Mock()
+            service.resolve_for_adapter.return_value = {"endpoint": "https://api.nebula.zyxel.com", "api_key": "k"}
+
+            def reader(spec, profile, path, body=None, method="GET"):
+                if "online-status" in path:
+                    return [{"devId": "ap1", "currentStatus": "ONLINE"}]
+                if "wlan-settings" in path:
+                    return [{"ssid": "corp", "enabled": True, "band": "band5", "vlan": 10}]
+                return [{"macAddress": "AA:BB:CC:DD:EE:11", "connectedTo": "ap1", "ssid": {"name": "corp"}, "lastSeen": 100}]
+
+            zyxel_wifi_collect(db, entries, self.trusted, service, reader=reader, now=100)
+            site = zyxel_wifi_snapshot(db, 100)["sites"][0]
+            self.assertEqual(site["wlan_settings"][0]["ssid"], "corp")
+            self.assertEqual(site["site_clients"][0]["mac"], "AA:BB:CC:DD:EE:11")
+            self.assertTrue(site["collection_ok"])
+            self.assertFalse(site["poe_cycle_authorized"])
+
 
 class WifiRfTests(unittest.TestCase):
     def test_protects_iot_and_never_auto_applies(self):
@@ -116,7 +141,12 @@ class WifiRfTests(unittest.TestCase):
         self.assertTrue(any(r["action"] == "protect_2_4ghz_iot" for r in result["recommendations"]))
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "db"
-            wifi_rf_collect(db, [{"site": "nebula", "protect_iot": True, "iot_macs": []}], {"sites": [{"device": "nebula", **snap}]}, 50)
+            wifi_rf_collect(
+                db,
+                [{"site": "nebula", "protect_iot": True, "iot_macs": []}],
+                {"sites": [{"device": "nebula", "actionable": True, "historical_only": False, **snap}]},
+                50,
+            )
             self.assertFalse(wifi_rf_snapshot(db, 50)["automatic_apply"])
 
 
@@ -206,7 +236,8 @@ class SmartHomeHealthTests(unittest.TestCase):
     def test_distinguishes_integration_vs_device_failure(self):
         self.assertEqual(classify_integration_health({"authentication": False, "api_connectivity": True})["failure_kind"], "expired_or_invalid_credentials")
         self.assertEqual(classify_integration_health({
-            "authentication": True, "api_connectivity": True, "devices": [{"reachable": False}, {"reachable": False}],
+            "authentication": True, "api_connectivity": True, "data_freshness_seconds": 10,
+            "devices": [{"reachable": False}, {"reachable": False}],
         })["status"], "device_failures")
         enrollment = smarthome_health_enrollment([{"integration": "netatmo", "device": "heating", "dependency": "cloud"}])
         with tempfile.TemporaryDirectory() as d:

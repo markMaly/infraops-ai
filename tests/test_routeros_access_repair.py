@@ -25,6 +25,9 @@ class AccessRepairTests(unittest.TestCase):
         for key,value in {"BASE":Path(tmp.name),"LOCK":threading.RLock(),"routeros_cli_config":lambda *a,**k:self.config,"routeros_cli_identity":lambda c:{"identity":"switch"},"routeros_link_dispatch":self.read,"routeros_cli_run":self.write,"save":Mock(),"record":Mock(), "executor_dispatch_fence":lambda *args:True,"executor_stop_active":lambda:False}.items():
             p=patch.object(mod,key,value,create=True);p.start();self.addCleanup(p.stop)
         p=patch.dict("os.environ",{"INFRAOPS_EXECUTOR_ACCESS_REPAIR":"1"});p.start();self.addCleanup(p.stop)
+        # Authority is ledger-backed; unit tests inject transport only and mock the gate.
+        p=patch("resolver.recovery_authority.authorize_transport_write",return_value={"allowed":True,"reason":"ok"});p.start();self.addCleanup(p.stop)
+        p=patch("resolver.executor_guard.unified_executor_stop_active",return_value=False);p.start();self.addCleanup(p.stop)
         self.q={"_ui":"full_auto_access_enable","device":"switch","interface":"ether5","dispatch_id":"a"*64}
     def test_fixed_enable_and_verification(self):
         self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"executed")
@@ -101,6 +104,13 @@ class AccessRepairTests(unittest.TestCase):
         p=patch.object(mod,"production_dispatch_token",return_value=42)
         p.start()
         self.addCleanup(p.stop)
+        claim={"status":"claimed","dispatch":self.q["dispatch_id"],"executor_id":"test-exec"}
+        p=patch.object(mod,"_claim_before_production_write",return_value=claim)
+        p.start()
+        self.addCleanup(p.stop)
+        p=patch.object(mod,"_finalize_production_write",return_value={"status":"ok"})
+        p.start()
+        self.addCleanup(p.stop)
         receipt=mod.BASE/"receipt.txt"
         receipt.write_text("infraops-applied:"+self.q["dispatch_id"]+"\n")
         receipt.chmod(0o600)
@@ -120,6 +130,17 @@ class AccessRepairTests(unittest.TestCase):
         self.assertIn("fence quarantined",command)
         self.assertIn("infraops-fence-ether5",command)
         self.assertIn("infraops-applied:"+self.q["dispatch_id"],command)
+
+    def test_fenced_missing_execution_claim_never_writes(self):
+        self.fenced_config()
+        with patch.object(
+            mod,
+            "_claim_before_production_write",
+            return_value={"status":"rejected","reason":"missing_reservation","writes":0},
+        ):
+            # apply() False maps to repair_transaction uncertain → manual_review.
+            self.assertEqual(mod.routeros_access_repair_dispatch(self.q)["status"],"manual_review")
+        self.write.assert_not_called()
 
     def test_fenced_wrong_receipt_quarantines(self):
         receipt=self.fenced_config()

@@ -191,3 +191,27 @@ class SupervisorTests(unittest.TestCase):
             supervisor.tick()
             self.assertIs(supervisor.threads["incident"],second)
             second.start.assert_called_once()
+
+    def test_stuck_restart_does_not_block_health_snapshot(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        now=[0]
+        entered=threading.Event()
+        release=threading.Event()
+        def reconcile(name):
+            entered.set()
+            release.wait(5)
+        supervisor=WorkerSupervisor({"incident":lambda:None},reconcile,lambda:now[0])
+        supervisor.tick()
+        supervisor.threads["incident"].join(2)
+        now[0]=61
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tick=pool.submit(supervisor.tick)
+            try:
+                self.assertTrue(entered.wait(2))
+                snapshot=pool.submit(supervisor.snapshot).result(timeout=1)
+                self.assertEqual(snapshot["incident"]["status"],"supervisor_unobservable")
+            finally:
+                release.set()
+            tick.result(timeout=2)
+            supervisor.threads["incident"].join(2)

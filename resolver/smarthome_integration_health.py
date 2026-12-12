@@ -1,5 +1,8 @@
 """F76: multi-vendor smart-home integration health. Distinguishes integration vs device failure."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
+import math
 import re
 import sqlite3
 import time
@@ -62,7 +65,9 @@ def classify_integration_health(observation):
         return {**base, "status": "integration_failed", "failure_kind": "api_connectivity"}
     if auth is not True or api is not True:
         return {**base, "status": "unknown", "failure_kind": "incomplete_evidence"}
-    if type(freshness) in (int, float) and freshness > 900:
+    if type(freshness) not in (int, float) or not math.isfinite(freshness) or freshness < 0:
+        return {**base, "status": "unknown", "failure_kind": "invalid_freshness_evidence"}
+    if freshness > 900:
         return {**base, "status": "integration_degraded", "failure_kind": "stale_data", "data_freshness_seconds": freshness}
     unreachable = [d for d in devices if isinstance(d, dict) and d.get("reachable") is False]
     reachable = [d for d in devices if isinstance(d, dict) and d.get("reachable") is True]
@@ -85,6 +90,8 @@ def classify_integration_health(observation):
         }
     if observation.get("repeated_failures") is True:
         return {**base, "status": "integration_degraded", "failure_kind": "repeated_integration_failures"}
+    if not reachable or len(reachable) != len(devices):
+        return {**base, "status": "unknown", "failure_kind": "incomplete_device_evidence"}
     return {
         **base,
         "status": "healthy",
@@ -96,6 +103,13 @@ def classify_integration_health(observation):
 
 
 def smarthome_health_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = smarthome_health_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 64:
@@ -166,8 +180,8 @@ def smarthome_health_worker():
                 smarthome_health_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_SMARTHOME_HEALTH_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_SMARTHOME_HEALTH_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_SMARTHOME_HEALTH_TEST_INJECT", "INFRAOPS_SMARTHOME_HEALTH_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Smart-home health:", type(exc).__name__, flush=True)
+            log_worker_failure('smart_home_health', exc)
         time.sleep(120)

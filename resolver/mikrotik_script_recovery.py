@@ -1,4 +1,6 @@
 """F151: scheduled script / Multi-WAN V10 inspection — never execute AI-generated RouterOS scripts."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -76,14 +78,24 @@ def evaluate_scripts(enrollment, observations):
 
 
 def mikrotik_script_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = evaluate_scripts(enrollment, observations)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_script_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM mikrotik_script_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM mikrotik_script_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"findings": [], "authority": "none", "ai_generated_script_execution": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO mikrotik_script_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -114,8 +126,8 @@ def mikrotik_script_recovery_worker():
                 mikrotik_script_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_MIKROTIK_SCRIPT_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_SCRIPT_OBSERVATIONS", "{}")),
+                    live_payload_or_skip("INFRAOPS_MIKROTIK_SCRIPT_TEST_INJECT", "INFRAOPS_MIKROTIK_SCRIPT_OBSERVATIONS", "{}"),
                 )
         except Exception as exc:
-            print("MikroTik script recovery:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_script_recovery', exc)
         time.sleep(180)

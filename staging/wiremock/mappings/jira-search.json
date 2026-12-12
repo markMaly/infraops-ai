@@ -1,0 +1,26 @@
+{
+  "priority": 1,
+  "scenarioName": "JiraRecurrence",
+  "requiredScenarioState": "Created",
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/rest/api/2/search.*"
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "total": 1,
+      "issues": [
+        {
+          "id": "10001",
+          "key": "OPS-1001",
+          "fields": {
+            "summary": "InfraOps staging incident",
+            "status": { "name": "Done" }
+          }
+        }
+      ]
+    }
+  }
+}

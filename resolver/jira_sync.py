@@ -85,6 +85,53 @@ class JiraHistory:
             raise ValueError("Invalid outcome")
         self._write("/rest/api/3/issue/"+key+"/comment",{"body":self.document(f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}.")})
 
+    def find_episode(self,key,marker,outcome,attempts):
+        key=self._validate_key(key)
+        if not isinstance(marker,str) or not re.fullmatch(r"episode-[a-f0-9]{32}",marker) or outcome not in ("resolved","escalated","superseded") or type(attempts) is not int or attempts<0:
+            return False
+        expected=f"InfraOps episode {marker}: {outcome}; repair attempts: {attempts}."
+        identity=self._read("/rest/api/3/myself").get("accountId")
+        if not isinstance(identity,str) or not identity:
+            return False
+        found=[]
+        seen=set()
+        total_seen=None
+        for start in range(0,500,50):
+            page=self._read("/rest/api/3/issue/"+key+"/comment?startAt="+str(start)+"&maxResults=50&orderBy=-created")
+            comments,total=page.get("comments"),page.get("total")
+            if not isinstance(comments,list) or len(comments)>50 or page.get("startAt")!=start or type(total) is not int or total<start+len(comments) or (total_seen is not None and total!=total_seen):
+                return False
+            total_seen=total
+            for comment in comments:
+                if not isinstance(comment,dict) or not isinstance(comment.get("id"),str) or comment["id"] in seen:
+                    return False
+                seen.add(comment["id"])
+                if (comment.get("author") or {}).get("accountId")==identity and (comment.get("updateAuthor") or {}).get("accountId")==identity and self.text_from_document(comment.get("body"),8192)==expected:
+                    found.append(comment["id"])
+            if start+len(comments)==total:
+                return len(found)==1
+            if len(comments)!=50:
+                return False
+        return False
+
+    def find_early_open(self, fingerprint):
+        """BUG-253: read-only reconcile for timed-out early create. Never POST.
+
+        Exactly one *open* fingerprint-labeled issue in the enrolled project is
+        positive proof. Zero, ambiguous, or done-only matches stay fail-closed.
+        """
+        try:
+            matches = self.search(fingerprint)
+        except Exception:
+            return False
+        open_matches = [m for m in matches if isinstance(m, dict) and m.get("done") is False]
+        if len(open_matches) != 1:
+            return False
+        try:
+            return self._validate_key(open_matches[0].get("key"))
+        except Exception:
+            return False
+
     def find_forward_evidence(self,key,sequence,proof):
         """Read-only positive reconciliation; require original integration author."""
         key=self._validate_key(key)

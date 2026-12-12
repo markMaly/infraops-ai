@@ -1,0 +1,40 @@
+[project]
+name = "infraops-ai"
+version = "2.37.0"
+description = "InfraOps AI autonomous recovery (production freeze active)"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["staging", "upgrades", "generated"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = [
+  "E501",  # historical long lines; enforced gradually
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+"resolver/architecture/*" = []
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = false
+pretty = true
+exclude = ["upgrades/", "staging/", "generated/"]
+
+[[tool.mypy.overrides]]
+module = "resolver.architecture.*"
+disallow_untyped_defs = true
+
+[tool.coverage.run]
+branch = true
+source = ["resolver", "upgrades", "scripts"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

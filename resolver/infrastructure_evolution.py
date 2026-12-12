@@ -1,4 +1,5 @@
 """F104: long-term infrastructure evolution planner — no invented specs or purchase prices."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -142,5 +143,5 @@ def infrastructure_evolution_worker():
                     json.loads(os.environ.get("INFRAOPS_INFRASTRUCTURE_EVOLUTION_ALTERNATIVES", "[]")),
                 )
         except Exception as exc:
-            print("Infrastructure evolution:", type(exc).__name__, flush=True)
+            log_worker_failure('infrastructure_evolution', exc)
         time.sleep(3600)

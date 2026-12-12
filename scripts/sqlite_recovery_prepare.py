@@ -40,7 +40,7 @@ def prepare_recovery(source, destination, expected_sha256):
                 detail="Recovered historical case; independent executor reconciliation required"
                 db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=?",(detail,ident,generation))
                 db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id=?",(ident,))
-                db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome='escalated' WHERE incident=? AND generation=?",(stamp,ident,generation))
+                db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(stamp,ident,generation))
                 db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",(ident,generation,fingerprint,"escalated",attempts,operation,detail,stamp))
                 db.execute("INSERT INTO resolver_journal(incident,ts,phase,data) VALUES (?,?,?,?)",(ident,stamp,"offline_recovery",json.dumps({"generation":generation,"detail":detail})))
             db.execute("UPDATE recovery_reservations SET state='quarantined'")
@@ -48,6 +48,12 @@ def prepare_recovery(source, destination, expected_sha256):
                 db.execute("UPDATE repair_plans SET stage='halted' WHERE stage NOT IN ('completed','halted')")
             db.execute("CREATE TABLE IF NOT EXISTS offline_recovery_manifest (source_sha256 TEXT NOT NULL,prepared_at REAL NOT NULL,requires_operator_review INTEGER NOT NULL)")
             db.execute("INSERT INTO offline_recovery_manifest VALUES (?,?,1)",(expected_sha256,stamp))
+            # A restored point-in-time database cannot establish which external
+            # deliveries occurred after the backup. Retain all historical intents.
+            if "resolver_jira_outbox" in tables:
+                db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
+                db.execute("INSERT OR IGNORE INTO jira_delivery SELECT incident,generation,'uncertain',NULL,? FROM resolver_jira_outbox",(stamp,))
+                db.execute("UPDATE jira_delivery SET state='uncertain',updated=? WHERE state<>'sent'",(stamp,))
         digest=hashlib.sha256()
         with candidate.open("rb") as stream:
             for chunk in iter(lambda:stream.read(1048576),b""):

@@ -7,8 +7,13 @@ import sqlite3
 import math
 import time
 import re
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 from .executor_guard import recovery_domain_conflict, forward_recovery_quarantine
+
+# In-process serialization when OS file locks are unavailable (e.g. win32 tests).
+# Production NUC agents use POSIX flock + SQLite BEGIN IMMEDIATE.
+_DNS_RESERVE_THREAD_LOCK = threading.Lock()
 
 def recovery_target(kind,alias):
     if kind not in ("service","docker","network","maintenance") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
@@ -19,6 +24,7 @@ def recovery_reservation_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS recovery_multi_gate (slot INTEGER PRIMARY KEY CHECK(slot=1), plan_id TEXT NOT NULL UNIQUE, incident TEXT NOT NULL, generation INTEGER NOT NULL, created REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservations (target TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,dispatch TEXT UNIQUE NOT NULL,created REAL NOT NULL,state TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS recovery_reservation_history (seq INTEGER PRIMARY KEY,target TEXT,incident TEXT,generation INTEGER,dispatch TEXT,state TEXT,observed REAL)")
+
 
 def reserve_recovery_target(database,target,incident,generation,dispatch,now=None,*,plan_advance=None,staged=False):
     if not isinstance(target,str) or not re.fullmatch(r"(?:service|docker|network|maintenance):[A-Za-z0-9_.-]{1,128}",target) or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch) or not isinstance(incident,str) or not incident or len(incident)>256 or type(generation) is not int or generation<1:
@@ -125,8 +131,11 @@ def release_undispatched_reservations(db,now):
       JOIN repair_plans p ON p.incident=r.incident AND p.generation=r.generation
       WHERE r.state='pre_dispatch' AND c.phase='resolving' AND c.attempts=0 AND c.operation IS NULL
       AND c.attempt_at IS NULL AND p.stage='reserve'
-      AND NOT EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch AND h.state!='pre_dispatch')
-      AND NOT EXISTS (SELECT 1 FROM repair_plan_events e WHERE e.incident=r.incident AND e.generation=r.generation AND e.stage NOT IN ('precheck','reserve'))""").fetchall()
+      AND EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch
+          AND h.target=r.target AND h.incident=r.incident AND h.generation=r.generation AND h.state='pre_dispatch')
+      AND NOT EXISTS (SELECT 1 FROM recovery_reservation_history h WHERE h.dispatch=r.dispatch
+          AND (h.state IS NOT 'pre_dispatch' OR h.target IS NOT r.target OR h.incident IS NOT r.incident OR h.generation IS NOT r.generation))
+      AND NOT EXISTS (SELECT 1 FROM repair_plan_events e WHERE e.incident=r.incident AND e.generation=r.generation AND (e.stage IS NULL OR e.stage NOT IN ('precheck','reserve')))""").fetchall()
     for target,incident,generation,dispatch in rows:
         # Keep the original dispatch ID consumed; a new generation is required.
         db.execute("UPDATE resolver_cases SET phase='escalated',detail='Undispatched reservation released after worker interruption; new episode required' WHERE id=? AND generation=?",(incident,generation))
@@ -177,9 +186,13 @@ def dependency_hold(case,candidates,now):
     # Do not let a failed or uncertain upstream repair authorize a downstream
     # write merely by expiring the coordination delay. Escalated firing
     # upstreams still represent an unresolved dependency.
-    if not any(p.get("phase") in ("diagnosing","analysis_running","planning","planning_running","dispatching","verifying","awaiting_approval","resolving","verification_review","review_running","escalated") and p.get("grafana")=="firing" for p in candidates):
+    # Unknown upstream evidence is not a healthy dependency. Only an explicit
+    # resolved signal outside an active repair phase can clear the dependency.
+    if not isinstance(candidates,(list,tuple)) or any(not isinstance(p,dict) for p in candidates):
+        return -1
+    if not any(p.get("grafana")!="resolved" or p.get("phase") not in ("resolved","observing") for p in candidates):
         return 0
-    if not all(type(v) in (int,float) and math.isfinite(v) for v in (now,case.get("started"))):
+    if not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (now,case.get("started"))) or case["started"]>now+5:
         return -1
     remaining=180-max(0,now-case["started"])
     return min(30,remaining) if remaining>0 else -1
@@ -201,3 +214,367 @@ def acknowledge_recovery_reservation(db,target,incident,generation,dispatch,now)
     db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,? ,?)",(target,incident,generation,dispatch,"verified",now))
     db.execute("DELETE FROM recovery_reservations WHERE target=? AND dispatch=?",(target,dispatch))
     return True
+
+
+# Phase XXXII/XXXIII: durable reservation lifecycle (ledger states; not in-memory).
+RESERVATION_LIFECYCLE_STATES = (
+    "pre_dispatch",
+    "claimed",
+    "awaiting_executor_ack",
+    "verified",
+    "quarantined",
+    "released_undispatched",
+)
+
+
+@contextmanager
+def _dns_reserve_file_lock(database):
+    """Exclusive lock around DNS peer claim (flock on POSIX, thread lock otherwise)."""
+    from pathlib import Path
+
+    lock_path = Path(str(database) + ".dns_reserve.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    thread_held = False
+    fcntl_mod = None
+    try:
+        try:
+            import fcntl as fcntl_mod
+        except ImportError:
+            fcntl_mod = None
+        if fcntl_mod is not None:
+            fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_EX)
+        else:
+            _DNS_RESERVE_THREAD_LOCK.acquire()
+            thread_held = True
+        yield
+    finally:
+        if thread_held:
+            _DNS_RESERVE_THREAD_LOCK.release()
+        elif fcntl_mod is not None:
+            try:
+                fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_UN)
+            except Exception:
+                pass
+        lock_file.close()
+
+
+def reserve_authoritative_dns_peer(database, *, peer, incident, generation, dispatch, now=None):
+    """Authoritative DNS1/DNS2 reservation: atomic BEGIN IMMEDIATE + process flock.
+
+    Exclusion check and claim share one writer transaction so a sibling cannot
+    land between check and insert. A process-level flock serializes hosts that
+    share the reservation DB path. Never leaves an orphan claim on exclusion.
+    """
+    if peer not in ("dns1", "dns2"):
+        return "peer_invalid"
+    if (
+        not isinstance(dispatch, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", dispatch)
+        or not isinstance(incident, str)
+        or not incident
+        or len(incident) > 256
+        or type(generation) is not int
+        or generation < 1
+    ):
+        raise ValueError("Invalid recovery reservation")
+    now = time.time() if now is None else now
+    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+        raise ValueError("Invalid reservation timestamp")
+    target = "service:" + peer
+    with _dns_reserve_file_lock(database):
+        with closing(sqlite3.connect(database, timeout=10)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            recovery_reservation_schema(db)
+            # Legacy single-slot table must not race the authoritative peer pair.
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dns_recovery_reservation'"
+            ).fetchone():
+                legacy = db.execute(
+                    "SELECT 1 FROM dns_recovery_reservation WHERE state IN ('claimed','uncertain') LIMIT 1"
+                ).fetchone()
+                if legacy:
+                    return "legacy_slot_active"
+            # Global redundancy exclusion for the Technitium peer pair.
+            conflict = db.execute(
+                "SELECT target,state FROM recovery_reservations WHERE target IN (?,?) LIMIT 1",
+                ("service:dns1", "service:dns2"),
+            ).fetchone()
+            if conflict:
+                return "redundancy_exclusion"
+            hist = db.execute(
+                """SELECT 1 FROM recovery_reservation_history
+                   WHERE target IN (?,?) AND state IN ('claimed','awaiting_executor_ack','quarantined')
+                   AND dispatch=? LIMIT 1""",
+                ("service:dns1", "service:dns2", dispatch),
+            ).fetchone()
+            if hist:
+                return "duplicate"
+            if forward_recovery_quarantine(db) or db.execute(
+                "SELECT 1 FROM recovery_multi_gate LIMIT 1"
+            ).fetchone():
+                return "busy"
+            case = db.execute(
+                "SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",
+                (incident,),
+            ).fetchone()
+            if case != (generation, "resolving", "firing"):
+                return "case_changed"
+            row = db.execute(
+                "SELECT incident,generation,dispatch,state FROM recovery_reservations WHERE target=?",
+                (target,),
+            ).fetchone()
+            if row:
+                return "quarantined" if row[3] == "quarantined" else "busy"
+            if db.execute(
+                "SELECT 1 FROM recovery_reservations WHERE dispatch=? "
+                "UNION ALL SELECT 1 FROM recovery_reservation_history WHERE dispatch=?",
+                (dispatch, dispatch),
+            ).fetchone():
+                return "duplicate"
+            if db.execute(
+                "SELECT 1 FROM recovery_reservations WHERE incident=? AND generation=?",
+                (incident, generation),
+            ).fetchone():
+                return "busy"
+            active = db.execute(
+                "SELECT COUNT(*) FROM recovery_reservations WHERE state IN "
+                "('pre_dispatch','claimed','awaiting_executor_ack')"
+            ).fetchone()[0]
+            if active >= 4:
+                return "busy"
+            if db.execute(
+                "SELECT 1 FROM recovery_reservations WHERE target LIKE 'network:%' LIMIT 1"
+            ).fetchone():
+                return "busy"
+            try:
+                if recovery_domain_conflict(db, target):
+                    return "busy"
+            except (ValueError, TypeError, AttributeError, sqlite3.Error):
+                return "topology_unavailable"
+            recent = db.execute(
+                "SELECT COUNT(*) FROM recovery_reservation_history WHERE state='claimed' AND observed>=?",
+                (now - 3600,),
+            ).fetchone()[0]
+            pending = db.execute(
+                "SELECT COUNT(*) FROM recovery_reservations WHERE state='pre_dispatch'"
+            ).fetchone()[0]
+            if recent + pending >= 12:
+                return "busy"
+            db.execute(
+                "INSERT INTO recovery_reservations VALUES (?,?,?,?,?,?)",
+                (target, incident, generation, dispatch, now, "claimed"),
+            )
+            db.execute(
+                "INSERT INTO recovery_reservation_history"
+                "(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+                (target, incident, generation, dispatch, "claimed", now),
+            )
+    return "claimed"
+
+
+def reconcile_authoritative_dns_reservations(db, now):
+    """Startup/crash reconciler for Technitium peer reservations.
+
+    Quarantines ``service:dns1|dns2`` claims when the resolver case is missing
+    or no longer ``resolving``+``firing``. Does not auto-release verified work;
+    operator release remains required for ambiguous mutations.
+    """
+    recovery_reservation_schema(db)
+    rows = db.execute(
+        """SELECT r.target,r.incident,r.generation,r.dispatch,r.state
+           FROM recovery_reservations r
+           WHERE r.target IN ('service:dns1','service:dns2') AND r.state!='quarantined'"""
+    ).fetchall()
+    quarantined = 0
+    for target, incident, generation, dispatch, state in rows:
+        case = db.execute(
+            "SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",
+            (incident,),
+        ).fetchone()
+        keep_active = (
+            case == (generation, "resolving", "firing")
+            and state in ("claimed", "awaiting_executor_ack", "pre_dispatch")
+        )
+        if keep_active:
+            continue
+        db.execute(
+            "UPDATE recovery_reservations SET state='quarantined' WHERE target=? AND dispatch=?",
+            (target, dispatch),
+        )
+        db.execute(
+            "INSERT INTO recovery_reservation_history"
+            "(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+            (target, incident, generation, dispatch, "quarantined", now),
+        )
+        quarantined += 1
+    return quarantined
+
+
+def settle_authoritative_dns_reservation(
+    db,
+    *,
+    incident,
+    generation,
+    dispatch,
+    now,
+    ledger_verified: bool,
+):
+    """Advance DNS reservation from durable ledger verified — never invents verified_repair rows."""
+    recovery_reservation_schema(db)
+    rows = db.execute(
+        "SELECT target,dispatch,state FROM recovery_reservations WHERE incident=? AND generation=?",
+        (incident, generation),
+    ).fetchall()
+    for target, reserved_dispatch, state in rows:
+        if state == "quarantined":
+            continue
+        if ledger_verified is True and reserved_dispatch == dispatch:
+            next_state = "awaiting_executor_ack"
+        else:
+            next_state = "quarantined"
+        if state == next_state:
+            continue
+        db.execute(
+            "INSERT INTO recovery_reservation_history"
+            "(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+            (target, incident, generation, reserved_dispatch, next_state, now),
+        )
+        db.execute(
+            "UPDATE recovery_reservations SET state=? WHERE target=? AND dispatch=?",
+            (next_state, target, reserved_dispatch),
+        )
+    return "awaiting_executor_ack" if ledger_verified is True else "quarantined"
+
+
+
+def require_durable_rollback_ownership(ledger_database, *, dispatch, fence_database=None, now=None, require_phase=None):
+    """Gate path on durable ledger ownership (BUG-XXXIV-005) — fail closed."""
+    snap = durable_rollback_ownership_snapshot(
+        ledger_database, dispatch=dispatch, fence_database=fence_database, now=now
+    )
+    if snap.get("ok") is not True:
+        return {**snap, "allowed": False}
+    if snap.get("quarantined") is True and require_phase != "quarantined":
+        return {**snap, "allowed": False, "reason": "ledger_quarantined"}
+    if require_phase is not None and snap.get("latest_phase") != require_phase:
+        return {
+            **snap,
+            "allowed": False,
+            "reason": "durable_phase_mismatch",
+            "expected_phase": require_phase,
+        }
+    return {**snap, "allowed": True, "reason": "ok"}
+
+
+def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_database=None, now=None):
+    """Observational durable rollback/ledger ownership — never in-memory."""
+    stamp = time.time() if now is None else float(now)
+    if not isinstance(dispatch, str) or not re.fullmatch(r"[a-f0-9]{64}", dispatch):
+        return {
+            "ok": False,
+            "reason": "dispatch_required",
+            "in_memory": False,
+            "durable_ledger": True,
+            "observed": stamp,
+            "phase": 36,
+        }
+    try:
+        from .software_recovery_ledger import is_quarantined, latest_marker, open_existing_ledger
+
+        try:
+            open_existing_ledger(ledger_database, fence_database=fence_database, readonly=True)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "reason": "ledger_unavailable",
+                "detail": type(exc).__name__,
+                "in_memory": False,
+                "durable_ledger": True,
+                "observed": stamp,
+                "phase": 36,
+            }
+        marker = latest_marker(ledger_database, dispatch, fence_database=fence_database)
+        quarantined = is_quarantined(ledger_database, dispatch, fence_database=fence_database)
+        return {
+            "ok": True,
+            "dispatch": dispatch,
+            "latest_phase": None if marker is None else marker.get("phase"),
+            "quarantined": quarantined,
+            "ownership": "durable_sqlite_ledger",
+            "in_memory": False,
+            "durable_ledger": True,
+            "observed": stamp,
+            "phase": 36,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "reason": "ledger_ownership_unavailable",
+            "detail": type(exc).__name__,
+            "in_memory": False,
+            "durable_ledger": True,
+            "observed": stamp,
+            "phase": 36,
+        }
+
+
+def reservation_lifecycle_snapshot(database, *, now=None):
+    """Observational durable reservation lifecycle from SQLite ledger only."""
+    stamp = time.time() if now is None else float(now)
+    counts = {state: 0 for state in RESERVATION_LIFECYCLE_STATES}
+    active = []
+    history = []
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            recovery_reservation_schema(db)
+            for target, incident, generation, dispatch, created, state in db.execute(
+                "SELECT target,incident,generation,dispatch,created,state FROM recovery_reservations ORDER BY created"
+            ):
+                counts[state] = counts.get(state, 0) + 1
+                active.append(
+                    {
+                        "target": target,
+                        "incident": incident,
+                        "generation": generation,
+                        "dispatch": dispatch,
+                        "created": created,
+                        "state": state,
+                        "durable": True,
+                    }
+                )
+            for row in db.execute(
+                "SELECT target,incident,generation,dispatch,state,observed FROM recovery_reservation_history ORDER BY seq DESC LIMIT 50"
+            ):
+                history.append(
+                    {
+                        "target": row[0],
+                        "incident": row[1],
+                        "generation": row[2],
+                        "dispatch": row[3],
+                        "state": row[4],
+                        "observed": row[5],
+                        "durable": True,
+                    }
+                )
+                if row[4] in counts:
+                    pass
+    except sqlite3.Error as exc:
+        return {
+            "ok": False,
+            "reason": "reservation_ledger_unavailable",
+            "detail": type(exc).__name__,
+            "in_memory": False,
+            "observed": stamp,
+        }
+    return {
+        "ok": True,
+        "counts": counts,
+        "active": active,
+        "recent_history": history,
+        "states": list(RESERVATION_LIFECYCLE_STATES),
+        "in_memory": False,
+        "durable_ledger": True,
+        "observed": stamp,
+        "phase": 36,
+    }

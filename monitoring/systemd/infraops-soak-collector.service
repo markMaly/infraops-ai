@@ -1,0 +1,22 @@
+[Unit]
+Description=InfraOps staging soak metrics collector
+After=docker.service
+ConditionPathExists=/etc/infraops-soak/collector.json
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /opt/infraops-soak/scripts/m69_collect_once.py --config /etc/infraops-soak/collector.json --output /var/lib/infraops-soak/textfile
+TimeoutStartSec=50s
+StateDirectory=infraops-soak
+StateDirectoryMode=0755
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/infraops-soak

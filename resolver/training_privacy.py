@@ -46,6 +46,7 @@ def training_private_row(row,key):
         4:("record_type","label","attempts","recovery_seconds"),
         5:("record_type","backend","stage","verdict","episode_outcome","causal_attribution"),
         6:("record_type","label","attempts","causal_attribution"),
+        7:("record_type","label","scenario","acknowledged_starts","recovery_seconds","causal_attribution","eligible_for_positive_review","write_authorization"),
     }
     if type(version) is not int or version not in fields:
         raise ValueError("Unsupported training schema")
@@ -58,8 +59,9 @@ def training_private_row(row,key):
     enums={
         "outcome":{"verified_repair","observed_recovery","escalated","resolved","superseded",None},
         "episode_outcome":{"resolved","escalated","superseded"},
-        "record_type":{"rca_operator_review","curated_episode","ai_operator_feedback","multi_step_observation"},
-        "label":{"negative_or_ambiguous","verified_repair_candidate","spontaneous_recovery","unclassified","multi_verified_observed","multi_rolled_back","multi_blocked","multi_ambiguous"},
+        "record_type":{"rca_operator_review","curated_episode","ai_operator_feedback","multi_step_observation","forward_recovery_observation"},
+        "label":{"negative_or_ambiguous","verified_repair_candidate","spontaneous_recovery","unclassified","multi_verified_observed","multi_rolled_back","multi_blocked","multi_ambiguous","forward_resolved_observed","forward_escalated","forward_ambiguous","forward_operator_review","forward_operator_released"},
+        "scenario":{"dns-redundancy-v1","dns-redundancy-v2","monitoring-recovery-v1"},
         "backend":{"local","cloud"},
         "stage":{"analysis","resolution","verification"},
         "verdict":{"helpful","incorrect","unsafe","inconclusive"},
@@ -69,6 +71,9 @@ def training_private_row(row,key):
         if field in enums:
             if not isinstance(value,(str,type(None))) or value not in enums[field]:
                 raise ValueError("Invalid training metadata")
+        elif field=="acknowledged_starts":
+            if type(value) is not int or not 0<=value<=4:
+                raise ValueError("Invalid acknowledged starts")
         elif field=="attempts":
             if type(value) is not int or not 0<=value<=20:
                 raise ValueError("Invalid attempt count")
@@ -77,7 +82,7 @@ def training_private_row(row,key):
                 if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=30*86400:
                     raise ValueError("Invalid recovery duration")
                 value=round(value/60)*60
-        elif field in ("eligible_for_positive_review","causal_attribution"):
+        elif field in ("eligible_for_positive_review","causal_attribution","write_authorization"):
             if type(value) is not bool:
                 raise ValueError("Invalid boolean metadata")
         elif field in ("hypothesis","operator_verdict"):
@@ -87,4 +92,6 @@ def training_private_row(row,key):
         result[field]=value
     if version==6 and (result["record_type"]!="multi_step_observation" or result["label"] not in ("multi_verified_observed","multi_rolled_back","multi_blocked","multi_ambiguous") or result["causal_attribution"] is not False):
         raise ValueError("Invalid multi-step observation")
+    if version==7 and (result["record_type"]!="forward_recovery_observation" or not result["label"].startswith("forward_") or any(result[k] is not False for k in ("causal_attribution","eligible_for_positive_review","write_authorization"))):
+        raise ValueError("Invalid forward observation")
     return result

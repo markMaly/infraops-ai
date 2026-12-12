@@ -96,8 +96,68 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 	main{padding:16px 14px 28px}.chat-layout{grid-template-columns:1fr}.session-list{max-height:140px}
 	body[data-menu=open] .sidebar{display:block;position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:35;border-right:1px solid var(--line);box-shadow:var(--shadow)}
 }
+@media(max-width:430px){
+	.search-wrap{min-width:0;max-width:100%}
+	.bottom-nav{grid-template-columns:repeat(5,minmax(0,1fr));height:auto;min-height:calc(var(--nav-h) + var(--safe-b));gap:2px}
+	.tab-button{min-width:0;overflow:hidden;font-size:.62rem;padding:4px 2px}
+}
 @media(min-width:901px){body{padding-bottom:0}.bottom-nav{display:none!important}}
 
+
+
+
+
+
+
+
+
+
+/* __UX_OVERHAUL_CSS__ */
+/* Production UI/UX overhaul — additive styles */
+.sidebar.collapsed{width:72px}.sidebar.collapsed .brand,.sidebar.collapsed footer,.sidebar.collapsed .nav-button{font-size:0;padding:10px}.sidebar.collapsed .nav-button{text-align:center}
+.nav-collapse{margin:0 10px 12px;width:calc(100% - 20px)}
+.device-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px;margin:14px 0}
+.device-card{display:grid;gap:8px;cursor:pointer;transition:border-color .15s,transform .12s}.device-card:hover{border-color:var(--accent)}.device-card:focus-visible{outline:3px solid var(--accent)}
+.device-card .metric{font-size:1.1rem}
+.phase-rail{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px}
+.phase-pill{font-size:.72rem;padding:4px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:var(--raised)}
+.phase-pill.active{color:var(--text);border-color:var(--accent);background:color-mix(in oklab,var(--accent) 18%,var(--raised))}
+.phase-pill.done{color:var(--good);border-color:color-mix(in oklab,var(--good) 40%,var(--line))}
+.phase-pill.blocked{color:var(--bad);border-color:color-mix(in oklab,var(--bad) 40%,var(--line))}
+.timeline{display:grid;gap:0;margin:12px 0;border-left:2px solid var(--line);padding-left:14px}
+.timeline-item{position:relative;padding:0 0 14px}.timeline-item::before{content:"";position:absolute;left:-19px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.settings-nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.settings-nav button[aria-current=true]{border-color:var(--accent);background:var(--raised)}
+.wizard-steps{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.wizard-step{font-size:.75rem;padding:6px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.wizard-step.current{color:var(--accent);border-color:var(--accent)}
+.deploy-stages{display:grid;gap:8px;margin:12px 0}
+.deploy-stage{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--raised)}
+.deploy-stage[data-state=done]{border-color:color-mix(in oklab,var(--good) 45%,var(--line))}
+.deploy-stage[data-state=active]{border-color:var(--accent)}
+.deploy-stage[data-state=fail]{border-color:color-mix(in oklab,var(--bad) 45%,var(--line))}
+.tab-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.tab-row button[aria-selected=true]{background:var(--primary);color:#fff;border-color:var(--primary)}
+.mobile-card-list{display:grid;gap:10px}
+@media(max-width:768px){
+	.table-wrap{overflow:auto;max-width:100%}
+	.desktop-only-table{display:none}
+	.mobile-card-list{display:grid}
+}
+@media(min-width:769px){.mobile-card-list.as-cards-only{display:none}}
+.bottom-nav.scrollable{display:none;overflow-x:auto;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(64px,1fr);scrollbar-width:none}
+.bottom-nav.scrollable::-webkit-scrollbar{display:none}
+@media(max-width:900px){.bottom-nav.scrollable{display:grid}}
+.sidebar .nav-section{margin:14px 10px 6px;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.unsaved-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--warn);margin-left:6px}
+#command-palette{width:min(640px,96vw)}
+.cmd-meta{display:block;font-size:.75rem;color:var(--muted)}
+.filter-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.filter-bar input,.filter-bar select{max-width:220px}
+.stat-row{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
+.assist-banner{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--raised);margin-bottom:14px}
+
+/* __UX_OVERHAUL_CSS_END__ */
 </style>
 </head>
 <body>
@@ -227,7 +287,27 @@ function button(text,action,cls=''){const b=el('button',text,cls);b.type='button
 function savePrefs(){try{localStorage.setItem(STORE,JSON.stringify(prefs));}catch(e){storageAvailable=false;toast('Preferences could not be saved in this browser.');}applyPrefs();}
 function applyPrefs(){const resolved=prefs.theme==='system'?(systemTheme.matches?'light':'dark'):prefs.theme;document.documentElement.dataset.theme=resolved;document.documentElement.dataset.accent=prefs.accent||'teal';document.documentElement.lang=prefs.lang==='sk'?'sk':'en';document.body.dataset.density=prefs.density;const themeEl=document.getElementById('theme');if(themeEl)themeEl.value=prefs.theme;const accentEl=document.getElementById('accent');if(accentEl)accentEl.value=prefs.accent||'teal';const langEl=document.getElementById('lang');if(langEl)langEl.value=prefs.lang;const profile=document.getElementById('profile-button');if(profile)profile.textContent=prefs.name||'JARVIS';const note=document.getElementById('storage-note');if(note)note.textContent=storageAvailable?'Personalization stays in this browser.':'Browser storage unavailable. Preferences may not persist.';updateStatusStrip();}
 function toast(text){const n=document.getElementById('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,7000);}
-async function request(path,body,token){const headers={...(body===undefined?{}:{'Content-Type':'application/json'}),...(token?{'Authorization':'Bearer '+token}:{})};const r=await fetch(path,{credentials:'same-origin',cache:'no-store',headers,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});let d;try{d=await r.json();}catch(e){throw Error('The server returned an unreadable response.');}if(!r.ok||d?.error)throw Error(d?.error||`Request failed (${r.status}).`);return d;}
+let applicationAdminToken='';
+function unlockApplication(){const entered=prompt('Administrator token (kept in memory only)');if(!entered)return;applicationAdminToken=entered;request('/budget').then(()=>{toast('Administrator access unlocked');navigate(prefs.landing||'home');}).catch(()=>{applicationAdminToken='';toast('Administrator authorization failed');});}
+document.addEventListener('DOMContentLoaded',()=>{const control=document.createElement('button');control.type='button';control.textContent='Unlock / lock API';control.addEventListener('click',()=>{if(applicationAdminToken){applicationAdminToken='';location.reload();}else unlockApplication();});const host=document.querySelector('header')||document.body;host.append(control);});
+async function request(path,body,token){
+ const url=new URL(path,location.origin);
+ if(typeof path!=='string'||!path.startsWith('/')||url.origin!==location.origin||url.username||url.password||url.hash)throw Error('Invalid API endpoint.');
+ const publicPath=['/health','/health/inventory'].includes(url.pathname);
+ if(publicPath)token='';
+ else if(!token)token=applicationAdminToken;
+ const headers={...(body===undefined?{}:{'Content-Type':'application/json'}),...(token?{'Authorization':'Bearer '+token}:{})};
+ const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),30000);
+ try{
+  const r=await fetch(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error',headers,signal:controller.signal,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
+  if((r.status===401||r.status===403)&&token&&token===applicationAdminToken)applicationAdminToken='';
+  if(r.status===401||r.status===403)throw Error('Administrator access required. Unlock the API and try again.');
+  let d;try{d=await r.json();}catch(e){throw Error('The server returned an unreadable response.');}
+  if(!r.ok||d?.error)throw Error(d?.error||`Request failed (${r.status}).`);
+  return d;
+ }catch(e){if(e.name==='AbortError')throw Error(body===undefined?'Request timed out. Live status unavailable.':'Request timed out. Outcome unknown; refresh status before retrying.');throw e;}
+ finally{clearTimeout(timeout);}
+}
 function jsonDetails(title,data){const d=el('details');d.append(el('summary',title),el('pre',JSON.stringify(data,null,2)));return d;}
 function card(title,description){const c=el('section',undefined,'card');if(title)c.append(el('h2',title));if(description)c.append(el('p',description,'muted'));return c;}
 function stamp(value){if(!value)return 'Not available';const d=new Date(Number(value)*1000);return isNaN(d.getTime())?'Not available':d.toLocaleString('en-US');}
@@ -251,7 +331,7 @@ function knowledgeReviewPanel(root){
  const panel=card('Verified repair knowledge','Review independently verified historical repairs. Feedback affects recommendations only; it never grants execution approval.');
  const load=el('button','Load verified repairs'),result=el('div');load.type='button';panel.append(load,result);root.append(panel);
  load.addEventListener('click',async()=>{
-  const token=prompt('Integration administrator token');if(!token)return;
+  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
   load.disabled=true;result.replaceChildren();
   try{
    const data=await request('/knowledge-review',undefined,token);
@@ -276,19 +356,19 @@ try{const data=await request('/resolver'),form=el('form',undefined,'stack'),inpu
 for(const [key,title] of [['analysis_model','Diagnosis model'],['resolution_model','Repair planning model'],['verification_model','Verification review model']]){const label=el('label',title),select=el('select');for(const model of data.models)select.append(new Option(model,model));select.value=data.settings[key];label.append(select);inputs[key]=select;form.append(label);}
 form.append(el('h3','Runbook registry'));for(const item of data.runbooks||[]){form.append(el('p',item.id+' · '+item.execution_status+' · rollback '+(item.rollback_tested?'tested':'not tested'),'muted'));}form.append(el('h3','Alloy start runbook limits'),el('p','Only the enrolled Alloy runbook is currently executable. The executor retains its permissions and cooldown. A model review cannot override an independent health check.','muted'));
 for(const [key,title,min,max] of [['max_attempts','Maximum repair attempts',1,10],['retry_seconds','Retry cooldown (seconds)',3600,86400],['verify_seconds','Verification wait per attempt (seconds)',30,900],['deadline_seconds','Overall incident processing limit (seconds)',3600,604800]]){const label=el('label',title),input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;input.required=true;input.value=data.settings[key];label.append(input);inputs[key]=input;form.append(label);}
-const aiLabel=el('label','AI routing mode'),aiMode=el('select');for(const [v,t] of [['local_first','Local First'],['cloud_first','Cloud First'],['local_only','Local Only'],['hybrid','Adaptive Hybrid (incident-aware)']]){const opt=el('option',t);opt.value=v;aiMode.append(opt);}aiMode.value=data.settings.ai_mode||'local_first';aiLabel.append(aiMode);form.append(aiLabel);inputs.ai_mode=aiMode;
+const aiLabel=el('label','AI routing mode'),aiMode=el('select');for(const [v,t] of [['local_first','Local First'],['cloud_first','Cloud First'],['cloud_only','Cloud Only'],['local_only','Local Only'],['hybrid','Adaptive Hybrid (incident-aware)'],['offline','Offline (no LLM)']]){const opt=el('option',t);opt.value=v;aiMode.append(opt);}aiMode.value=data.settings.ai_mode||'local_first';aiLabel.append(aiMode);form.append(aiLabel);inputs.ai_mode=aiMode;
 form.append(el('h3','Resolver worker health'));for(const [worker,status] of Object.entries(data.workers||{})){form.append(el('p',worker+': '+status.status+(Number.isFinite(status.age_seconds)?' · '+status.age_seconds+' s ago':'')+(status.consecutive_errors?' · '+status.consecutive_errors+' consecutive errors':''),'muted'));}
 const localLabel=el('label','Local AI model'),localModel=el('input');localModel.type='text';localModel.maxLength=128;localModel.placeholder='e.g. qwen2.5:7b';localModel.value=data.settings.local_model||'';localLabel.append(localModel);form.append(localLabel);inputs.local_model=localModel;
 form.append(el('p','Local backend: '+(data.local_backend?.status||'unknown')+' · Effective model: '+(data.local_backend?.model||'not configured')+'. Endpoint remains administrator-enrolled on the server.','muted'));
-const probe=el('button','Test saved local model'),probeStatus=el('p','');probe.type='button';probe.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;probe.disabled=true;probeStatus.textContent='Checking model list…';try{const result=await request('/resolver-local-test',{},token);probeStatus.textContent=result.status+(Number.isFinite(result.latency_ms)?' · '+result.latency_ms+' ms':'');}catch(error){probeStatus.textContent='Backend test unavailable';}finally{probe.disabled=false;}});form.append(probe,probeStatus);
-const modeLabel=el('label','Automatic repair mode'),mode=el('select');for(const [value,title] of [['safe','Safe Auto — tested rollback required'],['full','Full Auto — rollback optional']]){const option=el('option',title);option.value=value;mode.append(option);}mode.value=data.settings.auto_mode||'safe';modeLabel.append(mode);form.append(modeLabel);inputs.auto_mode=mode;
+const probe=el('button','Test saved local model'),probeStatus=el('p','');probe.type='button';probe.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;probe.disabled=true;probeStatus.textContent='Checking model list…';try{const result=await request('/resolver-local-test',{},token);probeStatus.textContent=result.status+(Number.isFinite(result.latency_ms)?' · '+result.latency_ms+' ms':'');}catch(error){probeStatus.textContent='Backend test unavailable';}finally{probe.disabled=false;}});form.append(probe,probeStatus);
+const modeLabel=el('label','Operating mode'),mode=el('select');for(const [value,title] of [['safe','Autonomous — recovery with verified rollback'],['full','Automatic — recovery without automatic rollback'],['observe','Monitoring Only — observation / diagnostics']]){const option=el('option',title);option.value=value;mode.append(option);}mode.value=data.settings.auto_mode||'safe';modeLabel.append(mode);form.append(modeLabel);inputs.auto_mode=mode;form.append(el('p','Canonical modes: Autonomous (Mode 1), Automatic (Mode 2), Monitoring Only (Mode 3). Legacy Safe/Full Auto values map to Autonomous/Automatic.','muted'));
 const stopLabel=el('label','Emergency Stop — block new resolver dispatches'),stop=el('input');stop.type='checkbox';stop.checked=data.settings.emergency_stop===true;stopLabel.append(stop);form.append(stopLabel);inputs.emergency_stop=stop;
 form.append(el('p','Automatic approval is not yet connected to the executor. Existing approval rules still apply. Emergency Stop does not cancel already dispatched operations.'));
-const save=el('button','Save resolver settings','primary');save.type='submit';form.append(save);form.addEventListener('submit',async e=>{e.preventDefault();if(mode.value==='full'&&data.settings.auto_mode!=='full'&&!confirm('Enable Full Auto policy? Once executor integration is available, registered repairs may run without rollback or individual approval.'))return;if(!confirm('Change installation-wide resolver settings?'))return;const body={};for(const [key,input] of Object.entries(inputs))body[key]=key==='emergency_stop'?input.checked:(key==='auto_mode'||key==='ai_mode'||key.endsWith('_model'))?input.value:Number(input.value);save.disabled=true;try{const token=prompt('Integration administrator token');if(!token)return;await request('/resolver',body,token);toast('Resolver settings saved.');}catch(error){toast(error.message);}finally{save.disabled=false;}});c.append(form);}catch(error){c.append(el('p','Resolver settings unavailable: '+error.message,'error'));}root.append(c);}
+const save=el('button','Save resolver settings','primary');save.type='submit';form.append(save);form.addEventListener('submit',async e=>{e.preventDefault();if(mode.value==='full'&&data.settings.auto_mode!=='full'&&!confirm('Enable Automatic mode? Once executor integration is available, registered repairs may run without automatic rollback or individual approval.'))return;if(mode.value==='observe'&&data.settings.auto_mode!=='observe'&&!confirm('Enable Monitoring Only? Mutations stay blocked; diagnostics and observation only.'))return;if(!confirm('Change installation-wide resolver settings?'))return;const body={};for(const [key,input] of Object.entries(inputs))body[key]=key==='emergency_stop'?input.checked:(key==='auto_mode'||key==='ai_mode'||key.endsWith('_model'))?input.value:Number(input.value);save.disabled=true;try{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;await request('/resolver',body,token);toast('Resolver settings saved.');}catch(error){toast(error.message);}finally{save.disabled=false;}});c.append(form);}catch(error){c.append(el('p','Resolver settings unavailable: '+error.message,'error'));}root.append(c);}
 async function resolverIncidents(root){await incidents(root);const rows=await request('/incidents'),section=card('Resolver progress & evidence','Repair state and Grafana recovery are tracked separately. Escalated incidents stay open for operator review.');for(const item of rows){if(!item.resolver)continue;const r=item.resolver,c=card(item.event?.labels?.alertname||item.id);c.append(badge(r.phase),el('p',`Attempts: ${r.attempts} · Grafana: ${r.grafana} · Episode: ${r.generation}`),el('p',r.detail),jsonDetails('Attempt journal, AI findings and health evidence',item.resolver_journal||[]));if(item.change_impact){c.append(el('p','Estimated change impact: '+item.change_impact.risk+' (planning only)'),jsonDetails('Change impact evidence',item.change_impact));}if(item.root_cause_candidates?.length){c.append(el('p','Possible upstream incident — hypothesis only','muted'),jsonDetails('Root cause candidates',item.root_cause_candidates));}if(item.runbook_performance?.verified||item.runbook_performance?.unsuccessful_or_ambiguous){const p=item.runbook_performance;c.append(el('p',`Verified repairs: ${p.verified} · Unsuccessful/ambiguous: ${p.unsuccessful_or_ambiguous} · Fast path: ${p.eligible_fast_path?'eligible':'not eligible'}`),jsonDetails('Runbook performance (90 days)',p));}if(item.recurrence){const m=item.recurrence;c.append(el('p',`Occurrences: ${m.occurrences} · Resolved: ${m.resolved??0} · Escalated: ${m.escalated??0} · Mean recovery: ${m.mean_recovery_seconds==null?'n/a':Math.round(m.mean_recovery_seconds)+' s'}`),jsonDetails('Archived incident episodes',item.episodes||[]));}section.append(c);}root.prepend(section);}
 async function integrationSettings(root,token){
 const c=card('Integrations','Configure individual device credentials. Saved secrets are never displayed.');root.append(c);
-if(!token){const unlock=el('button','Unlock integration settings');unlock.addEventListener('click',()=>{const value=prompt('Integration administrator token');if(value){c.remove();integrationSettings(root,value);}});c.append(unlock);return;}
+if(!token){const unlock=el('button','Unlock integration settings');unlock.addEventListener('click',()=>{const value=(applicationAdminToken||prompt('Integration administrator token'));if(value){c.remove();integrationSettings(root,value);}});c.append(unlock);return;}
 try{
 const data=await request('/integrations',undefined,token),form=el('form',undefined,'stack'),kind=el('select'),device=el('input'),endpoint=el('input'),fields=el('div',undefined,'stack'),help=el('p'),save=el('button','Save integration','primary');
 for(const name of Object.keys(data.schemas)){const option=el('option',name);option.value=name;kind.append(option);}
@@ -316,63 +396,63 @@ function render(){
  simulate.addEventListener('click',async()=>{simulate.disabled=true;try{const result=await request('/topology-simulate',{target:select.value,scope:scope.value},token);detail.replaceChildren(el('h3','Simulated impact: '+result.risk),jsonDetails('Potentially affected devices (not authorization)',result));}catch(e){detail.textContent='Simulation unavailable';}finally{simulate.disabled=false;}});
  controls.append(filter,kind,legend,canvas,el('h3','What-if simulation'),select,scope,simulate,detail);root.append(controls);render();
 }
-async function topologySettings(root){const c=card('Infrastructure topology & digital twin','Observed links and administrator-enrolled dependencies remain separate. Simulations do not change devices.');root.append(c);const b=el('button','Load / refresh topology');b.type='button';c.append(b);const result=el('div');c.append(result);b.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;b.disabled=true;try{const graph=await request('/topology',undefined,token);result.replaceChildren(el('p',graph.nodes.length+' observed identities · '+graph.edges.length+' links · dependencies: '+graph.dependency_status+(graph.truncated?' · truncated':'')));topologyMap(graph,result,token);result.append(el('h3','Configuration drift'));for(const change of graph.configuration_changes||[]){result.append(el('p',change.device+' · +'+change.added+' / −'+change.removed+' lines · observed '+new Date(change.first_observed*1000).toLocaleString()));}result.append(el('h3','Recent topology changes'));for(const change of graph.changes||[]){result.append(el('p',new Date(change.observed*1000).toLocaleString()+' · '+change.device+' · '+change.kind+' · '+change.change_type),jsonDetails('Evidence',change));}}catch(error){result.textContent='Topology unavailable';}finally{b.disabled=false;}});}
+async function topologySettings(root){const c=card('Infrastructure topology & digital twin','Observed links and administrator-enrolled dependencies remain separate. Simulations do not change devices.');root.append(c);const b=el('button','Load / refresh topology');b.type='button';c.append(b);const result=el('div');c.append(result);b.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;b.disabled=true;try{const graph=await request('/topology',undefined,token);result.replaceChildren(el('p',graph.nodes.length+' observed identities · '+graph.edges.length+' links · dependencies: '+graph.dependency_status+(graph.truncated?' · truncated':'')));topologyMap(graph,result,token);result.append(el('h3','Configuration drift'));for(const change of graph.configuration_changes||[]){result.append(el('p',change.device+' · +'+change.added+' / −'+change.removed+' lines · observed '+new Date(change.first_observed*1000).toLocaleString()));}result.append(el('h3','Recent topology changes'));for(const change of graph.changes||[]){result.append(el('p',new Date(change.observed*1000).toLocaleString()+' · '+change.device+' · '+change.kind+' · '+change.change_type),jsonDetails('Evidence',change));}}catch(error){result.textContent='Topology unavailable';}finally{b.disabled=false;}});}
 async function capacitySettings(root){
-const c=card('Predictive capacity planning','Read-only forecasts from enrolled Prometheus metrics. Projected threshold is not a guaranteed outage time.'),load=el('button','Load capacity forecasts'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const rows=await request('/capacity',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled capacity forecasts available.'));for(const row of rows){const f=row.forecast,section=card(row.id,row.kind);section.append(badge(f.status),el('p',Number.isFinite(f.current)?'Current '+f.current+'% · threshold '+f.threshold+'%':'No fresh measurement'));if(Number.isFinite(f.eta_hours))section.append(el('p','Estimated threshold in '+f.eta_hours+' h · fit R² '+f.fit_r2));section.append(jsonDetails('Forecast evidence',row));result.append(section);}}catch(e){result.textContent='Capacity forecasts unavailable';}finally{load.disabled=false;}});
+const c=card('Predictive capacity planning','Read-only forecasts from enrolled Prometheus metrics. Projected threshold is not a guaranteed outage time.'),load=el('button','Load capacity forecasts'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const rows=await request('/capacity',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled capacity forecasts available.'));for(const row of rows){const f=row.forecast,section=card(row.id,row.kind);section.append(badge(f.status),el('p',Number.isFinite(f.current)?'Current '+f.current+'% · threshold '+f.threshold+'%':'No fresh measurement'));if(Number.isFinite(f.eta_hours))section.append(el('p','Estimated threshold in '+f.eta_hours+' h · fit R² '+f.fit_r2));section.append(jsonDetails('Forecast evidence',row));result.append(section);}}catch(e){result.textContent='Capacity forecasts unavailable';}finally{load.disabled=false;}});
 }
 async function complianceSettings(root){
-const c=card('Security compliance & desired state','Compare enrolled RouterOS service settings with administrator-defined policy. Unknown or stale checks are not compliant. No automatic changes.'),load=el('button','Load compliance report'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/compliance',undefined,token);result.replaceChildren();if(!data.checks.length)result.append(el('p','No enrolled compliance checks.'));for(const item of data.checks){const section=card(item.device,item.field);section.append(badge(item.status),el('p','Expected: '+item.expected+' · Observed: '+(item.actual===null?'unknown':item.actual)));result.append(section);}result.append(jsonDetails('Policy and status change history',data.history));}catch(e){result.textContent='Compliance report unavailable';}finally{load.disabled=false;}});
+const c=card('Security compliance & desired state','Compare enrolled RouterOS service settings with administrator-defined policy. Unknown or stale checks are not compliant. No automatic changes.'),load=el('button','Load compliance report'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/compliance',undefined,token);result.replaceChildren();if(!data.checks.length)result.append(el('p','No enrolled compliance checks.'));for(const item of data.checks){const section=card(item.device,item.field);section.append(badge(item.status),el('p','Expected: '+item.expected+' · Observed: '+(item.actual===null?'unknown':item.actual)));result.append(section);}result.append(jsonDetails('Policy and status change history',data.history));}catch(e){result.textContent='Compliance report unavailable';}finally{load.disabled=false;}});
 }
 async function recoveryReadinessSettings(root){
-const c=card('Disaster recovery readiness','Existing backup metadata only. Restore and offsite recovery are not verified.'),load=el('button','Load recovery report'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const rows=await request('/recovery-readiness',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled recovery checks.'));for(const row of rows){const a=row.assessment,section=card(row.device,'Backup metadata');section.append(badge(a.status),el('p','Valid exports: '+(a.valid_exports??'unknown')+' · Latest age: '+(a.latest_age_hours==null?'unknown':a.latest_age_hours+' h')),el('p','Restore verification: not established','muted'));result.append(section);}}catch(e){result.textContent='Recovery report unavailable';}finally{load.disabled=false;}});
+const c=card('Disaster recovery readiness','Existing backup metadata only. Restore and offsite recovery are not verified.'),load=el('button','Load recovery report'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const rows=await request('/recovery-readiness',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled recovery checks.'));for(const row of rows){const a=row.assessment,section=card(row.device,'Backup metadata');section.append(badge(a.status),el('p','Valid exports: '+(a.valid_exports??'unknown')+' · Latest age: '+(a.latest_age_hours==null?'unknown':a.latest_age_hours+' h')),el('p','Restore verification: not established','muted'));result.append(section);}}catch(e){result.textContent='Recovery report unavailable';}finally{load.disabled=false;}});
 }
 async function aiQualitySettings(root){
-const c=card('AI quality & continuous learning','30-day backend performance, incident outcome association and operator review. Association is not proof of diagnostic accuracy.'),load=el('button','Load AI quality report'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/ai-quality',undefined,token);result.replaceChildren();if(!data.groups.length)result.append(el('p','No recorded AI attempts.'));for(const g of data.groups){const section=card(g.backend+' · '+g.model,g.stage);section.append(el('p','Responses '+g.responses+' / '+g.attempts+' · failures '+g.failures+' · circuit skips '+g.circuit_skips),el('p','P95 latency '+(g.p95_latency_ms??'unknown')+' ms · associated verified '+g.associated_verified+' · escalated '+g.associated_escalated),jsonDetails('Operator feedback',g.feedback));result.append(section);}for(const a of data.reviewable){const section=card('Attempt '+a.attempt,a.model+' · '+a.stage+' · incident '+a.incident+' / episode '+a.generation),verdict=el('select'),save=el('button','Save review'),status=el('p','');for(const v of ['helpful','incorrect','unsafe','inconclusive'])verdict.append(new Option(v,v));verdict.value=a.verdict||'inconclusive';save.type='button';save.addEventListener('click',async()=>{save.disabled=true;try{await request('/ai-feedback',{attempt:a.attempt,verdict:verdict.value},token);status.textContent='Review recorded';}catch(e){status.textContent='Review unavailable';}finally{save.disabled=false;}});section.append(verdict,save,status);result.append(section);}}catch(e){result.textContent='AI quality unavailable';}finally{load.disabled=false;}});
+const c=card('AI quality & continuous learning','30-day backend performance, incident outcome association and operator review. Association is not proof of diagnostic accuracy.'),load=el('button','Load AI quality report'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/ai-quality',undefined,token);result.replaceChildren();if(!data.groups.length)result.append(el('p','No recorded AI attempts.'));for(const g of data.groups){const section=card(g.backend+' · '+g.model,g.stage);section.append(el('p','Responses '+g.responses+' / '+g.attempts+' · failures '+g.failures+' · circuit skips '+g.circuit_skips),el('p','P95 latency '+(g.p95_latency_ms??'unknown')+' ms · associated verified '+g.associated_verified+' · escalated '+g.associated_escalated),jsonDetails('Operator feedback',g.feedback));result.append(section);}for(const a of data.reviewable){const section=card('Attempt '+a.attempt,a.model+' · '+a.stage+' · incident '+a.incident+' / episode '+a.generation),verdict=el('select'),save=el('button','Save review'),status=el('p','');for(const v of ['helpful','incorrect','unsafe','inconclusive'])verdict.append(new Option(v,v));verdict.value=a.verdict||'inconclusive';save.type='button';save.addEventListener('click',async()=>{save.disabled=true;try{await request('/ai-feedback',{attempt:a.attempt,verdict:verdict.value},token);status.textContent='Review recorded';}catch(e){status.textContent='Review unavailable';}finally{save.disabled=false;}});section.append(verdict,save,status);result.append(section);}}catch(e){result.textContent='AI quality unavailable';}finally{load.disabled=false;}});
 }
 async function wanHealthSettings(root){
-const c=card('Multi-WAN health','Independent enrolled probe series. No automatic failover or route changes.'),load=el('button','Load WAN health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const rows=await request('/wan-health',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled WAN observations.'));for(const r of rows){const section=card(r.id,'WAN probe evidence');section.append(badge(r.status),el('p','Reachable probes: '+(r.reachable_probes??'unknown')+' / 3 · DNS: '+(r.dns_success??'unknown')),el('p',r.persistent_warning?'Persistent warning — investigate path':'No persistent warning established'),jsonDetails('Evidence',r));result.append(section);}}catch(e){result.textContent='WAN health unavailable';}finally{load.disabled=false;}});
+const c=card('Multi-WAN health','Independent enrolled probe series. No automatic failover or route changes.'),load=el('button','Load WAN health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const rows=await request('/wan-health',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled WAN observations.'));for(const r of rows){const section=card(r.id,'WAN probe evidence');section.append(badge(r.status),el('p','Reachable probes: '+(r.reachable_probes??'unknown')+' / 3 · DNS: '+(r.dns_success??'unknown')),el('p',r.persistent_warning?'Persistent warning — investigate path':'No persistent warning established'),jsonDetails('Evidence',r));result.append(section);}}catch(e){result.textContent='WAN health unavailable';}finally{load.disabled=false;}});
 }
 async function nasHealthSettings(root){
-const c=card('NAS health & recovery readiness','Normalized exporter evidence only. Missing observations are unknown. No RAID rebuild, deletion or storage changes.'),load=el('button','Load NAS health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/nas-health',undefined,token);result.replaceChildren();if(!data.resources.length)result.append(el('p','No enrolled NAS observations.'));for(const r of data.resources){const section=card(r.device+' · '+r.resource,r.kind);section.append(badge(r.status),el('p',r.value===null?'No fresh measurement':'Observed: '+r.value+(r.kind==='pool_used_percent'?'% · threshold '+r.threshold+'%':'')));result.append(section);}result.append(jsonDetails('Health transitions',data.history));}catch(e){result.textContent='NAS health unavailable';}finally{load.disabled=false;}});
+const c=card('NAS health & recovery readiness','Normalized exporter evidence only. Missing observations are unknown. No RAID rebuild, deletion or storage changes.'),load=el('button','Load NAS health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/nas-health',undefined,token);result.replaceChildren();if(!data.resources.length)result.append(el('p','No enrolled NAS observations.'));for(const r of data.resources){const section=card(r.device+' · '+r.resource,r.kind);section.append(badge(r.status),el('p',r.value===null?'No fresh measurement':'Observed: '+r.value+(r.kind==='pool_used_percent'?'% · threshold '+r.threshold+'%':'')));result.append(section);}result.append(jsonDetails('Health transitions',data.history));}catch(e){result.textContent='NAS health unavailable';}finally{load.disabled=false;}});
 }
 async function fibaroHealthSettings(root){
-const c=card('Fibaro HC3 health','Authenticated inventory and enrolled device reachability. Quick App identification is not proof of execution or application health.'),load=el('button','Load HC3 health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/fibaro-health',undefined,token);result.replaceChildren();if(!data.controllers.length)result.append(el('p','No enrolled HC3 controllers.'));for(const r of data.controllers){const section=card(r.device,'Controller API');section.append(badge(r.controller));for(const d of r.resources)section.append(el('p','Device '+d.id+(d.quick_app===true?' · Quick App':'')+' · '+d.status));result.append(section);}result.append(jsonDetails('Health transitions',data.history));}catch(e){result.textContent='HC3 health unavailable';}finally{load.disabled=false;}});
+const c=card('Fibaro HC3 health','Authenticated inventory and enrolled device reachability. Quick App identification is not proof of execution or application health.'),load=el('button','Load HC3 health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/fibaro-health',undefined,token);result.replaceChildren();if(!data.controllers.length)result.append(el('p','No enrolled HC3 controllers.'));for(const r of data.controllers){const section=card(r.device,'Controller API');section.append(badge(r.controller));for(const d of r.resources)section.append(el('p','Device '+d.id+(d.quick_app===true?' · Quick App':'')+' · '+d.status));result.append(section);}result.append(jsonDetails('Health transitions',data.history));}catch(e){result.textContent='HC3 health unavailable';}finally{load.disabled=false;}});
 }
 async function deviceClassificationSettings(root){
-const c=card('Network device classification','Evidence from enrolled ARP/FDB/DHCP/LLDP and OUI hints. Unknown devices are never auto-enrolled for privileged operations.'),load=el('button','Load classifications'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/device-classification',undefined,token);result.replaceChildren();if(!data.devices.length)result.append(el('p','No classification observations.'));for(const d of data.devices.slice(0,40)){const section=card(d.hostname||d.mac||d.identity_key,d.class);section.append(badge(d.class),el('p','Confidence '+(d.confidence??'unknown')+' · '+(d.basis||'')+(d.randomized_mac?' · randomized MAC':'')),el('p','auto_enroll='+String(!!d.auto_enroll),'muted'));result.append(section);}result.append(jsonDetails('Classification snapshot',data));}catch(e){result.textContent='Device classification unavailable';}finally{load.disabled=false;}});
+const c=card('Network device classification','Evidence from enrolled ARP/FDB/DHCP/LLDP and OUI hints. Unknown devices are never auto-enrolled for privileged operations.'),load=el('button','Load classifications'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/device-classification',undefined,token);result.replaceChildren();if(!data.devices.length)result.append(el('p','No classification observations.'));for(const d of data.devices.slice(0,40)){const section=card(d.hostname||d.mac||d.identity_key,d.class);section.append(badge(d.class),el('p','Confidence '+(d.confidence??'unknown')+' · '+(d.basis||'')+(d.randomized_mac?' · randomized MAC':'')),el('p','auto_enroll='+String(!!d.auto_enroll),'muted'));result.append(section);}result.append(jsonDetails('Classification snapshot',data));}catch(e){result.textContent='Device classification unavailable';}finally{load.disabled=false;}});
 }
 async function zyxelWifiSettings(root){
-const c=card('Zyxel Wi-Fi intelligence','Official Nebula OpenAPI only. Undocumented endpoints are rejected. Limitations are reported when API access is unavailable.'),load=el('button','Load Zyxel Wi-Fi'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/zyxel-wifi',undefined,token);result.replaceChildren();if(!data.sites.length)result.append(el('p','No enrolled Zyxel sites.'));for(const s of data.sites){const section=card(s.device,'Site '+s.site_id);section.append(el('p','APs '+(s.access_points||[]).length+' · clients '+(s.clients||[]).length),el('p',(s.limitations||[]).length?'Limitations: '+(s.limitations||[]).join(', '):'No reported limitations','muted'),jsonDetails('Detections',s.detections||[]));result.append(section);}}catch(e){result.textContent='Zyxel Wi-Fi unavailable';}finally{load.disabled=false;}});
+const c=card('Zyxel Wi-Fi intelligence','Official Nebula OpenAPI only. Undocumented endpoints are rejected. Limitations are reported when API access is unavailable.'),load=el('button','Load Zyxel Wi-Fi'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/zyxel-wifi',undefined,token);result.replaceChildren();if(!data.sites.length)result.append(el('p','No enrolled Zyxel sites.'));for(const s of data.sites){const section=card(s.device,'Site '+s.site_id);section.append(el('p','APs '+(s.access_points||[]).length+' · clients '+(s.clients||[]).length),el('p',(s.limitations||[]).length?'Limitations: '+(s.limitations||[]).join(', '):'No reported limitations','muted'),jsonDetails('Detections',s.detections||[]));result.append(section);}}catch(e){result.textContent='Zyxel Wi-Fi unavailable';}finally{load.disabled=false;}});
 }
 async function wifiRfSettings(root){
-const c=card('Wi-Fi RF recommendations','Advisory only. Protects enrolled 2.4 GHz IoT devices. Never auto-applies wireless changes.'),load=el('button','Load RF recommendations'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/wifi-rf',undefined,token);result.replaceChildren();if(!data.sites.length)result.append(el('p','No RF recommendation sites.'));for(const s of data.sites){const section=card(s.site,'automatic_apply='+String(!!s.automatic_apply));for(const r of (s.recommendations||[]))section.append(el('p',r.action+' — '+(r.reason||'')));section.append(jsonDetails('Affected devices',s.affected_devices||[]));result.append(section);}}catch(e){result.textContent='RF recommendations unavailable';}finally{load.disabled=false;}});
+const c=card('Wi-Fi RF recommendations','Advisory only. Protects enrolled 2.4 GHz IoT devices. Never auto-applies wireless changes.'),load=el('button','Load RF recommendations'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/wifi-rf',undefined,token);result.replaceChildren();if(!data.sites.length)result.append(el('p','No RF recommendation sites.'));for(const s of data.sites){const section=card(s.site,'automatic_apply='+String(!!s.automatic_apply));for(const r of (s.recommendations||[]))section.append(el('p',r.action+' — '+(r.reason||'')));section.append(jsonDetails('Affected devices',s.affected_devices||[]));result.append(section);}}catch(e){result.textContent='RF recommendations unavailable';}finally{load.disabled=false;}});
 }
 async function portIntelligenceSettings(root){
-const c=card('Physical port intelligence','Enrolled MikroTik ports only. Upstream FDB sightings never prove direct physical attachment.'),load=el('button','Load port map'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/port-intelligence',undefined,token);result.replaceChildren();if(!data.ports.length)result.append(el('p','No enrolled port observations.'));for(const p of data.ports.slice(0,60)){const section=card(p.device+' · '+p.port,p.role);section.append(badge(p.attachment_confidence||'unproven'),el('p',(p.link_speed||'speed unknown')+(p.connected_device?' · '+p.connected_device:'')),el('p','direct_physical_attachment_confirmed=false','muted'));result.append(section);}}catch(e){result.textContent='Port intelligence unavailable';}finally{load.disabled=false;}});
+const c=card('Physical port intelligence','Enrolled MikroTik ports only. Upstream FDB sightings never prove direct physical attachment.'),load=el('button','Load port map'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/port-intelligence',undefined,token);result.replaceChildren();if(!data.ports.length)result.append(el('p','No enrolled port observations.'));for(const p of data.ports.slice(0,60)){const section=card(p.device+' · '+p.port,p.role);section.append(badge(p.attachment_confidence||'unproven'),el('p',(p.link_speed||'speed unknown')+(p.connected_device?' · '+p.connected_device:'')),el('p','direct_physical_attachment_confirmed=false','muted'));result.append(section);}}catch(e){result.textContent='Port intelligence unavailable';}finally{load.disabled=false;}});
 }
 async function multiwanIntelSettings(root){
-const c=card('Multi-WAN intelligence','Extends independent WAN health. Starlink preferred, Teltonika backup. Does not overwrite Multi-WAN V10.'),load=el('button','Load Multi-WAN intelligence'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/multiwan-intelligence',undefined,token);result.replaceChildren();result.append(el('p','Preferred: '+(data.preferred||'unknown')+' · overwrites_multiwan_v10='+String(!!data.overwrites_multiwan_v10)));for(const [id,path] of Object.entries(data.paths||{})){const section=card(id,path.role||'');section.append(badge(path.wan_status||'unknown'),el('p','Quality: '+((path.quality||{}).quality||'unknown')));result.append(section);}result.append(jsonDetails('Recommendations',data.recommendations||[]));}catch(e){result.textContent='Multi-WAN intelligence unavailable';}finally{load.disabled=false;}});
+const c=card('Multi-WAN intelligence','Extends independent WAN health. Starlink preferred, Teltonika backup. Does not overwrite Multi-WAN V10.'),load=el('button','Load Multi-WAN intelligence'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/multiwan-intelligence',undefined,token);result.replaceChildren();result.append(el('p','Preferred: '+(data.preferred||'unknown')+' · overwrites_multiwan_v10='+String(!!data.overwrites_multiwan_v10)));for(const [id,path] of Object.entries(data.paths||{})){const section=card(id,path.role||'');section.append(badge(path.wan_status||'unknown'),el('p','Quality: '+((path.quality||{}).quality||'unknown')));result.append(section);}result.append(jsonDetails('Recommendations',data.recommendations||[]));}catch(e){result.textContent='Multi-WAN intelligence unavailable';}finally{load.disabled=false;}});
 }
 async function connectivityInvestigationSettings(root){
-const c=card('Connectivity investigation','One-click evidence path: client → AP/access port → switch → CCR2004 → WAN → Internet, including DNS1/DNS2.'),load=el('button','Run investigation snapshot'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/connectivity-investigation',undefined,token);result.replaceChildren();if(!data.investigations.length)result.append(el('p','No enrolled investigations. Supply evidence via enrollment workers.'));for(const inv of data.investigations){const section=card(inv.instance||inv.client_ip,'Evidence-backed explanation');const exp=inv.explanation||{};section.append(badge(exp.summary||'unknown'),el('p','Stage: '+(exp.stage||'unknown')),jsonDetails('Stages',inv.stages||[]));result.append(section);}}catch(e){result.textContent='Connectivity investigation unavailable';}finally{load.disabled=false;}});
+const c=card('Connectivity investigation','One-click evidence path: client → AP/access port → switch → CCR2004 → WAN → Internet, including DNS1/DNS2.'),load=el('button','Run investigation snapshot'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/connectivity-investigation',undefined,token);result.replaceChildren();if(!data.investigations.length)result.append(el('p','No enrolled investigations. Supply evidence via enrollment workers.'));for(const inv of data.investigations){const section=card(inv.instance||inv.client_ip,'Evidence-backed explanation');const exp=inv.explanation||{};section.append(badge(exp.summary||'unknown'),el('p','Stage: '+(exp.stage||'unknown')),jsonDetails('Stages',inv.stages||[]));result.append(section);}}catch(e){result.textContent='Connectivity investigation unavailable';}finally{load.disabled=false;}});
 }
 async function fibaroTwinSettings(root){
-const c=card('Fibaro HC3 digital twin','Rooms, devices and scenes without household names or values. Cloud-safe projection only.'),load=el('button','Load Fibaro twin'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/fibaro-twin',undefined,token);result.replaceChildren();if(!data.controllers.length)result.append(el('p','No Fibaro twin projections.'));for(const c0 of data.controllers){const section=card(c0.device,'nodes '+(c0.nodes||[]).length);section.append(el('p','Privacy: names='+String(!!(c0.privacy||{}).names_retained)+' values='+String(!!(c0.privacy||{}).values_retained)),jsonDetails('Detections',c0.detections||[]));result.append(section);}}catch(e){result.textContent='Fibaro twin unavailable';}finally{load.disabled=false;}});
+const c=card('Fibaro HC3 digital twin','Rooms, devices and scenes without household names or values. Cloud-safe projection only.'),load=el('button','Load Fibaro twin'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/fibaro-twin',undefined,token);result.replaceChildren();if(!data.controllers.length)result.append(el('p','No Fibaro twin projections.'));for(const c0 of data.controllers){const section=card(c0.device,'nodes '+(c0.nodes||[]).length);section.append(el('p','Privacy: names='+String(!!(c0.privacy||{}).names_retained)+' values='+String(!!(c0.privacy||{}).values_retained)),jsonDetails('Detections',c0.detections||[]));result.append(section);}}catch(e){result.textContent='Fibaro twin unavailable';}finally{load.disabled=false;}});
 }
 async function smarthomeHealthSettings(root){
-const c=card('Smart Home integration health','Distinguishes failed integrations from unreachable devices for enrolled Fibaro, Netatmo, Hue, Tapo, Nuki, Roborock and Apple Home.'),load=el('button','Load smart-home health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/smarthome-health',undefined,token);result.replaceChildren();if(!data.integrations.length)result.append(el('p','No enrolled smart-home integrations.'));for(const row of data.integrations){const section=card(row.integration+' · '+row.device,row.dependency||'');section.append(badge(row.status),el('p',row.failure_kind||'healthy'));result.append(section);}}catch(e){result.textContent='Smart-home health unavailable';}finally{load.disabled=false;}});
+const c=card('Smart Home integration health','Distinguishes failed integrations from unreachable devices for enrolled Fibaro, Netatmo, Hue, Tapo, Nuki, Roborock and Apple Home.'),load=el('button','Load smart-home health'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/smarthome-health',undefined,token);result.replaceChildren();if(!data.integrations.length)result.append(el('p','No enrolled smart-home integrations.'));for(const row of data.integrations){const section=card(row.integration+' · '+row.device,row.dependency||'');section.append(badge(row.status),el('p',row.failure_kind||'healthy'));result.append(section);}}catch(e){result.textContent='Smart-home health unavailable';}finally{load.disabled=false;}});
 }
 async function netatmoHeatingSettings(root){
-const c=card('Netatmo heating intelligence','Official API observation only. Heating writes remain disabled.'),load=el('button','Load Netatmo heating'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await request('/netatmo-heating',undefined,token);result.replaceChildren();result.append(el('p','writes_enabled='+String(!!data.writes_enabled),'muted'));if(!data.homes.length)result.append(el('p','No enrolled Netatmo homes.'));for(const h of data.homes){const section=card(h.device,'home '+h.home_id);section.append(el('p','Rooms '+(h.rooms||[]).length+' · modules '+(h.modules||[]).length),jsonDetails('Detections',h.detections||[]));result.append(section);}result.append(jsonDetails('Detection history',data.history||[]));}catch(e){result.textContent='Netatmo heating unavailable';}finally{load.disabled=false;}});
+const c=card('Netatmo heating intelligence','Official API observation only. Heating writes remain disabled.'),load=el('button','Load Netatmo heating'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await request('/netatmo-heating',undefined,token);result.replaceChildren();result.append(el('p','writes_enabled='+String(!!data.writes_enabled),'muted'));if(!data.homes.length)result.append(el('p','No enrolled Netatmo homes.'));for(const h of data.homes){const section=card(h.device,'home '+h.home_id);section.append(el('p','Rooms '+(h.rooms||[]).length+' · modules '+(h.modules||[]).length),jsonDetails('Detections',h.detections||[]));result.append(section);}result.append(jsonDetails('Detection history',data.history||[]));}catch(e){result.textContent='Netatmo heating unavailable';}finally{load.disabled=false;}});
 }
 async function maintenanceRcaSettings(root){
-const c=card('Maintenance, TLS & root cause review','Read-only evidence; operator RCA verdicts never authorize repairs.'),load=el('button','Load maintenance and RCA'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=prompt('Integration administrator token');if(!token)return;load.disabled=true;try{const data=await Promise.allSettled(['/maintenance','/certificate-health','/rca-review'].map(p=>request(p,undefined,token)));result.replaceChildren();for(let i=0;i<2;i++){if(data[i].status==='fulfilled')result.append(jsonDetails(i===0?'Maintenance backlog':'TLS certificates',data[i].value));else result.append(el('p','Monitoring data unavailable'));}if(data[2].status==='fulfilled'){for(const item of data[2].value){const section=card(item.hypothesis,item.incident+' · generation '+item.generation+' · '+item.confidence),verdict=el('select'),save=el('button','Record verdict'),status=el('p','');for(const v of ['inconclusive','confirmed','refuted'])verdict.append(new Option(v,v));verdict.value=item.verdict||'inconclusive';save.type='button';save.addEventListener('click',async()=>{save.disabled=true;try{await request('/rca-review',{incident:item.incident,generation:item.generation,digest:item.digest,hypothesis:item.hypothesis,verdict:verdict.value},token);status.textContent='Review recorded';}catch(e){status.textContent='Review unavailable';}finally{save.disabled=false;}});section.append(verdict,save,status);result.append(section);}}}finally{load.disabled=false;}});
+const c=card('Maintenance, TLS & root cause review','Read-only evidence; operator RCA verdicts never authorize repairs.'),load=el('button','Load maintenance and RCA'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;load.disabled=true;try{const data=await Promise.allSettled(['/maintenance','/certificate-health','/rca-review'].map(p=>request(p,undefined,token)));result.replaceChildren();for(let i=0;i<2;i++){if(data[i].status==='fulfilled')result.append(jsonDetails(i===0?'Maintenance backlog':'TLS certificates',data[i].value));else result.append(el('p','Monitoring data unavailable'));}if(data[2].status==='fulfilled'){for(const item of data[2].value){const section=card(item.hypothesis,item.incident+' · generation '+item.generation+' · '+item.confidence),verdict=el('select'),save=el('button','Record verdict'),status=el('p','');for(const v of ['inconclusive','confirmed','refuted'])verdict.append(new Option(v,v));verdict.value=item.verdict||'inconclusive';save.type='button';save.addEventListener('click',async()=>{save.disabled=true;try{await request('/rca-review',{incident:item.incident,generation:item.generation,digest:item.digest,hypothesis:item.hypothesis,verdict:verdict.value},token);status.textContent='Review recorded';}catch(e){status.textContent='Review unavailable';}finally{save.disabled=false;}});section.append(verdict,save,status);result.append(section);}}}finally{load.disabled=false;}});
 }
 function modelRegistrySettings(root){
  const panel=card('Local AI Model Registry','Register immutable model versions and select or roll back only after independent artifact review and a passing benchmark.');
  const load=el('button','Load model registry'),result=el('div');load.type='button';panel.append(load,result);root.append(panel);
  load.addEventListener('click',async()=>{
-  const token=prompt('Integration administrator token');if(!token)return;
+  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
   load.disabled=true;
   try{
    const data=await request('/model-registry',undefined,token);
@@ -397,14 +477,65 @@ function modelRegistrySettings(root){
   }catch(error){result.textContent='Model registry unavailable: '+error.message;}finally{load.disabled=false;}
  });
 }
-async function resolverSettingsPage(root){await settings(root);await resolverSettings(root);await integrationSettings(root);await topologySettings(root);await capacitySettings(root);await complianceSettings(root);await recoveryReadinessSettings(root);await aiQualitySettings(root);modelRegistrySettings(root);await wanHealthSettings(root);await multiwanIntelSettings(root);await nasHealthSettings(root);await fibaroHealthSettings(root);await fibaroTwinSettings(root);await smarthomeHealthSettings(root);await netatmoHeatingSettings(root);await deviceClassificationSettings(root);await zyxelWifiSettings(root);await wifiRfSettings(root);await portIntelligenceSettings(root);await connectivityInvestigationSettings(root);await maintenanceRcaSettings(root);}
+async function operatorConfigSettings(root,token){
+const c=card('Operator configuration','Feature flags and enrollments. Set the first identity; smart fill derives the rest. Secrets are write-only.');root.append(c);
+if(!token){const unlock=el('button','Unlock operator configuration');unlock.type='button';unlock.addEventListener('click',()=>{const value=(applicationAdminToken||prompt('Integration administrator token'));if(value){c.remove();operatorConfigSettings(root,value);}});c.append(unlock,el('p','Admin token required. Test-inject and bootstrap secrets stay out of this editor.','muted'));return;}
+const status=el('p','Loading…','muted');c.append(status);
+try{
+ const data=await request('/operator-config',undefined,token);status.textContent='';
+ const flagBox=el('div',undefined,'stack');flagBox.append(el('h3','Feature flags'));
+ const flagInputs={};
+ for(const item of (data.groups.flags||[])){const label=el('label',item.label||item.key),input=el('input');input.type='checkbox';input.checked=item.value===true;flagInputs[item.key]=input;label.append(input);flagBox.append(label);}
+ const saveFlags=el('button','Save flags','primary');saveFlags.type='button';
+ saveFlags.addEventListener('click',async()=>{saveFlags.disabled=true;try{const values={};for(const [k,input] of Object.entries(flagInputs))values[k]=input.checked;await request('/operator-config',{action:'save',values},token);toast('Flags saved.');}catch(e){toast(e.message||'Unable to save flags');}finally{saveFlags.disabled=false;}});
+ flagBox.append(saveFlags);c.append(flagBox);
+ const enroll=el('div',undefined,'stack');enroll.append(el('h3','Enrollment editor'),el('p','Pick a group, paste or edit JSON, or use smart fill for the first row.','muted'));
+ const group=el('select');
+ for(const [id,title] of [['forward','Forward bindings'],['dns','DNS / service recovery'],['inspection','Continuous inspection'],['poe','PoE'],['port','Port recovery'],['remote','Remote site'],['jira','Jira site'],['secrets','Secrets']])group.append(new Option(title,id));
+ const area=el('textarea');area.rows=12;area.style.width='100%';area.style.fontFamily='ui-monospace,monospace';
+ const hint=el('p','','muted');
+ function loadGroup(){
+  const items=data.groups[group.value]||[];
+  if(group.value==='jira'){area.value=JSON.stringify({INFRAOPS_JIRA_URL:(items.find(i=>i.key==='INFRAOPS_JIRA_URL')||{}).value||'',INFRAOPS_JIRA_PROJECT:(items.find(i=>i.key==='INFRAOPS_JIRA_PROJECT')||{}).value||'',INFRAOPS_JIRA_PROFILE:(items.find(i=>i.key==='INFRAOPS_JIRA_PROFILE')||{}).value||''},null,2);hint.textContent='Credentials stay in Integrations; here only URL/project/profile id.';return;}
+  if(group.value==='secrets'){area.value=JSON.stringify({INFRAOPS_REMOTE_SITE_AGENT_TRANSPORT_SECRET:''},null,2);hint.textContent='Leave blank to clear. Values are never shown after save.';return;}
+  const key=items[0]&&items[0].key;const value=items[0]?items[0].value:null;
+  area.value=JSON.stringify(value==null?(group.value==='forward'?{}:[]):value,null,2);
+  hint.textContent=key?('Writes '+key+' · source '+(items[0].source||'unset')):'';
+ }
+ group.addEventListener('change',loadGroup);loadGroup();
+ const smart=el('div',undefined,'row');
+ const fillScenario=el('button','Smart: DNS forward from fingerprint');fillScenario.type='button';
+ fillScenario.addEventListener('click',async()=>{const fp=prompt('Incident fingerprint (64 hex)');if(!fp)return;try{const r=await request('/operator-config',{action:'derive',kind:'forward_from_dns',input:{fingerprint:fp}},token);area.value=JSON.stringify(r.derived,null,2);group.value='forward';hint.textContent='Derived dns-redundancy-v2 binding with contract hash.';}catch(e){toast(e.message||'Derive failed');}});
+ const fillPoe=el('button','Smart: PoE defaults');fillPoe.type='button';
+ fillPoe.addEventListener('click',async()=>{const switchName=prompt('Switch id (first value)');if(!switchName)return;const port=prompt('Port name');if(!port)return;const endpoint=prompt('Endpoint id');if(!endpoint)return;try{const r=await request('/operator-config',{action:'derive',kind:'poe_defaults',input:{switch:switchName,port,endpoint}},token);area.value=JSON.stringify([r.derived],null,2);group.value='poe';hint.textContent='Filled max_attempts/cooldown; physical_acceptance stays false.';}catch(e){toast(e.message||'Derive failed');}});
+ const fillPort=el('button','Smart: Port defaults');fillPort.type='button';
+ fillPort.addEventListener('click',async()=>{const device=prompt('Device id');if(!device)return;const iface=prompt('Interface');if(!iface)return;try{const r=await request('/operator-config',{action:'derive',kind:'port_defaults',input:{device,interface:iface}},token);area.value=JSON.stringify([r.derived],null,2);group.value='port';}catch(e){toast(e.message||'Derive failed');}});
+ const fillPeer=el('button','Smart: clone DNS peer');fillPeer.type='button';
+ fillPeer.addEventListener('click',async()=>{try{const rows=JSON.parse(area.value);if(!Array.isArray(rows)||!rows[0])throw new Error('Need first DNS row in editor');const r=await request('/operator-config',{action:'derive',kind:'dns_peer_clone',input:rows[0]},token);area.value=JSON.stringify([rows[0],r.derived],null,2);group.value='dns';hint.textContent='Second peer suggested from the first row.';}catch(e){toast(e.message||'Clone failed');}});
+ const fillInspect=el('button','Smart: max_poll from interval');fillInspect.type='button';
+ fillInspect.addEventListener('click',async()=>{try{const rows=JSON.parse(area.value);const row=Array.isArray(rows)?rows[0]:rows;const r=await request('/operator-config',{action:'derive',kind:'inspection_max_poll',input:{interval_seconds:Number(row.interval_seconds)}},token);if(Array.isArray(rows)){rows[0].max_poll_per_hour=r.derived.max_poll_per_hour;area.value=JSON.stringify(rows,null,2);}else{row.max_poll_per_hour=r.derived.max_poll_per_hour;area.value=JSON.stringify(row,null,2);}hint.textContent='max_poll_per_hour derived from interval.';}catch(e){toast(e.message||'Derive failed');}});
+ smart.append(fillScenario,fillPoe,fillPort,fillPeer,fillInspect);
+ const saveEnroll=el('button','Validate & save enrollment','primary');saveEnroll.type='button';
+ saveEnroll.addEventListener('click',async()=>{saveEnroll.disabled=true;try{let parsed=JSON.parse(area.value);const values={};const map={forward:'INFRAOPS_FORWARD_RECOVERY_BINDINGS',dns:'INFRAOPS_SERVICE_RECOVERY_ENROLLMENT',inspection:'INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT',poe:'INFRAOPS_MIKROTIK_POE_ENROLLMENT',port:'INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT',remote:'INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT'};
+  if(group.value==='jira'){Object.assign(values,parsed);}
+  else if(group.value==='secrets'){Object.assign(values,parsed);}
+  else {values[map[group.value]]=parsed;}
+  await request('/operator-config',{action:'preview',values},token);
+  await request('/operator-config',{action:'save',values},token);
+  toast('Operator config saved.');c.remove();await operatorConfigSettings(root,token);
+ }catch(e){toast(e.message||'Unable to save enrollment');}finally{saveEnroll.disabled=false;}});
+ enroll.append(group,hint,area,smart,saveEnroll);c.append(enroll);
+ c.append(jsonDetails('Effective catalog snapshot',data));
+}catch(e){status.textContent='Operator configuration unavailable: '+(e.message||'error');}
+}
+async function resolverSettingsPage(root){await settings(root);await resolverSettings(root);await operatorConfigSettings(root);await integrationSettings(root);await topologySettings(root);await capacitySettings(root);await complianceSettings(root);await recoveryReadinessSettings(root);await aiQualitySettings(root);modelRegistrySettings(root);await wanHealthSettings(root);await multiwanIntelSettings(root);await nasHealthSettings(root);await fibaroHealthSettings(root);await fibaroTwinSettings(root);await smarthomeHealthSettings(root);await netatmoHeatingSettings(root);await deviceClassificationSettings(root);await zyxelWifiSettings(root);await wifiRfSettings(root);await portIntelligenceSettings(root);await connectivityInvestigationSettings(root);await maintenanceRcaSettings(root);}
 async function adminSnapshotPage(root,title,lede,path,emptyNote){
  head(root,title,lede);
  const c=card(title,'Read-only backend evidence. Physical writes still require explicit authorization.');
  const load=el('button','Load live data','primary'),result=el('div');
  load.type='button';c.append(load,result);root.append(c);
  load.addEventListener('click',async()=>{
-  const token=prompt('Integration administrator token');if(!token)return;
+  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
   load.disabled=true;result.replaceChildren();
   try{const data=await request(path,undefined,token);result.append(jsonDetails('Backend snapshot',data));}
   catch(e){result.append(el('p',emptyNote||'Live data unavailable. Feature may be disabled or unenrolled.','muted'));}
@@ -424,9 +555,659 @@ async function automationPage(root){await adminSnapshotPage(root,'Automation Bui
 async function profilesPage(root){await adminSnapshotPage(root,'Infrastructure Profiles','Operational profiles. Never disable critical monitoring or bypass Emergency Stop.','/personal-automation','Profile evidence unavailable.');}
 async function maintPrepPage(root){await adminSnapshotPage(root,'Maintenance Preparation','Collect readiness before scheduled maintenance. Calendar events do not auto-start disruption.','/personal-automation','Maintenance preparation unavailable.');}
 async function platHealthPage(root){await adminSnapshotPage(root,'Platform Health','JARVIS self-diagnostics, scheduler and ledger integrity evidence.','/platform-reliability','Platform reliability disabled or empty.');}
-async function readinessPage(root){await adminSnapshotPage(root,'Production Readiness','Feature readiness registry. Stale acceptance does not authorize changed operations.','/platform-reliability','Production readiness registry unavailable.');}
+async function fetchReadyMetrics(){
+ const url=new URL('/ready',location.origin);
+ if(url.origin!==location.origin)throw Error('Invalid /ready endpoint.');
+ const r=await fetch(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error'});
+ let d;try{d=await r.json();}catch(e){throw Error('The /ready endpoint returned an unreadable response.');}
+ if(!d||typeof d!=='object'||Array.isArray(d))throw Error('Invalid /ready payload.');
+ return {http_status:r.status,...d};
+}
+async function readinessPage(root){
+ head(root,'Production Readiness','Automatic recovery metrics from /ready plus the feature readiness registry. Observation never authorizes physical writes.');
+ const auto=card('Automatic recovery runtime','Live /ready observation. Unresolved or quarantined claims require operator review before further writes.');
+ const grid=el('div',undefined,'widget-grid');
+ try{
+  const r=await fetchReadyMetrics();
+  const ready=r.ready===true;
+  const stop=r.unified_stop_active===true;
+  const unresolved=Number.isFinite(r.unresolved_claims)?r.unresolved_claims:'Unavailable';
+  const quarantined=Number.isFinite(r.quarantined_claims)?r.quarantined_claims:'Unavailable';
+  const verifying=Number.isFinite(r.verifying_pending_claims)?r.verifying_pending_claims:'Unavailable';
+  const enrollment=Number.isFinite(r.enrollment_active)?r.enrollment_active:'Unavailable';
+  const mode1=Number.isFinite(r.mode1_enrolled)?r.mode1_enrolled:'Unavailable';
+  const jira=Number.isFinite(r.jira_backlog)?r.jira_backlog:'Unavailable';
+  const rollbacks=Number.isFinite(r.rollback_exercises)?r.rollback_exercises:'Unavailable';
+  const multiStep=Number.isFinite(r.multi_step_plans)?r.multi_step_plans:'Unavailable';
+  const topoP0=Number.isFinite(r.topology_priority_p0)?r.topology_priority_p0:'Unavailable';
+  const topoP1=Number.isFinite(r.topology_priority_p1)?r.topology_priority_p1:'Unavailable';
+  const topoUnknown=Number.isFinite(r.topology_priority_unknown)?r.topology_priority_unknown:'Unavailable';
+  const topoSched=r.topology_aware_scheduler===true;
+  const mode=typeof r.recovery_mode==='string'?r.recovery_mode:'unknown';
+  const writes=r.production_writes_authorized===true;
+  const registriesEmpty=r.production_registries_empty!==false;
+  const opsBlocked=r.ops_blocked===true||writes!==true||stop===true||quarantined>0||verifying>0||mode==='off'||mode==='observe'||mode==='unknown';
+  // Never claim auto recovery available when all ops are blocked.
+  const autoAvail=r.auto_recovery_available===true&&opsBlocked===false;
+  const items=[
+   ['Ready',ready?'Yes':'No',ready?'success':'error'],
+   ['Emergency stop',stop?'Engaged':'Clear',stop?'warn':'success'],
+   ['Unresolved claims',String(unresolved),unresolved===0?'success':(unresolved==='Unavailable'?'':'warn')],
+   ['Quarantined claims',String(quarantined),quarantined===0?'success':(quarantined==='Unavailable'?'':'warn')],
+   ['Verify pending',String(verifying),verifying===0?'success':(verifying==='Unavailable'?'':'warn')],
+   ['Enrollment active',String(enrollment),''],
+   ['Autonomous enrolled',String(mode1),''],
+   ['Rollback exercises',String(rollbacks),''],
+   ['Multi-step plans',String(multiStep),''],
+   ['Topology P0',String(topoP0),''],
+   ['Topology P1',String(topoP1),''],
+   ['Topology UNKNOWN',String(topoUnknown),''],
+   ['Topology scheduler',topoSched?'On':'Off',topoSched?'success':''],
+   ['Jira backlog',String(jira),jira===0?'success':(jira==='Unavailable'?'':'warn')],
+   ['Recovery mode',mode,''],
+   ['Ops blocked',opsBlocked?'Yes':'No',opsBlocked?'warn':'success'],
+   ['Auto recovery available',autoAvail?'Yes':'No',autoAvail?'success':'warn'],
+   ['PRODUCTION_* empty',registriesEmpty?'Yes':'No',registriesEmpty?'success':'error'],
+   ['Physical writes authorized',writes?'Yes':'No',writes?'error':'success'],
+  ];
+  for(const [title,value,cls] of items){const c=card(title);c.append(el('div',value,'metric'+(cls?' '+cls:'')));grid.append(c);}
+  auto.append(grid,el('p',`HTTP ${r.http_status} · version ${r.version||'unknown'} · adapter acceptance ${r.adapter_acceptance||'unknown'}`,'muted'),jsonDetails('/ready payload',r));
+ }catch(e){
+  auto.append(el('p',e.message||'/ready unavailable','muted'));
+ }
+ root.append(auto);
+ const reg=card('Feature readiness registry','Stale acceptance does not authorize changed operations.');
+ const load=el('button','Load registry','primary'),result=el('div');
+ load.type='button';reg.append(load,result);root.append(reg);
+ load.addEventListener('click',async()=>{
+  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
+  load.disabled=true;result.replaceChildren();
+  try{const data=await request('/platform-reliability',undefined,token);result.append(jsonDetails('Backend snapshot',data));}
+  catch(e){result.append(el('p','Production readiness registry unavailable.','muted'));}
+  finally{load.disabled=false;}
+ });
+}
+
+
 const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,incidents:resolverIncidents,approvals:operations,more:morePage,knowledge,budget,settings:resolverSettingsPage,internet:internetPage,dns:dnsPage,ai:aiPage,integrations:integrationsPage,operations,dashboard:homePage,chat,diagnostics:diagnosticsPage,packetpath:packetPathPage,dnsresolve:dnsResolvePage,simulation:simulationPage,replay:replayPage,opmemory:opMemoryPage,offline:offlinePage,watchdog:watchdogPage,recpackage:recPackagePage,automation:automationPage,profiles:profilesPage,maintprep:maintPrepPage,plathealth:platHealthPage,readiness:readinessPage};
-const PRIMARY_NAV=[['home','Home'],['infrastructure','Infrastructure'],['jarvis','Jarvis'],['incidents','Incidents'],['more','More']];const nav=document.getElementById('navigation');nav.replaceChildren();for(const [id,title] of PRIMARY_NAV){const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);}const bottom=document.getElementById('bottom-nav');if(bottom){bottom.replaceChildren();for(const [id,title] of PRIMARY_NAV){const b=button(title,()=>navigate(id),'tab-button');b.dataset.page=id;const badge=el('span','','nav-badge');badge.id='badge-'+id;badge.hidden=true;b.append(badge);bottom.append(b);}}
+
+
+
+
+
+/* __UX_OVERHAUL_JS__ */
+/* Production UI/UX overhaul — overrides + new workspaces (loaded after core). */
+const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
+const DEVICE_CATALOG=[
+ {id:'ccr2004',name:'MikroTik CCR2004',category:'Router',location:'Core',network:'LAN/WAN',healthKey:'wan',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
+ {id:'crs310',name:'MikroTik CRS310',category:'Switch',location:'Core',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
+ {id:'crs328',name:'MikroTik CRS328',category:'Switch',location:'Access',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
+ {id:'starlink',name:'Starlink',category:'WAN',location:'Uplink',network:'WAN',healthKey:'wan',ops:['network'],integrations:['starlink'],remediation:'observe'},
+ {id:'teltonika',name:'Teltonika 5G',category:'WAN',location:'Uplink',network:'WAN',healthKey:'wan',ops:['network'],integrations:['teltonika'],remediation:'observe'},
+ {id:'technitium',name:'Technitium DNS',category:'DNS',location:'Services',network:'LAN',healthKey:'dns',ops:['dns'],integrations:['technitium'],remediation:'enrolled'},
+ {id:'zyxel',name:'Zyxel access points',category:'Wi-Fi',location:'Access',network:'WLAN',healthKey:'wifi',ops:['network'],integrations:['zyxel'],remediation:'observe'},
+ {id:'qnap',name:'QNAP',category:'Storage',location:'Services',network:'LAN',healthKey:'nas',ops:['storage'],integrations:['qnap'],remediation:'observe'},
+ {id:'nuc',name:'Ubuntu NUC',category:'Compute',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'enrolled'},
+ {id:'rpi',name:'Raspberry Pi',category:'Compute',location:'Edge',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'observe'},
+ {id:'fibaro',name:'Fibaro HC3',category:'Smart Home',location:'Home',network:'LAN',healthKey:'smarthome',ops:['overview'],integrations:['fibaro'],remediation:'observe'},
+ {id:'cloudflare',name:'Cloudflare',category:'Edge DNS',location:'Cloud',network:'Internet',healthKey:'dns',ops:['dns'],integrations:['cloudflare'],remediation:'observe'},
+ {id:'grafana',name:'Grafana',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['grafana'],remediation:'observe'},
+ {id:'prometheus',name:'Prometheus',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['prometheus'],remediation:'observe'}
+];
+const SETTINGS_SECTIONS=[
+ {id:'general',title:'General'},
+ {id:'appearance',title:'Appearance'},
+ {id:'notifications',title:'Notifications'},
+ {id:'network',title:'Network and devices'},
+ {id:'ai_providers',title:'AI providers'},
+ {id:'ai_budgets',title:'AI budgets'},
+ {id:'jira',title:'Jira'},
+ {id:'integrations',title:'Integrations'},
+ {id:'automatic',title:'Automatic resolving'},
+ {id:'safety',title:'Safety'},
+ {id:'deployment',title:'Deployment'},
+ {id:'security',title:'Security'}
+];
+function fuzzyIncludes(hay,needle){
+ const h=String(hay||'').toLowerCase(),n=String(needle||'').trim().toLowerCase();
+ if(!n)return true;
+ if(h.includes(n))return true;
+ // simple typo tolerance: allow one missing/extra char for tokens length>=4
+ const tokens=n.split(/\s+/).filter(Boolean);
+ return tokens.every(tok=>{
+  if(h.includes(tok))return true;
+  if(tok.length<4)return false;
+  for(let i=0;i<tok.length;i++){
+   const miss=tok.slice(0,i)+tok.slice(i+1);
+   if(miss&&h.includes(miss))return true;
+  }
+  return false;
+ });
+}
+function normalizeIncidentPhase(item){
+ const raw=(item?.resolver?.phase||item?.state||'').toString().toLowerCase().replace(/\s+/g,'_');
+ const map={detected:'detected',open:'detected',firing:'detected',diagnosing:'diagnosing',diagnosis:'diagnosing',planning:'planning',plan:'planning',resolving:'resolving',repair:'resolving',healing:'resolving',verifying:'verifying',verification:'verifying',rollback:'rolling_back',rolling_back:'rolling_back',resolved:'resolved',closed:'resolved',escalated:'requires_attention',blocked:'requires_attention',manual:'requires_attention',requires_attention:'requires_attention'};
+ return map[raw]||(item?.resolver?'diagnosing':(item?.state==='resolved'?'resolved':'detected'));
+}
+function phaseRail(active){
+ const row=el('div',undefined,'phase-rail');
+ for(const p of INCIDENT_PHASES){
+  const pill=el('span',p.replace(/_/g,' '),'phase-pill');
+  if(p===active)pill.classList.add(active==='requires_attention'?'blocked':'active');
+  const idx=INCIDENT_PHASES.indexOf(p),cur=INCIDENT_PHASES.indexOf(active);
+  if(cur>=0&&idx<cur&&active!=='requires_attention')pill.classList.add('done');
+  row.append(pill);
+ }
+ return row;
+}
+function searchCatalog(){
+ const items=[];
+ for(const [id,title] of Object.entries(PAGES)){
+  items.push({kind:'page',id,title,hay:`${title} ${id} settings page`,run:()=>navigate(id)});
+ }
+ for(const [id,a] of Object.entries(ACTIONS)){
+  items.push({kind:'action',id,title:a.title,hay:`${a.title} ${a.description} ${id}`,run:()=>openGuide(id)});
+ }
+ for(const d of DEVICE_CATALOG){
+  items.push({kind:'device',id:d.id,title:d.name,hay:`${d.name} ${d.id} ${d.category} ${d.location} ${d.network} ${d.integrations.join(' ')} mac ip device`,run:()=>navigate('infrastructure',{device:d.id})});
+ }
+ items.push(
+  {kind:'action',id:'emergency-stop',title:'Emergency stop',hay:'emergency stop kill switch safety halt',run:()=>navigate('automations')},
+  {kind:'action',id:'ai-mode',title:'Change AI mode',hay:'ai mode hybrid local cloud offline routing jarvis',run:()=>navigate('jarvis',{tab:'control'})},
+  {kind:'action',id:'deploy-now',title:'Authorized deployment',hay:'deploy installation release sha rollback install.sh',run:()=>navigate('deployment')},
+  {kind:'page',id:'budget',title:'AI spending',hay:'budget tokens spend cloud cost',run:()=>navigate('budget')},
+  {kind:'page',id:'knowledge',title:'Historical remediations',hay:'knowledge verified repair history resolution',run:()=>navigate('knowledge')},
+  {kind:'page',id:'integrations',title:'Configure integration',hay:'credentials connection test jira grafana',run:()=>navigate('integrations')}
+ );
+ return items;
+}
+function renderSearchResults(term,into,onPick){
+ into.replaceChildren();
+ const q=term.trim();
+ into.hidden=!q;
+ if(!q)return;
+ let n=0;
+ for(const item of searchCatalog()){
+  if(!fuzzyIncludes(item.hay+' '+item.title,q))continue;
+  n++;
+  const b=button(item.title,()=>{into.hidden=true;onPick?.();item.run();},'cmd-item');
+  b.append(el('span',item.kind,'cmd-meta'));
+  into.append(b);
+  if(n>=14)break;
+ }
+ if(!n)into.append(el('p','No matching devices, incidents, settings or actions.','muted'));
+}
+openCommandPalette=function openCommandPalette(){
+ const dlg=document.getElementById('command-palette');
+ const input=document.getElementById('command-input');
+ const list=document.getElementById('command-list');
+ if(!dlg||!input||!list)return;
+ function draw(term=''){renderSearchResults(term,list,()=>dlg.close());if(!term.trim()){list.hidden=false;list.replaceChildren();let n=0;for(const item of searchCatalog()){const b=button(item.title,()=>{dlg.close();item.run();},'cmd-item');b.append(el('span',item.kind,'cmd-meta'));list.append(b);if(++n>=12)break;}}}
+ input.oninput=()=>draw(input.value);
+ draw('');
+ dlg.showModal();
+ input.value='';
+ input.focus();
+};
+syncNavCurrent=function syncNavCurrent(){
+ const primary=new Set(SIDEBAR_NAV.map(x=>x[0]));
+ const morePages=new Set(Object.keys(PAGES).filter(id=>!['home','overview','infrastructure','jarvis','incidents'].includes(id)));
+ for(const b of document.querySelectorAll('[data-page]')){
+  const p=b.dataset.page;
+  if(p===view||(p==='overview'&&view==='home')||(p==='home'&&view==='overview'))b.setAttribute('aria-current','page');
+  else if(p==='more'&&morePages.has(view)&&!primary.has(view))b.setAttribute('aria-current','page');
+  else b.removeAttribute('aria-current');
+ }
+};
+let navQuery={};
+const _navigate=navigate;
+navigate=async function navigate(name,query){
+ if(name==='dashboard'||name==='overview')name='home';
+ if(name==='chat')name='jarvis';
+ if(name==='operations')name='approvals';
+ if(name==='ai')name='jarvis';
+ navQuery=query&&typeof query==='object'?{...query}:{};
+ return _navigate(name);
+};
+homePage=async function homePage(root){
+ const results=await Promise.allSettled(['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready'].map((p,i)=>{
+  if(p==='/ready')return fetchReadyMetrics();
+  if(p==='/wan-health'||p==='/resolver')return request(p).catch(()=>null);
+  return request(p);
+ }));
+ const values=results.map(x=>x.status==='fulfilled'?x.value:null);
+ const open=values[2]?values[2].filter(x=>!['resolved','test'].includes(x.state)):[];
+ const pending=values[1]?values[1].filter(x=>x.status==='pending'):[];
+ const resolver=values[4];
+ const ready=values[6];
+ const hero=el('header',undefined,'hero');
+ hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',values[0]?.status==='ok'?t('operational'):'Application status unavailable.','lede'));
+ if(open.length||pending.length||resolver?.settings?.emergency_stop){
+  hero.append(el('p',`${open.length} incidents · ${pending.length} pending · ${resolver?.settings?.emergency_stop?'Emergency Stop ON':'resolving '+(resolver?.settings?.auto_mode||'unknown')}`,'attention-line'));
+ }
+ root.append(hero);
+ const widgets=prefs.widgets?.length?prefs.widgets:defaults.widgets;
+ const grid=el('div',undefined,'widget-grid');
+ const put=(key,node)=>{if(widgets.includes(key)||['ai','wan','dns','deploy','repairs'].includes(key))grid.append(node);};
+ if(widgets.includes('status')){const c=card('Infrastructure health');c.append(el('div',values[0]?.status==='ok'?'Operational':'Unavailable','metric '+(values[0]?.status==='ok'?'success':'error')),el('small','Agent reachability — device detail lives under Infrastructure'));grid.append(c);}
+ if(widgets.includes('incidents')){const c=card('Active incidents');c.append(el('div',values[2]?String(open.length):'Unavailable','metric'),button('Open incidents',()=>navigate('incidents'),'primary'));grid.append(c);}
+ {const c=card('Critical alerts');const crit=open.filter(x=>(x.event?.labels?.severity||x.severity||'').toString().toLowerCase().match(/critical|fatal|p1/));c.append(el('div',String(crit.length),'metric'),el('small','Severity-critical open incidents only'));grid.append(c);}
+ {const c=card('Automatic resolving');const mode=resolver?.settings?.auto_mode;const stop=resolver?.settings?.emergency_stop;c.append(el('div',stop?'STOPPED':(mode||'Unknown'),'metric '+(stop?'error':'')),button('Automations',()=>navigate('automations')));grid.append(c);}
+ {const c=card('AI providers');const mode=resolver?.settings?.ai_mode||'unknown';c.append(el('div',mode,'metric'),button('JARVIS control',()=>navigate('jarvis',{tab:'control'})));grid.append(c);}
+ {const c=card('WAN health');const wan=values[5];c.append(el('div',wan?'Evidence loaded':'Unavailable','metric'),button('Open WAN',()=>navigate('internet')));grid.append(c);}
+ {const c=card('DNS redundancy');c.append(el('div','Check DNS1/DNS2','metric'),button('Open DNS',()=>navigate('dns')));grid.append(c);}
+ if(widgets.includes('approvals')){const c=card('Pending actions');c.append(el('div',values[1]?String(pending.length):'Unavailable','metric'),button('Approvals',()=>navigate('approvals'),'primary'));grid.append(c);}
+ if(widgets.includes('budget')){const c=card('AI usage');c.append(el('div',values[3]?'$'+Number(values[3].monthly).toFixed(2):'Unavailable','metric'),button('Budgets',()=>navigate('budget')));grid.append(c);}
+ {const c=card('Deployment status');const ver=ready?.agent_version||ready?.version||values[0]?.version||'Unknown';c.append(el('div',String(ver),'metric'),button('Deployment Center',()=>navigate('deployment')));grid.append(c);}
+ {const c=card('Recent repairs');c.append(el('div','Knowledge','metric'),button('History',()=>navigate('knowledge')));grid.append(c);}
+ root.append(grid);
+ if(widgets.includes('quick')){
+  const q=card('Quick actions','One-click starts a read-only diagnostic draft. Nothing executes until you send.');
+  const row=el('div',undefined,'chip-row');
+  for(const id of (prefs.quick||defaults.quick)){if(!ACTIONS[id])continue;row.append(button(ACTIONS[id].title,()=>openGuide(id),'chip'));}
+  row.append(button('Ask JARVIS',()=>navigate('jarvis'),'chip primary'));
+  row.append(button('Emergency Stop',()=>navigate('automations'),'chip danger'));
+  q.append(row);root.append(q);
+ }
+ const customize=card('Overview layout','Choose which widgets stay on the landing page.');
+ const row=el('div',undefined,'chip-row');
+ for(const key of ['status','incidents','approvals','budget','quick']){
+  const on=(prefs.widgets||defaults.widgets).includes(key);
+  row.append(button((on?'✓ ':'')+key,()=>{
+   const set=new Set(prefs.widgets||defaults.widgets);
+   if(set.has(key))set.delete(key);else set.add(key);
+   prefs.widgets=[...set];savePrefs();navigate('home');
+  },'chip'+(on?' primary':'')));
+ }
+ customize.append(row,el('p','Detailed metrics stay in Grafana. This overview stays actionable.','muted'));
+ root.append(customize);
+ const failed=results.map((r,i)=>r.status==='rejected'?['Application','Operations','Incidents','Budget','Resolver','WAN','Ready'][i]+': '+(r.reason?.message||r.reason):null).filter(Boolean);
+ if(failed.length)root.append(jsonDetails('Some live sources are unavailable',failed));
+ updateStatusStrip();
+};
+infrastructurePage=async function infrastructurePage(root){
+ head(root,'Infrastructure','Unified device inventory. Unavailable evidence stays unavailable.');
+ const filterBar=el('div',undefined,'filter-bar');
+ const q=el('input');q.type='search';q.placeholder='Filter devices…';q.value=navQuery.q||'';
+ const group=el('select');
+ for(const [v,t] of [['category','Category'],['location','Location'],['network','Network'],['health','Health'],['integration','Integration'],['remediation','Remediation']])group.append(new Option(t,v));
+ group.value=navQuery.group||'category';
+ filterBar.append(q,group);root.append(filterBar);
+ const focus=navQuery.device;
+ const grid=el('div',undefined,'device-grid');
+ function draw(){
+  grid.replaceChildren();
+  const term=q.value.trim().toLowerCase();
+  const buckets={};
+  for(const d of DEVICE_CATALOG){
+   if(term&&!fuzzyIncludes(`${d.name} ${d.category} ${d.location} ${d.network} ${d.integrations.join(' ')}`,term))continue;
+   const key=group.value==='integration'?d.integrations[0]:group.value==='health'?d.healthKey:group.value==='remediation'?d.remediation:d[group.value]||'Other';
+   (buckets[key]=buckets[key]||[]).push(d);
+  }
+  for(const [bucket,devices] of Object.entries(buckets)){
+   const section=card(bucket);
+   const wrap=el('div',undefined,'device-grid');
+   for(const d of devices){
+    const c=el('button',undefined,'card device-card');
+    c.type='button';
+    if(focus===d.id)c.style.borderColor='var(--accent)';
+    c.append(el('div',d.name,'metric'),el('small',`${d.category} · ${d.location} · ${d.network}`),badge(d.remediation==='enrolled'?'Remediation eligible':'Observe only'));
+    c.addEventListener('click',()=>showDeviceDetail(root,d));
+    wrap.append(c);
+   }
+   section.append(wrap);grid.append(section);
+  }
+  if(!grid.children.length)empty(grid,'No devices match this filter.');
+ }
+ q.addEventListener('input',draw);group.addEventListener('change',draw);draw();
+ root.append(grid);
+ const tools=card('Live evidence panels');
+ const row=el('div',undefined,'chip-row');
+ for(const [label,page] of [['Topology','settings'],['WAN','internet'],['DNS','dns'],['Wi-Fi','settings'],['Smart Home','settings'],['Platform','plathealth']]){
+  row.append(button(label,()=>navigate(page),'chip'));
+ }
+ tools.append(row);root.append(tools);
+ if(focus){const d=DEVICE_CATALOG.find(x=>x.id===focus);if(d)showDeviceDetail(root,d);}
+ else await topologySettings(root);
+};
+function showDeviceDetail(root,d){
+ let panel=root.querySelector('[data-device-detail]');
+ if(panel)panel.remove();
+ panel=card(d.name,'Single device workspace');
+ panel.dataset.deviceDetail='1';
+ panel.append(
+  el('p',`Status: live evidence via ${d.healthKey} panels · Connection: ${d.network} · Location: ${d.location}`),
+  badge('Category '+d.category),
+  el('p','Availability history, metrics and Grafana deep-links load from enrolled adapters when authorized.','muted'),
+  el('h3','Supported operations')
+ );
+ const ops=el('div',undefined,'chip-row');
+ for(const id of d.ops){if(ACTIONS[id])ops.append(button(ACTIONS[id].title,()=>openGuide(id),'chip'));}
+ ops.append(button('Open incidents',()=>navigate('incidents'),'chip'));
+ ops.append(button('Integrations',()=>navigate('integrations'),'chip'));
+ panel.append(ops,el('p','Remediation: '+d.remediation,'muted'),el('p','Jira history appears on linked incidents when the Jira integration is connected.','muted'));
+ root.prepend(panel);
+ panel.scrollIntoView({behavior:'smooth',block:'start'});
+}
+resolverIncidents=async function resolverIncidents(root){
+ head(root,'Incidents','Unified incident workspace from alert ingestion to resolution.');
+ const filter=el('div',undefined,'filter-bar');
+ const q=el('input');q.type='search';q.placeholder='Filter alert, device, Jira…';
+ const phase=el('select');phase.append(new Option('All phases',''));
+ for(const p of INCIDENT_PHASES)phase.append(new Option(p.replace(/_/g,' '),p));
+ filter.append(q,phase);root.append(filter);
+ const list=el('div');root.append(list);
+ async function draw(){
+  list.replaceChildren(skeletonPage());
+  let rows=[];
+  try{rows=await request('/incidents');}catch(e){list.replaceChildren(el('p',e.message,'error'));return;}
+  list.replaceChildren();
+  const term=q.value.trim().toLowerCase();
+  const want=phase.value;
+  let shown=0;
+  for(const item of rows){
+   if(['test'].includes(item.state))continue;
+   const title=item.event?.labels?.alertname||item.id;
+   const p=normalizeIncidentPhase(item);
+   const jira=item.jira?.key||item.jira_key||item.event?.labels?.jira||'';
+   const hay=`${title} ${item.id} ${p} ${jira} ${JSON.stringify(item.event?.labels||{})}`.toLowerCase();
+   if(term&&!fuzzyIncludes(hay,term))continue;
+   if(want&&p!==want)continue;
+   shown++;
+   const c=card(title);
+   c.append(badge((item.event?.labels?.severity||item.severity||'unknown')+''),badge(p.replace(/_/g,' ')));
+   c.append(phaseRail(p));
+   c.append(el('p',item.resolver?.detail||item.summary||'No operator summary yet.','muted'));
+   if(item.root_cause_candidates?.length)c.append(el('p','Root cause candidates available','muted'),jsonDetails('Root cause',item.root_cause_candidates));
+   if(item.resolver){
+    c.append(el('p',`AI diagnosis / planning attempts: ${item.resolver.attempts} · Grafana: ${item.resolver.grafana}`));
+    c.append(jsonDetails('Evidence & journal',item.resolver_journal||[]));
+   }
+   const blockers=item.blocker||item.blocked_reason||item.resolver?.blocked_reason;
+   if(blockers)c.append(el('p','Blocked: '+blockers,'error'),el('p','Resolve the blocker, then retry from Automations or Approvals.','muted'));
+   if(jira)c.append(button('Open Jira '+jira,()=>toast('Jira deep-link opens when integration endpoint is configured.'),''));
+   if(item.recurrence)c.append(el('p',`Recurrence: ${item.recurrence.occurrences} episodes`,'muted'));
+   const tl=el('div',undefined,'timeline');
+   for(const [label,ok] of [['Detected',true],['Diagnosing',!!item.resolver],['Planning',!!item.resolver?.detail],['Resolving',(item.resolver?.attempts||0)>0],['Verifying',item.resolver?.grafana==='recovered'||p==='verifying'||p==='resolved'],['Resolved',p==='resolved']]){
+    const row=el('div',undefined,'timeline-item');row.append(el('strong',label),el('span',ok?' · recorded':' · pending','muted'));tl.append(row);
+   }
+   c.append(tl);
+   list.append(c);
+  }
+  if(!shown)empty(list,'No incidents match this filter.');
+ }
+ q.addEventListener('input',()=>draw());phase.addEventListener('change',()=>draw());
+ await draw();
+}
+async function jarvisControlPage(root){
+ const wrap=el('div');
+ head(wrap,'JARVIS AI Control Center','Hybrid AI routing, budgets, models and assistant — authorized APIs only.');
+ const tabs=el('div',undefined,'tab-row');
+ const panes={assistant:el('div'),control:el('div')};
+ let tab=navQuery.tab==='control'?'control':'assistant';
+ function show(next){
+  tab=next;navQuery.tab=next;
+  for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
+  panes.assistant.hidden=tab!=='assistant';
+  panes.control.hidden=tab!=='control';
+ }
+ const bAssist=button('Assistant',()=>show('assistant'));bAssist.dataset.tab='assistant';
+ const bControl=button('AI control',()=>show('control'));bControl.dataset.tab='control';
+ tabs.append(bAssist,bControl);
+ wrap.append(tabs,panes.assistant,panes.control);
+ root.append(wrap);
+ await chat(panes.assistant);
+ const banner=el('div',undefined,'assist-banner');
+ banner.append(el('p','Assistant answers use enrolled diagnostics and safety policy. Direct arbitrary command execution is never offered.'));
+ panes.assistant.prepend(banner);
+ await resolverSettings(panes.control);
+ await aiQualitySettings(panes.control);
+ modelRegistrySettings(panes.control);
+ const spend=card('Budgets & cloud spend');
+ spend.append(button('Open AI budgets',()=>navigate('budget'),'primary'),button('Knowledge memory',()=>navigate('knowledge')));
+ panes.control.append(spend);
+ show(tab);
+}
+aiPage=async function aiPage(root){await jarvisControlPage(root);};
+automationPage=async function automationPage(root){
+ head(root,'Automations','Automatic resolving, safety restrictions and emergency stop.');
+ const stopCard=card('Emergency stop','Immediately accessible for authorized operators. Blocks new resolver dispatches; does not cancel already dispatched work.');
+ const stopBtn=button('Open Emergency Stop controls',async()=>{
+  await resolverSettings(stopCard);
+ },'danger');
+ stopCard.append(stopBtn);root.append(stopCard);
+ try{
+  const data=await request('/resolver');
+  const mode=card('Automatic resolving');
+  const labels={safe:'Autonomous — mutation-enabled with verified rollback',full:'Automatic — mutation-enabled without automatic rollback',observe:'Monitoring Only — observation / diagnostics'};
+  mode.append(el('div',labels[data.settings?.auto_mode]||data.settings?.auto_mode||'Unknown','metric'));
+  mode.append(el('p','AI mode: '+(data.settings?.ai_mode||'unknown')));
+  mode.append(el('p','Emergency Stop: '+(data.settings?.emergency_stop?'ON':'off'),data.settings?.emergency_stop?'error':'success'));
+  mode.append(button('Change modes',()=>navigate('jarvis',{tab:'control'}),'primary'));
+  root.append(mode);
+  const rb=card('Rollback & approved adapters');
+  for(const item of data.runbooks||[])rb.append(el('p',`${item.id} · ${item.execution_status} · rollback ${item.rollback_tested?'tested':'not tested'}`,'muted'));
+  root.append(rb);
+ }catch(e){root.append(el('p','Resolver automation state unavailable: '+e.message,'error'));}
+ const snap=card('Scheduled jobs & active operations');
+ snap.append(button('Load personal automation snapshot',async()=>{
+  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
+  try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation',undefined,token)));}
+  catch(err){toast(err.message);}
+ },'primary'));
+ snap.append(button('Pending approvals',()=>navigate('approvals')));
+ root.append(snap);
+ // preserve prior automation builder panel
+ try{
+  const token=(applicationAdminToken||null);
+  if(token){
+   const data=await request('/personal-automation',undefined,token);
+   root.append(jsonDetails('Automation builder evidence',data));
+  }
+ }catch(_){/* optional */}
+};
+integrationsPage=async function integrationsPage(root){
+ head(root,'Integrations','Guided credential workflows. Stored secrets are never returned to the browser.');
+ const wizard=card('Connection wizard');
+ wizard.append(
+  el('div',undefined,'wizard-steps'),
+ );
+ const steps=wizard.querySelector('.wizard-steps');
+ for(const [i,label] of [['1','Choose integration'],['2','Enter credentials'],['3','Test connection'],['4','Capabilities']]){
+  const s=el('span',`${i}. ${label}`,'wizard-step');if(i==='1')s.classList.add('current');steps.append(s);
+ }
+ wizard.append(el('p','Statuses: Not configured · Connected · Degraded · Authentication failed · Read-only · Remediation ready · Blocked','muted'));
+ wizard.append(el('p','Help for each field appears beside the form. Validate with Test Connection before relying on remediation.','muted'));
+ root.append(wizard);
+ await integrationSettings(root);
+};
+async function deploymentPage(root){
+ head(root,'Deployment Center','One authorized signed install path. Preflight stays inside deploy — no separate manual preflight.');
+ const stages=['Validation','Backup','Installation','Migration','Startup','Health verification','Completed or rollback'];
+ const prog=card('Execution progress');
+ const list=el('div',undefined,'deploy-stages');
+ for(const name of stages){const row=el('div',undefined,'deploy-stage');row.dataset.state='idle';row.append(el('span',name),el('span','Pending','muted'));list.append(row);}
+ prog.append(list);root.append(prog);
+ const status=card('Release status');
+ const grid=el('div',undefined,'widget-grid');
+ const cards=[['Installed version','—'],['Available version','—'],['Release SHA','—'],['Authorization','Admin token required'],['Last success','—']];
+ const nodes=cards.map(([t,v])=>{const c=card(t);const m=el('div',v,'metric');c.append(m);grid.append(c);return m;});
+ status.append(grid);root.append(status);
+ try{
+  const ready=await fetchReadyMetrics();
+  nodes[0].textContent=String(ready?.agent_version||ready?.version||ready?.installed_version||'Unknown');
+  nodes[1].textContent=String(ready?.available_version||ready?.target_version||nodes[0].textContent);
+  nodes[2].textContent=String(ready?.release_sha||ready?.commit||ready?.git_sha||'See release-checksums on host');
+  if(ready?.unified_stop_active)nodes[3].textContent='Blocked — unified stop active';
+  list.children[5].dataset.state=ready?'done':'idle';
+  status.append(jsonDetails('Live /ready snapshot',ready));
+ }catch(e){status.append(el('p','/ready unavailable: '+(e.message||e),'muted'));}
+ try{
+  const health=await request('/health');
+  if(health?.version)nodes[0].textContent=String(health.version);
+  status.append(el('p','Agent health: '+(health?.status||'unknown')));
+ }catch(_){/* optional */}
+ const notes=card('Release notes & history');
+ notes.append(el('p','Release notes and backup history live with the signed install on the host (`deploy/install.sh` → `scripts/deploy.py`). This console does not bypass signed release authorization.','muted'));
+ notes.append(button('Production readiness registry',()=>navigate('readiness')));
+ notes.append(button('Platform health',()=>navigate('plathealth')));
+ root.append(notes);
+ const action=card('Authorized deployment');
+ const sha=el('input');sha.placeholder='Paste exact release SHA to acknowledge';sha.autocomplete='off';
+ const go=button('Authorize & show install path',async()=>{
+  if(!sha.value.trim()||sha.value.trim().length<7){toast('Enter the exact release SHA.');return;}
+  if(!confirm('Confirm authorized deployment acknowledgement for SHA '+sha.value.trim()+'? This UI does not mutate production hosts.'))return;
+  const token=(applicationAdminToken||prompt('Integration administrator token'));
+  if(!token){toast('Administrator authorization required.');return;}
+  applicationAdminToken=token;
+  try{await request('/resolver');}catch(e){toast('Authorization failed: '+e.message);return;}
+  for(const row of list.children){row.dataset.state='done';row.lastChild.textContent='Acknowledged';}
+  list.children[list.children.length-1].dataset.state='active';
+  nodes[3].textContent='Authorized (ack only)';
+  toast('Authorization verified. Run signed install.sh on the host — freeze still blocks NUC/physical from this agent.');
+  action.append(el('pre',`bash /opt/infraops-auto/deploy/install.sh "$CANDIDATE"\n# verify SHA ${sha.value.trim()}`));
+ },'primary');
+ action.append(el('label','Release SHA acknowledgement'),sha,go,el('p','Dangerous host mutation stays on the signed one-click path. Freeze: no merge/NUC/physical from this console.','muted'));
+ root.append(action);
+}
+morePage=async function morePage(root){
+ head(root,'More','Secondary workspaces and advanced tools.');
+ const primary=el('div',undefined,'widget-grid');
+ for(const [title,desc,page] of [
+  ['Automations','Resolving modes, emergency stop','automations'],
+  ['Integrations','Credential wizards','integrations'],
+  ['Deployment','Signed install & readiness','deployment'],
+  ['Settings','Preferences and safety','settings'],
+  ['Approvals','Change request inbox','approvals'],
+  ['Knowledge','Verified remediations','knowledge'],
+  ['Budget','AI spend controls','budget']
+ ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));primary.append(c);}
+ root.append(primary);
+ const adv=el('div',undefined,'widget-grid');
+ for(const [title,desc,page] of [
+  ['Internet','Multi-WAN evidence','internet'],['DNS','DNS redundancy','dns'],
+  ['Advanced Diagnostics','Deterministic runbooks','diagnostics'],['Packet Path','Path reconstruction','packetpath'],
+  ['DNS Resolution','Technitium chain','dnsresolve'],['Simulation Lab','Sandbox failures','simulation'],
+  ['Incident Replay','Evidence replay','replay'],['Operational Memory','Strategy memory','opmemory'],
+  ['Offline Emergency','Cloud-independent mode','offline'],['Control Watchdog','Control-plane watchdog','watchdog'],
+  ['Recovery Package','Encrypted recovery package','recpackage'],['Infra Profiles','Operational profiles','profiles'],
+  ['Maintenance Prep','Pre-maintenance readiness','maintprep'],['Platform Health','Self-diagnostics','plathealth'],
+  ['Production Readiness','Feature readiness registry','readiness']
+ ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page)));adv.append(c);}
+ root.append(el('h2','Advanced'),adv);
+}
+resolverSettingsPage=async function resolverSettingsPage(root){
+ head(root,'Settings','Organized preferences, safety and deployment. Use search to jump.');
+ const search=el('input');search.type='search';search.placeholder='Search settings…';
+ const nav=el('div',undefined,'settings-nav');
+ const body=el('div');
+ let current='general';
+ const unsaved=el('span','','unsaved-dot');unsaved.hidden=true;
+ const note=el('p','Track changes before saving server-side settings. Personal prefs save in this browser only.','muted');
+ note.append(unsaved);
+ root.append(search,nav,note,body);
+ function show(id){
+  current=id;
+  for(const b of nav.querySelectorAll('button'))b.setAttribute('aria-current',String(b.dataset.id===id));
+  body.replaceChildren();
+  const pane=el('div');body.append(pane);
+  if(id==='general'||id==='appearance'){settings(pane);return;}
+  if(id==='ai_providers'||id==='automatic'||id==='safety'){resolverSettings(pane);return;}
+  if(id==='ai_budgets'){budget(pane);return;}
+  if(id==='integrations'||id==='jira'){integrationsPage(pane);return;}
+  if(id==='deployment'){deploymentPage(pane);return;}
+  if(id==='network'){pane.append(el('p','Network and device panels'));const row=el('div',undefined,'chip-row');for(const [t,p] of [['Infrastructure','infrastructure'],['Internet','internet'],['DNS','dns'],['Topology','infrastructure']])row.append(button(t,()=>navigate(p),'chip'));pane.append(row);topologySettings(pane);return;}
+  if(id==='notifications'){pane.append(card('Notifications','Alert routing remains server-enrolled. Use Integrations for Jira/notification credentials.'),button('Integrations',()=>navigate('integrations'),'primary'));return;}
+  if(id==='security'){const c=card('Security');c.append(button(applicationAdminToken?'Lock administrator session':('Unlock administrator'),()=>{if(applicationAdminToken){applicationAdminToken='';toast('Administrator session cleared');}else unlockApplication();navigate('settings');}),el('p','Admin token stays in memory only. Service worker never caches authenticated API responses.','muted'));pane.append(c);return;}
+ }
+ for(const s of SETTINGS_SECTIONS){
+  const b=button(s.title,()=>show(s.id));b.dataset.id=s.id;nav.append(b);
+ }
+ search.addEventListener('input',()=>{
+  const term=search.value.trim().toLowerCase();
+  for(const b of nav.querySelectorAll('button')){
+   const s=SETTINGS_SECTIONS.find(x=>x.id===b.dataset.id);
+   b.hidden=!!(term&&s&&!fuzzyIncludes(s.title+' '+s.id,term));
+  }
+ });
+ show('general');
+};
+Object.assign(PAGES,{
+ home:'Overview',overview:'Overview',infrastructure:'Infrastructure',jarvis:'JARVIS AI',incidents:'Incidents',
+ automations:'Automations',integrations:'Integrations',deployment:'Deployment',settings:'Settings',
+ approvals:'Approvals',more:'More',knowledge:'Knowledge',budget:'Budget & usage',internet:'Internet',dns:'DNS',
+ ai:'JARVIS AI',operations:'Approvals',diagnostics:'Advanced Diagnostics',packetpath:'Packet Path Explorer',
+ dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',
+ opmemory:'Operational Memory',offline:'Offline Emergency Mode',watchdog:'Control Plane Watchdog',
+ recpackage:'Emergency Recovery Package',automation:'Automations',profiles:'Infrastructure Profiles',
+ maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness'
+});
+Object.assign(renderers,{
+ home:homePage,overview:homePage,dashboard:homePage,
+ infrastructure:infrastructurePage,
+ jarvis:jarvisControlPage,chat:jarvisControlPage,ai:jarvisControlPage,
+ incidents:resolverIncidents,
+ automations:automationPage,automation:automationPage,
+ integrations:integrationsPage,
+ deployment:deploymentPage,
+ settings:resolverSettingsPage,
+ more:morePage
+});
+const SIDEBAR_NAV=[
+ ['home','Overview'],['infrastructure','Infrastructure'],['incidents','Incidents'],['jarvis','JARVIS AI'],
+ ['automations','Automations'],['integrations','Integrations'],['deployment','Deployment'],['settings','Settings']
+];
+const MOBILE_NAV=[
+ ['home','Overview'],['infrastructure','Infra'],['incidents','Incidents'],['jarvis','JARVIS'],['more','More']
+];
+(function rebuildNavigation(){
+ const nav=document.getElementById('navigation');
+ if(nav){
+  nav.replaceChildren();
+  const collapse=button('Collapse',()=>{
+   document.getElementById('sidebar')?.classList.toggle('collapsed');
+  },'nav-collapse');
+  nav.append(collapse);
+  nav.append(el('div','Workspace','nav-section'));
+  for(const [id,title] of SIDEBAR_NAV){
+   const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);
+  }
+ }
+ const bottom=document.getElementById('bottom-nav');
+ if(bottom){
+  bottom.classList.add('scrollable');
+  bottom.replaceChildren();
+  for(const [id,title] of MOBILE_NAV){
+   const b=button(title,()=>navigate(id),'tab-button');b.dataset.page=id;
+   const badgeEl=el('span','','nav-badge');badgeEl.id='badge-'+id;badgeEl.hidden=true;b.append(badgeEl);
+   bottom.append(b);
+  }
+ }
+ wireChrome();
+})();
+// Replace global search handler
+(function enhanceSearch(){
+ const prev=document.getElementById('global-search');
+ const results=document.getElementById('search-results');
+ if(!prev||!results)return;
+ const search=prev.cloneNode(true);
+ prev.parentNode.replaceChild(search,prev);
+ search.id='global-search';
+ search.placeholder='Search devices, incidents, settings…  ⌘K';
+ search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
+ document.addEventListener('keydown',e=>{
+  if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!e.ctrlKey&&!e.metaKey){
+   e.preventDefault();document.getElementById('global-search')?.focus();
+  }
+ });
+ const stop=document.getElementById('stop-button');
+ if(stop){
+  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';
+  next.addEventListener('click',()=>navigate('automations'));
+ }
+})();
+/* __UX_OVERHAUL_JS_END__ */
+const PRIMARY_NAV=SIDEBAR_NAV;
 for(const [id,a] of Object.entries(ACTIONS))document.getElementById('guide-task').append(new Option(a.title,id));
 document.getElementById('guide-task').addEventListener('change',updateGuide);document.getElementById('guide-target').addEventListener('input',updateGuide);document.getElementById('close-guide').addEventListener('click',()=>document.getElementById('guide').close());document.getElementById('guide-form').addEventListener('submit',e=>{e.preventDefault();draft=document.getElementById('guide-preview').value;document.getElementById('guide').close();navigate('jarvis').then(()=>document.getElementById('chat-message')?.focus());});
 const themeSel=document.getElementById('theme');if(themeSel)themeSel.addEventListener('change',e=>{prefs.theme=e.target.value;savePrefs();});const accentSel=document.getElementById('accent');if(accentSel)accentSel.addEventListener('change',e=>{prefs.accent=e.target.value;savePrefs();});const langSel=document.getElementById('lang');if(langSel)langSel.addEventListener('change',e=>{prefs.lang=e.target.value;savePrefs();navigate(view);});systemTheme.addEventListener('change',applyPrefs);document.getElementById('profile-button').addEventListener('click',()=>navigate('settings'));const menuEl=document.getElementById('menu');if(menuEl)menuEl.addEventListener('click',()=>{const open=document.body.dataset.menu!=='open';document.body.dataset.menu=open?'open':'closed';menuEl.setAttribute('aria-expanded',String(open));});document.getElementById('cmd-open')?.addEventListener('click',openCommandPalette);document.getElementById('stop-button')?.addEventListener('click',()=>navigate('settings'));
@@ -434,6 +1215,26 @@ const search=document.getElementById('global-search'),results=document.getElemen
 wireChrome();applyPrefs();const hash=(location.hash||'').replace(/^#/,'');navigate(Object.hasOwn(PAGES,hash)?hash:(prefs.landing||'home'));setInterval(updateStatusStrip,30000);registerJarvisPWA();
 
 document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalette);
+
+
+
+/* __UX_SEARCH_REBIND__ */
+(function(){
+ const prev=document.getElementById('global-search');
+ const results=document.getElementById('search-results');
+ if(!prev||!results||typeof renderSearchResults!=='function')return;
+ const search=prev.cloneNode(true);
+ prev.parentNode.replaceChild(search,prev);
+ search.id='global-search';
+ search.placeholder='Search devices, incidents, settings…  ⌘K';
+ search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
+ const stop=document.getElementById('stop-button');
+ if(stop){
+  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';
+  next.addEventListener('click',()=>navigate('automations'));
+ }
+})();
+/* __UX_SEARCH_REBIND_END__ */
 </script>
 </body>
 </html>

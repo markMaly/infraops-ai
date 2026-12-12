@@ -1,0 +1,7 @@
+$ORIGIN canary.staging.infraops.local.
+@       3600 IN SOA ns1 hostmaster 1 7200 3600 1209600 3600
+@       3600 IN NS  ns1
+ns1     3600 IN A   10.89.0.53
+app     3600 IN A   10.89.0.20
+dns1    3600 IN A   10.89.0.53
+dns2    3600 IN A   10.89.0.54

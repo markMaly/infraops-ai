@@ -6,19 +6,34 @@ import json
 import sqlite3
 from contextlib import closing
 
+_WAN_FAMILIES=frozenset({"starlink","teltonika"})
+
+
 def wan_enrollment(entries):
     if not isinstance(entries,list) or len(entries)>8:
         raise ValueError("Invalid WAN enrollment")
     result={}
     for entry in entries:
-        if not isinstance(entry,dict) or set(entry)!={"id","expected_active","probes","dns_probe"}:
+        if not isinstance(entry,dict):
+            raise ValueError("Invalid WAN specification")
+        allowed={"id","expected_active","probes","dns_probe","family","management_probe"}
+        required={"id","expected_active","probes","dns_probe"}
+        if not required.issubset(entry) or set(entry)-allowed:
             raise ValueError("Invalid WAN specification")
         ident,active,probes,dns=(entry[k] for k in ("id","expected_active","probes","dns_probe"))
         valid=lambda v:isinstance(v,str) and bool(re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",v))
         if not valid(ident) or ident in result or type(active) is not bool or not isinstance(probes,list) or len(probes)!=3 or not all(valid(v) for v in probes) or len(set(probes))!=3 or not valid(dns) or dns in probes:
             raise ValueError("Invalid WAN probe identity")
+        family=entry.get("family")
+        if family is not None and family not in _WAN_FAMILIES:
+            raise ValueError("Invalid WAN family")
+        management=entry.get("management_probe")
+        if management is not None and not valid(management):
+            raise ValueError("Invalid WAN management probe")
+        if management is not None and (management in probes or management == dns):
+            raise ValueError("Management probe must be distinct")
         result[ident]=dict(entry)
-    used=[p for e in result.values() for p in [*e["probes"],e["dns_probe"]]]
+    used=[p for e in result.values() for p in [*e["probes"],e["dns_probe"],*([e["management_probe"]] if e.get("management_probe") else [])]]
     if len(used)!=len(set(used)):
         raise ValueError("Probe shared between WAN paths")
     return result
@@ -107,6 +122,12 @@ def wan_collect(database,enrollment,reader=wan_probe_sample,now=None):
             previous=db.execute("SELECT observed,result,consecutive FROM wan_health WHERE id=?",(ident,)).fetchone()
             if previous and previous[0]>=now:
                 continue
+            # A newer collector timestamp does not make an older source sample new.
+            if previous:
+                old_times=json.loads(previous[1]).get("sample_times",{})
+                new_times=result.get("sample_times",{})
+                if any(p in old_times and stamp<old_times[p] for p,stamp in new_times.items()):
+                    continue
             consecutive=1
             if previous and now-previous[0]<=180 and json.loads(previous[1])["status"]==result["status"]:
                 old=json.loads(previous[1]).get("sample_times",{})

@@ -57,7 +57,7 @@ def validate_training_manifest(stream,expected_key_id=None,*,max_rows=1000000,ma
             projected["fingerprint_pseudonym"]=pseudonym
         if row!=projected or type(row.get("schema_version")) is not int or row.get("requires_human_curation") is not True:
             raise ValueError("Unexpected or invalid training fields")
-        if version in (3,4,5,6) and row.get("record_type")!={3:"rca_operator_review",4:"curated_episode",5:"ai_operator_feedback",6:"multi_step_observation"}[version]:
+        if version in (3,4,5,6,7) and row.get("record_type")!={3:"rca_operator_review",4:"curated_episode",5:"ai_operator_feedback",6:"multi_step_observation",7:"forward_recovery_observation"}[version]:
             raise ValueError("Record type mismatch")
         count+=1
         if count>max_rows:

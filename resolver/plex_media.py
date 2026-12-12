@@ -1,4 +1,6 @@
 """F85: Plex media intelligence. Reuses qnap_plex observation concepts; no playback-interrupting auto restarts."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -72,6 +74,13 @@ def project_plex(spec, observation):
 
 
 def plex_media_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = plex_media_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 8:
@@ -117,8 +126,8 @@ def plex_media_worker():
                 plex_media_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_PLEX_MEDIA_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_PLEX_MEDIA_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_PLEX_MEDIA_TEST_INJECT", "INFRAOPS_PLEX_MEDIA_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Plex media:", type(exc).__name__, flush=True)
+            log_worker_failure('plex_media', exc)
         time.sleep(60)
