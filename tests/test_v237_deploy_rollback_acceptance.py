@@ -314,17 +314,16 @@ class V237DeployRollbackAcceptanceTests(unittest.TestCase):
         self.assertTrue(DEPLOY.pending_path(self.config).exists())
         cases.append("wrong_running_version")
 
-        # Failed startup / interrupted → pending blocks replay.
+        # Failed startup / interrupted before candidate write → safe auto-recovery.
         self.reset_install_fixture()
         plan = self.plan()
         with mock.patch.object(DEPLOY, "lifecycle", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 DEPLOY.install(self.config, plan, self.candidate_sources())
         self.assertTrue(DEPLOY.pending_path(self.config).exists())
-        with mock.patch.object(DEPLOY, "lifecycle") as lifecycle:
-            with self.assertRaisesRegex(RuntimeError, "manual reconciliation"):
-                DEPLOY.install(self.config, plan, self.candidate_sources())
-            lifecycle.assert_not_called()
+        report = DEPLOY.reconcile_interrupted_deploy(self.config)
+        self.assertEqual(report["status"], "auto_recovered")
+        self.assertFalse(DEPLOY.pending_path(self.config).exists())
         cases.append("interrupted_deployment")
 
         # Missing dependency / lifecycle executable → no backup, no stop.

@@ -58,8 +58,10 @@ class RollbackValidationTests(unittest.TestCase):
             health.assert_not_called()
         self.assertEqual(self.api.installed_sources(self.config),original)
         self.assertTrue(self.api.pending_path(self.config).exists())
-        with self.assertRaises(RuntimeError):
-            self.api.make_plan(self.f.repo,self.config,self.plan["commit"])
+        # Pre-mutate death: originals intact → safe auto-recovery on next plan.
+        recovered=self.api.make_plan(self.f.repo,self.config,self.plan["commit"])
+        self.assertFalse(self.api.pending_path(self.config).exists())
+        self.assertEqual(recovered["commit"],self.plan["commit"])
 
     def test_state_publication_failure_after_start_never_restarts_old_code(self):
         write=self.api.atomic_write
