@@ -15,8 +15,14 @@ Legend:
 
 | Surface | implemented | connected | tested | independently verified | physically accepted | Notes |
 |---------|:-----------:|:---------:|:------:|:----------------------:|:-------------------:|-------|
-| Technitium autonomous recovery | yes | yes | yes | yes (DNS UDP/TCP) | no | Mode-1; PRODUCTION_* empty |
+| Technitium autonomous recovery | yes | yes | yes | yes (DNS UDP/TCP) | no | Mode-1; `PRODUCTION_*` empty |
 | Authoritative DNS reservation | yes | yes | yes | n/a (ledger) | n/a | IMMEDIATE + flock |
+| Execution claim / finalize | yes | yes | yes | n/a (ledger) | n/a | IMMEDIATE + flock + CAS |
+| Software rollback contracts | yes | yes | yes | yes (evidence gate) | no | Planning module split; adapters empty |
+| Multi-step software plans | yes | optional | yes | evidence gate | no | `PRODUCTION_MULTI_STEP_PLANS` empty |
+| Enrollment lifecycle | yes | scripts | yes | checklist | no | No auto production fill |
+| Platform fences | yes | claim path | yes | n/a | n/a | History materialization |
+| Readiness `/ready` | yes | HTTP | yes | n/a | n/a | Never authorizes mutation |
 | MikroTik collectors | yes | yes | partial | partial | no | PoE/port writes NO-GO |
 | Starlink | thin | monitor only | partial | no | no | No dish API module |
 | Teltonika | yes | monitor | partial | partial | no | Helper/candidate |
@@ -29,5 +35,7 @@ Legend:
 | AI recommendations | seams | optional | yes | n/a | no | Synthetic ≠ production |
 | Deployment auto_deploy | yes | scripts | yes | checklist | no | Software-install only |
 | Incident memory / retrieval | yes | yes | yes | n/a | n/a | Durable SQLite |
+| Forward recovery sequences | yes | runtime tick | yes | observe gates | no | Crash-window resume covered |
+| Production freeze / SafetyState | yes | bootstrap | yes | env evidence | n/a | GitHub merge = UNKNOWN |
 
 Updated: 2026-12-12 Europe/Bratislava. Freeze: no physical acceptance claims.

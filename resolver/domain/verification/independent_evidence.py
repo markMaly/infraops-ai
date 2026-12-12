@@ -6,7 +6,7 @@ surface for Clean Architecture callers.
 """
 from __future__ import annotations
 
-from resolver.software_rollback_contracts import (  # noqa: F401
+from resolver.software_rollback_planning import (  # noqa: F401
     EVIDENCE_FRESH_SECONDS,
     EVIDENCE_FUTURE_TOLERANCE,
     EVIDENCE_SOURCES,

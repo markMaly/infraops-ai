@@ -140,7 +140,26 @@ class Phase37BootstrapTests(unittest.TestCase):
         self.assertTrue(boot.production_registries_empty)
 
 
+class Phase37MonolithSplitTests(unittest.TestCase):
+    def test_planning_module_exports_transports_and_evidence(self):
+        from resolver import software_rollback_planning as planning
+        from resolver import software_rollback_contracts as contracts
+
+        self.assertTrue(hasattr(planning, "validate_independent_evidence"))
+        self.assertTrue(hasattr(planning, "SystemdStartTransport"))
+        self.assertTrue(hasattr(contracts, "execute_software_contract"))
+        self.assertIs(contracts.SystemdStartTransport, planning.SystemdStartTransport)
+
+    def test_runtime_package_twins_exist(self):
+        from resolver.runtime_forward_resume import resume_completed_forward_dispatch
+        from resolver.runtime_schemas import resolver_jira_outbox_schema
+
+        self.assertTrue(callable(resume_completed_forward_dispatch))
+        self.assertTrue(callable(resolver_jira_outbox_schema))
+
+
 class Phase37PresentationTests(unittest.TestCase):
+
     def test_ready_payload_never_authorizes_mutation(self):
         from resolver.presentation.api.health import health_payload, ready_payload
 

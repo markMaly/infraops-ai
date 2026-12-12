@@ -67,6 +67,7 @@ def _safety_modules():
             _load("recovery_authority"),
             _load("execution_admission"),
             _load("software_recovery_ledger"),
+            _load("software_rollback_planning"),
             _load("software_rollback_contracts"),
             _load("enrollment_lifecycle"),
             _load("production_device_adapters"),
