@@ -100,3 +100,30 @@ def grounded_assistant_answer(
         )
     except Exception:
         return None
+
+
+def hybrid_runtime_policy() -> dict[str, Any]:
+    """Operator-facing Hybrid AI runtime policy for FR-13 acceptance surfaces.
+
+    Documents how `resolver_ai` prefers the Hybrid Engine when
+    `hybrid_advisory_report` is injected into globals (upgrade flatten / tests).
+    Runtime itself never imports `resolver.*` (artifact provenance).
+    """
+    return {
+        "ok": True,
+        "engine": "hybrid_ai_engine",
+        "bridge": "jarvis_ai_bridge.hybrid_advisory_report",
+        "runtime_hook": "globals().get('hybrid_advisory_report')",
+        "package_import_in_runtime": False,
+        "modes": ("local_only", "local_first", "cloud_first", "cloud_only", "hybrid", "offline"),
+        "cloud_only_without_gpu_supported": True,
+        "gpu_optional": True,
+        "execution_bypass": False,
+        "recommendations_authorize_mutation": False,
+        "requires_safety_validation": True,
+        "legacy_transport_fallback": True,
+        "provider_recommend_stubs_remain": True,
+        "authority": "none",
+        "invented_data": False,
+        "physical_writes": False,
+    }

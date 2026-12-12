@@ -760,6 +760,26 @@ async function jarvisControlPage(root){
  await resolverSettings(panes.control);
  await aiQualitySettings(panes.control);
  modelRegistrySettings(panes.control);
+ const hybridCard=card('Hybrid AI Engine','Runtime prefers Hybrid Engine when injected; legacy transport remains fallback. GPU optional.');
+ hybridCard.append(skeletonBlock(1));
+ panes.control.append(hybridCard);
+ try{
+  const hybrid=await request('/hybrid-ai');
+  const mode=hybrid?.selection?.mode||hybrid?.mode||'not reported';
+  const backends=Array.isArray(hybrid?.selection?.backends)?hybrid.selection.backends.join(', '):(hybrid?.selection?.provider||'not reported');
+  const gpu=hybrid?.selection?.gpu_available;
+  const gpuLabel=gpu===true?'observed':gpu===false?'absent':'unknown';
+  const bypass=hybrid?.safety?.execution_bypass===true||hybrid?.safety?.recommendations_authorize_mutation===true;
+  hybridCard.replaceChildren(
+   statusBadge('Mode '+mode,mode&&mode!=='not reported'?'running':'unknown'),
+   statusBadge('Backends '+backends,'running'),
+   statusBadge('GPU '+gpuLabel,gpu===true?'healthy':gpu===false?'warning':'unknown'),
+   statusBadge(bypass?'Unsafe bypass claimed':'No execution bypass',bypass?'failed':'healthy'),
+   el('p','Cloud-only-without-GPU stays supported. Recommendations never authorize mutations.','muted')
+  );
+ }catch(e){
+  hybridCard.replaceChildren(errorState('Hybrid AI status unavailable: '+(e.message||e)),el('p','Engine status waits for enrolled /hybrid-ai — not fabricated.','muted'));
+ }
  const spend=card('Budgets & cloud spend');
  spend.append(button('Open AI budgets',()=>navigate('budget'),'primary'),button('Knowledge memory',()=>navigate('knowledge')));
  panes.control.append(spend);

@@ -176,7 +176,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 | | |
 |--|--|
 | **Primary modules** | `hybrid_ai_engine.py`, `architecture/ai_providers.py`, `adaptive_routing.py`, `runtime.py` (`resolver_ai`), `ai_backend_health.py`, `ai_quality.py`, `ai_power.py`, `local_ai_*`, `cloud_prompt_privacy.py`, `model_registry.py` |
-| **Missing / placeholder** | **`AiInferenceProvider.recommend` stubs return hermetic placeholders** — real inference stays in `resolver_ai` transports; **`hybrid_ai_engine` not referenced from `runtime.py`** (parallel scaffold); dual budget ledgers risk (`ai_cost` in app vs hybrid token usage) |
+| **Missing / placeholder** | **`AiInferenceProvider.recommend` stubs return hermetic placeholders** — real inference stays in `resolver_ai` transports; Hybrid Engine preferred via globals-injected `hybrid_advisory_report` (no package import in runtime); dual budget ledgers risk (`ai_cost` in app vs hybrid token usage) |
 | **Key tests** | `test_hybrid_ai_engine_v238.py`, `test_hybrid_ai_providers.py`, `test_hybrid_ai_e2e_matrix.py`, `test_adaptive_routing.py`, `test_runtime_ai_transport.py`, `test_ai_*.py` |
 | **Duplication risk** | **High** — engine vs adaptive_routing vs runtime inline selection vs provider stubs |
 | **Maturity** | Transport/routing: `solid`; unified engine: **scaffold / partially stub** |
@@ -188,7 +188,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 | | |
 |--|--|
 | **Primary modules** | `scripts/release_artifacts.py` (checksums → `deploy/release-checksums.json`; documents **git signed tags**, does not sign blobs); `m610_release_preflight.py`, `production_preflight.py`, `deployment_gates.py`, `deploy.py`, `deploy/manifest.json`, `deploy/install.sh`/`rollback.sh`; `test_signed_deploy.py` / release authorization scripts |
-| **Missing / placeholder** | Version string drift (pyproject / production.config still 2.37); signing = operator git tags + allowedSignersFile, not in-repo cosign; upgrade sprawl increases release surface |
+| **Missing / placeholder** | Version strings aligned to **2.38** on this branch; signing = operator git tags + allowedSignersFile, not in-repo cosign; upgrade sprawl increases release surface |
 | **Key tests** | `test_phase39_release_engineering.py`, `test_m610_release_preflight.py`, `test_signed_deploy.py`, `test_release_authorization.py`, `test_final_release_candidate.py`, upgrade chain tests |
 | **Duplication risk** | **High** among preflight scripts (`m610_*`, `production_preflight`, `deployment_gates`, `m610_deployment_readiness`) |
 | **Maturity** | `partial`–`solid` for checksums/preflight; signing externalized |
@@ -212,10 +212,10 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 | Item | Status |
 |------|--------|
 | `architecture/ai_providers.py` `Local/CloudInferenceProvider.recommend` | **Hermetic stubs** |
-| `hybrid_ai_engine.py` vs `runtime.resolver_ai` | Engine **unwired** (scaffold) |
+| `hybrid_ai_engine.py` vs `runtime.resolver_ai` | Engine **bridged** via globals `hybrid_advisory_report`; provider recommend stubs remain |
 | `continuous_learning.feedback_audit` → `automatic_retraining=False` | Learning loop **intentionally non-training** |
-| Hue / Nanoleaf / Tapo / Nuki adapters | **Catalog/scaffold only** |
-| UI `DEVICE_CATALOG` | **Static mock inventory** for Command Center |
+| Hue / Nanoleaf / Tapo / Nuki adapters | **Capability matrix + catalog/scaffold** (not full live adapters) |
+| UI `DEVICE_CATALOG` | **Fallback only** — live discovery/topology preferred in Command Center |
 | `scripts/ui_mock_server.py` / screenshot CSRF tokens | **Mock-only** (test tooling) |
 | `ui/v233_extensions.py:200` | **TODO** preventive_diagnostics |
 | Digital twin `authority: none` / `simulation_only` | Honest projection, not verified twin |

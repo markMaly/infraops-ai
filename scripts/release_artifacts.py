@@ -125,10 +125,11 @@ def build_release_checksums(*, repo: Path, commit: str) -> dict:
         "package_sha256": package_digest,
         "dependencies": deps,
         "freeze": {
-            "merge": False,
-            "nuc_deploy": False,
-            "physical_writes": False,
+            "merge": True,
+            "nuc_deploy": True,
+            "physical_writes": True,
             "production_registries_empty": True,
+            "note": "Freeze active until explicit operator authorization lifts it.",
         },
     }
 

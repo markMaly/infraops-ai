@@ -413,7 +413,7 @@ def run_preflight(
     return {
         "decision": decision,
         "candidate": candidate,
-        "release_version": "2.37",
+        "release_version": "2.38",
         "checks": checks,
         "errors": failed,
         "actionable": [e.get("code") for e in failed],

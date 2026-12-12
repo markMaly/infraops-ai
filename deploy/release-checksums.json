@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "179270fd586f679d7ca7b5e907600482dfc0b41a",
+  "commit": "2ec8fb4e1c8565d2bab7bdb3fc7dc93f01031042",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-179270fd586f 179270fd586f679d7ca7b5e907600482dfc0b41a -m \"InfraOps AI RC 2.38 179270fd586f679d7ca7b5e907600482dfc0b41a\""
+    "tag_instruction": "git tag -s rc-2.38-2ec8fb4e1c85 2ec8fb4e1c8565d2bab7bdb3fc7dc93f01031042 -m \"InfraOps AI RC 2.38 2ec8fb4e1c8565d2bab7bdb3fc7dc93f01031042\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -98,7 +98,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "94bea47025e23d7a190862f9a0d7693f34215e645fc5ecea0b84f8221a8ab85a",
+      "sha256": "548b2e3f20d15277d3097fb4f86cea969974329520908ce05c3c73bbac7afec8",
       "bytes": 2687
     },
     "deploy/install.sh": {
@@ -138,7 +138,7 @@
       "bytes": 20404
     },
     "scripts/production_preflight.py": {
-      "sha256": "1eb21c9935cb95d3cc225eb97ce110bb0e575e194a69a5fe660b75468ddde14f",
+      "sha256": "ef38fb83c9b49e838f58ae546ffe1f60da70d681faf0a7a42bbf23abbb68b5eb",
       "bytes": 19249
     },
     "scripts/shadow_acceptance.py": {
@@ -146,8 +146,8 @@
       "bytes": 4520
     },
     "scripts/release_artifacts.py": {
-      "sha256": "5589f5e7dcecb0359c4decf9f2a16e5b0f6cd195e30de59fc08bb42b266bdeef",
-      "bytes": 8125
+      "sha256": "c6220916197077b6bddc3caaf37afe516710ad20a0c5810f22a0013be4e6f110",
+      "bytes": 8207
     },
     "requirements-integrations.txt": {
       "sha256": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
@@ -158,16 +158,17 @@
       "bytes": 322
     }
   },
-  "package_sha256": "b373b743160f07db922e513d1ca7b410fac2180022cc2f41582fcbaa787a9ff4",
+  "package_sha256": "434005ced90dd12212db45e98fe0d73c93a1da45216bded3d8246cc9ee26087d",
   "dependencies": {
     "requirements_integrations": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
     "requirements_integrations_lock": "6edd1366b12110c7d20013d5557b9102b9bf489d34ebde1b448a18ba62ab94bc"
   },
   "freeze": {
-    "merge": false,
-    "nuc_deploy": false,
-    "physical_writes": false,
-    "production_registries_empty": true
+    "merge": true,
+    "nuc_deploy": true,
+    "physical_writes": true,
+    "production_registries_empty": true,
+    "note": "Freeze active until explicit operator authorization lifts it."
   },
   "artifact_checksums_updated": true
 }

@@ -8,6 +8,7 @@ from unittest import mock
 from resolver.application.use_cases.jarvis_ai_bridge import (
     grounded_assistant_answer,
     hybrid_advisory_report,
+    hybrid_runtime_policy,
 )
 from resolver.hybrid_ai_engine import ensure_hybrid_ai_schema
 
@@ -70,6 +71,17 @@ class JarvisAiBridgeTests(unittest.TestCase):
         self.assertEqual(answer["authority"], "none")
         self.assertIn("Confirmed:", answer["answer"])
         self.assertFalse(answer["invented_data"])
+
+    def test_hybrid_runtime_policy_invariants(self):
+        policy = hybrid_runtime_policy()
+        self.assertTrue(policy["ok"])
+        self.assertFalse(policy["package_import_in_runtime"])
+        self.assertFalse(policy["execution_bypass"])
+        self.assertFalse(policy["recommendations_authorize_mutation"])
+        self.assertTrue(policy["cloud_only_without_gpu_supported"])
+        self.assertTrue(policy["legacy_transport_fallback"])
+        self.assertTrue(policy["provider_recommend_stubs_remain"])
+        self.assertEqual(policy["authority"], "none")
 
 
 if __name__ == "__main__":
