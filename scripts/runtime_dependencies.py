@@ -58,7 +58,7 @@ def missing_host_packages(*, run):
     missing = []
     for module, package in HOST_PACKAGES.items():
         if module == "bubblewrap":
-            if not os.access("/usr/bin/bwrap", os.X_OK):
+            if not Path("/usr/bin/bwrap").is_file() or not os.access("/usr/bin/bwrap", os.X_OK):
                 missing.append(package)
             continue
         statement = "import dns.resolver" if module == "dns" else "import " + module
@@ -152,6 +152,8 @@ def _compose_recipe(config, *, run):
         raise RuntimeDependencyError("compose_dockerfile_missing")
     if dockerfile.read_text(encoding="utf-8").strip() not in (
         LEGACY_DOCKERFILE.strip(), MANAGED_DOCKERFILE.strip(),
+        MANAGED_DOCKERFILE.replace("python -m pip install", "pip install")
+        .replace(" && python -m pip check", "").strip(),
     ):
         raise RuntimeDependencyError("compose_dockerfile_unmanaged")
     name = spec.get("image") or f"{project}-{service}"
