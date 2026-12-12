@@ -72,11 +72,23 @@ class EmptyResolverSettingsAndImportPathTests(unittest.TestCase):
 
     def test_direct_resolver_import_via_repo_path_helper(self):
         scripts = str(ROOT / "scripts")
-        # Simulate broken path then fix with helper used by scripts.
-        with mock.patch.object(sys, "path", [scripts, *sys.path]):
-            # Without helper, resolver may still be importable if ROOT already on path;
-            # force-remove ROOT.
-            cleaned = [p for p in sys.path if Path(p).resolve() != ROOT.resolve()]
+        # Prior suite imports leave resolver.* cached in sys.modules; without a purge,
+        # import_module succeeds even when repo root is absent from sys.path (CI flake).
+        for name in list(sys.modules):
+            if name == "resolver" or name.startswith("resolver."):
+                del sys.modules[name]
+        with mock.patch.object(sys, "path", list(sys.path)):
+            cleaned = []
+            for p in sys.path:
+                if p in ("", "."):
+                    if Path.cwd().resolve() == ROOT.resolve():
+                        continue
+                try:
+                    if Path(p).resolve() == ROOT.resolve():
+                        continue
+                except OSError:
+                    pass
+                cleaned.append(p)
             sys.path[:] = cleaned
             sys.path.insert(0, scripts)
             with self.assertRaises(ModuleNotFoundError):
