@@ -1,0 +1,134 @@
+"""FR-04 — human-readable incident decision explanations.
+
+Does not create a parallel resolver. Summarizes existing incident / resolver /
+root-cause fields into Confirmed / Hypothesis / Unknown claims.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+
+def _claim(text: str, kind: str, source: str | None = None) -> dict[str, Any]:
+    if kind not in ("confirmed", "hypothesis", "unknown"):
+        raise ValueError("invalid_claim_kind")
+    return {"text": text, "kind": kind, "source": source}
+
+
+def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
+    """Explain one incident record for UI / assistant surfaces."""
+    if not isinstance(incident, dict):
+        return {
+            "ok": False,
+            "summary": "Incident evidence unavailable.",
+            "claims": [_claim("Incident payload missing.", "unknown", "incident")],
+            "authority": "none",
+            "invented_data": False,
+        }
+
+    claims: list[dict[str, Any]] = []
+    labels = {}
+    event = incident.get("event")
+    if isinstance(event, dict):
+        labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
+    elif isinstance(incident.get("labels"), dict):
+        labels = incident["labels"]
+
+    alert = labels.get("alertname") or incident.get("summary") or incident.get("id")
+    if alert:
+        claims.append(_claim(f"Observed alert: {alert}.", "confirmed", "incident"))
+    else:
+        claims.append(_claim("Alert name unavailable.", "unknown", "incident"))
+
+    state = incident.get("state") or incident.get("status")
+    if state:
+        claims.append(_claim(f"Incident state: {state}.", "confirmed", "incident"))
+
+    resolver = incident.get("resolver") if isinstance(incident.get("resolver"), dict) else {}
+    phase = resolver.get("phase")
+    detail = resolver.get("detail")
+    if phase:
+        claims.append(_claim(f"JARVIS phase: {phase}.", "confirmed", "resolver"))
+    if isinstance(detail, str) and detail.strip():
+        claims.append(_claim(detail.strip(), "hypothesis", "resolver"))
+
+    candidates = incident.get("root_cause_candidates")
+    if isinstance(candidates, list) and candidates:
+        top = candidates[0]
+        if isinstance(top, dict):
+            cid = top.get("id") or top.get("candidate") or "candidate"
+            score = top.get("score")
+            text = f"Leading root-cause candidate: {cid}"
+            if type(score) in (int, float):
+                text += f" (score {score})"
+            text += " — requires independent verification."
+            claims.append(_claim(text, "hypothesis", "root_cause"))
+        else:
+            claims.append(_claim("Root-cause candidates present but malformed.", "unknown", "root_cause"))
+    elif "root_cause_candidates" in incident:
+        claims.append(_claim("No root-cause candidates recorded.", "unknown", "root_cause"))
+
+    jira = labels.get("jira") or incident.get("jira")
+    if jira:
+        claims.append(_claim(f"Linked Jira issue: {jira}.", "confirmed", "jira"))
+
+    recurrence = incident.get("recurrence") if isinstance(incident.get("recurrence"), dict) else None
+    if recurrence and type(recurrence.get("occurrences")) is int:
+        claims.append(
+            _claim(
+                f"Recurrence count: {recurrence['occurrences']} observed episode(s).",
+                "confirmed",
+                "recurrence",
+            )
+        )
+
+    confirmed = [c for c in claims if c["kind"] == "confirmed"]
+    hypotheses = [c for c in claims if c["kind"] == "hypothesis"]
+    unknowns = [c for c in claims if c["kind"] == "unknown"]
+    summary_parts = []
+    if alert:
+        summary_parts.append(str(alert))
+    if phase:
+        summary_parts.append(f"phase {phase}")
+    if state:
+        summary_parts.append(f"state {state}")
+    return {
+        "ok": True,
+        "summary": " · ".join(summary_parts) if summary_parts else "Incident explanation",
+        "claims": claims,
+        "counts": {
+            "confirmed": len(confirmed),
+            "hypothesis": len(hypotheses),
+            "unknown": len(unknowns),
+        },
+        "authority": "none",
+        "invented_data": False,
+        "requires_independent_verification": True,
+    }
+
+
+def explain_incidents(rows: list | None) -> dict[str, Any]:
+    """Batch-explain open incidents for briefing surfaces."""
+    if rows is None:
+        return {
+            "ok": False,
+            "explanations": [],
+            "authority": "none",
+            "reason": "incidents_unavailable",
+            "invented_data": False,
+        }
+    if not isinstance(rows, list):
+        return {
+            "ok": False,
+            "explanations": [],
+            "authority": "none",
+            "reason": "invalid_incidents_payload",
+            "invented_data": False,
+        }
+    explanations = [explain_incident(row) for row in rows if isinstance(row, dict)]
+    return {
+        "ok": True,
+        "explanations": explanations,
+        "count": len(explanations),
+        "authority": "none",
+        "invented_data": False,
+    }
