@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -44,11 +46,15 @@ class RuntimeDependencyTests(unittest.TestCase):
                                  {"Dockerfile", "requirements.txt", "app.py"})
                 self.assertEqual((context / "requirements.txt").read_bytes(), LOCK)
                 self.assertIn("pip install", (context / "Dockerfile").read_text())
+                for name in ("Dockerfile", "requirements.txt", "app.py"):
+                    mode = (context / name).stat().st_mode & 0o777
+                    self.assertEqual(mode, 0o644, name)
                 iid.write_text(IMAGE)
             if "run" in argv:
                 self.assertIn("--network", argv)
                 self.assertIn("none", argv)
                 self.assertIn("--read-only", argv)
+                self.assertIn("--tmpfs", argv)
                 self.assertNotIn("-v", argv)
                 self.assertNotIn("--env-file", argv)
                 if fail:
@@ -68,11 +74,32 @@ class RuntimeDependencyTests(unittest.TestCase):
             self.assertEqual(prepared.agent_sha256, hashlib.sha256(candidate).hexdigest())
             self.assertEqual(prepared.image_id, IMAGE)
             self.assertFalse(any("up" in cmd or "stop" in cmd or "tag" in cmd for cmd in calls))
+            smoke = next(cmd for cmd in calls if "run" in cmd and "-c" in cmd)
+            self.assertIn("sqlite3", " ".join(str(part) for part in smoke))
             deps.start_prepared_agent(cfg, prepared, run=run)
             self.assertIn("--no-build", calls[-1])
             self.assertNotIn("--build", calls[-1])
             self.assertIn("--pull", calls[-1])
             deps.verify_started_image(CID, prepared, run=run)
+
+    def test_prepare_under_service_umask_keeps_smoke_readable(self):
+        previous = os.umask(0o077)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "Dockerfile").write_text(deps.LEGACY_DOCKERFILE)
+                calls = []
+                prepared = deps.prepare_agent(
+                    self.config(root), {}, {"agent_path": b"print(1)\n"}, root, LOCK,
+                    run=self.runner(root, calls),
+                )
+                context = root / "runtime-image"
+                for name in ("Dockerfile", "requirements.txt", "app.py"):
+                    info = (context / name).stat()
+                    self.assertEqual(stat.S_IMODE(info.st_mode), 0o644)
+                self.assertEqual(prepared.image_id, IMAGE)
+        finally:
+            os.umask(previous)
 
     def test_missing_dependency_aborts_before_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:

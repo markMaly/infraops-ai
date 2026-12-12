@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -45,3 +46,52 @@ class RecoveryBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(deps.RuntimeDependencyError, "runtime_env_untrusted"):
                 deps._merge_env(link, {"INFRAOPS_OPERATING_MODE": "shadow"}, deploy.atomic_write)
             self.assertEqual(path.read_text(), "unchanged")
+
+    def test_apply_lock_writes_boot_owned_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = {"state_path": str(Path(temp) / "state.json")}
+            lock = deploy.ApplyLock(config)
+            with lock:
+                owner = deploy.apply_lock_owner_path(lock.path)
+                self.assertTrue(owner.is_file())
+                payload = json.loads(owner.read_text())
+                self.assertEqual(payload["schema"], 1)
+                self.assertEqual(payload["pid"], os.getpid())
+                self.assertEqual(payload["boot_id"], deploy.read_boot_id())
+                self.assertTrue(deploy.apply_lock_owner_alive(lock.path))
+            self.assertFalse(lock.path.exists())
+
+    def test_reconcile_never_deletes_active_apply_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = {
+                "state_path": str(Path(temp) / "state.json"),
+                "agent_path": str(Path(temp) / "app.py"),
+                "executor_path": str(Path(temp) / "executor.py"),
+            }
+            Path(config["agent_path"]).write_text("VERSION='2.37'\n")
+            Path(config["executor_path"]).write_text("ok\n")
+            held = deploy.ApplyLock(config)
+            with held:
+                with self.assertRaisesRegex(RuntimeError, "apply lock held"):
+                    deploy.reconcile_interrupted_deploy(config)
+                self.assertTrue(held.path.exists())
+                self.assertTrue(deploy.apply_lock_owner_path(held.path).exists())
+
+    def test_install_diagnostic_is_secret_free(self):
+        row = deploy.install_diagnostic(
+            transaction_id="abc",
+            phase="install",
+            code="deployment_failed",
+            component="deploy.install",
+            message="Authorization: Bearer SUPERSECRETTOKENVALUE123456 and /run/secrets/openai",
+            stopped=True,
+            startup_attempted=True,
+            rollback="incomplete",
+            pending=True,
+            operator_action="manual_reconciliation_required",
+        )
+        self.assertEqual(row["schema"], 1)
+        self.assertNotIn("SUPERSECRETTOKENVALUE123456", row["message"])
+        self.assertIn("/run/secrets/<redacted>", row["message"])
+        self.assertTrue(row["pending"])
+        self.assertEqual(row["operator_action"], "manual_reconciliation_required")

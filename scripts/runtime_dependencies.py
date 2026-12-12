@@ -187,6 +187,14 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     (context / "Dockerfile").write_text(MANAGED_DOCKERFILE, encoding="utf-8")
     (context / "requirements.txt").write_bytes(lock)
     (context / "app.py").write_bytes(agent)
+    # Service umask 0077 would otherwise leave COPY sources mode 0600 and fail the
+    # nobody (65534) smoke-test read. Make build context world-readable explicitly.
+    for name in ("Dockerfile", "requirements.txt", "app.py"):
+        path = context / name
+        info = path.lstat()
+        if path.is_symlink() or not stat.S_ISREG(info.st_mode):
+            raise RuntimeDependencyError("docker_build_context_untrusted")
+        path.chmod(0o644)
     iid = Path(work) / "runtime-image.id"
     _run(run, [DOCKER, "build", "--iidfile", str(iid), str(context)],
          "docker_build", timeout=1200)
@@ -194,10 +202,15 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     if not IMAGE_ID.fullmatch(image):
         raise RuntimeDependencyError("docker_image_id_invalid")
     # No production mounts, env, secrets, sockets or network; never run app.py.
-    check = (IMPORTS + "; import hashlib, pathlib; p=pathlib.Path('/app/app.py'); "
+    # Isolated temp SQLite proves the image can open a private DB without host binds.
+    check = (IMPORTS + "; import hashlib, pathlib, sqlite3, tempfile; p=pathlib.Path('/app/app.py'); "
              "data=p.read_bytes(); assert hashlib.sha256(data).hexdigest()==" + repr(expected)
-             + "; compile(data, str(p), 'exec'); print('RUNTIME DEPENDENCIES OK')")
+             + "; compile(data, str(p), 'exec'); "
+             "db=tempfile.NamedTemporaryFile(suffix='.db'); "
+             "conn=sqlite3.connect(db.name); conn.execute('create table infraops_smoke(x)'); "
+             "conn.commit(); conn.close(); print('RUNTIME DEPENDENCIES OK')")
     isolated = [DOCKER, "run", "--rm", "--network", "none", "--read-only",
+                "--tmpfs", "/tmp:rw,mode=1777,size=16m",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--user", "65534:65534", "--entrypoint", "python", image]
     _run(run, [*isolated, "-B", "-c", check], "docker_import_smoke_test", timeout=90)

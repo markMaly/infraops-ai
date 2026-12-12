@@ -646,6 +646,103 @@ def apply_lock_path(config):
 	return Path(config['state_path'] + '.lock')
 
 
+def apply_lock_owner_path(lock):
+	return Path(lock) / 'owner.json'
+
+
+def read_boot_id():
+	path = Path('/proc/sys/kernel/random/boot_id')
+	value = path.read_text(encoding='utf-8').strip()
+	if not re.fullmatch(r'[0-9a-f-]{36}', value):
+		raise RuntimeError('boot_id_unreadable')
+	return value
+
+
+def apply_lock_owner_alive(lock):
+	"""True when lock directory is owned by a live same-boot process."""
+	owner_path = apply_lock_owner_path(lock)
+	if owner_path.is_symlink() or not owner_path.is_file():
+		return False
+	try:
+		private_file(owner_path)
+		owner = json.loads(owner_path.read_text(encoding='utf-8'))
+	except (OSError, ValueError, json.JSONDecodeError, UnicodeError):
+		# Untrusted/corrupt owner evidence is not proof of an active holder.
+		return False
+	if not isinstance(owner, dict) or owner.get('schema') != 1:
+		return False
+	if owner.get('boot_id') != read_boot_id():
+		return False
+	pid = owner.get('pid')
+	if type(pid) is not int or pid <= 1:
+		return False
+	try:
+		os.kill(pid, 0)
+	except ProcessLookupError:
+		return False
+	except PermissionError:
+		# PID exists but is not kill(0)-visible to this UID — treat as held.
+		return True
+	return True
+
+
+def clear_stale_apply_lock(lock):
+	"""Remove only proven-stale apply locks. Never delete an active owned lock."""
+	lock = Path(lock)
+	if not lock.exists():
+		return False
+	if lock.is_symlink() or not lock.is_dir():
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: untrusted apply lock {lock}')
+	if apply_lock_owner_alive(lock):
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: apply lock held: {lock}')
+	owner_path = apply_lock_owner_path(lock)
+	if owner_path.exists() or owner_path.is_symlink():
+		try:
+			owner_path.unlink()
+		except OSError as exc:
+			raise RuntimeError(
+				f'Interrupted deployment requires manual reconciliation: stale apply lock owner unreadable ({lock})'
+			) from exc
+	# Refuse to delete a non-empty lock with unexpected contents.
+	leftover = [path.name for path in lock.iterdir()]
+	if leftover:
+		raise RuntimeError(
+			f'Interrupted deployment requires manual reconciliation: non-empty apply lock {lock}: {leftover}'
+		)
+	lock.rmdir()
+	sync_directory(lock.parent)
+	return True
+
+
+def install_diagnostic(
+	*,
+	transaction_id,
+	phase,
+	code,
+	component,
+	message,
+	stopped=None,
+	startup_attempted=None,
+	rollback=None,
+	pending=None,
+	operator_action=None,
+):
+	"""Structured, secret-free operator diagnostic for install/finalize failures."""
+	return {
+		'schema': 1,
+		'transaction_id': transaction_id,
+		'phase': phase,
+		'code': code,
+		'component': component,
+		'message': sanitize_subprocess_text(message, limit=500),
+		'stopped': stopped,
+		'startup_attempted': startup_attempted,
+		'rollback': rollback,
+		'pending': pending,
+		'operator_action': operator_action,
+	}
+
+
 def clear_pending(config):
 	marker = pending_path(config)
 	marker.unlink()
@@ -658,6 +755,7 @@ def reconcile_interrupted_deploy(config):
 	Auto-clears a pending marker only when live sources still match the
 	pre-mutate ``original_hashes`` and candidate startup was never attempted.
 	Any candidate write/start ambiguity fails closed for operator review.
+	Never deletes an apply lock owned by a live same-boot process.
 	"""
 	marker = pending_path(config)
 	lock = apply_lock_path(config)
@@ -666,10 +764,8 @@ def reconcile_interrupted_deploy(config):
 	if marker.is_symlink() or (lock.exists() and lock.is_symlink()):
 		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: untrusted marker/lock at {marker}')
 	if not marker.exists():
-		# Stale empty apply lock without a pending marker — clear if empty dir.
-		if lock.is_dir() and not any(lock.iterdir()):
-			lock.rmdir()
-			sync_directory(lock.parent)
+		# Active ApplyLock always writes owner.json; never assume an empty dir is stale.
+		if clear_stale_apply_lock(lock):
 			return {'status': 'cleared_stale_lock', 'pending': False, 'lock': False}
 		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: apply lock held: {lock}')
 	private_file(marker)
@@ -700,11 +796,8 @@ def reconcile_interrupted_deploy(config):
 			f'before clearing pending ({marker}): {type(exc).__name__}:{exc}'
 		) from None
 	clear_pending(config)
-	if lock.is_dir():
-		if any(lock.iterdir()):
-			raise RuntimeError(f'Interrupted deployment requires manual reconciliation: non-empty apply lock {lock}')
-		lock.rmdir()
-		sync_directory(lock.parent)
+	if lock.exists() or lock.is_symlink():
+		clear_stale_apply_lock(lock)
 	return {
 		'status': 'auto_recovered',
 		'pending': False,
@@ -2014,10 +2107,28 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				f'restores {DOCKER_PERMANENT_RESTART_POLICY!r}'
 			)
 		reason=type(error).__name__ if isinstance(error,subprocess.SubprocessError) else str(error)
+		diagnostic = install_diagnostic(
+			transaction_id=digest(str(backup).encode())[:16],
+			phase='install',
+			code=('runtime_dependency_failed' if isinstance(error, runtime_dependencies.RuntimeDependencyError)
+			      else 'deployment_failed'),
+			component='deploy.install',
+			message=f'{reason}{detail}. Backup: {backup}',
+			stopped=stop_confirmed,
+			startup_attempted=candidate_start_attempted,
+			rollback=('incomplete' if failures else ('restored' if lifecycle_attempted and touched else 'untouched')),
+			pending=pending_path(config).exists(),
+			operator_action=('manual_reconciliation_required' if failures or candidate_start_attempted
+			                 else 'retry_after_fix'),
+		)
 		if isinstance(error, runtime_dependencies.RuntimeDependencyError):
 			suffix = '_reconciliation_required' if failures else '_rolled_back'
-			raise runtime_dependencies.RuntimeDependencyError(error.stage + suffix) from None
-		raise RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}') from None
+			exc = runtime_dependencies.RuntimeDependencyError(error.stage + suffix)
+			exc.diagnostic = diagnostic
+			raise exc from None
+		exc = RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}')
+		exc.diagnostic = diagnostic
+		raise exc from None
 	clear_pending(config)
 	return backup
 
@@ -2052,24 +2163,49 @@ def run_unified_preflight(
 
 
 class ApplyLock:
-	"""Crash-safe exclusive apply lock (directory mkdir). Leaves pending marker alone."""
+	"""Crash-safe exclusive apply lock with boot-id + pid ownership.
+
+	Uses mkdir for exclusivity and writes ``owner.json`` so reconcile never
+	mistakes an active empty lock directory for a stale leftover.
+	Leaves the pending marker alone.
+	"""
 
 	def __init__(self, config):
 		self.path = apply_lock_path(config)
 		self._held = False
+		self.transaction_id = None
 
 	def __enter__(self):
 		self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 		try:
 			self.path.mkdir(mode=0o700)
 		except FileExistsError as exc:
-			raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from exc
+			if apply_lock_owner_alive(self.path):
+				raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from exc
+			# Stale lock from a dead/previous-boot owner — reclaim after proof.
+			clear_stale_apply_lock(self.path)
+			try:
+				self.path.mkdir(mode=0o700)
+			except FileExistsError as retry_exc:
+				raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from retry_exc
+		self.transaction_id = secrets.token_hex(8)
+		owner = {
+			'schema': 1,
+			'boot_id': read_boot_id(),
+			'pid': os.getpid(),
+			'time': time.time(),
+			'transaction_id': self.transaction_id,
+		}
+		atomic_write(apply_lock_owner_path(self.path), json.dumps(owner, indent=2).encode())
 		self._held = True
 		return self
 
 	def __exit__(self, exc_type, exc, tb):
 		if self._held:
+			owner_path = apply_lock_owner_path(self.path)
 			try:
+				if owner_path.exists() or owner_path.is_symlink():
+					owner_path.unlink()
 				self.path.rmdir()
 			except OSError:
 				# Fail closed: leave lock for operator if unexpected contents appear.
@@ -2225,6 +2361,7 @@ def finalize_running_candidate(repo, config, *, authorization, signers, producti
 
 	Only unchanged executor ledgers and exact backed-up candidate hashes qualify.
 	All normal readiness/profile checks remain mandatory. No emergency stop clear.
+	Idempotent when the pending marker is already cleared and live state matches.
 	"""
 	import auto_deploy
 	import release_authorization
@@ -2249,8 +2386,50 @@ def finalize_running_candidate(repo, config, *, authorization, signers, producti
 	    or auth.get('physical_writes') is not False
 	    or (auth.get('authorized_commit') or auth.get('candidate')) != commit):
 		raise PermissionError('finalization_not_authorized')
-	with ApplyLock(config):
+	with ApplyLock(config) as lock:
+		tx = lock.transaction_id
 		marker = pending_path(config)
+		state_path = Path(config['state_path'])
+		# Idempotent path: pending already cleared, live accepted state matches commit.
+		if not marker.exists() and not marker.is_symlink():
+			if state_path.is_symlink() or not state_path.is_file():
+				raise ValueError('finalization_pending_candidate_mismatch')
+			private_file(state_path)
+			previous = json.loads(state_path.read_bytes())
+			live = installed_sources(config)
+			expected = {key: digest(value) for key, value in live.items()}
+			if (previous.get('schema') != 1 or previous.get('commit') != commit
+			    or previous.get('hashes') != expected):
+				raise ValueError('finalization_pending_candidate_mismatch')
+			version = application_version(live['agent_path'])
+			observe_quiescence(config)
+			check_health(config, version)
+			database_preflight(config)
+			ready = _fetch_ready_payload(config)
+			if (ready.get('deployed_release') != commit or ready.get('ready') is not True
+			    or ready.get('trusted_database') is not True or ready.get('shadow_mode_enforced') is not True
+			    or ready.get('physical_writes_blocked') is not True or ready.get('production_writes_authorized') is not False
+			    or ready.get('unified_stop_active') is not False
+			    or any(type(ready.get(k)) is not int or ready[k] != 0 for k in
+			           ('unresolved_claims', 'quarantined_claims', 'verifying_pending_claims'))):
+				raise RuntimeError('finalization_live_readiness_mismatch')
+			check_production_readiness(config, version, commit, expected_hashes=expected)
+			profile = verify_production_runtime_profile(config, production_config_path=production_config)
+			if profile.get('status') != 'PASS':
+				raise RuntimeError('finalization_profile_failed')
+			return {
+				'status': 'already_finalized',
+				'commit': commit,
+				'version': version,
+				'pending': False,
+				'diagnostic': install_diagnostic(
+					transaction_id=tx, phase='finalize', code='already_finalized',
+					component='deploy.finalize_running_candidate',
+					message='pending marker absent; live state already accepts candidate',
+					stopped=False, startup_attempted=False, rollback=None, pending=False,
+					operator_action='none',
+				),
+			}
 		private_file(marker)
 		raw = marker.read_bytes()
 		payload = json.loads(raw)
@@ -2322,7 +2501,6 @@ def finalize_running_candidate(repo, config, *, authorization, signers, producti
 		for row in payload['executor_ledger_backups']:
 			if digest(Path(row['source']).read_bytes()) != row['sha256']:
 				raise RuntimeError('finalization_executor_ledger_changed')
-		state_path = Path(config['state_path'])
 		private_file(state_path)
 		previous = json.loads(state_path.read_bytes())
 		if previous.get('hashes') not in (payload['original_hashes'], expected):
@@ -2334,7 +2512,19 @@ def finalize_running_candidate(repo, config, *, authorization, signers, producti
 		atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
 		atomic_write(state_path, json.dumps(state, indent=2).encode())
 		clear_pending(config)
-		return {'status': 'finalized', 'commit': commit, 'version': version, 'pending': False}
+		return {
+			'status': 'finalized',
+			'commit': commit,
+			'version': version,
+			'pending': False,
+			'diagnostic': install_diagnostic(
+				transaction_id=tx, phase='finalize', code='finalized',
+				component='deploy.finalize_running_candidate',
+				message='running candidate accepted; pending cleared',
+				stopped=False, startup_attempted=False, rollback=None, pending=False,
+				operator_action='none',
+			),
+		}
 
 
 def main():
