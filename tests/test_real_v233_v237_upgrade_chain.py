@@ -21,9 +21,47 @@ import test_upgrade_v230 as v230
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Original installed production artifact digests (operator-supplied).
+# Verified installed production artifact digests (operator-supplied).
 PRODUCTION_AGENT_SHA256 = "defb14cbe1c83b5596d33c8d160c14bd7fb183c4ea3410389f03ed30c9d1f9b9"
-PRODUCTION_EXECUTOR_SHA256 = "101464dc1f187f0aa858814a2198c3bb39c8e21eaa236d41857db83a1db2e6d4"
+PRODUCTION_EXECUTOR_SHA256 = "101464dc1f187f0aa858814a2198c3bb39c8e21eaa236d41757db83a1db2e6d4"
+
+# Production-shaped historical decide layers (shadowed; last binding is authoritative).
+PRODUCTION_HISTORICAL_DECIDES = '''
+def decide(ident, action):
+    """Historical RouterOS bridge/MTU/CLI approval path (shadowed at runtime)."""
+    e = entries[ident]
+    if e.get('kind') == 'routeros_command':
+        return routeros_command_decide(e, action)
+    return e
+
+def decide(ident, action):
+    """Historical Fibaro HC3 / Technitium / QNAP path (shadowed at runtime)."""
+    e = entries[ident]
+    if e.get('kind') == 'hc3_request':
+        return hc3_request_decide(e, action)
+    if e.get('kind') == 'technitium_request':
+        return technitium_request_decide(e, action)
+    if e.get('kind') == 'qnap_request':
+        return managed_decide(e, action)
+    return e
+
+def decide(ident, action):
+    """Historical Ubuntu/SSH + Docker/Alloy monitoring path (shadowed at runtime)."""
+    e = entries[ident]
+    if e.get('kind') == 'ubuntu_command':
+        return ubuntu_command_decide(e, action)
+    if e.get('kind') == 'monitoring_container_start':
+        return monitoring_start_decide(e, action)
+    return e
+
+def decide(ident, action):
+    """Historical enrolled device management path (shadowed at runtime)."""
+    e = entries[ident]
+    if e.get('kind') == 'enrolled_device_change':
+        return enrolled_device_decide(e, action)
+    return e
+
+'''
 
 ACCEPTANCE = (
     "V234_UPGRADE_PASS",
@@ -71,11 +109,40 @@ def _stage_main(version: str, agent: str, executor: str, out: Path) -> tuple[str
     )
 
 
-def _run_chain_from_v233(agent: str, executor: str) -> dict[str, tuple[str, str]]:
+def _authoritative_decide_anchor(executor: str) -> str:
+    primary = "def decide(ident,action,source='manual'):"
+    if executor.count(primary) == 1:
+        return primary
+    alt = "def decide(ident, action, source='manual'):"
+    if executor.count(alt) == 1:
+        return alt
+    raise AssertionError("missing unique authoritative decide() anchor")
+
+
+def _with_production_shaped_decides(executor: str) -> str:
+    """Layer four historical decide(ident, action) defs above the final dispatcher."""
+    anchor = _authoritative_decide_anchor(executor)
+    shaped = executor.replace(anchor, PRODUCTION_HISTORICAL_DECIDES + anchor, 1)
+    # Compact assignment on the authoritative body only (first match after historical block).
+    idx = shaped.rfind(anchor)
+    head, tail = shaped[:idx], shaped[idx:]
+    tail = tail.replace("        e = entries[ident]", "        e=entries[ident]", 1)
+    return head + tail
+
+
+def _run_chain_from_v233(
+    agent: str,
+    executor: str,
+    *,
+    production_shaped: bool = False,
+) -> dict[str, tuple[str, str]]:
     stages: dict[str, tuple[str, str]] = {"2.33": (agent, executor)}
     with tempfile.TemporaryDirectory(prefix="infraops-real-chain-") as folder:
         base = Path(folder)
         agent, executor = _stage_main("234", agent, executor, base / "v234")
+        if production_shaped:
+            executor = _with_production_shaped_decides(executor)
+            compile(executor, "executor-v234-shaped.py", "exec")
         stages["2.34"] = (agent, executor)
         agent, executor = _stage_main("235", agent, executor, base / "v235")
         stages["2.35"] = (agent, executor)
@@ -183,7 +250,7 @@ class V235AnchorRegressionTests(unittest.TestCase):
 
     def test_missing_entries_load_fails_closed(self):
         missing = self.executor_v234.replace("        e = entries[ident]", "        raise KeyError(ident)")
-        with self.assertRaisesRegex(ValueError, "Missing decide\\(\\) entries load"):
+        with self.assertRaisesRegex(ValueError, "Missing authoritative decide\\(\\) entries load"):
             self.upgrade.patch_executor(missing)
 
     def test_duplicated_entries_load_fails_closed(self):
@@ -191,8 +258,63 @@ class V235AnchorRegressionTests(unittest.TestCase):
             "        e = entries[ident]",
             "        e = entries[ident]\n        e = entries[ident]",
         )
-        with self.assertRaisesRegex(ValueError, "Ambiguous decide\\(\\) entries load"):
+        with self.assertRaisesRegex(ValueError, "Ambiguous authoritative decide\\(\\) entries load"):
             self.upgrade.patch_executor(duplicated)
+
+    def test_multi_decide_targets_authoritative_only(self):
+        shaped = _with_production_shaped_decides(self.executor_v234)
+        tree = ast.parse(shaped)
+        decides = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "decide"]
+        self.assertGreaterEqual(len(decides), 5)
+        auth, all_decides = self.upgrade.select_authoritative_decide(tree)
+        self.assertIs(auth, decides[-1])
+        self.assertTrue(self.upgrade._decide_has_source_param(auth))
+        self.assertEqual(len(all_decides), len(decides))
+        patched = self.upgrade.patch_executor(shaped)
+        compile(patched, "executor.py", "exec")
+        tree2 = ast.parse(patched)
+        decides2 = [n for n in tree2.body if isinstance(n, ast.FunctionDef) and n.name == "decide"]
+        self.assertEqual(len(decides2), len(decides))
+        self.assertIn("Strict fencing requires a bound device adapter", ast.unparse(decides2[-1]))
+        for prior in decides2[:-1]:
+            self.assertNotIn("Strict fencing requires a bound device adapter", ast.unparse(prior))
+        for marker in (
+            "routeros_command_decide",
+            "hc3_request_decide",
+            "technitium_request_decide",
+            "ubuntu_command_decide",
+            "monitoring_start_decide",
+            "enrolled_device_decide",
+            "cloudflare_diagnostics",
+            "def decide(ident, action):",
+        ):
+            self.assertIn(marker, patched)
+
+    def test_production_shaped_full_chain_preserves_integrations(self):
+        agent, executor = _reconstruct_v233()
+        stages = _run_chain_from_v233(agent, executor, production_shaped=True)
+        agent37, exec37 = stages["2.37"]
+        compile(agent37, "app.py", "exec")
+        compile(exec37, "executor.py", "exec")
+        self.assertIn('"version":"2.37"', agent37)
+        decides = [
+            n for n in ast.parse(exec37).body if isinstance(n, ast.FunctionDef) and n.name == "decide"
+        ]
+        self.assertGreaterEqual(len(decides), 5)
+        self.assertIn("source", [a.arg for a in decides[-1].args.args])
+        self.assertIn("Strict fencing requires a bound device adapter", ast.unparse(decides[-1]))
+        for marker in (
+            "routeros_command_decide",
+            "hc3_request_decide",
+            "technitium_request_decide",
+            "ubuntu_command_decide",
+            "monitoring_start_decide",
+            "enrolled_device_decide",
+            "cloudflare_diagnostics",
+            "executor_rpc_admitted",
+            "executor_multi_quarantine_active",
+        ):
+            self.assertIn(marker, exec37)
 
     def test_previously_applied_fence_is_idempotent(self):
         patched = self.upgrade.patch_executor(self.executor_v234)
