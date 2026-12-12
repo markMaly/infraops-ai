@@ -311,6 +311,9 @@ class ReadinessAdmissionParityTests(unittest.TestCase):
                 clear=False,
             ):
                 os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                # File-based resolution is a production-host path (not hermetic CI).
+                os.environ.pop("INFRAOPS_DEPLOYMENT", None)
+                os.environ.pop("INFRAOPS_STAGING", None)
                 snap = build_ready_snapshot(
                     database=db, stop_active=False, trusted_database=True
                 )
@@ -406,6 +409,110 @@ class ShadowMutationBoundaryTests(unittest.TestCase):
             path.chmod(0o600)
             with self.assertRaisesRegex(ValueError, "physical_writes_must_be_false"):
                 release_authorization.load_authorization(path)
+
+
+class HermeticOperatingModeGateTests(unittest.TestCase):
+    """CI/staging must not fail-closed on host production.config probes."""
+
+    def setUp(self):
+        from resolver.execution_admission import (
+            _operating_mode_blocks_mutations,
+            claim_execution,
+        )
+
+        self.blocks = _operating_mode_blocks_mutations
+        self.claim_execution = claim_execution
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "agent.sqlite"
+        self.dispatch = "d" * 64
+        with sqlite3.connect(self.db) as db:
+            db.executescript(
+                """
+                CREATE TABLE recovery_reservations(
+                    target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT
+                );
+                CREATE TABLE platform_fences(
+                    token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT,
+                    scope TEXT, state TEXT, incident TEXT, generation INTEGER
+                );
+                CREATE TABLE resolver_cases(
+                    id TEXT, generation INTEGER, phase TEXT, grafana TEXT, attempts INTEGER
+                );
+                INSERT INTO recovery_reservations VALUES
+                    ('service:staging-app','INC-1',1,'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd','admitted');
+                INSERT INTO platform_fences VALUES
+                    (7,'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+                     'service:staging-app','test','single_target','active','INC-1',1);
+                INSERT INTO resolver_cases VALUES ('INC-1',1,'dispatching','firing',1);
+                """
+            )
+        self.stop = mock.patch(
+            "resolver.execution_admission.unified_executor_stop_active", return_value=False
+        )
+        self.trusted = mock.patch(
+            "resolver.execution_admission.trusted_agent_database", return_value=True
+        )
+        self.stop.start()
+        self.trusted.start()
+        self.addCleanup(self.stop.stop)
+        self.addCleanup(self.trusted.stop)
+
+    def test_hermetic_ignores_missing_explicit_production_config(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_DEPLOYMENT": "test",
+                "INFRAOPS_PRODUCTION_CONFIG": "/nonexistent/infraops-production.config.json",
+                "INFRAOPS_AGENT_DATABASE_UID": "0",
+            },
+            clear=False,
+        ):
+            os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+            self.assertIs(self.blocks(), False)
+            result = self.claim_execution(
+                self.db,
+                dispatch=self.dispatch,
+                incident="INC-1",
+                generation=1,
+                target="service:staging-app",
+                fence_token=7,
+                operation="start",
+                before_state={"ActiveState": "failed", "InvocationID": "pre"},
+                executor_id="executor-hermetic",
+            )
+        self.assertEqual(result["status"], "claimed", result)
+
+    def test_hermetic_ignores_host_shadow_config_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder) / "production.config.json"
+            cfg.write_text(
+                json.dumps(_production_config(operating_mode="shadow")),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "INFRAOPS_STAGING": "1",
+                    "INFRAOPS_PRODUCTION_CONFIG": str(cfg),
+                    "INFRAOPS_AGENT_DATABASE_UID": "0",
+                },
+                clear=False,
+            ):
+                os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                self.assertIs(self.blocks(), False)
+
+    def test_explicit_operating_mode_still_blocks_under_hermetic(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_DEPLOYMENT": "test",
+                "INFRAOPS_OPERATING_MODE": "shadow",
+                "INFRAOPS_AGENT_DATABASE_UID": "0",
+            },
+            clear=False,
+        ):
+            self.assertIs(self.blocks(), True)
 
 
 class GeneratedV237RuntimeBindingTests(unittest.TestCase):

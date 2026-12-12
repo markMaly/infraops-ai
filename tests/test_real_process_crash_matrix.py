@@ -60,6 +60,8 @@ class RealProcessCrashMatrixTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+        os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
 
     def test_kill_after_durable_claim_then_reconcile(self):
         root = Path(__file__).resolve().parents[1]
@@ -73,6 +75,8 @@ class RealProcessCrashMatrixTests(unittest.TestCase):
                 os.environ["INFRAOPS_STAGING"] = "1"
                 os.environ["INFRAOPS_STAGING_DATA"] = {str(self.data)!r}
                 os.environ["INFRAOPS_AGENT_DATABASE_UID"] = "0"
+                os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
                 sys.path.insert(0, {str(root)!r})
                 from resolver.execution_admission import claim_execution
                 from staging.crash_checkpoints import arm, hit

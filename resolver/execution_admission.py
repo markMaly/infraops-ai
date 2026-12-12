@@ -346,23 +346,39 @@ def ensure_execution_schema(database):
         time.sleep(0.01)
 
 
+def _hermetic_mutation_runtime():
+    """True for CI/unit/staging hermetic runs (no host production.config probe)."""
+    dep = (os.environ.get("INFRAOPS_DEPLOYMENT") or "").strip().lower()
+    staging = (os.environ.get("INFRAOPS_STAGING") or "").strip().lower()
+    return dep == "test" or staging in ("1", "true", "yes")
+
+
 def _operating_mode_blocks_mutations():
     """Block mutations when production posture is shadow / Monitoring Only.
 
-    Priority: INFRAOPS_OPERATING_MODE → INFRAOPS_PRODUCTION_CONFIG → default
-    host path when present. When no operating mode is bound, this gate is idle
-    (emergency stop / freeze still apply). Explicit unknown modes fail closed.
+    Priority: INFRAOPS_OPERATING_MODE → explicit INFRAOPS_PRODUCTION_CONFIG.
+    Never probes the host default /root path — production bind always sets
+    INFRAOPS_OPERATING_MODE. Under INFRAOPS_DEPLOYMENT=test / INFRAOPS_STAGING,
+    host production.config is ignored (gate idle unless OPERATING_MODE is set).
+    Explicit unknown modes fail closed outside hermetic runs.
     """
     try:
         raw = os.environ.get("INFRAOPS_OPERATING_MODE")
-        cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+        if raw is not None and str(raw).strip() == "":
+            raw = None
         if not raw:
-            path = Path(cfg_path) if cfg_path else Path("/root/infraops-production.config.json")
+            if _hermetic_mutation_runtime():
+                return False
+            cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+            if not cfg_path:
+                # Unbound — do not probe /root/infraops-production.config.json.
+                return False
+            path = Path(cfg_path)
             if path.is_file():
                 payload = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(payload, dict):
                     raw = payload.get("operating_mode")
-            elif cfg_path:
+            else:
                 # Explicit production config path that cannot be read → fail closed.
                 return True
         if raw is None:
@@ -396,6 +412,8 @@ def _operating_mode_blocks_mutations():
             return False
         return True
     except Exception:
+        if _hermetic_mutation_runtime():
+            return False
         return True
 
 

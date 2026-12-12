@@ -139,18 +139,23 @@ READY_ROUTE = '''
             production_writes_authorized = False
             # Same resolution as execution_admission._operating_mode_blocks_mutations.
             operating_env = os.environ.get('INFRAOPS_OPERATING_MODE')
+            if operating_env is not None and str(operating_env).strip() == '':
+                operating_env = None
             if not operating_env:
+                dep = (os.environ.get('INFRAOPS_DEPLOYMENT') or '').strip().lower()
+                staging = (os.environ.get('INFRAOPS_STAGING') or '').strip().lower()
+                hermetic = dep == 'test' or staging in ('1', 'true', 'yes')
                 cfg_path = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
-                cfg_file = Path(cfg_path) if cfg_path else Path('/root/infraops-production.config.json')
-                try:
-                    if cfg_file.is_file():
-                        cfg_payload = json.loads(cfg_file.read_text(encoding='utf-8'))
-                        if isinstance(cfg_payload, dict) and cfg_payload.get('operating_mode') is not None:
-                            operating_env = str(cfg_payload.get('operating_mode'))
-                    elif cfg_path:
-                        operating_env = 'shadow'  # explicit missing path → fail-closed
-                except Exception:
-                    if cfg_path:
+                if not hermetic and cfg_path:
+                    cfg_file = Path(cfg_path)
+                    try:
+                        if cfg_file.is_file():
+                            cfg_payload = json.loads(cfg_file.read_text(encoding='utf-8'))
+                            if isinstance(cfg_payload, dict) and cfg_payload.get('operating_mode') is not None:
+                                operating_env = str(cfg_payload.get('operating_mode'))
+                        else:
+                            operating_env = 'shadow'  # explicit missing path → fail-closed
+                    except Exception:
                         operating_env = 'shadow'
             shadow_aliases = ('shadow', 'shadow_mode', 'monitoring', 'monitoring_only', 'observe', 'mode3', 'mode_3', '3')
             automatic_aliases = ('without_rollback', 'automatic', 'mode2', 'mode_2', '2')

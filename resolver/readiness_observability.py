@@ -242,7 +242,8 @@ def build_ready_snapshot(
             workers_ok = False
 
     # Same resolution as execution_admission._operating_mode_blocks_mutations:
-    # INFRAOPS_OPERATING_MODE → production.config → unbound (do not claim shadow).
+    # INFRAOPS_OPERATING_MODE → explicit INFRAOPS_PRODUCTION_CONFIG → unbound.
+    # Never probe /root default; hermetic test/staging ignores host config files.
     operating_mode_name = None
     shadow_mode_enforced = False
     bound_operating_raw = None
@@ -252,20 +253,25 @@ def build_ready_snapshot(
         from pathlib import Path as _Path
 
         bound_operating_raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+        if bound_operating_raw is not None and str(bound_operating_raw).strip() == "":
+            bound_operating_raw = None
         if not bound_operating_raw:
+            dep = (os.environ.get("INFRAOPS_DEPLOYMENT") or "").strip().lower()
+            staging = (os.environ.get("INFRAOPS_STAGING") or "").strip().lower()
+            hermetic = dep == "test" or staging in ("1", "true", "yes")
             cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
-            path = _Path(cfg_path) if cfg_path else _Path("/root/infraops-production.config.json")
-            if path.is_file():
-                try:
-                    cfg_payload = json.loads(path.read_text(encoding="utf-8"))
-                    if isinstance(cfg_payload, dict) and cfg_payload.get("operating_mode") is not None:
-                        bound_operating_raw = str(cfg_payload.get("operating_mode"))
-                except Exception:
-                    if cfg_path:
+            if not hermetic and cfg_path:
+                path = _Path(cfg_path)
+                if path.is_file():
+                    try:
+                        cfg_payload = json.loads(path.read_text(encoding="utf-8"))
+                        if isinstance(cfg_payload, dict) and cfg_payload.get("operating_mode") is not None:
+                            bound_operating_raw = str(cfg_payload.get("operating_mode"))
+                    except Exception:
                         # Explicit path unreadable → fail-closed Monitoring Only display.
                         bound_operating_raw = "shadow"
-            elif cfg_path:
-                bound_operating_raw = "shadow"
+                else:
+                    bound_operating_raw = "shadow"
         if bound_operating_raw:
             key = bound_operating_raw.strip().lower().replace(" ", "_").replace("-", "_")
             if key in ("shadow", "shadow_mode", "monitoring", "monitoring_only", "observe", "mode3", "mode_3", "3"):

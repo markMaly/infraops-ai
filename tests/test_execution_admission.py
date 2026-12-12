@@ -44,9 +44,16 @@ class ExecutionAdmissionTests(unittest.TestCase):
                 INSERT INTO resolver_cases VALUES ('INC-1',1,'dispatching','firing',1);
                 """
             )
-        self.env = patch.dict(os.environ, {"INFRAOPS_STAGING": "1", "INFRAOPS_AGENT_DATABASE_UID": "0"}, clear=False)
+        self.env = patch.dict(
+            os.environ,
+            {"INFRAOPS_STAGING": "1", "INFRAOPS_AGENT_DATABASE_UID": "0"},
+            clear=False,
+        )
         self.env.start()
         self.addCleanup(self.env.stop)
+        # Hermetic claims must not inherit a host/org shadow bind.
+        os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+        os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
         self.stop = patch("resolver.execution_admission.unified_executor_stop_active", return_value=False)
         self.trusted = patch("resolver.execution_admission.trusted_agent_database", return_value=True)
         self.stop.start()

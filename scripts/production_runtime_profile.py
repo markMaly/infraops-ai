@@ -289,33 +289,40 @@ def read_env_file(path: Path) -> dict[str, str]:
 	return result
 
 
+def _hermetic_mutation_runtime(environ) -> bool:
+	dep = (environ.get("INFRAOPS_DEPLOYMENT") or "").strip().lower()
+	staging = (environ.get("INFRAOPS_STAGING") or "").strip().lower()
+	return dep == "test" or staging in ("1", "true", "yes")
+
+
 def resolve_bound_operating_mode(*, env=None, production_config: dict | None = None) -> str | None:
 	"""Same resolution order as execution_admission._operating_mode_blocks_mutations.
 
 	Returns raw mode string, or None when no operating mode is bound (gate idle).
+	Never probes the host default /root path. Hermetic test/staging ignores host
+	production.config unless INFRAOPS_OPERATING_MODE is set (production bind sets it).
 	"""
 	environ = os.environ if env is None else env
 	raw = environ.get("INFRAOPS_OPERATING_MODE")
+	if raw is not None and str(raw).strip() == "":
+		raw = None
 	if raw:
 		return str(raw)
 	cfg = production_config
-	cfg_path = environ.get("INFRAOPS_PRODUCTION_CONFIG")
-	if cfg is None:
-		path = Path(cfg_path) if cfg_path else Path("/root/infraops-production.config.json")
-		if path.is_file():
-			try:
-				payload = load_production_config(path)
-				raw = payload.get("operating_mode")
-				return str(raw) if raw is not None else None
-			except Exception:
-				if cfg_path:
-					raise
-				return None
-		if cfg_path:
-			raise FileNotFoundError(f"production_config_missing:{path}")
+	if cfg is not None:
+		raw = cfg.get("operating_mode")
+		return str(raw) if raw is not None else None
+	if _hermetic_mutation_runtime(environ):
 		return None
-	raw = cfg.get("operating_mode")
-	return str(raw) if raw is not None else None
+	cfg_path = environ.get("INFRAOPS_PRODUCTION_CONFIG")
+	if not cfg_path:
+		return None
+	path = Path(cfg_path)
+	if path.is_file():
+		payload = load_production_config(path)
+		raw = payload.get("operating_mode")
+		return str(raw) if raw is not None else None
+	raise FileNotFoundError(f"production_config_missing:{path}")
 
 
 def ensure_agent_env_profile(

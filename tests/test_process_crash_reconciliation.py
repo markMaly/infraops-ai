@@ -51,6 +51,8 @@ class ProcessCrashReconciliationTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+        os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
 
     def test_child_process_claim_then_exit_quarantines_without_replay(self):
         root = Path(__file__).resolve().parents[1]
@@ -63,6 +65,8 @@ class ProcessCrashReconciliationTests(unittest.TestCase):
                 from unittest.mock import patch
                 os.environ["INFRAOPS_STAGING"] = "1"
                 os.environ["INFRAOPS_AGENT_DATABASE_UID"] = "0"
+                os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
                 sys.path.insert(0, {str(root)!r})
                 from resolver.execution_admission import claim_execution
                 db = Path(sys.argv[1])

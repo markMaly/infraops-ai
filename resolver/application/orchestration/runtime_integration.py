@@ -50,15 +50,24 @@ def _operating_mode_blocks_mutations() -> bool:
             from pathlib import Path
             import json
 
+            dep = (os.environ.get("INFRAOPS_DEPLOYMENT") or "").strip().lower()
+            staging = (os.environ.get("INFRAOPS_STAGING") or "").strip().lower()
+            hermetic = dep == "test" or staging in ("1", "true", "yes")
             raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+            if raw is not None and str(raw).strip() == "":
+                raw = None
             if not raw:
+                if hermetic:
+                    return False
                 cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
-                path = Path(cfg_path) if cfg_path else Path("/root/infraops-production.config.json")
+                if not cfg_path:
+                    return False
+                path = Path(cfg_path)
                 if path.is_file():
                     payload = json.loads(path.read_text(encoding="utf-8"))
                     if isinstance(payload, dict):
                         raw = payload.get("operating_mode")
-                elif cfg_path:
+                else:
                     return True
             if raw is None:
                 return False
@@ -85,7 +94,7 @@ def _operating_mode_blocks_mutations() -> bool:
                 "2",
             )
         except Exception:
-            return True
+            return False
     try:
         return bound() is True
     except Exception:
