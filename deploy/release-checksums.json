@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "a1480b55bd3cf0cb6742d7fdfa4df175481b9807",
+  "commit": "d77370fcff8533cd7d9e1735848dd333c025ea33",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-a1480b55bd3c a1480b55bd3cf0cb6742d7fdfa4df175481b9807 -m \"InfraOps AI RC 2.37 a1480b55bd3cf0cb6742d7fdfa4df175481b9807\""
+    "tag_instruction": "git tag -s rc-2.37-d77370fcff85 d77370fcff8533cd7d9e1735848dd333c025ea33 -m \"InfraOps AI RC 2.37 d77370fcff8533cd7d9e1735848dd333c025ea33\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "4cade2f05487459ad869ad030a17de233e73c2fcf541a37974381e2f2a006fb8",
+      "sha256": "91e8095616774a57bd5754798b28ba909ce8aa90519c7cfc534ac91cf437813a",
       "bytes": 2682
     },
     "deploy/install.sh": {
@@ -109,8 +109,8 @@
       "bytes": 1247
     },
     "deploy/agent.env.example": {
-      "sha256": "ee114a37450d4ec1346463000f7e4de7392b3c3a7161cf0c61234fb1aa56bb79",
-      "bytes": 1328
+      "sha256": "ede2ec4c1ea4861a3d36d3b4619a40dbf09965be6195ff97f64c718ee6025b55",
+      "bytes": 1587
     },
     "deploy/production.config.example.json": {
       "sha256": "076b7dbf9a39e1d6b79157d3e62b32fe36016e4edcb0035b746196293a13c867",
@@ -149,7 +149,7 @@
       "bytes": 282
     }
   },
-  "package_sha256": "48ebc14c5be1df6bac366c63780235ba160f65a05ef716ffa029a6d2076b78ea",
+  "package_sha256": "c6b1beac1c5171a4e6c8a694c491383d18d39fdea02b7c41469b5575dc60c078",
   "dependencies": {
     "requirements_integrations": "7e2ceb2e749bbde53336263ab17d15ca6bff515189a51421c6003961c555603d",
     "requirements_integrations_lock": "e2b02e93b730528334af95fc76116e34054f9f8c9847ed8746090b53ed0157e1"
