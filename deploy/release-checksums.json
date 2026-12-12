@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "6c609663bfd7e41b91e5a7985b151077a8dabd08",
+  "commit": "3783f2e537fed76d54835a82925bd57934cf6155",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-6c609663bfd7 6c609663bfd7e41b91e5a7985b151077a8dabd08 -m \"InfraOps AI RC 2.37 6c609663bfd7e41b91e5a7985b151077a8dabd08\""
+    "tag_instruction": "git tag -s rc-2.37-3783f2e537fe 3783f2e537fed76d54835a82925bd57934cf6155 -m \"InfraOps AI RC 2.37 3783f2e537fed76d54835a82925bd57934cf6155\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "881f9f808892e25e090b33751f5e071da9a53889d4d98bfba9c6fb8322792d15",
+      "sha256": "32d2db09f2b6d8d3cfd6e949b660268628c6a3e89735fcd040a45e543619e4e3",
       "bytes": 2557
     },
     "deploy/install.sh": {
@@ -149,7 +149,7 @@
       "bytes": 276
     }
   },
-  "package_sha256": "e3b8c03a5bb97dfb78957e004d34d6a8507e9a7b97b58813e1bcdb3a4f298cdf",
+  "package_sha256": "8b1ff8a13e17cb5d4f29a6690a073641b25aa8373b1434de39cd5d3aee24b201",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"
