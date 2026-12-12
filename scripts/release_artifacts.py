@@ -29,6 +29,7 @@ PACKAGE_PATHS = (
     "deploy/production.config.example.json",
     "deploy/adapter_activation_matrix.json",
     "scripts/deploy.py",
+    "scripts/runtime_dependencies.py",
     "scripts/m610_deployment_readiness.py",
     "scripts/production_preflight.py",
     "scripts/shadow_acceptance.py",
