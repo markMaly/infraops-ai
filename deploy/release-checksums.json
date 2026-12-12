@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "f737a8cc77c111d03c33b9ffe635eb51e1a5e9c7",
+  "commit": "f2a8635b5427e5428773fcf2b277d5cb64271096",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-f737a8cc77c1 f737a8cc77c111d03c33b9ffe635eb51e1a5e9c7 -m \"InfraOps AI RC 2.38 f737a8cc77c111d03c33b9ffe635eb51e1a5e9c7\""
+    "tag_instruction": "git tag -s rc-2.38-f2a8635b5427 f2a8635b5427e5428773fcf2b277d5cb64271096 -m \"InfraOps AI RC 2.38 f2a8635b5427e5428773fcf2b277d5cb64271096\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -76,8 +76,8 @@
       "version": "2.34"
     },
     "upgrades/upgrade-infraops-v235.py": {
-      "sha256": "e0c73b3f2cb1463df36ebc41a46993a273df51ef5e0581679b069c7ee5838af8",
-      "bytes": 85475,
+      "sha256": "71009799c4d66029f98c52da32a202c98eda43ac8c648f460d768422535aa587",
+      "bytes": 85472,
       "version": "2.35"
     },
     "upgrades/upgrade-infraops-v236.py": {
@@ -98,7 +98,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "e8b19a655238042f7edc2cb9f32f79111fc7635d3ecd47cc180e83e2cd3ba5b6",
+      "sha256": "abe243cae08db36d3eb8f8850956874d65a51c2b996e603ae8a4aa3693243cfc",
       "bytes": 2687
     },
     "deploy/install.sh": {
@@ -158,7 +158,7 @@
       "bytes": 322
     }
   },
-  "package_sha256": "5878bbcdc515e4b6fc8e18c57c1ac0843c761e8c4fec4ca9630b0719ac93da6e",
+  "package_sha256": "6e5e7c77d974c4e4bbe07710e967937d0f2766f468a8f37874d6b7e2c40772a6",
   "dependencies": {
     "requirements_integrations": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
     "requirements_integrations_lock": "6edd1366b12110c7d20013d5557b9102b9bf489d34ebde1b448a18ba62ab94bc"
