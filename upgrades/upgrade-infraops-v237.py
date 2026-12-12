@@ -42,7 +42,7 @@ def flatten_module(block):
             continue
         if stripped.startswith("from __future__"):
             continue
-        if stripped.startswith("from ."):
+        if stripped.startswith("from .") or stripped.startswith("from resolver."):
             indent = line[: len(line) - len(stripped)]
             if "(" in stripped and ")" not in stripped:
                 skipping_import = True

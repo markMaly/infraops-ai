@@ -196,9 +196,8 @@ def resolver_supervisor_heartbeat_age(worker):
 
 
 def resolver_worker_stalled(worker):
-	from resolver.application.workers.runtime_supervision import announce_worker_stalled
 	# Never mutate a live worker's incident state or spawn a competing consumer.
-	announce_worker_stalled(worker)
+	print('Worker stalled or unobservable:',worker,flush=True)
 
 
 def resolver_worker_heartbeat(worker,status):
