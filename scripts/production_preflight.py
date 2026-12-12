@@ -73,16 +73,27 @@ def check_dependencies() -> dict:
         except ImportError:
             missing.append(mod)
     lock = ROOT / "requirements-integrations.lock.txt"
+    bwrap = Path("/usr/bin/bwrap")
+    bwrap_ok = bwrap.is_file() and os.access(bwrap, os.X_OK)
     if not lock.is_file():
         return _err("dependency_lock_missing")
     if missing:
-        return _err(
-            "dependency_missing",
+        detail = (
             "Install: python3 -m pip install -r requirements-integrations.lock.txt ("
             + ",".join(missing)
-            + ")",
+            + ")"
         )
-    return _pass({"lock": "requirements-integrations.lock.txt"})
+        if not bwrap_ok:
+            detail += "; bubblewrap_missing:/usr/bin/bwrap"
+        return _err("dependency_missing", detail)
+    if not bwrap.is_file():
+        return _err(
+            "bubblewrap_missing",
+            "Install bubblewrap (/usr/bin/bwrap); required for sandboxed candidate preparation",
+        )
+    if not os.access(bwrap, os.X_OK):
+        return _err("bubblewrap_not_executable", str(bwrap))
+    return _pass({"lock": "requirements-integrations.lock.txt", "bubblewrap": str(bwrap)})
 
 
 def check_release_checksums() -> dict:

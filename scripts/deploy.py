@@ -82,6 +82,44 @@ def run(argv, cwd=None, *, env=None, timeout=None):
 	return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
+def sanitize_subprocess_text(raw, *, limit=2000):
+	"""Redact credential-like tokens and truncate for operator diagnostics."""
+	if raw is None:
+		return ''
+	if isinstance(raw, bytes):
+		text = raw.decode('utf-8', 'replace')
+	else:
+		text = str(raw)
+	text = re.sub(
+		r'(?i)\b(authorization|bearer|token|secret|password)\b\s*[:=]\s*\S+(?:\s+\S+)?',
+		r'\1=<redacted>',
+		text,
+	)
+	text = re.sub(r'(?i)(/run/secrets/[A-Za-z0-9._/-]+)', '/run/secrets/<redacted>', text)
+	text = re.sub(r'[A-Za-z0-9_-]{24,}', '<redacted-token>', text)
+	text = text.replace('\x00', '')
+	if len(text) > limit:
+		text = text[:limit] + '…'
+	return text
+
+
+class UpgradeStageError(RuntimeError):
+	"""Fail-closed upgrade stage failure with sanitized operator diagnostics."""
+
+	def __init__(self, *, stage, version, script, exit_code, stderr_text='', stdout_text=''):
+		self.stage = stage
+		self.version = version
+		self.script = script
+		self.exit_code = exit_code
+		self.stderr_text = stderr_text
+		self.stdout_text = stdout_text
+		message = (
+			f"upgrade_stage_failed stage={stage} version={version} script={script} "
+			f"exit_code={exit_code} stderr={stderr_text!r}"
+		)
+		super().__init__(message)
+
+
 def candidate_environment(work):
 	# Do not inherit API keys, SSH agents, Python hooks or production settings.
 	home=work/'candidate-home'
@@ -95,6 +133,8 @@ def sandbox_candidate_run(work,cwd,argv,timeout=300):
 	cwd=Path(cwd).resolve()
 	if not cwd.is_relative_to(work):
 		raise ValueError('Candidate working directory escapes workspace')
+	if not Path('/usr/bin/bwrap').is_file():
+		raise FileNotFoundError('bubblewrap_missing:/usr/bin/bwrap required for candidate preparation')
 	def inside(value):
 		p=Path(value)
 		if p.is_absolute() and p.is_relative_to(work):
@@ -746,10 +786,49 @@ def prepare(repo, config, plan, work):
 			path.chmod(0o640)
 	for number, item in enumerate(plan['route']):
 		output = work / 'candidate-output' / ('stage-' + str(number))
-		sandbox_candidate_run(work,snapshot,[sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)])
+		script = item.get('script')
+		version = item.get('version')
+		argv = [sys.executable, '-B', str(snapshot / script), str(agent), str(executor), str(output)]
+		try:
+			sandbox_candidate_run(work, snapshot, argv)
+		except subprocess.CalledProcessError as exc:
+			raise UpgradeStageError(
+				stage=number,
+				version=str(version),
+				script=str(script),
+				exit_code=exc.returncode,
+				stderr_text=sanitize_subprocess_text(exc.stderr),
+				stdout_text=sanitize_subprocess_text(exc.stdout),
+			) from None
+		except FileNotFoundError as exc:
+			raise UpgradeStageError(
+				stage=number,
+				version=str(version),
+				script=str(script),
+				exit_code=127,
+				stderr_text=sanitize_subprocess_text(str(exc)),
+			) from None
 		agent, executor = output / 'app.py', output / 'executor.py'
-		if application_version(read_candidate_output(work,agent)) != item['version']:
-			raise ValueError('Staged upgrade version differs from manifest')
+		try:
+			staged_version = application_version(read_candidate_output(work, agent))
+		except Exception as exc:  # noqa: BLE001
+			raise UpgradeStageError(
+				stage=number,
+				version=str(version),
+				script=str(script),
+				exit_code=1,
+				stderr_text=sanitize_subprocess_text(f'unable to read staged agent: {type(exc).__name__}:{exc}'),
+			) from None
+		if staged_version != version:
+			raise UpgradeStageError(
+				stage=number,
+				version=str(version),
+				script=str(script),
+				exit_code=1,
+				stderr_text=sanitize_subprocess_text(
+					f'Staged upgrade version differs from manifest: got={staged_version!r} expected={version!r}'
+				),
+			)
 	sources = {'agent_path': read_candidate_output(work,agent), 'executor_path': read_candidate_output(work,executor)}
 	for key, source in sources.items():
 		compile(source, key, 'exec')
@@ -2094,6 +2173,15 @@ def main():
 if __name__ == '__main__':
 	try:
 		main()
+	except UpgradeStageError as error:
+		# Stage diagnostics are pre-sanitized; still avoid dumping full child argv.
+		print(
+			'ERROR: deployment failed (UpgradeStageError): '
+			f'stage={error.stage} version={error.version} script={error.script} '
+			f'exit_code={error.exit_code} stderr={error.stderr_text!r}',
+			file=sys.stderr,
+		)
+		raise SystemExit(1) from None
 	except (ValueError, RuntimeError, OSError, PermissionError, subprocess.SubprocessError) as error:
 		# Child stderr and argv can contain credentials. Never forward them to journald.
 		print('ERROR: deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
