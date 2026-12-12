@@ -16,6 +16,7 @@ import sys
 import time
 
 CONTAINERS = (
+    "infraops-ai-agent-1",
     "infraops-ai-agent",
     "grafana",
     "prometheus",
@@ -31,6 +32,7 @@ UNITS = (
     "infraops-independent-watchdog.service",
     "infraops-sqlite-backup.timer",
     "infraops-device-helpers.timer",
+    "infraops-executor-v24.service",
     "infraops-executor.service",
 )
 ROOTS = (
@@ -387,8 +389,17 @@ def host_inventory(run=command):
                     units = {}
                     for role in ("agent", "executor"):
                         row = identity.get(role)
-                        if isinstance(row, dict) and isinstance(row.get("unit"), str):
-                            units[role] = {"unit": row["unit"]}
+                        if not isinstance(row, dict):
+                            continue
+                        if row.get("kind") == "systemd" and isinstance(row.get("unit"), str):
+                            units[role] = {"kind": "systemd", "unit": row["unit"]}
+                        elif row.get("kind") == "docker" and isinstance(row.get("container_id"), str):
+                            units[role] = {
+                                "kind": "docker",
+                                "container_id": row.get("container_id"),
+                                "compose_service": row.get("compose_service"),
+                                "compose_project": row.get("compose_project"),
+                            }
                     deploy_cfg["process_identity_units"] = units
     except Exception as exc:
         deploy_cfg["nested_error_type"] = type(exc).__name__
@@ -424,12 +435,20 @@ def collect(run=command):
     units = [inspect_unit(n, run) for n in UNITS]
     roots = list(ROOTS)
     for c in containers:
-        if c["name"] != "infraops-ai-agent":
+        if c["name"] not in ("infraops-ai-agent-1", "infraops-ai-agent"):
             continue
         for m in c.get("mounts", []):
             source = m.get("Source")
+            dest = m.get("Destination")
             if (
-                m.get("Destination") == "/data"
+                dest in ("/data", "/opt/infraops-ai/data")
+                and isinstance(source, str)
+                and source.startswith("/")
+                and source != "/"
+            ):
+                roots.append(Path(source))
+            if (
+                dest in ("/opt/infraops-ai", "/app")
                 and isinstance(source, str)
                 and source.startswith("/")
                 and source != "/"
@@ -442,6 +461,7 @@ def collect(run=command):
     for unit in units:
         if unit.get("name") in (
             "infraops-auto-deploy.service",
+            "infraops-executor-v24.service",
             "infraops-executor.service",
             "infraops-independent-watchdog.service",
         ):
