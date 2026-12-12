@@ -51,6 +51,8 @@ class AutoDeployGateEnforcementTests(unittest.TestCase):
         self.assertIn("verify_signers_file", source)
         self.assertIn("verify_candidate_authorized", source)
         self.assertIn("deploy_readiness_checklist", source)
+        self.assertIn("resolve_production_config_path", source)
+        self.assertIn("/root/infraops-production.config.json", source)
         deploy_src = (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8")
         self.assertIn("evaluate_software_install_gates", deploy_src)
         self.assertIn("ApplyLock", deploy_src)

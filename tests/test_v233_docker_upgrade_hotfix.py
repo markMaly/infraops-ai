@@ -381,6 +381,45 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertEqual(result["status"], "PASS")
         self.assertTrue(result.get("cloud_only_install_consumed"))
 
+    def test_auto_deploy_defaults_production_config_path(self):
+        self.assertEqual(
+            AUTO.resolve_production_config_path(env={}),
+            AUTO.DEFAULT_PRODUCTION_CONFIG,
+        )
+        self.assertEqual(
+            str(AUTO.resolve_production_config_path(env={})),
+            "/root/infraops-production.config.json",
+        )
+        override = AUTO.resolve_production_config_path(
+            env={"INFRAOPS_PRODUCTION_CONFIG": "/root/custom-production.config.json"}
+        )
+        self.assertEqual(str(override), "/root/custom-production.config.json")
+        unit = (ROOT / "deploy" / "systemd" / "infraops-auto-deploy.service").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "Environment=INFRAOPS_PRODUCTION_CONFIG=/root/infraops-production.config.json",
+            unit,
+        )
+        self.assertIn("Environment=INFRAOPS_DEPLOY_CONFIG=/root/infraops-deploy.json", unit)
+        self.assertIn(
+            "Environment=INFRAOPS_RELEASE_AUTH=/root/infraops-release-authorization.json",
+            unit,
+        )
+        self.assertIn("Environment=INFRAOPS_SIGNERS=/etc/infraops-allowed-signers", unit)
+        self.assertIn("Environment=INFRAOPS_REPO=/opt/infraops-auto", unit)
+
+    def test_v233_migration_shared_by_manual_and_auto_load_config(self):
+        """Both install.sh and auto_deploy.py call deploy.load_config (migration entry)."""
+        install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("scripts/deploy.py", install)
+        self.assertIn("--production-config", install)
+        self.assertIn("/root/infraops-production.config.json", install)
+        auto_src = (ROOT / "scripts" / "auto_deploy.py").read_text(encoding="utf-8")
+        self.assertIn("load_config(args.config)", auto_src)
+        self.assertIn("resolve_production_config_path()", auto_src)
+        self.assertIn("migrate_v233_deploy_config", (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

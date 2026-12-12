@@ -17,6 +17,22 @@ except ImportError:  # Windows unit-test import surface; runtime deploy is Linux
     fcntl = None
 
 
+DEFAULT_PRODUCTION_CONFIG = Path('/root/infraops-production.config.json')
+
+
+def resolve_production_config_path(env=None):
+    """Automatic deploy defaults to the NUC production config path used by install.sh."""
+    environ = os.environ if env is None else env
+    raw = environ.get('INFRAOPS_PRODUCTION_CONFIG')
+    if raw:
+        path = Path(raw)
+    else:
+        path = DEFAULT_PRODUCTION_CONFIG
+    if not path.is_absolute():
+        raise ValueError('INFRAOPS_PRODUCTION_CONFIG must be absolute')
+    return path
+
+
 def root_owned(path):
     """Reject paths replaceable by non-root users."""
     if not path.is_absolute():
@@ -309,8 +325,8 @@ def main():
         )
         if zt.get('decision') != 'GO':
             raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
-        prod_cfg = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
-        production_config = Path(prod_cfg) if prod_cfg else None
+        production_config = resolve_production_config_path()
+        # load_config above already auto-migrates V2.33 missing enrollment fields.
         deploy.apply_authorized_plan(
             repo=args.repo,
             config=config,

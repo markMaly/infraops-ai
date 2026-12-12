@@ -10,5 +10,10 @@ UMask=0077
 NoNewPrivileges=yes
 WorkingDirectory=/opt/infraops-auto
 Environment=GIT_TERMINAL_PROMPT=0
+Environment=INFRAOPS_REPO=/opt/infraops-auto
+Environment=INFRAOPS_DEPLOY_CONFIG=/root/infraops-deploy.json
+Environment=INFRAOPS_RELEASE_AUTH=/root/infraops-release-authorization.json
+Environment=INFRAOPS_SIGNERS=/etc/infraops-allowed-signers
+Environment=INFRAOPS_PRODUCTION_CONFIG=/root/infraops-production.config.json
 ExecStart=/usr/bin/python3 -B /opt/infraops-auto/scripts/auto_deploy.py --repo /opt/infraops-auto --config /root/infraops-deploy.json --signers /etc/infraops-allowed-signers --authorization /root/infraops-release-authorization.json
 TimeoutStartSec=20min
