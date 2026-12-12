@@ -591,7 +591,18 @@ class DeploymentTests(unittest.TestCase):
 			lifecycle.assert_not_called()
 
 	def test_sandbox_command_isolated_and_fail_closed(self):
-		with mock.patch.object(DEPLOY.sys,'executable','/usr/bin/python3'),mock.patch.object(DEPLOY,'run',side_effect=FileNotFoundError) as run:
+		# Unit job may not install bubblewrap; prove isolation argv with a fake bwrap path.
+		bwrap = self.base / 'bwrap'
+		bwrap.write_text('#!/bin/sh\n')
+		bwrap.chmod(0o755)
+		real_is_file = DEPLOY.Path.is_file
+		def fake_is_file(path):
+			if str(path) == '/usr/bin/bwrap':
+				return True
+			return real_is_file(path)
+		with mock.patch.object(DEPLOY.sys,'executable','/usr/bin/python3'), \
+		     mock.patch.object(DEPLOY.Path,'is_file',fake_is_file), \
+		     mock.patch.object(DEPLOY,'run',side_effect=FileNotFoundError) as run:
 			with self.assertRaises(FileNotFoundError):
 				DEPLOY.sandbox_candidate_run(self.base,self.base,['/usr/bin/python3','-m','unittest'])
 		argv=run.call_args.args[0]
