@@ -839,15 +839,53 @@ def install(config, plan, sources):
 	return backup
 
 
+def run_unified_preflight(
+	*,
+	repo,
+	config_path,
+	config,
+	candidate,
+	authorization=None,
+	signers=None,
+	production_config=None,
+	discover=False,
+):
+	"""Single abort-before-mutate gate used by --preflight-only and --apply."""
+	try:
+		import production_preflight as preflight
+	except ImportError:
+		from scripts import production_preflight as preflight
+	report = preflight.run_preflight(
+		repo=Path(repo),
+		candidate=candidate,
+		deploy_config=Path(config_path) if config_path is not None else None,
+		production_config=Path(production_config) if production_config is not None else None,
+		authorization=Path(authorization) if authorization is not None else None,
+		signers=Path(signers) if signers is not None else None,
+		discover=bool(discover),
+	)
+	preflight.persist_preflight_report(config, report)
+	return report
+
+
 def main():
-	parser = argparse.ArgumentParser(description=__doc__)
+	parser = argparse.ArgumentParser(
+		description=(
+			'One-click software deploy entrypoint: unified preflight (auth, artifacts, '
+			'host/deps/config, m610), signed apply, backup/quiesce/migrate/start/verify, '
+			'pending-marker recovery, and concurrent apply lock. '
+			'Operators should use deploy/install.sh which calls this module.'
+		)
+	)
 	parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
 	parser.add_argument('--config', type=Path)
 	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
 	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
 	parser.add_argument('--authorization', type=Path, help='Private release authorization bound to exact SHA (required for --apply)')
 	parser.add_argument('--signers', type=Path, help='SSH allowedSignersFile (required for --apply)')
-	parser.add_argument('--preflight-only', action='store_true', help='Run readiness diagnostics and exit')
+	parser.add_argument('--production-config', type=Path, help='Production operating config JSON (integrated preflight)')
+	parser.add_argument('--discover', action='store_true', help='Include NUC discovery reminder in unified preflight')
+	parser.add_argument('--preflight-only', action='store_true', help='Run unified production preflight and exit (no mutations)')
 	parser.add_argument('--example-config', action='store_true')
 	args = parser.parse_args()
 	if args.example_config:
@@ -863,33 +901,27 @@ def main():
 		import deployment_gates
 	except ImportError:
 		from scripts import deployment_gates
+	try:
+		import production_preflight as preflight
+	except ImportError:
+		from scripts import production_preflight as preflight
 	if args.preflight_only:
-		try:
-			import m610_deployment_readiness as readiness
-		except ImportError:
-			from scripts import m610_deployment_readiness as readiness
 		candidate = plan['commit']
 		if not re.fullmatch(r'[0-9a-f]{40}', candidate):
 			raise ValueError('Preflight requires a 40-character Git SHA1 candidate')
-		verify = None
-		if args.signers is not None:
-			signers = deployment_gates.verify_signers_file(args.signers)
-			try:
-				import auto_deploy
-			except ImportError:
-				from scripts import auto_deploy
-			def verify(candidate_sha, _signers=signers, _repo=args.repo):
-				auto_deploy.verify_signed_revision(_repo, _signers, candidate_sha)
-				return True
-		report = readiness.readiness(
-			args.repo,
-			args.config,
-			candidate,
-			authorization_path=args.authorization,
-			verify_signature=verify,
+		report = run_unified_preflight(
+			repo=args.repo,
+			config_path=args.config,
+			config=config,
+			candidate=candidate,
+			authorization=args.authorization,
+			signers=args.signers,
+			production_config=args.production_config,
+			discover=args.discover,
 		)
 		print(json.dumps(report, indent=2))
-		raise SystemExit(0 if report.get('decision') == 'GO' else 1)
+		# Diagnostics exit 0 for GO / freeze-held GO_SOFTWARE_ONLY without errors.
+		raise SystemExit(0 if report.get('decision') in ('GO', 'GO_SOFTWARE_ONLY') and not report.get('errors') else 1)
 	if not plan['pending']:
 		print('Already deployed; no changes.')
 		return
@@ -900,6 +932,19 @@ def main():
 		parser.error('--apply requires --authorization and --signers')
 	if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
 		raise ValueError('Apply requires a 40-character Git SHA1 candidate')
+	# Abort-before-mutate: unified preflight must admit before locks or staging.
+	report = run_unified_preflight(
+		repo=args.repo,
+		config_path=args.config,
+		config=config,
+		candidate=plan['commit'],
+		authorization=args.authorization,
+		signers=args.signers,
+		production_config=args.production_config,
+		discover=args.discover,
+	)
+	print(json.dumps({'unified_preflight': {'decision': report.get('decision'), 'actionable': report.get('actionable')}}, indent=2))
+	preflight_token = preflight.admit_preflight_for_install(report)
 	signers = deployment_gates.verify_signers_file(args.signers)
 	try:
 		import auto_deploy
@@ -911,7 +956,7 @@ def main():
 	gates = deployment_gates.evaluate_software_install_gates(
 		signature_ok=True,
 		authorization=auth,
-		preflight_decision=deployment_gates.PREFLIGHT_PASSED,
+		preflight_decision=preflight_token,
 		readiness_decision=None,
 	)
 	if gates.get('decision') != 'PREFLIGHT_OK' or auth.get('authorized') is not True:
@@ -929,6 +974,18 @@ def main():
 		current = make_plan(args.repo, config, plan['commit'])
 		if current != plan:
 			raise ValueError('Deployment plan changed; preview again')
+		# Re-admit after interactive confirm; never mutate on stale preflight.
+		report2 = run_unified_preflight(
+			repo=args.repo,
+			config_path=args.config,
+			config=config,
+			candidate=plan['commit'],
+			authorization=args.authorization,
+			signers=args.signers,
+			production_config=args.production_config,
+			discover=False,
+		)
+		preflight.admit_preflight_for_install(report2)
 		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
 			sources = prepare(args.repo, config, plan, Path(temporary))
 			backup = install(config, plan, sources)
@@ -940,7 +997,7 @@ def main():
 if __name__ == '__main__':
 	try:
 		main()
-	except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+	except (ValueError, RuntimeError, OSError, PermissionError, subprocess.SubprocessError) as error:
 		# Child stderr and argv can contain credentials. Never forward them to journald.
 		print('ERROR: deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
 		raise SystemExit(1)

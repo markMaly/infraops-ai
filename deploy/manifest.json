@@ -3,10 +3,10 @@
   "latest": "2.37",
   "artifact_checksums": {
     "note": "Filled by scripts/release_artifacts.py for the release commit.",
-    "upgrade_infraops_v237_py": "08b1bb142470602dbbdd3e88ac8f6959a61bab0c52680d6dc662b399b9cc2fc4",
-    "deploy_package": "c7a1c9ee748a76cb11880e752e0bfe2148502761d6e89a62a789eb1f7d6abffc",
+    "upgrade_infraops_v237_py": "3a56610ad912e37e227b2b000411e7ee8564f0c36ac2096e6297a64f6076c3b2",
+    "deploy_package": "87561b67e3ea8b1ee151bb64c19d82ab1716e27906c9dd3999c8f0f655e1922f",
     "release_checksums_path": "deploy/release-checksums.json",
-    "commit": "69b1334fdd57eed55ce4798de65b9dad66c0f65c"
+    "commit": "fc7143d5b10f84dbc3ba98c80da2265cd00159c3"
   },
   "upgrades": [
     {

@@ -257,33 +257,43 @@ def check_emergency_stop_hint(deploy_config: Path | None) -> dict:
         return _err("emergency_stop_check_failed", f"{type(exc).__name__}:{exc}")
 
 
-def run_preflight(args: argparse.Namespace) -> dict:
-    candidate = args.candidate
+def run_preflight(
+    *,
+    repo: Path,
+    candidate: str,
+    deploy_config: Path | None = None,
+    production_config: Path | None = None,
+    authorization: Path | None = None,
+    signers: Path | None = None,
+    discover: bool = False,
+) -> dict:
+    """Compose host/deps/artifacts/auth/config/m610 checks. Never mutates."""
     if not re.fullmatch(r"[0-9a-f]{40}", candidate):
         return {
             "decision": "NO_GO",
             "errors": [{"code": "candidate_sha_invalid", "detail": "need 40-char lowercase SHA1"}],
             "checks": {},
+            "actionable": ["candidate_sha_invalid"],
         }
     checks = {
         "host": check_host(),
         "dependencies": check_dependencies(),
         "release_checksums": check_release_checksums(),
-        "production_config": check_production_config(args.production_config),
-        "authorization": check_authorization(args.authorization, candidate),
-        "signers": check_signers(args.signers),
+        "production_config": check_production_config(production_config),
+        "authorization": check_authorization(authorization, candidate),
+        "signers": check_signers(signers),
         "m610_deployment_readiness": check_m610(
-            repo=args.repo,
-            deploy_config=args.deploy_config,
+            repo=repo,
+            deploy_config=deploy_config,
             candidate=candidate,
-            authorization=args.authorization,
-            signers=args.signers,
+            authorization=authorization,
+            signers=signers,
         ),
-        "emergency_stop": check_emergency_stop_hint(args.deploy_config),
+        "emergency_stop": check_emergency_stop_hint(deploy_config),
     }
     # Optional discovery — never invent results.
-    if args.discover:
-        discover_script = args.repo / "scripts" / "nuc_discovery.py"
+    if discover:
+        discover_script = Path(repo) / "scripts" / "nuc_discovery.py"
         checks["device_discovery"] = (
             _pass({"script": str(discover_script), "note": "run nuc_discovery.py on NUC; results not invented here"})
             if discover_script.is_file()
@@ -321,8 +331,47 @@ def run_preflight(args: argparse.Namespace) -> dict:
     }
 
 
+def admit_preflight_for_install(report: dict) -> str:
+    """Map unified preflight report → deployment_gates.PREFLIGHT_PASSED or raise.
+
+    GO always admits. GO_SOFTWARE_ONLY admits only with INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1.
+    """
+    if not isinstance(report, dict):
+        raise PermissionError("preflight_report_invalid")
+    if report.get("errors"):
+        codes = ",".join(str(e.get("code") or "?") for e in report["errors"][:12])
+        raise PermissionError("preflight_failed:" + codes)
+    decision = report.get("decision")
+    if decision == "GO":
+        return "PREFLIGHT_PASSED"
+    if decision == "GO_SOFTWARE_ONLY" and os.environ.get("INFRAOPS_ALLOW_PRODUCTION_DEPLOY") == "1":
+        return "PREFLIGHT_PASSED"
+    raise PermissionError("preflight_not_admitted:" + str(decision))
+
+
+def persist_preflight_report(config: dict, report: dict) -> Path | None:
+    """Best-effort durable last-preflight for history/API consumers. Never mutates live app."""
+    try:
+        state = Path(config["state_path"])
+        path = state.with_name("last-preflight.json")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+        return path
+    except Exception:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Library/CLI validators for production preflight. "
+            "Operators should use deploy/install.sh (or deploy.py --apply/--preflight-only); "
+            "this CLI remains for hermetic tests and diagnostics only."
+        )
+    )
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--deploy-config", type=Path, default=None)
@@ -331,7 +380,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--signers", type=Path, default=None)
     parser.add_argument("--discover", action="store_true")
     args = parser.parse_args(argv)
-    report = run_preflight(args)
+    report = run_preflight(
+        repo=args.repo,
+        candidate=args.candidate,
+        deploy_config=args.deploy_config,
+        production_config=args.production_config,
+        authorization=args.authorization,
+        signers=args.signers,
+        discover=args.discover,
+    )
     print(json.dumps(report, indent=2))
     return 0 if report["decision"] in ("GO", "GO_SOFTWARE_ONLY") and not report["errors"] else 1
 

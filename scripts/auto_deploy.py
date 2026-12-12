@@ -106,11 +106,26 @@ def main():
         # Re-validate signers identity through the unified gate helper.
         deployment_gates.verify_signers_file(Path(args.signers))
         auth = release_authorization.verify_candidate_authorized(args.authorization, commit)
-        # Preflight-only gate check before any service mutation; readiness runs in install().
+        try:
+            import production_preflight as preflight
+        except ImportError:
+            from scripts import production_preflight as preflight
+        # Unified abort-before-mutate preflight (same validators as deploy.py / install.sh).
+        report = preflight.run_preflight(
+            repo=args.repo,
+            candidate=commit,
+            deploy_config=args.config,
+            production_config=Path(os.environ.get('INFRAOPS_PRODUCTION_CONFIG', '/root/infraops-production.config.json')),
+            authorization=args.authorization,
+            signers=args.signers,
+            discover=False,
+        )
+        preflight.persist_preflight_report(config, report)
+        preflight_token = preflight.admit_preflight_for_install(report)
         gate = deployment_gates.evaluate_software_install_gates(
             signature_ok=True,
             authorization=auth,
-            preflight_decision=deployment_gates.PREFLIGHT_PASSED,
+            preflight_decision=preflight_token,
             readiness_decision=None,
         )
         if gate.get('decision') != 'PREFLIGHT_OK':
@@ -125,7 +140,7 @@ def main():
             import zero_touch_deploy
         except ImportError:
             from scripts import zero_touch_deploy
-        # AUD-009: no manual preflight; in-transaction gates after signed exact-SHA auth.
+        # AUD-009: no standalone manual preflight CLI; in-transaction gates after signed exact-SHA auth.
         # All later Git reads must use the same constrained environment.
         deploy.git=deploy.signed_git
         apply_lock = Path(str(state_path) + '.lock')
@@ -137,12 +152,22 @@ def main():
                 return
             with tempfile.TemporaryDirectory(prefix='infraops-auto-deploy-') as directory:
                 sources = deploy.prepare(args.repo, config, plan, Path(directory))
-                # Re-check authorization + artifact identity before modifying services.
+                # Re-check authorization + unified preflight before modifying services.
                 auth2 = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
+                report2 = preflight.run_preflight(
+                    repo=args.repo,
+                    candidate=plan['commit'],
+                    deploy_config=args.config,
+                    production_config=Path(os.environ.get('INFRAOPS_PRODUCTION_CONFIG', '/root/infraops-production.config.json')),
+                    authorization=args.authorization,
+                    signers=args.signers,
+                    discover=False,
+                )
+                preflight_token2 = preflight.admit_preflight_for_install(report2)
                 gate2 = deployment_gates.evaluate_software_install_gates(
                     signature_ok=True,
                     authorization=auth2,
-                    preflight_decision=deployment_gates.PREFLIGHT_PASSED,
+                    preflight_decision=preflight_token2,
                     readiness_decision=None,
                 )
                 if gate2.get('decision') != 'PREFLIGHT_OK' or plan['commit'] != commit:

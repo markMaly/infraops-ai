@@ -59,18 +59,17 @@ class Phase39PreflightTests(unittest.TestCase):
     def test_invalid_candidate_is_actionable(self):
         from scripts.production_preflight import run_preflight
 
-        class Args:
-            candidate = "short"
-            production_config = None
-            authorization = None
-            signers = None
-            deploy_config = None
-            repo = ROOT
-            discover = False
-
-        report = run_preflight(Args())
+        report = run_preflight(repo=ROOT, candidate="short")
         self.assertEqual(report["decision"], "NO_GO")
         self.assertEqual(report["errors"][0]["code"], "candidate_sha_invalid")
+
+    def test_admit_preflight_rejects_errors(self):
+        from scripts.production_preflight import admit_preflight_for_install
+
+        with self.assertRaises(PermissionError):
+            admit_preflight_for_install(
+                {"decision": "NO_GO", "errors": [{"code": "candidate_sha_invalid"}]}
+            )
 
     def test_production_config_wan_dns_policy(self):
         from scripts.production_preflight import check_production_config
@@ -91,13 +90,20 @@ class Phase39PreflightTests(unittest.TestCase):
 
 
 class Phase39InstallScriptsTests(unittest.TestCase):
-    def test_install_and_rollback_scripts_exist(self):
+    def test_install_is_single_deploy_entrypoint(self):
         install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
         rollback = (ROOT / "deploy" / "rollback.sh").read_text(encoding="utf-8")
-        self.assertIn("release_artifacts.py", install)
-        self.assertIn("production_preflight.py", install)
+        # No standalone manual preflight step — deploy.py owns unified gates.
+        self.assertNotIn("production_preflight.py", install)
+        self.assertNotIn("release_artifacts.py", install)
+        self.assertIn("scripts/deploy.py", install)
         self.assertIn("--apply", install)
+        self.assertIn("--production-config", install)
+        self.assertIn("--discover", install)
         self.assertIn("--rollback", rollback)
+        deploy_src = (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8")
+        self.assertIn("run_unified_preflight", deploy_src)
+        self.assertIn("admit_preflight_for_install", deploy_src)
 
 
 if __name__ == "__main__":

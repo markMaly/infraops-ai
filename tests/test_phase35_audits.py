@@ -366,7 +366,10 @@ class Phase35Audits(unittest.TestCase):
         self.assertNotIn('readiness_decision="GO"', source)
         self.assertNotIn("preflight_decision='GO'", source)
         self.assertNotIn('preflight_decision="GO"', source)
-        self.assertIn("PREFLIGHT_PASSED", source)
+        # Unified preflight admission — never hardcode PREFLIGHT_PASSED / readiness GO.
+        self.assertIn("admit_preflight_for_install", source)
+        self.assertIn("production_preflight", source)
+        self.assertNotIn("preflight_decision=deployment_gates.PREFLIGHT_PASSED", source)
         self.assertIn("readiness_decision=readiness", source)
         denied = deploy_readiness_checklist()
         self.assertEqual(denied["decision"], "NO_GO")

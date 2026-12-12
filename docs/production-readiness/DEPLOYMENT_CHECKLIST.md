@@ -7,7 +7,6 @@
 ## Before touch
 
 - [ ] Candidate matches CI-green tip (Resolver + Staging + Security + M6.9)
-- [ ] `python3 -B scripts/release_artifacts.py --verify` PASS
 - [ ] `/root/infraops-deploy.json` filled from example
 - [ ] `/root/infraops-production.config.json` filled (no invented secrets)
 - [ ] `/etc/infraops/agent.env` private EnvironmentFile
@@ -16,12 +15,13 @@
 - [ ] GitHub branch protection verified in UI (record outside app)
 - [ ] Backup capacity confirmed / existing agent recoverable plan understood
 
-## Install
+## Install (one entrypoint)
 
-- [ ] `production_preflight.py` → `GO` / authorized `GO_SOFTWARE_ONLY`
 - [ ] `INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1 bash deploy/install.sh "$CANDIDATE"`
+- [ ] Unified preflight inside `deploy.py` admits (`GO` / authorized `GO_SOFTWARE_ONLY`)
 - [ ] Typed `DEPLOY <full-sha>` when prompted
 - [ ] No pending marker left behind
+- [ ] `last-preflight.json` recorded under deploy state dir
 - [ ] `production_readiness.py --scope production` PASS for expected commit
 
 ## Activate
@@ -37,5 +37,3 @@
 
 - [ ] Know latest `$BACKUP_ID` under `/var/lib/infraops-deploy/backups`
 - [ ] `bash deploy/rollback.sh "$BACKUP_ID"` tested in dry-run discussion / prior rehearsal
-
-**Do not merge, deploy, or mutate production until freeze is explicitly lifted.**
