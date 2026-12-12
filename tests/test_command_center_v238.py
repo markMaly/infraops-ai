@@ -71,6 +71,19 @@ class CommandCenterV238Tests(unittest.TestCase):
     def test_no_todo_markers(self):
         self.assertIsNone(re.search(r"\bTODO\b|\bFIXME\b", MODULES_JS))
 
+    def test_command_center_pages_are_strict_safe_declarations(self):
+        # ui/index.html enables 'use strict'; undeclared assignments empty #navigation.
+        for name in (
+            "topologyCommandPage",
+            "monitoringCommandPage",
+            "smarthomeCommandPage",
+            "networkCommandPage",
+            "jarvisControlPage",
+            "deploymentPage",
+        ):
+            self.assertIn(f"async function {name}", MODULES_JS)
+            self.assertNotIn(f"{name}=async function {name}", MODULES_JS)
+
 
 if __name__ == "__main__":
     unittest.main()

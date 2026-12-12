@@ -740,12 +740,12 @@ resolverSettingsPage=async function resolverSettingsPage(root){
  });
  show(navQuery.section||'general');
 };
-topologyCommandPage=async function topologyCommandPage(root){
+async function topologyCommandPage(root){
  pageHeader(root,'Topology','Observed links and enrolled dependencies — never fabricated.');
  navQuery={...(navQuery||{}),view:'topology'};
  await infrastructurePage(root);
-};
-monitoringCommandPage=async function monitoringCommandPage(root){
+}
+async function monitoringCommandPage(root){
  pageHeader(root,'Monitoring','Grafana / Prometheus / Loki / platform health evidence.');
  const grid=el('div',undefined,'widget-grid');
  for(const [title,desc,page] of [
@@ -756,8 +756,8 @@ monitoringCommandPage=async function monitoringCommandPage(root){
  ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));grid.append(c);}
  root.append(grid);
  root.append(el('p','Live metric values stay unavailable until backend evidence loads — zeros are not invented.','muted'));
-};
-smarthomeCommandPage=async function smarthomeCommandPage(root){
+}
+async function smarthomeCommandPage(root){
  pageHeader(root,'Smart Home','Fibaro, Hue, Nanoleaf, Netatmo, Tapo, Nuki, Samsung TV — observe only.');
  const warn=card('Authorization gate','Locks, heating, cameras and security never auto-act without explicit authorization.');
  warn.append(statusBadge('read-only','warning'));
@@ -771,8 +771,8 @@ smarthomeCommandPage=async function smarthomeCommandPage(root){
   grid.append(c);
  }
  root.append(grid);
-};
-networkCommandPage=async function networkCommandPage(root){
+}
+async function networkCommandPage(root){
  pageHeader(root,'Network','WAN, DNS, Wi-Fi and MikroTik evidence surfaces.');
  const grid=el('div',undefined,'widget-grid');
  for(const [title,desc,page] of [
@@ -783,7 +783,7 @@ networkCommandPage=async function networkCommandPage(root){
   ['Infrastructure','Routers, switches, APs','infrastructure']
  ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));grid.append(c);}
  root.append(grid);
-};
+}
 Object.assign(PAGES,{
  home:'Overview',overview:'Overview',infrastructure:'Infrastructure',topology:'Topology',
  jarvis:'JARVIS AI',incidents:'Incidents',automations:'Automations',monitoring:'Monitoring',
