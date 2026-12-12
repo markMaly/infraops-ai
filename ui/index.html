@@ -132,6 +132,8 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 
 
 
+
+
 /* __UX_OVERHAUL_CSS__ */
 /* Production UI/UX overhaul — design tokens + reusable components */
 
@@ -281,6 +283,13 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
   .widget-grid{gap:10px}
   button.primary,button.danger,button{min-height:40px}
 }
+
+/* —— Overview briefing (FR-02) —— */
+.ops-briefing{display:grid;gap:12px;margin:0 0 20px}
+.ops-briefing .brief-card .lede{margin:0 0 10px;font-size:1.02rem;line-height:1.45}
+.incident-timeline{margin:0;padding-left:1.2rem;display:grid;gap:10px}
+.incident-timeline li{padding-left:4px}
+.build-meta{font-family:var(--font-mono);font-size:.78rem;letter-spacing:.02em}
 
 /* __UX_OVERHAUL_CSS_END__ */
 </style>
@@ -888,6 +897,8 @@ const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,inc
 
 
 
+
+
 /* __UX_OVERHAUL_JS__ */
 /* Production UI/UX overhaul — design system + workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
@@ -1146,20 +1157,24 @@ navigate=async function navigate(name,query){
  return _navigate(name);
 };
 homePage=async function homePage(root){
- pageHeader(root,'Overview','Infrastructure operations dashboard — unavailable sources stay unavailable.');
- const results=await Promise.allSettled(['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology'].map(p=>{
+ pageHeader(root,'Overview','Answers the five operational questions. Unavailable evidence stays unavailable.');
+ const paths=['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology','/hybrid-ai','/capacity-predictions'];
+ const results=await Promise.allSettled(paths.map(p=>{
   if(p==='/ready')return fetchReadyMetrics();
   return request(p).catch(err=>{throw err;});
  }));
  const values=results.map(x=>x.status==='fulfilled'?x.value:null);
  const incidentsOk=Array.isArray(values[2]);
  const opsOk=Array.isArray(values[1]);
+ const openIncidents=(values[2]||[]).filter(x=>!['resolved','test'].includes(x.state));
  const openCount=honestCount(values[2],x=>!['resolved','test'].includes(x.state));
  const pendingCount=honestCount(values[1],x=>x.status==='pending');
  const critCount=honestCount(values[2],x=>!['resolved','test'].includes(x.state)&&/(critical|fatal|p1)/i.test(String(x.event?.labels?.severity||x.severity||'')));
  const resolver=values[4];
  const ready=values[6];
  const topology=values[7];
+ const hybrid=values[8];
+ const predictions=values[9];
  const hero=el('header',undefined,'hero');
  hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',values[0]?.status==='ok'?t('operational'):'Application status unavailable.','lede'));
  const attention=[];
@@ -1169,7 +1184,69 @@ homePage=async function homePage(root){
  else if(resolver?.settings?.auto_mode)attention.push('mode '+resolver.settings.auto_mode);
  else if(resolver==null)attention.push('resolver unavailable');
  hero.append(el('p',attention.join(' · '),'attention-line'));
+ const buildMeta=el('p',undefined,'muted build-meta');
+ const ver=ready?.agent_version||ready?.version||values[0]?.version||'Unknown';
+ const sha=ready?.release_sha||ready?.commit||ready?.git_sha||'';
+ buildMeta.textContent=sha?'Agent '+ver+' · build '+String(sha).slice(0,12):'Agent '+ver;
+ hero.append(buildMeta);
  root.append(hero);
+
+ const briefing=el('section',undefined,'ops-briefing');
+ briefing.setAttribute('aria-label','Operational briefing');
+ function briefCard(question,answer,tone,action,actionLabel){
+  const c=card(question);
+  c.classList.add('brief-card');
+  c.append(el('p',answer,tone==='error'?'error':(tone==='warning'?'warning':'lede')));
+  if(action)c.append(button(actionLabel||'Open',action,'primary'));
+  return c;
+ }
+ const healthy=values[0]?.status==='ok';
+ const healthAnswer=healthy
+  ?(critCount>0?'Reachable, but critical incidents need review.':(openCount>0?'Reachable with open incidents.':'Yes — agent reachable and no open critical incidents.'))
+  :(values[0]==null?'Unknown — health evidence unavailable.':'No — agent health is not OK.');
+ briefing.append(briefCard('Is my infrastructure healthy?',healthAnswer,healthy&&!(critCount>0)?'':'warning',()=>navigate('infrastructure'),'Infrastructure'));
+
+ let broken='Nothing currently listed as broken.';
+ if(!incidentsOk)broken='Incident feed unavailable — cannot list broken services.';
+ else if(!openIncidents.length)broken='No open incidents in evidence.';
+ else{
+  const labels=openIncidents.slice(0,4).map(x=>x.event?.labels?.alertname||x.summary||x.id||'Incident');
+  broken=labels.join(' · ')+(openIncidents.length>4?' · +'+(openIncidents.length-4)+' more':'');
+ }
+ briefing.append(briefCard('What is currently broken?',broken,openIncidents.length?'warning':'',()=>navigate('incidents'),'Incidents'));
+
+ let jarvisDoing='JARVIS activity unavailable.';
+ if(resolver?.settings?.emergency_stop===true)jarvisDoing='Emergency Stop is ON — automatic repairs halted.';
+ else if(Array.isArray(openIncidents)&&openIncidents.length){
+  const active=openIncidents.find(x=>x.resolver?.phase)||openIncidents[0];
+  const phase=active?.resolver?.phase||'observing';
+  const detail=active?.resolver?.detail||active?.event?.labels?.alertname||'open incident';
+  jarvisDoing='Working on '+detail+' (phase: '+phase+'). Mode: '+(resolver?.settings?.auto_mode||'not reported')+'.';
+ }else if(resolver)jarvisDoing='Idle on repairs. Mode: '+(resolver.settings?.auto_mode||'not reported')+'. AI: '+(resolver.settings?.ai_mode||hybrid?.selection?.mode||'not reported')+'.';
+ briefing.append(briefCard('What is JARVIS doing?',jarvisDoing,'',()=>navigate('jarvis'),'Ask JARVIS'));
+
+ let likely='No telemetry-backed predictions available.';
+ const predRows=Array.isArray(predictions)?predictions:(predictions?.rows||predictions?.forecasts||null);
+ if(predRows==null&&predictions==null)likely='Prediction service unavailable — no forecasts invented.';
+ else if(Array.isArray(predRows)&&predRows.length){
+  likely=predRows.slice(0,3).map(p=>{
+   const title=p.title||p.name||p.resource||'Forecast';
+   const status=p.forecast?.status||p.status||'observed';
+   const conf=p.confidence!=null?(' · confidence '+p.confidence):'';
+   return title+' ('+status+conf+')';
+  }).join(' · ');
+ }else likely='No elevated forecasts from current telemetry.';
+ briefing.append(briefCard('What problems are likely to occur?',likely,Array.isArray(predRows)&&predRows.length?'warning':'',()=>navigate('monitoring'),'Monitoring'));
+
+ const needs=[];
+ if(critCount>0)needs.push(critCount+' critical incident'+(critCount===1?'':'s'));
+ if(pendingCount>0)needs.push(pendingCount+' pending approval'+(pendingCount===1?'':'s'));
+ if(resolver?.settings?.emergency_stop===true)needs.push('Emergency Stop review');
+ if(ready?.unified_stop_active)needs.push('Unified stop active');
+ const attentionAnswer=needs.length?needs.join(' · '):(pendingCount===null||openCount===null?'Attention list incomplete — some feeds unavailable.':'Nothing requires your approval right now.');
+ briefing.append(briefCard('What requires my attention?',attentionAnswer,needs.length?'warning':'',()=>navigate('approvals'),'Approvals'));
+ root.append(briefing);
+
  const grid=el('div',undefined,'widget-grid');
  grid.append(metricCard('Infrastructure health',values[0]?.status==='ok'?'Operational':'Unavailable',{hint:'Agent reachability',tone:values[0]?.status==='ok'?'success':'error',action:()=>navigate('infrastructure'),actionLabel:'Infrastructure'}));
  grid.append(metricCard('Active incidents',metricOrUnavailable(incidentsOk,openCount),{action:()=>navigate('incidents'),actionLabel:'Open incidents'}));
@@ -1180,13 +1257,10 @@ homePage=async function homePage(root){
   const label=resolver==null?'Unavailable':(stop===true?'STOPPED':(mode||'State not reported'));
   grid.append(metricCard('Automatic resolving',label,{tone:stop?'error':'',action:()=>navigate('automations'),actionLabel:'Automations'}));
  }
- grid.append(metricCard('AI providers',resolver?.settings?.ai_mode||(resolver==null?'Unavailable':'not reported'),{action:()=>navigate('jarvis',{tab:'control'}),actionLabel:'JARVIS control'}));
+ grid.append(metricCard('AI providers',resolver?.settings?.ai_mode||hybrid?.selection?.mode||(resolver==null?'Unavailable':'not reported'),{action:()=>navigate('jarvis',{tab:'control'}),actionLabel:'JARVIS control'}));
  grid.append(metricCard('Pending approvals',metricOrUnavailable(opsOk,pendingCount),{action:()=>navigate('approvals'),actionLabel:'Approvals'}));
  grid.append(metricCard('WAN connectivity',values[5]?(Array.isArray(values[5])||values[5].probes?'Evidence loaded':'Evidence loaded'):'Unavailable',{action:()=>navigate('internet'),actionLabel:'WAN'}));
- {
-  const ver=ready?.agent_version||ready?.version||values[0]?.version;
-  grid.append(metricCard('Deployment / agent',ver||'Unavailable',{hint:ready?.unified_stop_active?'Unified stop active':'Agent health from /ready + /health',action:()=>navigate('deployment'),actionLabel:'Deployment'}));
- }
+ grid.append(metricCard('Deployment / agent',ver||'Unavailable',{hint:sha?('SHA '+String(sha).slice(0,12)): (ready?.unified_stop_active?'Unified stop active':'Agent health from /ready + /health'),action:()=>navigate('deployment'),actionLabel:'Deployment'}));
  {
   const topoLabel=topology==null?'Undiscovered':((topology.nodes||[]).length+' nodes · '+(topology.edges||[]).length+' links');
   grid.append(metricCard('Infrastructure topology',topoLabel,{hint:topology==null?'Backend topology unavailable — not fabricated':'Observed + enrolled evidence only',action:()=>navigate('infrastructure',{view:'topology'}),actionLabel:'Topology'}));
@@ -1194,13 +1268,30 @@ homePage=async function homePage(root){
  if(values[3])grid.append(metricCard('AI usage','$'+Number(values[3].monthly).toFixed(2),{action:()=>navigate('budget'),actionLabel:'Budgets'}));
  else grid.append(metricCard('AI usage','Unavailable',{action:()=>navigate('budget'),actionLabel:'Budgets'}));
  root.append(grid);
+ const timeline=card('Live incident timeline','Observed phases only — no fabricated progress.');
+ if(!incidentsOk)timeline.append(emptyState('Incident timeline unavailable.'));
+ else if(!openIncidents.length)timeline.append(emptyState('No open incidents.'));
+ else{
+  const list=el('ol',undefined,'incident-timeline');
+  for(const item of openIncidents.slice(0,6)){
+   const li=el('li');
+   const title=item.event?.labels?.alertname||item.summary||item.id||'Incident';
+   const phase=item.resolver?.phase||item.state||'open';
+   li.append(el('strong',title),el('span',' · '+phase,'muted'));
+   if(item.resolver?.detail)li.append(el('p',item.resolver.detail,'muted'));
+   list.append(li);
+  }
+  timeline.append(list);
+ }
+ root.append(timeline);
  const q=card('Quick actions','Diagnostics draft only — nothing executes until you send.');
  const row=el('div',undefined,'chip-row');
  row.append(button('Ask JARVIS',()=>navigate('jarvis'),'chip primary'));
  row.append(button('Emergency Stop',()=>navigate('automations'),'chip danger'));
  row.append(button('Incidents',()=>navigate('incidents'),'chip'));
  q.append(row);root.append(q);
- const failed=results.map((r,i)=>r.status==='rejected'?['Application','Operations','Incidents','Budget','Resolver','WAN','Ready','Topology'][i]+': '+(r.reason?.message||r.reason):null).filter(Boolean);
+ const labels=['Application','Operations','Incidents','Budget','Resolver','WAN','Ready','Topology','Hybrid AI','Predictions'];
+ const failed=results.map((r,i)=>r.status==='rejected'?labels[i]+': '+(r.reason?.message||r.reason):null).filter(Boolean);
  if(failed.length)root.append(errorState('Partial backend failure'),jsonDetails('Unavailable sources',failed));
  updateStatusStrip();
 };
@@ -1784,6 +1875,8 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  const profile=document.getElementById('profile-button');
  if(profile&&jarvisUser)profile.textContent=jarvisUser;
 })();
+
+
 
 
 

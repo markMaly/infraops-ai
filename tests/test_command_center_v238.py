@@ -84,6 +84,20 @@ class CommandCenterV238Tests(unittest.TestCase):
             self.assertIn(f"async function {name}", MODULES_JS)
             self.assertNotIn(f"{name}=async function {name}", MODULES_JS)
 
+    def test_overview_answers_five_operational_questions(self):
+        for question in (
+            "Is my infrastructure healthy?",
+            "What is currently broken?",
+            "What is JARVIS doing?",
+            "What problems are likely to occur?",
+            "What requires my attention?",
+        ):
+            self.assertIn(question, MODULES_JS)
+        self.assertIn("ops-briefing", MODULES_JS)
+        self.assertIn("Live incident timeline", MODULES_JS)
+        self.assertIn("/capacity-predictions", MODULES_JS)
+        self.assertIn("/hybrid-ai", MODULES_JS)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -129,6 +129,28 @@ FIXTURES = {
     "/model-registry": {"models": []},
     "/personal-automation": {"rules": []},
     "/platform-reliability": {"ok": True},
+    "/hybrid-ai": {
+        "selection": {"mode": "hybrid", "provider": "local"},
+        "providers": {"local": {"available": True}, "cloud": {"available": True}},
+        "gpu": {"available": False},
+        "safety": {"execution_bypass": False},
+    },
+    "/capacity-predictions": {
+        "forecasts": [
+            {
+                "title": "QNAP volume growth",
+                "resource": "qnap-volume1",
+                "forecast": {"status": "projected_threshold"},
+                "confidence": 0.71,
+                "evidence": "Observed free-space trend from enrolled telemetry",
+            }
+        ]
+    },
+    "/intelligent-discovery": {"status": "ok", "devices": [], "auto_enroll": False},
+    "/infrastructure-assistant": {
+        "claim_kinds": ["confirmed", "hypothesis", "unknown"],
+        "never": ["smart_home_actuation_without_policy"],
+    },
 }
 
 

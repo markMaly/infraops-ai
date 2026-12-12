@@ -146,3 +146,10 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
   .widget-grid{gap:10px}
   button.primary,button.danger,button{min-height:40px}
 }
+
+/* —— Overview briefing (FR-02) —— */
+.ops-briefing{display:grid;gap:12px;margin:0 0 20px}
+.ops-briefing .brief-card .lede{margin:0 0 10px;font-size:1.02rem;line-height:1.45}
+.incident-timeline{margin:0;padding-left:1.2rem;display:grid;gap:10px}
+.incident-timeline li{padding-left:4px}
+.build-meta{font-family:var(--font-mono);font-size:.78rem;letter-spacing:.02em}

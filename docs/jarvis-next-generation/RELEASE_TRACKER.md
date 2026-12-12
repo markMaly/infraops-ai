@@ -22,8 +22,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Epic | Title | Status | Primary surfaces | Tests / evidence | Notes / blockers |
 |------|-------|--------|------------------|------------------|------------------|
-| FR-01 | Architecture & clean code | `in_progress` | `resolver/{domain,application,infrastructure,presentation,architecture}`, `scripts/architecture_boundaries.py`, `upgrades/migration_framework.py` | `test_migration_framework.py`, architecture CI | Audit published; migration inventory/validation added; PHASE*_STATUS archived; v235 BOM stripped |
-| FR-02 | Complete JARVIS UI redesign | `partial` | `ui/modules/ux-overhaul.js`, `ui/index.html` | Playwright E2E, UI contract tests | V2.38 Command Center landed; strict-mode Command Center page declarations fixed (nav boot); deepen dashboard answers + mobile polish |
+| FR-01 | Architecture & clean code | `in_progress` | `resolver/{domain,application,infrastructure,presentation,architecture}`, `scripts/architecture_boundaries.py`, `upgrades/migration_framework.py`, `resolver/domain/contracts/jarvis_api.py` | `test_migration_framework.py`, `test_jarvis_api_contracts.py` | Audit published; migration inventory; PHASE archive; typed API contracts at integration boundary |
+| FR-02 | Complete JARVIS UI redesign | `in_progress` | `ui/modules/ux-overhaul.js`, `ui/index.html` | Playwright E2E, `test_command_center_v238.py` | Strict-mode boot fixed; Overview answers five operational questions + incident timeline + build SHA |
 | FR-03 | Authentication & onboarding | `partial` | `resolver/admin_browser_auth.py`, `scripts/jarvis_admin_init.py` | `test_admin_browser_auth.py`, login UI contracts | Argon2id/session/CSRF/rate-limit present; guided integration setup polish remains |
 | FR-04 | Intelligent incident management | `partial` | incident/root_cause/Jira/learning modules | incident + staging acceptance | Extend correlation + human explanations; no parallel resolver |
 | FR-05 | Predictive monitoring | `partial` | `capacity_prediction.py`, WAN/DNS health | capacity / predictive tests | Telemetry-gated only; expand seasonal/UPS/Wi-Fi predictions |
