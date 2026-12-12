@@ -346,11 +346,69 @@ def ensure_execution_schema(database):
         time.sleep(0.01)
 
 
-def _stop_blocks():
+def _operating_mode_blocks_mutations():
+    """Block mutations when production posture is shadow / Monitoring Only.
+
+    Priority: INFRAOPS_OPERATING_MODE → INFRAOPS_PRODUCTION_CONFIG → default
+    host path when present. When no operating mode is bound, this gate is idle
+    (emergency stop / freeze still apply). Explicit unknown modes fail closed.
+    """
     try:
-        return unified_executor_stop_active() is not False
+        raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+        cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+        if not raw:
+            path = Path(cfg_path) if cfg_path else Path("/root/infraops-production.config.json")
+            if path.is_file():
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    raw = payload.get("operating_mode")
+            elif cfg_path:
+                # Explicit production config path that cannot be read → fail closed.
+                return True
+        if raw is None:
+            return False
+        key = str(raw).strip().lower().replace(" ", "_").replace("-", "_")
+        # Monitoring Only / shadow aliases — mutations forbidden.
+        if key in (
+            "shadow",
+            "shadow_mode",
+            "monitoring",
+            "monitoring_only",
+            "observe",
+            "mode3",
+            "mode_3",
+            "3",
+        ):
+            return True
+        # Autonomous / Automatic may mutate only when stop is clear (checked separately).
+        if key in (
+            "with_rollback",
+            "without_rollback",
+            "autonomous",
+            "automatic",
+            "mode1",
+            "mode_1",
+            "mode2",
+            "mode_2",
+            "1",
+            "2",
+        ):
+            return False
+        return True
     except Exception:
         return True
+
+
+def _stop_blocks():
+    try:
+        if unified_executor_stop_active() is not False:
+            return True
+    except Exception:
+        return True
+    # Shadow / Monitoring Only must block claims even when emergency stop is clear.
+    if _operating_mode_blocks_mutations():
+        return True
+    return False
 
 
 def _current_generation(db, incident):

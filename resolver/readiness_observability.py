@@ -241,14 +241,71 @@ def build_ready_snapshot(
         if workers_ok is None:
             workers_ok = False
 
-    # Canonical operating mode names (Phase XXXIII/XXXIV) — observational alias only.
-    mode_names = {
-        "safe": "Autonomous",
-        "full": "Automatic",
-        "observe": "Monitoring Only",
-        "off": "Monitoring Only",
+    # Prefer production operating mode (INFRAOPS_OPERATING_MODE / production.config)
+    # over auto_mode display aliases — safe ≠ Autonomous under shadow.
+    operating_mode_name = None
+    shadow_mode_enforced = False
+    ai_mode = None
+    openai_secret_present = False
+    try:
+        from pathlib import Path as _Path
+
+        operating_env = os.environ.get("INFRAOPS_OPERATING_MODE")
+        if operating_env:
+            key = operating_env.strip().lower().replace(" ", "_").replace("-", "_")
+            if key in ("shadow", "shadow_mode", "monitoring", "monitoring_only", "observe", "mode3", "mode_3", "3"):
+                operating_mode_name = "Monitoring Only"
+                shadow_mode_enforced = True
+            elif key in ("without_rollback", "automatic", "mode2", "mode_2", "2"):
+                operating_mode_name = "Automatic"
+            else:
+                operating_mode_name = "Autonomous"
+        else:
+            try:
+                from resolver.operating_modes import resolve_operating_mode
+
+                operating_mode_name = resolve_operating_mode(mode="shadow")["name"]
+                shadow_mode_enforced = True
+            except Exception:
+                operating_mode_name = "Monitoring Only"
+                shadow_mode_enforced = True
+        secret = _Path("/run/secrets/openai")
+        openai_secret_present = secret.is_file() and secret.stat().st_size > 0
+    except Exception:
+        operating_mode_name = "Monitoring Only"
+        shadow_mode_enforced = True
+    if trusted_database and db_path.is_file():
+        try:
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1)) as settings_db:
+                if _table_exists(settings_db, "resolver_settings"):
+                    row = settings_db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 1").fetchone()
+                    if row:
+                        payload = json.loads(row[0])
+                        if isinstance(payload, dict) and isinstance(payload.get("ai_mode"), str):
+                            ai_mode = payload.get("ai_mode")
+        except Exception:
+            pass
+    if shadow_mode_enforced:
+        ops_blocked = True
+        auto_recovery_available = False
+    mutations_allowed = (
+        stop_active is False
+        and shadow_mode_enforced is False
+        and production_writes_authorized is True
+    )
+    effective_runtime = {
+        "operating_mode": os.environ.get("INFRAOPS_OPERATING_MODE") or "shadow",
+        "operating_mode_name": operating_mode_name,
+        "shadow_mode_enforced": shadow_mode_enforced,
+        "mutations_allowed": mutations_allowed,
+        "physical_writes_authorized": production_writes_authorized,
+        "ai_mode": ai_mode,
+        "recovery_mode": recovery_mode,
+        "emergency_stop": bool(stop_active),
+        "openai_secret_present": openai_secret_present,
+        "openai_secret_path": "/run/secrets/openai",
+        "cloud_only_ai_ready": ai_mode == "cloud_only" and openai_secret_present is True,
     }
-    operating_mode_name = mode_names.get(recovery_mode) if isinstance(recovery_mode, str) else None
 
     # Fibaro RO metrics (never enable actuators).
     fibaro_controller_ok = 0
@@ -288,6 +345,17 @@ def build_ready_snapshot(
         "memory_reuse": memory_reuse,
         "recovery_mode": recovery_mode,
         "operating_mode": operating_mode_name,
+        "ai_mode": ai_mode,
+        "shadow_mode_enforced": shadow_mode_enforced,
+        "physical_writes_blocked": production_writes_authorized is not True,
+        "openai_secret_present": openai_secret_present,
+        "effective_runtime": effective_runtime,
+        "safety": {
+            "SHADOW_MODE_ENFORCED": shadow_mode_enforced is True,
+            "PHYSICAL_WRITES_BLOCKED": production_writes_authorized is not True,
+            "CLOUD_ONLY_AI_READY": effective_runtime["cloud_only_ai_ready"] is True,
+            "mutations_allowed": mutations_allowed,
+        },
         "fibaro_controller_ok": fibaro_controller_ok,
         "fibaro_resources": fibaro_resources,
         "fibaro_actuators_enabled": False,

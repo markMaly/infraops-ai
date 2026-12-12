@@ -63,6 +63,36 @@ class DeploymentTests(unittest.TestCase):
 		restore_patcher.start()
 		self.addCleanup(disable_patcher.stop)
 		self.addCleanup(restore_patcher.stop)
+		# Unit fixtures do not ship a host production.config; bind/verify are
+		# covered by dedicated production_runtime_profile tests.
+		bind_patcher=mock.patch.object(
+			DEPLOY,
+			'bind_production_runtime_profile',
+			return_value={
+				'production_config_path': '/root/infraops-production.config.json',
+				'operating_mode': 'shadow',
+				'agent_env': {'action': 'skipped'},
+				'physical_writes_authorized': False,
+			},
+		)
+		verify_patcher=mock.patch.object(
+			DEPLOY,
+			'verify_production_runtime_profile',
+			return_value={
+				'status': 'PASS',
+				'failures': [],
+				'acceptance': {
+					'SHADOW_MODE_ENFORCED': True,
+					'PHYSICAL_WRITES_BLOCKED': True,
+					'CLOUD_ONLY_AI_READY': True,
+					'PRODUCTION_PROFILE_APPLIED': True,
+				},
+			},
+		)
+		bind_patcher.start()
+		verify_patcher.start()
+		self.addCleanup(bind_patcher.stop)
+		self.addCleanup(verify_patcher.stop)
 		self.config['command_cwd'] = str(self.base)
 		self.config['stop_commands'] = [['true', 'stop']]
 		self.config['start_commands'] = [['true', 'start']]

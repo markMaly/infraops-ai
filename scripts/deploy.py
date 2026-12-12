@@ -1321,12 +1321,13 @@ def check_install_space(config, original, sources, previous_state, database_esti
 			raise OSError(f'Insufficient free space before deployment: {parent}')
 
 
-def apply_authorized_live_schema_migration(config, plan):
+def apply_authorized_live_schema_migration(config, plan, *, production_config=None):
 	"""Initialize empty legacy resolver_settings + V2.37 ledgers inside the install transaction.
 
 	Runs only while services are stopped and after SQLite backups. Never clears an
 	engaged emergency_stop. Idempotent when schema is already current. Physical
 	infra writes remain unauthorized; this is software-install schema only.
+	Empty settings initialize from the approved production profile (cloud_only + safe).
 	"""
 	try:
 		import schema_migration_admission as admit
@@ -1359,7 +1360,7 @@ def apply_authorized_live_schema_migration(config, plan):
 		if before['settings_ok'] and not before['missing_v237_ledgers']:
 			results.append({'path': str(path), 'action': 'already_current'})
 			continue
-		applied = admit.apply_authorized_schema_migration(path)
+		applied = admit.apply_authorized_schema_migration(path, production_config=production_config)
 		if before.get('emergency_stop') is True and applied['after'].get('emergency_stop') is not True:
 			raise RuntimeError('migration_cleared_emergency_stop:' + str(path))
 		results.append({
@@ -1372,7 +1373,65 @@ def apply_authorized_live_schema_migration(config, plan):
 	return results
 
 
-def install(config, plan, sources, *, config_path=None):
+def bind_production_runtime_profile(config, *, production_config_path=None):
+	"""Bind production.config into agent EnvironmentFile + process env before start.
+
+	Never writes OpenAI secret material. Never arms physical writes.
+	software_install_only: INFRAOPS_ALLOW_PHYSICAL_WRITES forced to 0.
+	"""
+	try:
+		import production_runtime_profile as profile
+	except ImportError:
+		from scripts import production_runtime_profile as profile
+
+	path = Path(production_config_path) if production_config_path else profile.resolve_production_config_path()
+	cfg = profile.load_production_config(path)
+	operating = str(cfg.get('operating_mode') or 'shadow')
+	deploy_block = cfg.get('deploy') if isinstance(cfg.get('deploy'), dict) else {}
+	agent_env = Path(deploy_block.get('agent_env_file') or '/etc/infraops/agent.env')
+	env_result = profile.ensure_agent_env_profile(
+		agent_env_file=agent_env,
+		production_config_path=path,
+		operating_mode=operating,
+	)
+	# Current deploy process + child systemd/docker inherit these for gates/verify.
+	os.environ['INFRAOPS_OPERATING_MODE'] = operating
+	os.environ['INFRAOPS_PRODUCTION_CONFIG'] = str(path)
+	os.environ['INFRAOPS_ALLOW_PHYSICAL_WRITES'] = '0'
+	os.environ.setdefault('INFRAOPS_AI_LOCAL_PROVIDER', 'null')
+	os.environ.setdefault('INFRAOPS_AI_CLOUD_PROVIDER', 'openai')
+	# Drop local GPU endpoint if previously set — cloud_only install.
+	if os.environ.get('INFRAOPS_LOCAL_AI_URL'):
+		os.environ.pop('INFRAOPS_LOCAL_AI_URL', None)
+	return {
+		'production_config_path': str(path),
+		'operating_mode': operating,
+		'agent_env': env_result,
+		'physical_writes_authorized': False,
+	}
+
+
+def verify_production_runtime_profile(config, *, production_config_path=None):
+	"""Fail closed when live runtime does not match authorized production profile."""
+	try:
+		import production_runtime_profile as profile
+	except ImportError:
+		from scripts import production_runtime_profile as profile
+
+	path = Path(production_config_path) if production_config_path else None
+	report = profile.verify_authorized_production_profile(
+		production_config_path=path,
+		database_paths=validate_database_paths(config),
+		require_settings=True,
+	)
+	if report.get('status') != 'PASS':
+		raise RuntimeError(
+			'production_runtime_profile_mismatch:' + ','.join(report.get('failures') or ['unknown'])
+		)
+	return report
+
+
+def install(config, plan, sources, *, config_path=None, production_config_path=None):
 	require_no_pending(config)
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
@@ -1448,7 +1507,16 @@ def install(config, plan, sources, *, config_path=None):
 			observe_quiescence(config,stopped=True)
 			stop_confirmed=True
 			# Authorized software-install schema migration (empty V2.33 settings + ledgers).
-			schema_migration = apply_authorized_live_schema_migration(config, plan)
+			prod_cfg = None
+			if production_config_path is not None:
+				try:
+					import production_runtime_profile as _profile
+				except ImportError:
+					from scripts import production_runtime_profile as _profile
+				prod_cfg = _profile.load_production_config(Path(production_config_path))
+			schema_migration = apply_authorized_live_schema_migration(
+				config, plan, production_config=prod_cfg
+			)
 			if schema_migration:
 				manifest['schema_migration']=schema_migration
 				atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
@@ -1464,11 +1532,24 @@ def install(config, plan, sources, *, config_path=None):
 			for key, expected in candidate_hashes.items():
 				if digest(live[key]) != expected:
 					raise ValueError(f'Candidate hash mismatch after write: {key}')
+			# Bind production.config → EnvironmentFile + process env before any start.
+			# Recovery workers must see shadow / cloud_only / physical_writes=0.
+			runtime_bind = bind_production_runtime_profile(
+				config, production_config_path=production_config_path
+			)
+			manifest['production_runtime_bind'] = {
+				'production_config_path': runtime_bind.get('production_config_path'),
+				'operating_mode': runtime_bind.get('operating_mode'),
+				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
+				'physical_writes_authorized': False,
+			}
+			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 			# Persist the boundary before startup: the candidate may migrate the
 			# database or dispatch an external operation even if startup fails.
 			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
 			marker['candidate_start_attempted']=True
 			marker['candidate_hashes']=candidate_hashes
+			marker['production_runtime_bind']=manifest['production_runtime_bind']
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
@@ -1482,6 +1563,18 @@ def install(config, plan, sources, *, config_path=None):
 			# Compose recreate / start must leave unless-stopped for reboot auto-start.
 			restore_docker_permanent_restart_policies(config)
 			docker_restarts_disabled = False
+		if not plan['route']:
+			# Metadata-only path still binds env so verify sees authorized posture.
+			runtime_bind = bind_production_runtime_profile(
+				config, production_config_path=production_config_path
+			)
+			manifest['production_runtime_bind'] = {
+				'production_config_path': runtime_bind.get('production_config_path'),
+				'operating_mode': runtime_bind.get('operating_mode'),
+				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
+				'physical_writes_authorized': False,
+			}
+			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 		check_health(config, plan['target'])
 		installed_hashes = {key: digest(value) for key, value in sources.items()}
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
@@ -1495,6 +1588,16 @@ def install(config, plan, sources, *, config_path=None):
 			state_file=state_path,
 			expected_hashes=installed_hashes,
 		)
+		# Effective runtime must match authorized production profile or roll back.
+		runtime_verify = verify_production_runtime_profile(
+			config, production_config_path=production_config_path
+		)
+		manifest['production_runtime_verify'] = {
+			'status': runtime_verify.get('status'),
+			'acceptance': runtime_verify.get('acceptance'),
+			'failures': runtime_verify.get('failures'),
+		}
+		atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 	except Exception as error:
 		failures = []
 		if lifecycle_attempted and not stop_confirmed:
@@ -1708,7 +1811,13 @@ def apply_authorized_plan(
 		preflight.admit_preflight_for_install(report2)
 		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
 			sources = prepare(repo, config, plan, Path(temporary))
-			backup = install(config, plan, sources, config_path=config_path)
+			backup = install(
+				config,
+				plan,
+				sources,
+				config_path=config_path,
+				production_config_path=production_config,
+			)
 	print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
 	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
 

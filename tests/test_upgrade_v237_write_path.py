@@ -40,10 +40,14 @@ class UpgradeV237Tests(unittest.TestCase):
         self.assertIn("def claim_execution(", patched_agent)
         self.assertIn("def routeros_access_repair_dispatch(", patched_agent)
         self.assertIn("/ready", patched_agent)
+        self.assertIn("effective_runtime", patched_agent)
+        self.assertIn("shadow_mode_enforced", patched_agent)
+        self.assertIn("def _operating_mode_blocks_mutations(", patched_agent)
         self.assertIn("_infraops_startup_claim_reconciliation()\nhttpd.serve_forever()", patched_agent)
         self.assertGreaterEqual(patched_agent.count("_infraops_startup_claim_reconciliation()"), 2)
         self.assertIn("def _claim_before_production_write(", patched_exec)
         self.assertIn("def routeros_access_repair_dispatch(", patched_exec)
+        self.assertIn("def _operating_mode_blocks_mutations(", patched_exec)
 
     def test_patch_hooks_threading_httpserver_startup_reconcile(self):
         agent = (

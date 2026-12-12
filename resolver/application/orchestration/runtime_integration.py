@@ -40,18 +40,80 @@ def assert_production_registries_empty() -> None:
         raise RuntimeError("production_registries_must_remain_empty")
 
 
-def emergency_stop_blocks_mutations(*, test_stop_probe: Callable[[], bool] | None = None) -> bool:
-    """True when mutations must be blocked. Unknown/malformed stop ⇒ block."""
-    if test_stop_probe is not None:
+def _operating_mode_blocks_mutations() -> bool:
+    """True when bound production operating mode is shadow / Monitoring Only."""
+    try:
+        from resolver.execution_admission import _operating_mode_blocks_mutations as bound
+    except Exception:
         try:
-            return test_stop_probe() is True
+            import os
+            from pathlib import Path
+            import json
+
+            raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+            if not raw:
+                cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+                path = Path(cfg_path) if cfg_path else Path("/root/infraops-production.config.json")
+                if path.is_file():
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(payload, dict):
+                        raw = payload.get("operating_mode")
+                elif cfg_path:
+                    return True
+            if raw is None:
+                return False
+            key = str(raw).strip().lower().replace(" ", "_").replace("-", "_")
+            return key in (
+                "shadow",
+                "shadow_mode",
+                "monitoring",
+                "monitoring_only",
+                "observe",
+                "mode3",
+                "mode_3",
+                "3",
+            ) or key not in (
+                "with_rollback",
+                "without_rollback",
+                "autonomous",
+                "automatic",
+                "mode1",
+                "mode_1",
+                "mode2",
+                "mode_2",
+                "1",
+                "2",
+            )
         except Exception:
             return True
+    try:
+        return bound() is True
+    except Exception:
+        return True
+
+
+def emergency_stop_blocks_mutations(*, test_stop_probe: Callable[[], bool] | None = None) -> bool:
+    """True when mutations must be blocked. Unknown/malformed stop ⇒ block.
+
+    Also blocks when authorized production operating mode is shadow / Monitoring Only
+    so legacy paths that only consult this gate cannot bypass shadow enforcement.
+    test_stop_probe replaces only the stop-file/DB probe (unit tests); shadow still applies.
+    """
+    if test_stop_probe is not None:
+        try:
+            stop_blocks = test_stop_probe() is True
+        except Exception:
+            stop_blocks = True
+        if stop_blocks:
+            return True
+        return _operating_mode_blocks_mutations() is True
     try:
         active = unified_executor_stop_active()
     except Exception:
         return True
     if active is True:
+        return True
+    if _operating_mode_blocks_mutations() is True:
         return True
     if active is False:
         return False
