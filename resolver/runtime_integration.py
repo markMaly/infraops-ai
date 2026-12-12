@@ -1,7 +1,53 @@
-"""Canonical runtime integration.
-
-Implementation lives in ``resolver.application.orchestration.runtime_integration``.
-"""
+"""Compatibility alias — explicit re-exports (no wildcard)."""
 from __future__ import annotations
 
-from resolver.application.orchestration.runtime_integration import *  # noqa: F401,F403
+from resolver.application.orchestration.runtime_integration import (
+    production_registries_empty,
+    assert_production_registries_empty,
+    emergency_stop_blocks_mutations,
+    hash_upgrade_chain_artifacts,
+    enroll_generated_runtime_operation,
+    authoritative_mode1_preflight,
+    HttpAppStartTransport,
+    claim_or_reject_duplicate,
+    HTTP_CONTRACT_EXPECTED_STATE,
+    DNS_CONTRACT_EXPECTED_STATE,
+    http_independent_health_evidence,
+    dns_independent_peer_evidence,
+    finalize_verified_claim,
+    execute_mode1_automatic_rollback,
+    multi_step_dns_fail_recover_then_app,
+    memory_assisted_plan_selection,
+    execute_supported_software_adapter,
+    jira_lifecycle_against_isolated_service,
+    readiness_evidence_or_unknown,
+    topology_multistep_app_alive_before_dns,
+    continuous_worker_mode1_schedule,
+    seed_claim_prerequisites,
+)
+
+__all__ = [
+    "production_registries_empty",
+    "assert_production_registries_empty",
+    "emergency_stop_blocks_mutations",
+    "hash_upgrade_chain_artifacts",
+    "enroll_generated_runtime_operation",
+    "authoritative_mode1_preflight",
+    "HttpAppStartTransport",
+    "claim_or_reject_duplicate",
+    "HTTP_CONTRACT_EXPECTED_STATE",
+    "DNS_CONTRACT_EXPECTED_STATE",
+    "http_independent_health_evidence",
+    "dns_independent_peer_evidence",
+    "finalize_verified_claim",
+    "execute_mode1_automatic_rollback",
+    "multi_step_dns_fail_recover_then_app",
+    "memory_assisted_plan_selection",
+    "execute_supported_software_adapter",
+    "jira_lifecycle_against_isolated_service",
+    "readiness_evidence_or_unknown",
+    "topology_multistep_app_alive_before_dns",
+    "continuous_worker_mode1_schedule",
+    "seed_claim_prerequisites",
+]
+

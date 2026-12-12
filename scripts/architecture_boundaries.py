@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Architecture boundary + freeze checks for Phase XXXVI quality gates."""
+"""Repository-wide architecture boundary gate (Phase XXXVII)."""
 from __future__ import annotations
 
-import ast
 import sys
 from pathlib import Path
 
@@ -10,38 +9,78 @@ ROOT = Path(__file__).resolve().parents[1]
 RESOLVER = ROOT / "resolver"
 
 
-def _iter_py_files(base: Path):
-    for path in base.rglob("*.py"):
-        if "__pycache__" in path.parts:
-            continue
-        yield path
-
-
-def check_domain_imports() -> list[str]:
+def check_dependency_graph() -> list[str]:
     sys.path.insert(0, str(ROOT))
-    from resolver.architecture.layers import DOMAIN_APPLICATION_MODULES, FORBIDDEN_DOMAIN_IMPORTS
+    from resolver.architecture.dependency_graph import (
+        build_dependency_graph,
+        classify_layer,
+        strongly_connected_components,
+    )
+    from resolver.architecture.layers import (
+        FORBIDDEN_DOMAIN_IMPORTS,
+        TEMPORARY_CYCLE_EXCEPTIONS,
+        TEMPORARY_WILDCARD_EXCEPTIONS,
+        layer_edge_allowed,
+    )
 
-    violations = []
-    for mod in sorted(DOMAIN_APPLICATION_MODULES):
-        rel = Path(*mod.split("."))
-        path = ROOT / f"{rel}.py"
-        if not path.is_file():
-            # package module
-            path = ROOT / rel / "__init__.py"
-        if not path.is_file():
+    errors: list[str] = []
+    graph = build_dependency_graph(ROOT)
+    errors.extend(f"parse:{e}" for e in graph.parse_errors)
+    errors.extend(f"missing_module:{e}" for e in graph.missing_targets)
+
+    for item in graph.wildcard_imports:
+        if item not in TEMPORARY_WILDCARD_EXCEPTIONS:
+            errors.append(f"wildcard_import:{item}")
+
+    # Domain third-party / infra imports
+    for mod, path in graph.modules.items():
+        layer = classify_layer(mod)
+        if layer not in {"domain", "architecture"} and not mod.startswith("resolver.domain."):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        imported = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.extend(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.append(node.module)
-        for name in imported:
-            top = name.split(".", 1)[0]
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        # cheap scan via graph edges
+        for edge in graph.edges:
+            if edge.source != mod:
+                continue
+            top = edge.target.split(".", 1)[0]
             if top in FORBIDDEN_DOMAIN_IMPORTS:
-                violations.append(f"{mod}:forbidden_import:{name}")
-    return violations
+                errors.append(f"{mod}:forbidden_import:{edge.target}")
+
+    # Layer edges among clean packages
+    for edge in graph.edges:
+        if not edge.target.startswith("resolver."):
+            continue
+        # normalize to module path without attribute
+        target = edge.target
+        if target not in graph.modules:
+            # package import — map to package init if present
+            pkg = target
+            if pkg not in graph.modules:
+                continue
+            target = pkg
+        if not layer_edge_allowed(edge.source, target):
+            errors.append(f"layer_violation:{edge.source}->{target}")
+
+    adj = {
+        src: {e.target for e in graph.edges if e.source == src and e.target.startswith("resolver.")}
+        for src in graph.modules
+    }
+    # include targets
+    for edge in graph.edges:
+        if edge.target.startswith("resolver."):
+            adj.setdefault(edge.source, set()).add(edge.target)
+
+    cycles = strongly_connected_components(adj)
+    for comp in cycles:
+        frozen = frozenset(comp)
+        if any(frozen <= allowed or frozen == allowed for allowed in TEMPORARY_CYCLE_EXCEPTIONS):
+            continue
+        # Only fail cycles that touch clean architecture packages (avoid legacy monolith noise).
+        if any(classify_layer(m) in {"domain", "application", "infrastructure", "presentation"} for m in comp):
+            # Allow if entirely covered by a documented exception subset
+            if not any(frozen <= allowed for allowed in TEMPORARY_CYCLE_EXCEPTIONS):
+                errors.append("circular_dependency:" + ",".join(comp))
+    return errors
 
 
 def check_freeze() -> list[str]:
@@ -50,18 +89,24 @@ def check_freeze() -> list[str]:
 
     snap = production_freeze_snapshot()
     if not snap.freeze_intact:
-        return list(snap.blockers)
+        return list(snap.blockers) or ["freeze_not_intact"]
     return []
 
 
 def check_lifecycle() -> list[str]:
     sys.path.insert(0, str(ROOT))
-    from resolver.architecture.remediation_lifecycle import RemediationLifecycleRegistry
+    from resolver.architecture.remediation_lifecycle import RemediationLifecycleRegistry, lifecycle_snapshot
 
     reg = RemediationLifecycleRegistry()
+    errors = reg.verify_owners()
     if not reg.require_complete():
-        return ["lifecycle_incomplete"]
-    return []
+        errors.append("lifecycle_incomplete")
+    snap = lifecycle_snapshot()
+    if snap.get("parallel_engine"):
+        errors.append("parallel_engine_detected")
+    if snap.get("bypasses_safety"):
+        errors.append("lifecycle_bypasses_safety:" + ",".join(snap.get("bypasses_safety_evidence") or []))
+    return errors
 
 
 def check_phase_named_modules_removed() -> list[str]:
@@ -73,9 +118,8 @@ def check_phase_named_modules_removed() -> list[str]:
         path = RESOLVER / f"{name}.py"
         if path.is_file():
             errors.append(f"phase_named_module_present:{name}")
-    # Production packages must not import forbidden basenames.
-    for path in _iter_py_files(RESOLVER):
-        if path.name == "module_map.py":
+    for path in RESOLVER.rglob("*.py"):
+        if "__pycache__" in path.parts or path.name == "module_map.py":
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for name in FORBIDDEN_PRODUCTION_BASENAMES:
@@ -90,14 +134,21 @@ def check_phase_named_modules_removed() -> list[str]:
 
 
 def main() -> int:
-    errors = []
-    errors.extend(check_domain_imports())
+    errors: list[str] = []
+    errors.extend(check_dependency_graph())
     errors.extend(check_freeze())
     errors.extend(check_lifecycle())
     errors.extend(check_phase_named_modules_removed())
-    if errors:
+    # de-dupe preserve order
+    seen = set()
+    uniq = []
+    for err in errors:
+        if err not in seen:
+            seen.add(err)
+            uniq.append(err)
+    if uniq:
         print("ARCHITECTURE_BOUNDARY_FAIL")
-        for err in errors:
+        for err in uniq:
             print(err)
         return 1
     print("ARCHITECTURE_BOUNDARY_OK")

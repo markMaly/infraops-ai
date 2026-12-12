@@ -362,6 +362,7 @@ def verify_running_process_identity(
                 raise ValueError("cgroup_mismatch")
         artifact_path = spec.get("artifact_path")
         expected_artifact_sha256 = spec.get("artifact_sha256")
+        artifact_ok = expected_artifact_sha256 is None and artifact_path is None
         if artifact_path is not None or expected_artifact_sha256 is not None:
             if not isinstance(artifact_path, str) or not artifact_path.startswith("/") or len(artifact_path) > 4096:
                 raise ValueError("artifact_path_required")
@@ -373,6 +374,7 @@ def verify_running_process_identity(
             digest = hashlib.sha256(Path(artifact_path).read_bytes()).hexdigest()
             if digest != expected_artifact_sha256:
                 raise ValueError("artifact_digest_mismatch")
+            artifact_ok = digest == expected_artifact_sha256
         deploy_generation = spec.get("deploy_generation")
         if expected_deploy_generation is not None:
             if not isinstance(expected_deploy_generation, str) or not expected_deploy_generation:
@@ -389,8 +391,7 @@ def verify_running_process_identity(
                 "cmdline_exact_ok": True,
                 "interpreter_ok": True,
                 "uid_ok": expected_uid is None or observed.get("uid") == expected_uid,
-                "artifact_ok": expected_artifact_sha256 is None
-                or True,
+                "artifact_ok": artifact_ok,
                 "deploy_generation": deploy_generation,
             }
         )

@@ -3,20 +3,19 @@ from __future__ import annotations
 
 from typing import Iterable
 
-# Logical layers (responsibility-oriented, not package-physical yet).
 ARCHITECTURE_LAYERS = (
     "domain",
     "application",
     "infrastructure",
-    "api_presentation",
-    "device_adapters",
-    "persistence",
+    "presentation",
+    "bootstrap",
     "configuration",
-    "observability",
+    "architecture",
+    "legacy",
     "tests",
 )
 
-# Domain / application modules must not import these infrastructure surfaces.
+# Domain must never import these third-party surfaces.
 FORBIDDEN_DOMAIN_IMPORTS = frozenset(
     {
         "flask",
@@ -28,10 +27,58 @@ FORBIDDEN_DOMAIN_IMPORTS = frozenset(
         "paramiko",
         "docker",
         "prometheus_client",
+        "sqlite3",
     }
 )
 
-# Modules treated as domain/application for boundary checks (conservative set).
+# Forbidden internal edges: (source_layer, target_layer)
+FORBIDDEN_LAYER_EDGES = frozenset(
+    {
+        ("domain", "application"),
+        ("domain", "infrastructure"),
+        ("domain", "presentation"),
+        ("domain", "bootstrap"),
+        ("application", "infrastructure"),
+        ("application", "presentation"),
+        ("application", "bootstrap"),
+        ("presentation", "infrastructure"),
+        ("presentation", "domain"),
+        ("infrastructure", "presentation"),
+        ("infrastructure", "bootstrap"),
+    }
+)
+
+# Temporary documented exceptions: exact "source->target" module edges.
+TEMPORARY_LAYER_EXCEPTIONS = frozenset(
+    {
+        # Application still hosts Mode-1 orchestration that talks to transports until further splits.
+        "resolver.application.orchestration.runtime_integration->resolver.infrastructure.transports.dns_peer",
+        "resolver.application.orchestration.runtime_integration->resolver.infrastructure.transports",
+        "resolver.application.acceptance.software_acceptance->resolver.infrastructure.transports.dns_peer",
+        "resolver.application.acceptance.software_acceptance->resolver.infrastructure.transports",
+    }
+)
+
+# Compatibility facades must use explicit re-exports (wildcards forbidden).
+TEMPORARY_WILDCARD_EXCEPTIONS = frozenset()
+
+# Legacy hot-path cycles retained until lazy-import cleanup (documented debt).
+TEMPORARY_CYCLE_EXCEPTIONS = frozenset(
+    {
+        frozenset(
+            {
+                "resolver.adapter_priority",
+                "resolver.production_adapter_runtime",
+                "resolver.application.orchestration.runtime_integration",
+                "resolver.application.workers.continuous_adapters",
+                "resolver.technitium_autonomous_recovery",
+                "resolver.technitium_recovery",
+            }
+        ),
+    }
+)
+
+# Modules treated as domain/application for third-party import checks.
 DOMAIN_APPLICATION_MODULES = frozenset(
     {
         "resolver.architecture.remediation_lifecycle",
@@ -50,9 +97,7 @@ DOMAIN_APPLICATION_MODULES = frozenset(
 
 def assert_import_boundaries(imported_names: Iterable[str], *, module: str) -> list[str]:
     """Return violations when a domain/application module imports forbidden infra."""
-    if module not in DOMAIN_APPLICATION_MODULES and not module.startswith(
-        "resolver.architecture."
-    ):
+    if module not in DOMAIN_APPLICATION_MODULES and not module.startswith("resolver.domain."):
         return []
     violations = []
     for name in imported_names:
@@ -60,3 +105,25 @@ def assert_import_boundaries(imported_names: Iterable[str], *, module: str) -> l
         if top in FORBIDDEN_DOMAIN_IMPORTS:
             violations.append(f"{module}:forbidden_import:{name}")
     return violations
+
+
+def layer_edge_allowed(source: str, target: str) -> bool:
+    key = f"{source}->{target}"
+    if key in TEMPORARY_LAYER_EXCEPTIONS:
+        return True
+    src = source.split(".")[1] if source.startswith("resolver.") else "legacy"
+    # use classify via prefix
+    from .dependency_graph import classify_layer
+
+    s_layer = classify_layer(source)
+    t_layer = classify_layer(target)
+    if s_layer == "legacy" or t_layer == "legacy":
+        return True
+    if s_layer == "architecture" or t_layer == "architecture":
+        # architecture may observe legacy modules; must not import presentation
+        if s_layer == "architecture" and t_layer in {"presentation"}:
+            return False
+        return True
+    if s_layer == "bootstrap":
+        return True
+    return (s_layer, t_layer) not in FORBIDDEN_LAYER_EDGES

@@ -35,8 +35,10 @@ from .module_map import CANONICAL_MODULE_MAP, canonical_import_path, legacy_phas
 from .production_freeze import (
     ProductionFreezeSnapshot,
     assert_freeze_intact,
+    mutations_admitted,
     production_freeze_snapshot,
 )
+from resolver.domain.policies.freeze import SafetyState
 from .remediation_lifecycle import (
     REMEDIATION_LIFECYCLE_STEPS,
     RemediationLifecycleRegistry,
@@ -58,6 +60,7 @@ __all__ = [
     "REMEDIATION_LIFECYCLE_STEPS",
     "RemediationLifecycleRegistry",
     "RemediationRecommendation",
+    "SafetyState",
     "StartupConfigReport",
     "assert_freeze_intact",
     "assert_import_boundaries",
@@ -67,6 +70,7 @@ __all__ = [
     "classify_capability",
     "legacy_phase_modules",
     "lifecycle_snapshot",
+    "mutations_admitted",
     "production_freeze_snapshot",
     "validate_startup_configuration",
 ]

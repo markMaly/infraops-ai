@@ -73,15 +73,18 @@ class Phase36Architecture(unittest.TestCase):
             self.assertIn(required, ids)
 
     def test_production_freeze_intact_and_registries_empty(self):
+        from resolver.domain.policies.freeze import SafetyState
+
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
-        snap = production_freeze_snapshot()
+        snap = production_freeze_snapshot({"INFRAOPS_DEPLOYMENT": "test"})
         self.assertTrue(snap.freeze_intact)
-        self.assertFalse(snap.merge_to_main)
-        self.assertFalse(snap.nuc_deploy)
-        self.assertFalse(snap.physical_device_writes)
-        self.assertFalse(snap.synthetic_evidence_as_production)
-        assert_freeze_intact()
+        self.assertEqual(snap.merge_to_main, SafetyState.BLOCKED)
+        self.assertEqual(snap.nuc_deploy, SafetyState.BLOCKED)
+        self.assertEqual(snap.physical_device_writes, SafetyState.BLOCKED)
+        self.assertEqual(snap.synthetic_evidence_as_production, SafetyState.BLOCKED)
+        self.assertEqual(snap.github_merge_protection, SafetyState.UNKNOWN)
+        assert_freeze_intact(environ={"INFRAOPS_DEPLOYMENT": "test"})
 
     def test_startup_config_rejects_physical_write_arming(self):
         bad = validate_startup_configuration(
@@ -136,8 +139,10 @@ class Phase36Architecture(unittest.TestCase):
         self.assertTrue(hasattr(dns_transport, "verify_dns_peer_udp_and_tcp"))
         self.assertTrue(hasattr(worker_adapters, "continuous_worker_adapter_tick"))
         self.assertTrue(hasattr(technitium_recovery, "execute_technitium_autonomous_recovery"))
-        self.assertTrue(hasattr(runtime_acceptance, "PRODUCTION_ROLLBACK_ADAPTERS") or True)
-        self.assertTrue(hasattr(runtime_integration, "execute_supported_software_adapter") or True)
+        self.assertTrue(hasattr(runtime_acceptance, "PRODUCTION_ROLLBACK_ADAPTERS"))
+        self.assertTrue(hasattr(runtime_integration, "execute_supported_software_adapter"))
+        self.assertFalse(hasattr(runtime_acceptance, "definitely_missing_symbol_xxxvii"))
+        self.assertFalse(hasattr(runtime_integration, "definitely_missing_symbol_xxxvii"))
         for legacy, canonical in CANONICAL_MODULE_MAP.items():
             self.assertTrue(canonical.startswith("resolver."))
             self.assertTrue(legacy.startswith("resolver."))
@@ -244,8 +249,9 @@ class Phase36Architecture(unittest.TestCase):
         with self.assertRaises(ValueError):
             RecoveryDispatch("short")
         boot = bootstrap_application(environ={"INFRAOPS_DEPLOYMENT": "test"})
-        self.assertTrue(boot["ok"])
-        self.assertFalse(boot["authorize_mutation"])
+        self.assertTrue(boot.ok)
+        self.assertFalse(boot.authorize_mutation)
+        self.assertTrue(boot.production_registries_empty)
 
     def test_production_rejects_unfenced_write_escape_hatch(self):
         import os

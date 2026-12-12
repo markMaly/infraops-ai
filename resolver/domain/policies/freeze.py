@@ -1,11 +1,21 @@
-"""Production freeze policy (domain-level; no env loading)."""
+"""Authoritative production freeze policy (domain-level; no env loading)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
+
+
+class SafetyState(str, Enum):
+    BLOCKED = "blocked"
+    ALLOWED = "allowed"
+    UNKNOWN = "unknown"
+    VERIFIED = "verified"
 
 
 @dataclass(frozen=True)
 class FreezePolicy:
+    """Canonical allow-flags. Defaults are fail-closed (all False)."""
+
     allow_merge_to_main: bool = False
     allow_nuc_deploy: bool = False
     allow_physical_writes: bool = False

@@ -6,7 +6,7 @@ behind application ports.
 from __future__ import annotations
 
 from resolver.domain.contracts.recovery import RecoveryDispatch
-from resolver.recovery_orchestration import (
+from resolver.infrastructure.persistence.dns_reservation import (
     reserve_authoritative_dns_peer,
     settle_authoritative_dns_reservation,
 )

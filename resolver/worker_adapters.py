@@ -1,7 +1,61 @@
-"""Canonical continuous-worker adapters.
-
-Implementation lives in ``resolver.application.workers.continuous_adapters``.
-"""
+"""Compatibility alias — explicit re-exports (no wildcard)."""
 from __future__ import annotations
 
-from resolver.application.workers.continuous_adapters import *  # noqa: F401,F403
+from resolver.application.workers.continuous_adapters import (
+    WORKER_ADAPTER_ORDER,
+    discover_adapter_capability,
+    run_adapter_diagnostics,
+    ccr2004_readonly_diagnostics,
+    starlink_wan_monitor,
+    teltonika_wan_monitor,
+    technitium_peer_diagnostics,
+    crs_priority_diagnostics,
+    zyxel_nwa_diagnostics,
+    grafana_prometheus_diagnostics,
+    qnap_diagnostics,
+    plex_diagnostics,
+    raspberry_pi_diagnostics,
+    homebridge_diagnostics,
+    cloudflare_tunnel_diagnostics,
+    fibaro_diagnostics,
+    malachov_diagnostics,
+    admit_wan_mutation,
+    admit_technitium_mutation,
+    continuous_worker_adapter_tick,
+    worker_adapter_snapshot,
+    phase29_adapter_snapshot,
+    phase30_adapter_snapshot,
+    phase31_adapter_snapshot,
+    phase32_adapter_snapshot,
+    phase33_adapter_snapshot,
+)
+
+__all__ = [
+    "WORKER_ADAPTER_ORDER",
+    "discover_adapter_capability",
+    "run_adapter_diagnostics",
+    "ccr2004_readonly_diagnostics",
+    "starlink_wan_monitor",
+    "teltonika_wan_monitor",
+    "technitium_peer_diagnostics",
+    "crs_priority_diagnostics",
+    "zyxel_nwa_diagnostics",
+    "grafana_prometheus_diagnostics",
+    "qnap_diagnostics",
+    "plex_diagnostics",
+    "raspberry_pi_diagnostics",
+    "homebridge_diagnostics",
+    "cloudflare_tunnel_diagnostics",
+    "fibaro_diagnostics",
+    "malachov_diagnostics",
+    "admit_wan_mutation",
+    "admit_technitium_mutation",
+    "continuous_worker_adapter_tick",
+    "worker_adapter_snapshot",
+    "phase29_adapter_snapshot",
+    "phase30_adapter_snapshot",
+    "phase31_adapter_snapshot",
+    "phase32_adapter_snapshot",
+    "phase33_adapter_snapshot",
+]
+
