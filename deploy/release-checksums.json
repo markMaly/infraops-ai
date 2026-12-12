@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "db4641685d22af8eedeb4a16de5f403f7eccbe93",
+  "commit": "2ee2d4f336234852b7800c37d22bcbcbf50a5288",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-db4641685d22 db4641685d22af8eedeb4a16de5f403f7eccbe93 -m \"InfraOps AI RC 2.37 db4641685d22af8eedeb4a16de5f403f7eccbe93\""
+    "tag_instruction": "git tag -s rc-2.37-2ee2d4f33623 2ee2d4f336234852b7800c37d22bcbcbf50a5288 -m \"InfraOps AI RC 2.37 2ee2d4f336234852b7800c37d22bcbcbf50a5288\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "0398d2980e8986a027e989bde1ffd610f5bf57355fe1c0094c1ee5481a8ec508",
+      "sha256": "0aa2c286ebf8974820720e4e9a6107bf2d924eadb8ada1b8d6975b060fd4df20",
       "bytes": 2557
     },
     "deploy/install.sh": {
@@ -121,8 +121,12 @@
       "bytes": 3264
     },
     "scripts/deploy.py": {
-      "sha256": "14d3c83adb1b433094fbcc7adba9305768796ed5adef42a86a8e5959ed705c06",
-      "bytes": 95300
+      "sha256": "89592f65017da3dcf0eaa0cf80cf9d5a274c33d6c8e860cdcb6f3f1d8facd8a2",
+      "bytes": 112680
+    },
+    "scripts/runtime_dependencies.py": {
+      "sha256": "704e1b8938bcee155b3a5e652154da1da0be2be905543e8ff8e99b3f57738d72",
+      "bytes": 19915
     },
     "scripts/m610_deployment_readiness.py": {
       "sha256": "0989035f7f8e837627c783f7c2c6925d0081ef7f4f90b989c716fccf695ce880",
@@ -147,13 +151,9 @@
     "requirements-integrations.lock.txt": {
       "sha256": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff",
       "bytes": 276
-    },
-    "scripts/runtime_dependencies.py": {
-      "sha256": "dc9d3310d901cc7074ffc421c98b8b014d967a5789f9e7920b09bb96ad5111c6",
-      "bytes": 10066
     }
   },
-  "package_sha256": "e625cd0d1ce2f80023df3822d4d7eb4284e4ec8adcecc00b74d43ac9da68b0d8",
+  "package_sha256": "79e3f955142aa1f913153660421875a93ce3f19bbe7fa9b59e1c7f73d02d9e34",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"
