@@ -28,6 +28,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
 	sys.path.insert(0, str(_REPO_ROOT))
 
+from scripts import runtime_dependencies
+
 
 EXAMPLE = {
 	# Production NUC mixed layout (Docker Compose agent + systemd executor).
@@ -1723,7 +1725,7 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 	return report
 
 
-def install(config, plan, sources, *, config_path=None, production_config_path=None):
+def install(config, plan, sources, *, config_path=None, production_config_path=None, prepared_agent=None):
 	require_no_pending(config)
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
@@ -1844,7 +1846,10 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			marker['production_runtime_bind']=manifest['production_runtime_bind']
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
-			lifecycle(config, 'start_commands')
+			if prepared_agent is not None:
+				runtime_dependencies.start_prepared_agent(config, prepared_agent, run=run)
+			else:
+				lifecycle(config, 'start_commands')
 			# Compose --force-recreate changes container IDs; re-enroll exact ids before readiness.
 			rebind_docker_identities(
 				config,
@@ -1852,6 +1857,10 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				require_recreate=bool(docker_mounts),
 				config_path=config_path,
 			)
+			if prepared_agent is not None:
+				runtime_dependencies.verify_started_image(
+					config['process_identity']['agent']['container_id'], prepared_agent, run=run
+				)
 			# Compose recreate / start must leave unless-stopped for reboot auto-start.
 			restore_docker_permanent_restart_policies(config)
 			docker_restarts_disabled = False
@@ -1953,6 +1962,9 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				f'restores {DOCKER_PERMANENT_RESTART_POLICY!r}'
 			)
 		reason=type(error).__name__ if isinstance(error,subprocess.SubprocessError) else str(error)
+		if isinstance(error, runtime_dependencies.RuntimeDependencyError):
+			suffix = '_reconciliation_required' if failures else '_rolled_back'
+			raise runtime_dependencies.RuntimeDependencyError(error.stage + suffix) from None
 		raise RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}') from None
 	clear_pending(config)
 	return backup
@@ -2060,6 +2072,35 @@ def apply_authorized_plan(
 		production_config=production_config,
 		discover=discover,
 	)
+	# Host Python and container Python are separate runtimes. Bootstrap only after
+	# exact signed software authorization and an explicit production freeze lift.
+	checks = report.get('checks') or {}
+	dependency_code = (checks.get('dependencies') or {}).get('code')
+	if dependency_code in ('dependency_missing', 'bubblewrap_missing', 'bubblewrap_not_executable'):
+		if os.environ.get('INFRAOPS_ALLOW_PRODUCTION_DEPLOY') != '1':
+			raise PermissionError('host_dependency_install_requires_freeze_lift')
+		if any((checks.get(key) or {}).get('status') != 'PASS'
+		       for key in ('host', 'release_checksums', 'authorization', 'signers')):
+			raise PermissionError('host_dependency_install_prerequisites_failed')
+		bootstrap_signers = deployment_gates.verify_signers_file(signers)
+		auto_deploy.verify_signed_revision(repo, bootstrap_signers, plan['commit'])
+		bootstrap_auth = release_authorization.verify_candidate_authorized(authorization, plan['commit'])
+		if (bootstrap_auth.get('authorized') is not True
+		    or bootstrap_auth.get('scope') != 'software_install_only'
+		    or bootstrap_auth.get('physical_writes') is not False
+		    or (bootstrap_auth.get('authorized_commit') or bootstrap_auth.get('candidate')) != plan['commit']):
+			raise PermissionError('host_dependency_install_not_authorized')
+		if (signed_git(repo, 'rev-parse', 'HEAD').decode().strip() != plan['commit']
+		    or signed_git(repo, 'status', '--porcelain', '--untracked-files=no').strip()):
+			raise PermissionError('host_dependency_install_requires_clean_candidate_checkout')
+		installed = runtime_dependencies.ensure_host_dependencies(run=run)
+		importlib.invalidate_caches()
+		print('HOST DEPENDENCIES VERIFIED:', ','.join(installed) or 'already installed')
+		report = run_unified_preflight(
+			repo=repo, config_path=config_path, config=config, candidate=plan['commit'],
+			authorization=authorization, signers=signers, production_config=production_config,
+			discover=discover,
+		)
 	print(json.dumps({'unified_preflight': {'decision': report.get('decision'), 'actionable': report.get('actionable')}}, indent=2))
 	preflight_token = preflight.admit_preflight_for_install(report)
 	signers_path = deployment_gates.verify_signers_file(signers)
@@ -2103,12 +2144,25 @@ def apply_authorized_plan(
 		preflight.admit_preflight_for_install(report2)
 		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
 			sources = prepare(repo, config, plan, Path(temporary))
+			prepared_agent = None
+			if plan['route'] and config['process_identity']['agent']['kind'] == 'docker':
+				lock = signed_git(repo, 'show', plan['commit'] + ':requirements-integrations.lock.txt')
+				release = json.loads(signed_git(repo, 'show', plan['commit'] + ':deploy/release-checksums.json'))
+				if digest(lock) != release.get('package_files', {}).get(
+					'requirements-integrations.lock.txt', {}
+				).get('sha256'):
+					raise runtime_dependencies.RuntimeDependencyError('requirements_lock_digest_mismatch')
+				prepared_agent = runtime_dependencies.prepare_agent(
+					config, plan, sources, Path(temporary), lock, run=run
+				)
+				print('DOCKER RUNTIME DEPENDENCIES VERIFIED; candidate image prepared before service stop')
 			backup = install(
 				config,
 				plan,
 				sources,
 				config_path=config_path,
 				production_config_path=production_config,
+				prepared_agent=prepared_agent,
 			)
 	print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
 	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
@@ -2197,6 +2251,9 @@ if __name__ == '__main__':
 			f'exit_code={error.exit_code} stderr={error.stderr_text!r}',
 			file=sys.stderr,
 		)
+		raise SystemExit(1) from None
+	except runtime_dependencies.RuntimeDependencyError as error:
+		print('ERROR: ' + str(error), file=sys.stderr)
 		raise SystemExit(1) from None
 	except (ValueError, RuntimeError, OSError, PermissionError, subprocess.SubprocessError) as error:
 		# Child stderr and argv can contain credentials. Never forward them to journald.
