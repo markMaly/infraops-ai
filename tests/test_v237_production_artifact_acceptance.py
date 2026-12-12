@@ -264,6 +264,9 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
             env["INFRAOPS_EXECUTOR_STOP_FILE"] = absent_stop
 
             with mock.patch.dict(os.environ, env, clear=False):
+                # Clear any host/org shadow bind so accepted-claim path is hermetic.
+                os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
                 # Engaged stop must deny writes.
                 blocked = mod.claim_execution(
                     db,

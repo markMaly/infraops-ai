@@ -35,8 +35,10 @@ BASELINE_HISTORY_TABLES = (
 	"resolver_settings",
 )
 
-# Safe defaults for legitimate empty V2.33 resolver_settings (matches V2.37 RESOLVER_DEFAULTS posture).
+# Approved production profile for empty V2.33 resolver_settings initialization.
 # emergency_stop=False does not clear an engaged stop: empty means no stop was ever persisted.
+# ai_mode=cloud_only matches authorized production.config cloud_only_install (no local GPU).
+# auto_mode=safe pairs with shadow/Monitoring-Only mutation gates — never auto_mode=full here.
 LEGACY_SAFE_RESOLVER_SETTINGS = {
 	"analysis_model": "gpt-5.4-mini",
 	"resolution_model": "gpt-5.4-mini",
@@ -47,7 +49,7 @@ LEGACY_SAFE_RESOLVER_SETTINGS = {
 	"deadline_seconds": 14400,
 	"auto_mode": "safe",
 	"emergency_stop": False,
-	"ai_mode": "local_first",
+	"ai_mode": "cloud_only",
 	"local_model": "",
 	"recovery_failure_domains": [],
 }
@@ -136,12 +138,22 @@ def inspect_database(path: Path) -> dict:
 		}
 
 
-def initialize_legacy_resolver_settings(database: Path) -> dict:
-	"""Insert safe defaults into an empty resolver_settings table. Never overwrites.
+def initialize_legacy_resolver_settings(database: Path, *, production_config: dict | None = None) -> dict:
+	"""Insert approved production defaults into an empty resolver_settings table.
 
-	Returns action taken. Refuses if id=1 already exists or table is missing.
+	Never overwrites an existing id=1 row (preserves engaged emergency_stop).
+	When production_config is provided, overlays ai_mode from cloud_only_install.
 	"""
 	database = Path(database)
+	payload = dict(LEGACY_SAFE_RESOLVER_SETTINGS)
+	if production_config is not None:
+		try:
+			from production_runtime_profile import production_resolver_overlay
+		except ImportError:
+			from scripts.production_runtime_profile import production_resolver_overlay
+		payload.update(production_resolver_overlay(production_config))
+		# Never allow overlay to flip emergency_stop on empty init.
+		payload["emergency_stop"] = False
 	with closing(sqlite3.connect(database, timeout=5)) as db, db:
 		if "resolver_settings" not in _table_names(db):
 			raise ValueError("resolver_settings_table_missing")
@@ -149,20 +161,54 @@ def initialize_legacy_resolver_settings(database: Path) -> dict:
 		if len(existing) > 1:
 			raise ValueError("ambiguous_resolver_settings")
 		if len(existing) == 1:
-			# Never overwrite — especially never clear emergency_stop.
+			# Never clear emergency_stop. When stop is clear, align AI posture to
+			# the approved production overlay (cloud_only + auto_mode=safe).
 			settings = json.loads(existing[0][0])
 			if not isinstance(settings, dict) or type(settings.get("emergency_stop")) is not bool:
 				raise ValueError("resolver_settings_corrupt_existing")
-			return {
-				"action": "unchanged",
-				"emergency_stop": settings["emergency_stop"] is True,
+			if settings["emergency_stop"] is True:
+				return {
+					"action": "unchanged",
+					"emergency_stop": True,
+					"ai_mode": settings.get("ai_mode"),
+				}
+			overlay = {
+				"ai_mode": payload.get("ai_mode", "cloud_only"),
+				"auto_mode": "safe",
+				"local_model": "",
 			}
-		payload = dict(LEGACY_SAFE_RESOLVER_SETTINGS)
+			changed = any(settings.get(k) != overlay[k] for k in overlay)
+			if not changed:
+				return {
+					"action": "unchanged",
+					"emergency_stop": False,
+					"ai_mode": settings.get("ai_mode"),
+					"auto_mode": settings.get("auto_mode"),
+				}
+			updated = dict(settings)
+			updated.update(overlay)
+			# emergency_stop stays False (already clear); never set True here.
+			updated["emergency_stop"] = False
+			db.execute(
+				"UPDATE resolver_settings SET data=? WHERE id=1",
+				(json.dumps(updated, sort_keys=True),),
+			)
+			return {
+				"action": "aligned",
+				"emergency_stop": False,
+				"ai_mode": updated.get("ai_mode"),
+				"auto_mode": updated.get("auto_mode"),
+			}
 		db.execute(
 			"INSERT INTO resolver_settings(id, data) VALUES (1, ?)",
 			(json.dumps(payload, sort_keys=True),),
 		)
-		return {"action": "initialized", "emergency_stop": False}
+		return {
+			"action": "initialized",
+			"emergency_stop": False,
+			"ai_mode": payload.get("ai_mode"),
+			"auto_mode": payload.get("auto_mode"),
+		}
 
 
 def enroll_v237_ledgers_on_copy(database: Path) -> dict:
@@ -221,11 +267,24 @@ def enroll_v237_ledgers(database: Path) -> dict:
 		return {"created": created, "already_present": present}
 
 
-def apply_authorized_schema_migration(database: Path) -> dict:
+def apply_authorized_schema_migration(database: Path, *, production_config: dict | None = None) -> dict:
 	"""Apply admitted V2.33→V2.37 schema work: empty settings init + ledger enrollment."""
 	database = Path(database)
 	before = inspect_database(database)
-	settings = initialize_legacy_resolver_settings(database)
+	if production_config is None:
+		try:
+			from production_runtime_profile import load_production_config
+		except ImportError:
+			try:
+				from scripts.production_runtime_profile import load_production_config
+			except ImportError:
+				load_production_config = None
+		if load_production_config is not None:
+			try:
+				production_config = load_production_config()
+			except Exception:
+				production_config = None
+	settings = initialize_legacy_resolver_settings(database, production_config=production_config)
 	ledgers = enroll_v237_ledgers(database)
 	after = inspect_database(database)
 	verify_history_preserved(before, after)

@@ -297,6 +297,9 @@ raise SystemExit(1)
 
         os.umask(0o077)
         common_env = os.environ.copy()
+        # Do not inherit a host/org shadow bind into generated app/executor children.
+        common_env.pop("INFRAOPS_OPERATING_MODE", None)
+        common_env.pop("INFRAOPS_PRODUCTION_CONFIG", None)
         common_env.update(
             {
                 "PYTHONPATH": "",

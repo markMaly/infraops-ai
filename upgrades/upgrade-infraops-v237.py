@@ -90,6 +90,8 @@ READY_ROUTE = '''
             enrollment_active = 0
             jira_backlog = 0
             recovery_mode = None
+            ai_mode = None
+            emergency_stop_setting = None
             try:
                 trusted = bool(trusted_agent_database(db_path))
                 if trusted and db_path.is_file():
@@ -112,6 +114,10 @@ READY_ROUTE = '''
                                     mode = settings.get('auto_mode')
                                     if isinstance(mode, str) and mode in ('off','safe','full','observe'):
                                         recovery_mode = mode
+                                    if isinstance(settings.get('ai_mode'), str):
+                                        ai_mode = settings.get('ai_mode')
+                                    if type(settings.get('emergency_stop')) is bool:
+                                        emergency_stop_setting = settings.get('emergency_stop')
                         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_outbox'").fetchone():
                             jira_backlog = int(db.execute(
                                 "SELECT COUNT(*) FROM jira_outbox WHERE status IN ('pending','claimed','uncertain')"
@@ -131,6 +137,50 @@ READY_ROUTE = '''
                 deployed_release = None
             ready = (stop_active is False) and trusted is True and unresolved == 0
             production_writes_authorized = False
+            # Same resolution as execution_admission._operating_mode_blocks_mutations.
+            operating_env = os.environ.get('INFRAOPS_OPERATING_MODE')
+            if operating_env is not None and str(operating_env).strip() == '':
+                operating_env = None
+            if not operating_env:
+                dep = (os.environ.get('INFRAOPS_DEPLOYMENT') or '').strip().lower()
+                staging = (os.environ.get('INFRAOPS_STAGING') or '').strip().lower()
+                hermetic = dep == 'test' or staging in ('1', 'true', 'yes')
+                cfg_path = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
+                if not hermetic and cfg_path:
+                    cfg_file = Path(cfg_path)
+                    try:
+                        if cfg_file.is_file():
+                            cfg_payload = json.loads(cfg_file.read_text(encoding='utf-8'))
+                            if isinstance(cfg_payload, dict) and cfg_payload.get('operating_mode') is not None:
+                                operating_env = str(cfg_payload.get('operating_mode'))
+                        else:
+                            operating_env = 'shadow'  # explicit missing path → fail-closed
+                    except Exception:
+                        operating_env = 'shadow'
+            shadow_aliases = ('shadow', 'shadow_mode', 'monitoring', 'monitoring_only', 'observe', 'mode3', 'mode_3', '3')
+            automatic_aliases = ('without_rollback', 'automatic', 'mode2', 'mode_2', '2')
+            autonomous_aliases = ('with_rollback', 'autonomous', 'mode1', 'mode_1', '1')
+            operating_mode_name = None
+            shadow_mode_enforced = False
+            if operating_env:
+                operating_key = operating_env.strip().lower().replace(' ', '_').replace('-', '_')
+                if operating_key in shadow_aliases:
+                    operating_mode_name = 'Monitoring Only'
+                    shadow_mode_enforced = True
+                elif operating_key in automatic_aliases:
+                    operating_mode_name = 'Automatic'
+                elif operating_key in autonomous_aliases:
+                    operating_mode_name = 'Autonomous'
+                else:
+                    operating_mode_name = 'Monitoring Only'
+                    shadow_mode_enforced = True
+            openai_secret_present = False
+            try:
+                secret = Path('/run/secrets/openai')
+                openai_secret_present = secret.is_file() and secret.stat().st_size > 0
+            except OSError:
+                openai_secret_present = False
+            mutations_allowed = (stop_active is False) and (shadow_mode_enforced is False) and (production_writes_authorized is True)
             ops_blocked = (
                 stop_active is True
                 or trusted is not True
@@ -138,9 +188,23 @@ READY_ROUTE = '''
                 or verifying_pending > 0
                 or recovery_mode in (None, 'off', 'observe')
                 or production_writes_authorized is not True
+                or shadow_mode_enforced is True
             )
             # Never claim auto recovery available when all ops are blocked.
             auto_recovery_available = (ops_blocked is False) and recovery_mode == 'full'
+            effective_runtime = {
+                "operating_mode": operating_env,
+                "operating_mode_name": operating_mode_name,
+                "shadow_mode_enforced": shadow_mode_enforced,
+                "mutations_allowed": mutations_allowed,
+                "physical_writes_authorized": production_writes_authorized,
+                "ai_mode": ai_mode,
+                "recovery_mode": recovery_mode,
+                "emergency_stop": stop_active if emergency_stop_setting is None else emergency_stop_setting,
+                "openai_secret_present": openai_secret_present,
+                "openai_secret_path": "/run/secrets/openai",
+                "cloud_only_ai_ready": ai_mode == 'cloud_only' and openai_secret_present is True,
+            }
             payload = {
                 "ready": ready,
                 "unified_stop_active": stop_active,
@@ -156,8 +220,20 @@ READY_ROUTE = '''
                 "installed_version": "2.37",
                 "deployed_release": deployed_release,
                 "recovery_mode": recovery_mode,
+                "operating_mode": operating_mode_name,
                 "adapter_acceptance": "unenrolled",
                 "production_writes_authorized": production_writes_authorized,
+                "shadow_mode_enforced": shadow_mode_enforced,
+                "physical_writes_blocked": production_writes_authorized is not True,
+                "openai_secret_present": openai_secret_present,
+                "ai_mode": ai_mode,
+                "effective_runtime": effective_runtime,
+                "safety": {
+                    "SHADOW_MODE_ENFORCED": shadow_mode_enforced is True,
+                    "PHYSICAL_WRITES_BLOCKED": production_writes_authorized is not True,
+                    "CLOUD_ONLY_AI_READY": effective_runtime["cloud_only_ai_ready"] is True,
+                    "mutations_allowed": mutations_allowed,
+                },
             }
             body = json.dumps(payload, sort_keys=True).encode()
             self.send_response(200 if ready else 503)

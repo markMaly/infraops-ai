@@ -62,6 +62,8 @@ class ObservedBeforeStateAuthorityTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+        os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
 
         import staging.agent_entrypoint as agent
 

@@ -1321,12 +1321,13 @@ def check_install_space(config, original, sources, previous_state, database_esti
 			raise OSError(f'Insufficient free space before deployment: {parent}')
 
 
-def apply_authorized_live_schema_migration(config, plan):
+def apply_authorized_live_schema_migration(config, plan, *, production_config=None):
 	"""Initialize empty legacy resolver_settings + V2.37 ledgers inside the install transaction.
 
 	Runs only while services are stopped and after SQLite backups. Never clears an
 	engaged emergency_stop. Idempotent when schema is already current. Physical
 	infra writes remain unauthorized; this is software-install schema only.
+	Empty settings initialize from the approved production profile (cloud_only + safe).
 	"""
 	try:
 		import schema_migration_admission as admit
@@ -1340,7 +1341,9 @@ def apply_authorized_live_schema_migration(config, plan):
 	if admit.parse_version(target) < admit.V237_LEDGER_SINCE:
 		return []
 	if admit.parse_version(current) >= admit.V237_LEDGER_SINCE:
-		# Already on ≥2.37: admission must have rejected empty/missing ledgers.
+		# Already on ≥2.37: ledgers must exist; still align settings to production profile
+		# (cloud_only + safe) when emergency stop is clear so post-start verify cannot
+		# fail with ai_mode_live_not_cloud_only after candidate start.
 		results = []
 		for path in validate_database_paths(config):
 			snap = admit.inspect_database(path)
@@ -1350,16 +1353,41 @@ def apply_authorized_live_schema_migration(config, plan):
 					f'path={path} settings_ok={snap["settings_ok"]} '
 					f'missing_ledgers={snap["missing_v237_ledgers"]}'
 				)
-			results.append({'path': str(path), 'action': 'already_current'})
+			before_stop = snap.get('emergency_stop') is True
+			settings = admit.initialize_legacy_resolver_settings(
+				path, production_config=production_config
+			)
+			after = admit.inspect_database(path)
+			if before_stop and after.get('emergency_stop') is not True:
+				raise RuntimeError('migration_cleared_emergency_stop:' + str(path))
+			results.append({
+				'path': str(path),
+				'action': 'already_current',
+				'settings': settings,
+				'emergency_stop': after.get('emergency_stop'),
+			})
 		return results
 
 	results = []
 	for path in validate_database_paths(config):
 		before = admit.inspect_database(path)
 		if before['settings_ok'] and not before['missing_v237_ledgers']:
-			results.append({'path': str(path), 'action': 'already_current'})
+			# Schema current but profile may still need cloud_only alignment.
+			before_stop = before.get('emergency_stop') is True
+			settings = admit.initialize_legacy_resolver_settings(
+				path, production_config=production_config
+			)
+			after = admit.inspect_database(path)
+			if before_stop and after.get('emergency_stop') is not True:
+				raise RuntimeError('migration_cleared_emergency_stop:' + str(path))
+			results.append({
+				'path': str(path),
+				'action': 'already_current',
+				'settings': settings,
+				'emergency_stop': after.get('emergency_stop'),
+			})
 			continue
-		applied = admit.apply_authorized_schema_migration(path)
+		applied = admit.apply_authorized_schema_migration(path, production_config=production_config)
 		if before.get('emergency_stop') is True and applied['after'].get('emergency_stop') is not True:
 			raise RuntimeError('migration_cleared_emergency_stop:' + str(path))
 		results.append({
@@ -1372,7 +1400,235 @@ def apply_authorized_live_schema_migration(config, plan):
 	return results
 
 
-def install(config, plan, sources, *, config_path=None):
+def bind_production_runtime_profile(config, *, production_config_path=None):
+	"""Bind production.config into agent EnvironmentFile + process env before start.
+
+	Never writes OpenAI secret material. Never arms physical writes.
+	software_install_only: INFRAOPS_ALLOW_PHYSICAL_WRITES forced to 0.
+	Fails closed if EnvironmentFile cannot be written (services would not see bind).
+	"""
+	try:
+		import production_runtime_profile as profile
+	except ImportError:
+		from scripts import production_runtime_profile as profile
+
+	path = Path(production_config_path) if production_config_path else profile.resolve_production_config_path()
+	cfg = profile.load_production_config(path)
+	operating = str(cfg.get('operating_mode') or 'shadow')
+	deploy_block = cfg.get('deploy') if isinstance(cfg.get('deploy'), dict) else {}
+	agent_env = Path(deploy_block.get('agent_env_file') or '/etc/infraops/agent.env')
+	env_result = profile.ensure_agent_env_profile(
+		agent_env_file=agent_env,
+		production_config_path=path,
+		operating_mode=operating,
+	)
+	if env_result.get('action') == 'skipped':
+		raise RuntimeError(
+			'agent_env_bind_skipped:' + str(env_result.get('reason') or 'unknown')
+		)
+	# Deploy process mirrors the bound EnvironmentFile for subsequent child tools.
+	# Live verify still reads the EnvironmentFile + /ready, not only this process.
+	os.environ['INFRAOPS_OPERATING_MODE'] = operating
+	os.environ['INFRAOPS_PRODUCTION_CONFIG'] = str(path)
+	os.environ['INFRAOPS_ALLOW_PHYSICAL_WRITES'] = '0'
+	os.environ.setdefault('INFRAOPS_AI_LOCAL_PROVIDER', 'null')
+	os.environ.setdefault('INFRAOPS_AI_CLOUD_PROVIDER', 'openai')
+	# Drop local GPU endpoint if previously set — cloud_only install.
+	if os.environ.get('INFRAOPS_LOCAL_AI_URL'):
+		os.environ.pop('INFRAOPS_LOCAL_AI_URL', None)
+	return {
+		'production_config_path': str(path),
+		'operating_mode': operating,
+		'agent_env': env_result,
+		'agent_env_file': str(agent_env),
+		'physical_writes_authorized': False,
+	}
+
+
+def _fetch_ready_payload(config):
+	"""Read live agent /ready JSON (running role), not deployer process state."""
+	parts = urllib.parse.urlsplit(config['health_url'])
+	ready_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/ready', '', ''))
+	opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+	with opener.open(ready_url, timeout=5) as response:
+		raw = response.read(65537)
+	if len(raw) > 65536:
+		raise ValueError('ready_response_too_large')
+	payload = json.loads(raw)
+	if not isinstance(payload, dict):
+		raise ValueError('ready_payload_invalid')
+	return payload
+
+
+def _docker_container_env(container_id):
+	"""Return Config.Env map for an enrolled Docker agent container."""
+	if not isinstance(container_id, str) or not CONTAINER_ID_RE.fullmatch(container_id):
+		raise ValueError('docker_container_id_invalid')
+	raw = run(
+		[
+			'/usr/bin/docker',
+			'inspect',
+			'--type',
+			'container',
+			'--format',
+			'{{range .Config.Env}}{{println .}}{{end}}',
+			'--',
+			container_id,
+		],
+		timeout=8,
+	).decode()
+	env = {}
+	for line in raw.splitlines():
+		if '=' not in line:
+			continue
+		key, _, value = line.partition('=')
+		env[key] = value
+	return env
+
+
+def _systemd_unit_env(unit):
+	"""Best-effort Environment= / EnvironmentFile= effective keys from systemctl show."""
+	raw = run(
+		['/usr/bin/systemctl', 'show', '--property=Environment,EnvironmentFiles', '--', unit],
+		timeout=8,
+	).decode()
+	fields = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+	env = {}
+	# Environment="KEY=value KEY2=value2" (space-separated assignments).
+	blob = fields.get('Environment') or ''
+	# systemctl may emit Environment=KEY=value KEY2=value without quotes in show.
+	for part in blob.split():
+		if '=' not in part:
+			continue
+		key, _, value = part.partition('=')
+		env[key] = value
+	files_raw = fields.get('EnvironmentFiles') or ''
+	# Format: /path (ignore_errors=no) — extract absolute paths and merge.
+	for token in files_raw.replace('(', ' ').replace(')', ' ').split():
+		if token.startswith('/') and Path(token).is_file():
+			try:
+				import production_runtime_profile as profile
+			except ImportError:
+				from scripts import production_runtime_profile as profile
+			env.update(profile.read_env_file(Path(token)))
+	return env
+
+
+def verify_production_runtime_profile(config, *, production_config_path=None):
+	"""Fail closed when live running roles do not match authorized production profile.
+
+	Uses EnvironmentFile on disk + live agent /ready + enrolled process env —
+	not the deployer's process environment alone.
+	"""
+	try:
+		import production_runtime_profile as profile
+	except ImportError:
+		from scripts import production_runtime_profile as profile
+
+	cfg_path = Path(production_config_path) if production_config_path else profile.resolve_production_config_path()
+	cfg = profile.load_production_config(cfg_path)
+	deploy_block = cfg.get('deploy') if isinstance(cfg.get('deploy'), dict) else {}
+	agent_env_path = Path(deploy_block.get('agent_env_file') or '/etc/infraops/agent.env')
+	if not agent_env_path.is_file():
+		raise RuntimeError('production_runtime_profile_mismatch:agent_env_missing')
+	bound_env = profile.read_env_file(agent_env_path)
+	# Verify against the bound EnvironmentFile (what services are configured to load).
+	report = profile.verify_authorized_production_profile(
+		production_config_path=cfg_path,
+		database_paths=validate_database_paths(config),
+		env=bound_env,
+		require_settings=True,
+	)
+	failures = list(report.get('failures') or [])
+	# Live agent /ready must echo the authorized safety posture.
+	try:
+		ready = _fetch_ready_payload(config)
+	except Exception as exc:  # noqa: BLE001
+		failures.append(f'ready_fetch:{type(exc).__name__}')
+		ready = None
+	if isinstance(ready, dict):
+		safety = ready.get('safety') if isinstance(ready.get('safety'), dict) else {}
+		effective = ready.get('effective_runtime') if isinstance(ready.get('effective_runtime'), dict) else {}
+		if ready.get('shadow_mode_enforced') is not True and safety.get('SHADOW_MODE_ENFORCED') is not True:
+			failures.append('ready_shadow_not_enforced')
+		if ready.get('production_writes_authorized') is not False:
+			failures.append('ready_physical_writes_authorized')
+		if ready.get('physical_writes_blocked') is not True and safety.get('PHYSICAL_WRITES_BLOCKED') is not True:
+			failures.append('ready_physical_writes_not_blocked')
+		ai_mode = ready.get('ai_mode') or effective.get('ai_mode')
+		if ai_mode not in (None, 'cloud_only') and ready.get('unified_stop_active') is not True:
+			# Engaged stop may preserve pre-overlay ai_mode; clear-stop must be cloud_only.
+			if ai_mode != 'cloud_only':
+				failures.append('ready_ai_mode_not_cloud_only')
+		if bound_env.get('INFRAOPS_OPERATING_MODE') == 'shadow':
+			# Running agent must agree with bound file.
+			live_mode = effective.get('operating_mode') or ready.get('operating_mode')
+			if live_mode not in ('shadow', 'Monitoring Only', None):
+				# operating_mode_name is Monitoring Only; raw may be shadow.
+				if effective.get('operating_mode_name') != 'Monitoring Only' and ready.get('shadow_mode_enforced') is not True:
+					failures.append('ready_operating_mode_mismatch')
+	# Running roles: Docker agent must carry bound env in Config.Env; systemd
+	# executor must be active and list the bound EnvironmentFile (file already verified).
+	identity = validate_process_identity(config)
+	role_env_failures = []
+	expected_mode = bound_env.get('INFRAOPS_OPERATING_MODE')
+	for role, row in identity.items():
+		try:
+			if row.get('kind') == 'docker':
+				live_env = _docker_container_env(row['container_id'])
+				if live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
+					role_env_failures.append(f'{role}_operating_mode_not_bound')
+				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
+					role_env_failures.append(f'{role}_physical_writes_armed')
+			elif row.get('kind') == 'systemd':
+				_systemd_main_pid(row['unit'])
+				live_env = _systemd_unit_env(row['unit'])
+				# Prefer Environment= / parsed EnvironmentFiles; else require file path listed.
+				if live_env.get('INFRAOPS_OPERATING_MODE') not in (None, '', expected_mode):
+					role_env_failures.append(f'{role}_operating_mode_not_bound')
+				elif live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
+					raw = run(
+						['/usr/bin/systemctl', 'show', '--property=EnvironmentFiles', '--', row['unit']],
+						timeout=8,
+					).decode()
+					if str(agent_env_path) not in raw:
+						role_env_failures.append(f'{role}_environment_file_not_loaded')
+				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
+					role_env_failures.append(f'{role}_physical_writes_armed')
+			else:
+				role_env_failures.append(f'{role}_kind_unsupported')
+		except Exception as exc:  # noqa: BLE001
+			role_env_failures.append(f'{role}_env:{type(exc).__name__}')
+	failures.extend(role_env_failures)
+	status = 'PASS' if not failures else 'FAIL'
+	report = {
+		**report,
+		'status': status,
+		'failures': failures,
+		'ready_verified': isinstance(ready, dict),
+		'agent_env_file': str(agent_env_path),
+		'acceptance': {
+			**(report.get('acceptance') or {}),
+			'SHADOW_MODE_ENFORCED': (
+				status == 'PASS'
+				and (report.get('acceptance') or {}).get('SHADOW_MODE_ENFORCED') is True
+				and 'ready_shadow_not_enforced' not in failures
+			),
+			'PHYSICAL_WRITES_BLOCKED': (
+				status == 'PASS'
+				and 'ready_physical_writes_authorized' not in failures
+				and 'ready_physical_writes_not_blocked' not in failures
+			),
+		},
+	}
+	if status != 'PASS':
+		raise RuntimeError(
+			'production_runtime_profile_mismatch:' + ','.join(failures or ['unknown'])
+		)
+	return report
+
+
+def install(config, plan, sources, *, config_path=None, production_config_path=None):
 	require_no_pending(config)
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
@@ -1448,7 +1704,16 @@ def install(config, plan, sources, *, config_path=None):
 			observe_quiescence(config,stopped=True)
 			stop_confirmed=True
 			# Authorized software-install schema migration (empty V2.33 settings + ledgers).
-			schema_migration = apply_authorized_live_schema_migration(config, plan)
+			prod_cfg = None
+			if production_config_path is not None:
+				try:
+					import production_runtime_profile as _profile
+				except ImportError:
+					from scripts import production_runtime_profile as _profile
+				prod_cfg = _profile.load_production_config(Path(production_config_path))
+			schema_migration = apply_authorized_live_schema_migration(
+				config, plan, production_config=prod_cfg
+			)
 			if schema_migration:
 				manifest['schema_migration']=schema_migration
 				atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
@@ -1464,11 +1729,24 @@ def install(config, plan, sources, *, config_path=None):
 			for key, expected in candidate_hashes.items():
 				if digest(live[key]) != expected:
 					raise ValueError(f'Candidate hash mismatch after write: {key}')
+			# Bind production.config → EnvironmentFile + process env before any start.
+			# Recovery workers must see shadow / cloud_only / physical_writes=0.
+			runtime_bind = bind_production_runtime_profile(
+				config, production_config_path=production_config_path
+			)
+			manifest['production_runtime_bind'] = {
+				'production_config_path': runtime_bind.get('production_config_path'),
+				'operating_mode': runtime_bind.get('operating_mode'),
+				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
+				'physical_writes_authorized': False,
+			}
+			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 			# Persist the boundary before startup: the candidate may migrate the
 			# database or dispatch an external operation even if startup fails.
 			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
 			marker['candidate_start_attempted']=True
 			marker['candidate_hashes']=candidate_hashes
+			marker['production_runtime_bind']=manifest['production_runtime_bind']
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
@@ -1482,6 +1760,18 @@ def install(config, plan, sources, *, config_path=None):
 			# Compose recreate / start must leave unless-stopped for reboot auto-start.
 			restore_docker_permanent_restart_policies(config)
 			docker_restarts_disabled = False
+		if not plan['route']:
+			# Metadata-only path still binds env so verify sees authorized posture.
+			runtime_bind = bind_production_runtime_profile(
+				config, production_config_path=production_config_path
+			)
+			manifest['production_runtime_bind'] = {
+				'production_config_path': runtime_bind.get('production_config_path'),
+				'operating_mode': runtime_bind.get('operating_mode'),
+				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
+				'physical_writes_authorized': False,
+			}
+			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 		check_health(config, plan['target'])
 		installed_hashes = {key: digest(value) for key, value in sources.items()}
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
@@ -1495,6 +1785,16 @@ def install(config, plan, sources, *, config_path=None):
 			state_file=state_path,
 			expected_hashes=installed_hashes,
 		)
+		# Effective runtime must match authorized production profile or roll back.
+		runtime_verify = verify_production_runtime_profile(
+			config, production_config_path=production_config_path
+		)
+		manifest['production_runtime_verify'] = {
+			'status': runtime_verify.get('status'),
+			'acceptance': runtime_verify.get('acceptance'),
+			'failures': runtime_verify.get('failures'),
+		}
+		atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 	except Exception as error:
 		failures = []
 		if lifecycle_attempted and not stop_confirmed:
@@ -1708,7 +2008,13 @@ def apply_authorized_plan(
 		preflight.admit_preflight_for_install(report2)
 		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
 			sources = prepare(repo, config, plan, Path(temporary))
-			backup = install(config, plan, sources, config_path=config_path)
+			backup = install(
+				config,
+				plan,
+				sources,
+				config_path=config_path,
+				production_config_path=production_config,
+			)
 	print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
 	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
 

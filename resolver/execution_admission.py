@@ -346,11 +346,87 @@ def ensure_execution_schema(database):
         time.sleep(0.01)
 
 
+def _hermetic_mutation_runtime():
+    """True for CI/unit/staging hermetic runs (no host production.config probe)."""
+    dep = (os.environ.get("INFRAOPS_DEPLOYMENT") or "").strip().lower()
+    staging = (os.environ.get("INFRAOPS_STAGING") or "").strip().lower()
+    return dep == "test" or staging in ("1", "true", "yes")
+
+
+def _operating_mode_blocks_mutations():
+    """Block mutations when production posture is shadow / Monitoring Only.
+
+    Priority: INFRAOPS_OPERATING_MODE → explicit INFRAOPS_PRODUCTION_CONFIG.
+    Never probes the host default /root path — production bind always sets
+    INFRAOPS_OPERATING_MODE. Under INFRAOPS_DEPLOYMENT=test / INFRAOPS_STAGING,
+    host production.config is ignored (gate idle unless OPERATING_MODE is set).
+    Explicit unknown modes fail closed outside hermetic runs.
+    """
+    try:
+        raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+        if raw is not None and str(raw).strip() == "":
+            raw = None
+        if not raw:
+            if _hermetic_mutation_runtime():
+                return False
+            cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+            if not cfg_path:
+                # Unbound — do not probe /root/infraops-production.config.json.
+                return False
+            path = Path(cfg_path)
+            if path.is_file():
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    raw = payload.get("operating_mode")
+            else:
+                # Explicit production config path that cannot be read → fail closed.
+                return True
+        if raw is None:
+            return False
+        key = str(raw).strip().lower().replace(" ", "_").replace("-", "_")
+        # Monitoring Only / shadow aliases — mutations forbidden.
+        if key in (
+            "shadow",
+            "shadow_mode",
+            "monitoring",
+            "monitoring_only",
+            "observe",
+            "mode3",
+            "mode_3",
+            "3",
+        ):
+            return True
+        # Autonomous / Automatic may mutate only when stop is clear (checked separately).
+        if key in (
+            "with_rollback",
+            "without_rollback",
+            "autonomous",
+            "automatic",
+            "mode1",
+            "mode_1",
+            "mode2",
+            "mode_2",
+            "1",
+            "2",
+        ):
+            return False
+        return True
+    except Exception:
+        if _hermetic_mutation_runtime():
+            return False
+        return True
+
+
 def _stop_blocks():
     try:
-        return unified_executor_stop_active() is not False
+        if unified_executor_stop_active() is not False:
+            return True
     except Exception:
         return True
+    # Shadow / Monitoring Only must block claims even when emergency stop is clear.
+    if _operating_mode_blocks_mutations():
+        return True
+    return False
 
 
 def _current_generation(db, incident):

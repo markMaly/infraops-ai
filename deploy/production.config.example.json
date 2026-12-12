@@ -124,8 +124,8 @@
   },
   "missing_credentials_policy": "Leave MISSING_* placeholders; populate only via private EnvironmentFile owned by root. Never commit secrets.",
   "ai": {
-    "mode": "local_first",
-    "local_provider": "openai_compat",
+    "mode": "cloud_only",
+    "local_provider": "null",
     "cloud_provider": "openai",
     "local_url_env": "INFRAOPS_LOCAL_AI_URL",
     "local_model_env": "INFRAOPS_LOCAL_AI_MODEL",
@@ -147,9 +147,9 @@
       "cloud_provider": "openai",
       "requires_local_endpoint": false,
       "requires_openai_secret": true,
-      "note": "Copy deploy/ai.cloud-only.env.example into agent EnvironmentFile; leave INFRAOPS_LOCAL_AI_URL unset."
+      "note": "Copy deploy/ai.cloud-only.env.example into agent EnvironmentFile; leave INFRAOPS_LOCAL_AI_URL unset. Preserve /run/secrets/openai mount."
     },
-    "note": "Modes: local_first|local_only|cloud_first|cloud_only|hybrid|offline. Providers: openai_compat|ollama|vllm (local), openai (cloud), null|deterministic. 1800s = WoL idle + advisory assist SLA; mutation deadline_seconds stays >=3600."
+    "note": "Authorized production profile: cloud_only + OpenAI secret at /run/secrets/openai; no local GPU. Modes: local_first|local_only|cloud_first|cloud_only|hybrid|offline."
   },
   "deploy": {
     "config_path": "/root/infraops-deploy.json",

@@ -88,6 +88,33 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
 
         self._quiescence_patcher = mock.patch.object(DEPLOY, "observe_quiescence")
         self.quiescence = self._quiescence_patcher.start()
+        mock.patch.object(
+            DEPLOY,
+            "bind_production_runtime_profile",
+            return_value={
+                "production_config_path": "/root/infraops-production.config.json",
+                "operating_mode": "shadow",
+                "agent_env": {"action": "unchanged"},
+                "agent_env_file": "/etc/infraops/agent.env",
+                "physical_writes_authorized": False,
+            },
+        ).start()
+        mock.patch.object(
+            DEPLOY,
+            "verify_production_runtime_profile",
+            return_value={
+                "status": "PASS",
+                "failures": [],
+                "acceptance": {
+                    "SHADOW_MODE_ENFORCED": True,
+                    "PHYSICAL_WRITES_BLOCKED": True,
+                    "CLOUD_ONLY_AI_READY": True,
+                    "PRODUCTION_PROFILE_APPLIED": True,
+                },
+            },
+        ).start()
+        # Do not mock disable/restore restart helpers here — several tests exercise them
+        # for real with local docker inspect/update patches.
         self.addCleanup(mock.patch.stopall)
 
     def git(self, *args):

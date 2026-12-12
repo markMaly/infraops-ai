@@ -241,14 +241,87 @@ def build_ready_snapshot(
         if workers_ok is None:
             workers_ok = False
 
-    # Canonical operating mode names (Phase XXXIII/XXXIV) — observational alias only.
-    mode_names = {
-        "safe": "Autonomous",
-        "full": "Automatic",
-        "observe": "Monitoring Only",
-        "off": "Monitoring Only",
+    # Same resolution as execution_admission._operating_mode_blocks_mutations:
+    # INFRAOPS_OPERATING_MODE → explicit INFRAOPS_PRODUCTION_CONFIG → unbound.
+    # Never probe /root default; hermetic test/staging ignores host config files.
+    operating_mode_name = None
+    shadow_mode_enforced = False
+    bound_operating_raw = None
+    ai_mode = None
+    openai_secret_present = False
+    try:
+        from pathlib import Path as _Path
+
+        bound_operating_raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+        if bound_operating_raw is not None and str(bound_operating_raw).strip() == "":
+            bound_operating_raw = None
+        if not bound_operating_raw:
+            dep = (os.environ.get("INFRAOPS_DEPLOYMENT") or "").strip().lower()
+            staging = (os.environ.get("INFRAOPS_STAGING") or "").strip().lower()
+            hermetic = dep == "test" or staging in ("1", "true", "yes")
+            cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+            if not hermetic and cfg_path:
+                path = _Path(cfg_path)
+                if path.is_file():
+                    try:
+                        cfg_payload = json.loads(path.read_text(encoding="utf-8"))
+                        if isinstance(cfg_payload, dict) and cfg_payload.get("operating_mode") is not None:
+                            bound_operating_raw = str(cfg_payload.get("operating_mode"))
+                    except Exception:
+                        # Explicit path unreadable → fail-closed Monitoring Only display.
+                        bound_operating_raw = "shadow"
+                else:
+                    bound_operating_raw = "shadow"
+        if bound_operating_raw:
+            key = bound_operating_raw.strip().lower().replace(" ", "_").replace("-", "_")
+            if key in ("shadow", "shadow_mode", "monitoring", "monitoring_only", "observe", "mode3", "mode_3", "3"):
+                operating_mode_name = "Monitoring Only"
+                shadow_mode_enforced = True
+            elif key in ("without_rollback", "automatic", "mode2", "mode_2", "2"):
+                operating_mode_name = "Automatic"
+            elif key in ("with_rollback", "autonomous", "mode1", "mode_1", "1"):
+                operating_mode_name = "Autonomous"
+            else:
+                # Unknown bound mode → fail-closed (matches admission).
+                operating_mode_name = "Monitoring Only"
+                shadow_mode_enforced = True
+        secret = _Path("/run/secrets/openai")
+        openai_secret_present = secret.is_file() and secret.stat().st_size > 0
+    except Exception:
+        operating_mode_name = None
+        shadow_mode_enforced = False
+    if trusted_database and db_path.is_file():
+        try:
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1)) as settings_db:
+                if _table_exists(settings_db, "resolver_settings"):
+                    row = settings_db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 1").fetchone()
+                    if row:
+                        payload = json.loads(row[0])
+                        if isinstance(payload, dict) and isinstance(payload.get("ai_mode"), str):
+                            ai_mode = payload.get("ai_mode")
+        except Exception:
+            pass
+    if shadow_mode_enforced:
+        ops_blocked = True
+        auto_recovery_available = False
+    mutations_allowed = (
+        stop_active is False
+        and shadow_mode_enforced is False
+        and production_writes_authorized is True
+    )
+    effective_runtime = {
+        "operating_mode": bound_operating_raw,
+        "operating_mode_name": operating_mode_name,
+        "shadow_mode_enforced": shadow_mode_enforced,
+        "mutations_allowed": mutations_allowed,
+        "physical_writes_authorized": production_writes_authorized,
+        "ai_mode": ai_mode,
+        "recovery_mode": recovery_mode,
+        "emergency_stop": bool(stop_active),
+        "openai_secret_present": openai_secret_present,
+        "openai_secret_path": "/run/secrets/openai",
+        "cloud_only_ai_ready": ai_mode == "cloud_only" and openai_secret_present is True,
     }
-    operating_mode_name = mode_names.get(recovery_mode) if isinstance(recovery_mode, str) else None
 
     # Fibaro RO metrics (never enable actuators).
     fibaro_controller_ok = 0
@@ -288,6 +361,17 @@ def build_ready_snapshot(
         "memory_reuse": memory_reuse,
         "recovery_mode": recovery_mode,
         "operating_mode": operating_mode_name,
+        "ai_mode": ai_mode,
+        "shadow_mode_enforced": shadow_mode_enforced,
+        "physical_writes_blocked": production_writes_authorized is not True,
+        "openai_secret_present": openai_secret_present,
+        "effective_runtime": effective_runtime,
+        "safety": {
+            "SHADOW_MODE_ENFORCED": shadow_mode_enforced is True,
+            "PHYSICAL_WRITES_BLOCKED": production_writes_authorized is not True,
+            "CLOUD_ONLY_AI_READY": effective_runtime["cloud_only_ai_ready"] is True,
+            "mutations_allowed": mutations_allowed,
+        },
         "fibaro_controller_ok": fibaro_controller_ok,
         "fibaro_resources": fibaro_resources,
         "fibaro_actuators_enabled": False,
