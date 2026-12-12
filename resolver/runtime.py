@@ -642,24 +642,15 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	except (NameError,sqlite3.Error,ValueError,TypeError):
 		known=False
 	# Provider profiles (openai / openai_compat / ollama / vllm / null) — same transports.
-	try:
-		from resolver.architecture.ai_providers import (
-			build_cloud_provider,
-			build_local_provider,
-			provider_allows_transport,
-			wrap_transport,
-		)
-		local_profile=build_local_provider()
-		cloud_profile=build_cloud_provider()
-		local_kind=local_profile.provider_kind
-		cloud_kind=cloud_profile.provider_kind
-	except Exception:
-		local_kind,cloud_kind='openai_compat','openai'
-		local_profile=cloud_profile=None
-		provider_allows_transport=lambda kind: kind not in ('null','deterministic')
-		wrap_transport=None
-	local_ready=bool(endpoint and model) and provider_allows_transport(local_kind)
-	cloud_ready=bool(globals().get('KEY')) and provider_allows_transport(cloud_kind)
+	# Keep resolution inline: generated runtime must not import resolver.* packages.
+	local_kind=(os.environ.get('INFRAOPS_AI_LOCAL_PROVIDER') or 'openai_compat').strip().lower()
+	cloud_kind=(os.environ.get('INFRAOPS_AI_CLOUD_PROVIDER') or 'openai').strip().lower()
+	if local_kind not in ('openai_compat','ollama','vllm','null','deterministic'):
+		local_kind='openai_compat'
+	if cloud_kind not in ('openai','null','deterministic'):
+		cloud_kind='openai'
+	local_ready=bool(endpoint and model) and local_kind not in ('null','deterministic')
+	cloud_ready=bool(globals().get('KEY')) and cloud_kind not in ('null','deterministic')
 	try:
 		decision=adaptive_route(mode,stage,supported,known,local_ready,cloud_ready)
 	except NameError:
@@ -669,7 +660,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		decision=feedback_route(DB,decision,stage,{'local':model,'cloud':cloud_model})
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,'local_provider':local_kind,'cloud_provider':cloud_kind,**decision})
-	callables={'local':local,'cloud':cloud}
+	providers={'local':local,'cloud':cloud}
 	# Routing plugins may restrict or reorder providers, never grant new authority.
 	allowed={'local'} if mode=='local_only' else {'local','cloud'}
 	backends=[]
@@ -677,14 +668,9 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		if name not in allowed:
 			continue
 		kind=local_kind if name=='local' else cloud_kind
-		if not provider_allows_transport(kind):
+		if kind in ('null','deterministic'):
 			continue
-		fn=callables[name]
-		if wrap_transport is not None:
-			wrapped=wrap_transport(name,kind,fn)
-			backends.append((name,wrapped.invoke))
-		else:
-			backends.append((name,fn))
+		backends.append((name,providers[name]))
 	for name, backend in backends:
 		circuit_key=('local',model,endpoint) if name=='local' else ('cloud',cloud_model)
 		# Retire expired entries so configuration changes do not accumulate indefinitely.
