@@ -1,7 +1,7 @@
 # Phase XXXVI status — architecture refactoring & production readiness
 
 **Audited start HEAD:** `155a1b4c077c7a8566e097d2bfec868cacf4a9a5`  
-**Software tip:** `b4e8791878e3909d8a6b6ad53fe478fc697f35dd`  
+**Software tip:** `0722b2605142d3b9ef4ee8d4a4e2438265ecef37`  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-12 09:20 CET (Europe/Bratislava)  
