@@ -261,6 +261,74 @@ class V235AnchorRegressionTests(unittest.TestCase):
                 compile(patched, "executor.py", "exec")
                 self.assertEqual(patched.count("Strict fencing requires a bound device adapter"), 1)
 
+    def test_file_backed_executor_and_ui_control_full_chain(self):
+        # The verified installed V2.33 uses load(ident) under POLICY_LOCK
+        # and ui_control(q) as its RPC entry point. Keep raw production files
+        # out of the repository; exercise their structural contract instead.
+        agent, executor = _reconstruct_v233()
+        self.assertEqual(executor.count("        e = entries[ident]"), 1)
+        self.assertEqual(executor.count("def dispatch(q):"), 1)
+        executor = executor.replace("        e = entries[ident]", "        e=load(ident)", 1)
+        executor = executor.replace("def dispatch(q):", "def ui_control(q):", 1)
+        anchor = _authoritative_decide_anchor(executor)
+        executor = executor.replace(
+            anchor,
+            "def load(ident):\n    return json.loads((BASE / 'backups' / (ident + '.json')).read_text())\n\n"
+            + anchor,
+            1,
+        )
+        stages = _run_chain_from_v233(agent, executor, production_shaped=True)
+        for version, (stage_agent, stage_executor) in stages.items():
+            compile(stage_agent, "app-" + version + ".py", "exec")
+            compile(stage_executor, "executor-" + version + ".py", "exec")
+        tree = ast.parse(stages["2.37"][1])
+        decide, historical = self.upgrade.select_authoritative_decide(tree)
+        body = ast.unparse(decide)
+        self.assertIn("e = load(ident)", body)
+        self.assertIn("executor_multi_quarantine_active()", body)
+        self.assertIn("Strict fencing requires a bound device adapter", body)
+        self.assertLess(body.index("Strict fencing requires a bound device adapter"), body.index("save(e)"))
+        self.assertGreaterEqual(len(historical), 5)
+        for node in historical[:-1]:
+            self.assertNotIn("Strict fencing requires a bound device adapter", ast.unparse(node))
+        rpc, _ = self.upgrade.select_authoritative_dispatch(tree)
+        self.assertEqual(rpc.name, "ui_control")
+        self.assertIn("executor_rpc_admitted", ast.unparse(rpc.body[0]))
+        self.assertIn("executor_rpc_stop_admitted", ast.unparse(rpc.body[1]))
+
+    def test_file_backed_fence_blocks_before_mutation(self):
+        source = (
+            "def decide(ident,action,source='manual'):\n"
+            "    with POLICY_LOCK:\n"
+            "        e=load(ident)\n"
+            "        save(e)\n"
+            "        return e\n"
+        )
+        from contextlib import nullcontext
+        save = mock.Mock()
+        ns = {
+            "POLICY_LOCK": nullcontext(),
+            "load": lambda ident: {"kind": "routeros_command"},
+            "save": save,
+            "executor_multi_quarantine_active": lambda: False,
+            "production_fence_required": lambda: True,
+        }
+        patched = self.upgrade.inject_decide_production_fence(source)
+        exec(compile(patched, "file-backed-fixture.py", "exec"), ns)
+        self.assertEqual(ns["decide"]("id", "approve")["status"], "blocked")
+        save.assert_not_called()
+        ns["executor_multi_quarantine_active"] = lambda: True
+        self.assertIn("quarantine", ns["decide"]("id", "approve")["error"])
+        save.assert_not_called()
+        ns["decide"]("id", "reject")
+        save.assert_called_once()
+        self.assertEqual(self.upgrade.inject_decide_production_fence(patched), patched)
+
+    def test_rpc_selector_refuses_ambiguous_distinct_entry_points(self):
+        tree = ast.parse("def dispatch(q): pass\ndef ui_control(q): pass\n")
+        with self.assertRaisesRegex(ValueError, "Missing or ambiguous executor dispatch function"):
+            self.upgrade.select_authoritative_dispatch(tree)
+
     def test_missing_entries_load_fails_closed(self):
         missing = self.executor_v234.replace("        e = entries[ident]", "        raise KeyError(ident)")
         with self.assertRaisesRegex(ValueError, "Missing authoritative decide\\(\\) entries load"):
