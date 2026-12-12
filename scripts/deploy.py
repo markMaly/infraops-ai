@@ -1521,7 +1521,7 @@ def apply_authorized_live_schema_migration(config, plan, *, production_config=No
 	return results
 
 
-def bind_production_runtime_profile(config, *, production_config_path=None):
+def bind_production_runtime_profile(config, *, production_config_path=None, commit=None, prepared_agent=None, backup=None):
 	"""Bind production.config into agent EnvironmentFile + process env before start.
 
 	Never writes OpenAI secret material. Never arms physical writes.
@@ -1538,6 +1538,8 @@ def bind_production_runtime_profile(config, *, production_config_path=None):
 	operating = str(cfg.get('operating_mode') or 'shadow')
 	deploy_block = cfg.get('deploy') if isinstance(cfg.get('deploy'), dict) else {}
 	agent_env = Path(deploy_block.get('agent_env_file') or '/etc/infraops/agent.env')
+	if prepared_agent is not None:
+		runtime_dependencies.configure_runtime(config, prepared_agent, commit, path, agent_env, backup, run=run, atomic_write=atomic_write)
 	env_result = profile.ensure_agent_env_profile(
 		agent_env_file=agent_env,
 		production_config_path=path,
@@ -1702,7 +1704,6 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
 					role_env_failures.append(f'{role}_physical_writes_armed')
 			elif row.get('kind') == 'systemd':
-				_systemd_main_pid(row['unit'])
 				pid = _systemd_main_pid(row['unit'])
 				raw_env = (Path('/proc') / str(pid) / 'environ').read_bytes()
 				live_env = {}
@@ -1711,20 +1712,13 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 					if sep and key in (b'INFRAOPS_OPERATING_MODE', b'INFRAOPS_ALLOW_PHYSICAL_WRITES',
 					                   b'INFRAOPS_AGENT_STOP_DATABASE'):
 						live_env[key.decode()] = value.decode()
-				if live_env.get('INFRAOPS_AGENT_STOP_DATABASE') not in validate_database_paths(config):
+				if Path(live_env.get('INFRAOPS_AGENT_STOP_DATABASE') or '') not in validate_database_paths(config):
 					role_env_failures.append(f'{role}_database_path_not_bound')
 				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') != '0':
 					role_env_failures.append(f'{role}_physical_write_block_not_bound')
 				# Prefer Environment= / parsed EnvironmentFiles; else require file path listed.
-				if live_env.get('INFRAOPS_OPERATING_MODE') not in (None, '', expected_mode):
+				if live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
 					role_env_failures.append(f'{role}_operating_mode_not_bound')
-				elif live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
-					raw = run(
-						['/usr/bin/systemctl', 'show', '--property=EnvironmentFiles', '--', row['unit']],
-						timeout=8,
-					).decode()
-					if str(agent_env_path) not in raw:
-						role_env_failures.append(f'{role}_environment_file_not_loaded')
 				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
 					role_env_failures.append(f'{role}_physical_writes_armed')
 			else:
@@ -1868,7 +1862,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			# Bind production.config → EnvironmentFile + process env before any start.
 			# Recovery workers must see shadow / cloud_only / physical_writes=0.
 			runtime_bind = bind_production_runtime_profile(
-				config, production_config_path=production_config_path
+				config, production_config_path=production_config_path, commit=plan['commit'],
+				prepared_agent=prepared_agent, backup=backup,
 			)
 			manifest['production_runtime_bind'] = {
 				'production_config_path': runtime_bind.get('production_config_path'),
@@ -1908,7 +1903,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 		if not plan['route']:
 			# Metadata-only path still binds env so verify sees authorized posture.
 			runtime_bind = bind_production_runtime_profile(
-				config, production_config_path=production_config_path
+				config, production_config_path=production_config_path, commit=plan['commit'],
+				prepared_agent=prepared_agent, backup=backup,
 			)
 			manifest['production_runtime_bind'] = {
 				'production_config_path': runtime_bind.get('production_config_path'),
