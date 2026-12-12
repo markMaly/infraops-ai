@@ -1226,7 +1226,31 @@ def collect_process_specs(config, *, identity_reader=None):
 			raise ValueError('process_identity_kind_unsupported')
 		observed_proc = reader(pid)
 		exact = observed_proc.get('cmdline_exact')
-		if not isinstance(exact, (bytes, bytearray)) or artifact.encode() not in exact:
+		if not isinstance(exact, (bytes, bytearray)):
+			raise RuntimeError('process_cmdline_missing_artifact:' + role)
+		if row.get('kind') == 'docker':
+			# The enrolled container PID uses its own filesystem namespace.
+			# Only accept the known Python script invocation and bind its bytes
+			# to the trusted installed artifact; never accept basename alone.
+			args = bytes(exact).rstrip(b'\x00').split(b'\x00')
+			inside = '/app/' + Path(artifact).name
+			if (len(args) != 2 or Path(os.fsdecode(args[0])).name not in ('python', 'python3', 'python3.12')
+			    or args[1] not in (os.fsencode(inside), os.fsencode(Path(inside).name))):
+				raise RuntimeError('docker_process_cmdline_invalid:' + role)
+			proc = Path('/proc') / str(pid)
+			if args[1] != os.fsencode(inside):
+				if os.readlink(proc / 'cwd') != '/app':
+					raise RuntimeError('docker_process_workdir_invalid:' + role)
+			live_artifact = proc / 'root' / inside.lstrip('/')
+			trusted = mod.verify_trusted_artifact_path(Path(artifact))
+			expected = mod.file_sha256(trusted)
+			if live_artifact.is_symlink() or not live_artifact.is_file() or mod.file_sha256(live_artifact) != expected:
+				raise RuntimeError('docker_process_artifact_digest_mismatch:' + role)
+			if _docker_host_pid(row)[0] != pid or reader(pid).get('cmdline_exact') != exact:
+				raise RuntimeError('docker_process_identity_changed:' + role)
+			meta.update({'namespace_artifact_path': str(live_artifact),
+			             'namespace_artifact_sha256': expected})
+		elif artifact.encode() not in bytes(exact).split(b'\x00'):
 			raise RuntimeError('process_cmdline_missing_artifact:' + role)
 		rows.append({
 			'role': role,
@@ -1679,7 +1703,18 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 					role_env_failures.append(f'{role}_physical_writes_armed')
 			elif row.get('kind') == 'systemd':
 				_systemd_main_pid(row['unit'])
-				live_env = _systemd_unit_env(row['unit'])
+				pid = _systemd_main_pid(row['unit'])
+				raw_env = (Path('/proc') / str(pid) / 'environ').read_bytes()
+				live_env = {}
+				for entry in raw_env.split(b'\x00'):
+					key, sep, value = entry.partition(b'=')
+					if sep and key in (b'INFRAOPS_OPERATING_MODE', b'INFRAOPS_ALLOW_PHYSICAL_WRITES',
+					                   b'INFRAOPS_AGENT_STOP_DATABASE'):
+						live_env[key.decode()] = value.decode()
+				if live_env.get('INFRAOPS_AGENT_STOP_DATABASE') not in validate_database_paths(config):
+					role_env_failures.append(f'{role}_database_path_not_bound')
+				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') != '0':
+					role_env_failures.append(f'{role}_physical_write_block_not_bound')
 				# Prefer Environment= / parsed EnvironmentFiles; else require file path listed.
 				if live_env.get('INFRAOPS_OPERATING_MODE') not in (None, '', expected_mode):
 					role_env_failures.append(f'{role}_operating_mode_not_bound')
