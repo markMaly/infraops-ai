@@ -10,8 +10,9 @@
 |------|-----|
 | Prior architecture CI-green | `fcbd9adb56b3f5910acefbc1f8271b745bcd04b5` |
 | Prior fencing tip CI-green | `e069f65383519bf0a188db18bb8ff5d37fc38918` |
-| Software tip | `23976b1edc257f1e3d095913c2e3035dc5e8413c` |
-| CI-green tip | `1d5b4585cab4164cdd5c957ad34b34be59c5446f` |
+| Software tip | `02130e5f5930c8caff73069d48ca632647ca5d3a` |
+| CI-green tip (prior) | `1d5b4585cab4164cdd5c957ad34b34be59c5446f` |
+| Latest tip CI | _(pending `02130e5`)_ |
 
 ## BUG outcomes (summary)
 
