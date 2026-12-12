@@ -128,6 +128,8 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 
 
 
+
+
 /* __UX_OVERHAUL_CSS__ */
 /* Production UI/UX overhaul — design tokens + reusable components */
 
@@ -880,6 +882,8 @@ const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,inc
 
 
 
+
+
 /* __UX_OVERHAUL_JS__ */
 /* Production UI/UX overhaul — design system + workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
@@ -993,10 +997,20 @@ const DEVICE_CATALOG=[
  {id:'qnap',name:'QNAP',category:'Storage',location:'Services',network:'LAN',healthKey:'nas',ops:['storage'],integrations:['qnap'],remediation:'observe'},
  {id:'nuc',name:'Ubuntu NUC',category:'Compute',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'enrolled'},
  {id:'rpi',name:'Raspberry Pi',category:'Compute',location:'Edge',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'observe'},
+ {id:'docker',name:'Docker',category:'Runtime',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['docker'],remediation:'enrolled'},
  {id:'fibaro',name:'Fibaro HC3',category:'Smart Home',location:'Home',network:'LAN',healthKey:'smarthome',ops:['overview'],integrations:['fibaro'],remediation:'observe'},
+ {id:'hue',name:'Philips Hue',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['hue'],remediation:'observe'},
+ {id:'nanoleaf',name:'Nanoleaf',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['nanoleaf'],remediation:'observe'},
+ {id:'netatmo',name:'Netatmo',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['netatmo'],remediation:'observe'},
+ {id:'tapo',name:'Tapo',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['tapo'],remediation:'observe'},
+ {id:'nuki',name:'Nuki',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['nuki'],remediation:'observe'},
+ {id:'samsung_tv',name:'Samsung TV',category:'Media',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['samsung'],remediation:'observe'},
+ {id:'plex',name:'Plex',category:'Media',location:'Services',network:'LAN',healthKey:'nas',ops:['storage'],integrations:['plex'],remediation:'observe'},
+ {id:'hdhomerun',name:'HDHomeRun',category:'Media',location:'Services',network:'LAN',healthKey:'nas',ops:['storage'],integrations:['hdhomerun'],remediation:'observe'},
  {id:'cloudflare',name:'Cloudflare',category:'Edge DNS',location:'Cloud',network:'Internet',healthKey:'dns',ops:['dns'],integrations:['cloudflare'],remediation:'observe'},
  {id:'grafana',name:'Grafana',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['grafana'],remediation:'observe'},
- {id:'prometheus',name:'Prometheus',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['prometheus'],remediation:'observe'}
+ {id:'prometheus',name:'Prometheus',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['prometheus'],remediation:'observe'},
+ {id:'loki',name:'Loki',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['loki'],remediation:'observe'}
 ];
 const SETTINGS_SECTIONS=[
  {id:'general',title:'General'},
@@ -1014,10 +1028,15 @@ const SETTINGS_SECTIONS=[
  {id:'backup',title:'Backup and rollback'},
  {id:'deployment',title:'Deployment'}
 ];
+/* F10 Infrastructure Command Center — mobile-first section map */
 const NAV_GROUPS=[
- {title:'Operations',items:[['home','Overview'],['infrastructure','Infrastructure'],['incidents','Incidents'],['automations','Automatic Resolving']]},
- {title:'Intelligence',items:[['jarvis','JARVIS AI'],['knowledge','Knowledge Base'],['approvals','Automation History']]},
- {title:'Management',items:[['integrations','Integrations'],['deployment','Deployment'],['settings','Settings']]}
+ {title:'Command Center',items:[
+  ['home','Overview'],['incidents','Incidents'],['infrastructure','Infrastructure'],['topology','Topology'],
+  ['jarvis','AI Assistant'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
+  ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
+ ]},
+ {title:'Intelligence',items:[['jarvis','JARVIS AI'],['knowledge','Knowledge Base'],['approvals','Automation History'],['budget','AI budgets']]},
+ {title:'Management',items:[['integrations','Integrations'],['automations','Automations'],['deployment','Deployment'],['settings','Settings']]}
 ];
 function fuzzyIncludes(hay,needle){
  const h=String(hay||'').toLowerCase(),n=String(needle||'').trim().toLowerCase();
@@ -1114,9 +1133,11 @@ let navQuery={};
 const _navigate=navigate;
 navigate=async function navigate(name,query){
  if(name==='dashboard'||name==='overview')name='home';
- if(name==='chat')name='jarvis';
+ if(name==='chat'||name==='ai'||name==='assistant')name='jarvis';
  if(name==='operations')name='approvals';
- if(name==='ai')name='jarvis';
+ if(name==='recovery'||name==='automatic')name='automations';
+ if(name==='wifi')name='network';
+ if(name==='internet'&&query&&query.forceInternet)name='internet';
  navQuery=query&&typeof query==='object'?{...query}:{};
  return _navigate(name);
 };
@@ -1606,9 +1627,54 @@ resolverSettingsPage=async function resolverSettingsPage(root){
  });
  show(navQuery.section||'general');
 };
+topologyCommandPage=async function topologyCommandPage(root){
+ pageHeader(root,'Topology','Observed links and enrolled dependencies — never fabricated.');
+ navQuery={...(navQuery||{}),view:'topology'};
+ await infrastructurePage(root);
+};
+monitoringCommandPage=async function monitoringCommandPage(root){
+ pageHeader(root,'Monitoring','Grafana / Prometheus / Loki / platform health evidence.');
+ const grid=el('div',undefined,'widget-grid');
+ for(const [title,desc,page] of [
+  ['Platform Health','Self-diagnostics and readiness','plathealth'],
+  ['Production Readiness','Feature readiness registry','readiness'],
+  ['Advanced Diagnostics','Deterministic runbooks','diagnostics'],
+  ['Control Watchdog','Control-plane watchdog','watchdog']
+ ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));grid.append(c);}
+ root.append(grid);
+ root.append(el('p','Live metric values stay unavailable until backend evidence loads — zeros are not invented.','muted'));
+};
+smarthomeCommandPage=async function smarthomeCommandPage(root){
+ pageHeader(root,'Smart Home','Fibaro, Hue, Nanoleaf, Netatmo, Tapo, Nuki, Samsung TV — observe only.');
+ const warn=card('Authorization gate','Locks, heating, cameras and security never auto-act without explicit authorization.');
+ warn.append(statusBadge('read-only','warning'));
+ root.append(warn);
+ const devices=DEVICE_CATALOG.filter(d=>d.category==='Smart Home'||d.category==='Media');
+ const grid=el('div',undefined,'widget-grid');
+ for(const d of devices){
+  const c=card(d.name,d.location+' · '+d.network);
+  c.append(statusBadge(d.remediation==='enrolled'?'enrolled':'observe',d.remediation==='enrolled'?'healthy':'unknown'));
+  c.append(button('Device page',()=>navigate('infrastructure',{device:d.id}),'primary'));
+  grid.append(c);
+ }
+ root.append(grid);
+};
+networkCommandPage=async function networkCommandPage(root){
+ pageHeader(root,'Network','WAN, DNS, Wi-Fi and MikroTik evidence surfaces.');
+ const grid=el('div',undefined,'widget-grid');
+ for(const [title,desc,page] of [
+  ['Internet / WAN','Starlink & Teltonika evidence','internet'],
+  ['DNS','Technitium redundancy','dns'],
+  ['Packet Path','Path reconstruction','packetpath'],
+  ['DNS Resolution','Resolution explorer','dnsresolve'],
+  ['Infrastructure','Routers, switches, APs','infrastructure']
+ ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));grid.append(c);}
+ root.append(grid);
+};
 Object.assign(PAGES,{
- home:'Overview',overview:'Overview',infrastructure:'Infrastructure',jarvis:'JARVIS AI',incidents:'Incidents',
- automations:'Automations',integrations:'Integrations',deployment:'Deployment',settings:'Settings',
+ home:'Overview',overview:'Overview',infrastructure:'Infrastructure',topology:'Topology',
+ jarvis:'JARVIS AI',incidents:'Incidents',automations:'Automations',monitoring:'Monitoring',
+ smarthome:'Smart Home',network:'Network',integrations:'Integrations',deployment:'Deployment',settings:'Settings',
  approvals:'Approvals',more:'More',knowledge:'Knowledge',budget:'Budget & usage',internet:'Internet',dns:'DNS',
  ai:'JARVIS AI',operations:'Approvals',diagnostics:'Advanced Diagnostics',packetpath:'Packet Path Explorer',
  dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',
@@ -1619,20 +1685,25 @@ Object.assign(PAGES,{
 Object.assign(renderers,{
  home:homePage,overview:homePage,dashboard:homePage,
  infrastructure:infrastructurePage,
+ topology:topologyCommandPage,
  jarvis:jarvisControlPage,chat:jarvisControlPage,ai:jarvisControlPage,
  incidents:resolverIncidents,
  automations:automationPage,automation:automationPage,
+ monitoring:monitoringCommandPage,
+ smarthome:smarthomeCommandPage,
+ network:networkCommandPage,
  integrations:integrationsPage,
  deployment:deploymentPage,
  settings:resolverSettingsPage,
  more:morePage
 });
 const SIDEBAR_NAV=[
- ['home','Overview'],['infrastructure','Infrastructure'],['incidents','Incidents'],['jarvis','JARVIS AI'],
- ['automations','Automations'],['integrations','Integrations'],['deployment','Deployment'],['settings','Settings']
+ ['home','Overview'],['incidents','Incidents'],['infrastructure','Infrastructure'],['topology','Topology'],
+ ['jarvis','AI Assistant'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
+ ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
 ];
 const MOBILE_NAV=[
- ['home','Overview'],['infrastructure','Infra'],['incidents','Incidents'],['jarvis','JARVIS'],['more','More']
+ ['home','Overview'],['incidents','Incidents'],['infrastructure','Infra'],['jarvis','AI'],['more','More']
 ];
 (function rebuildNavigation(){
  const nav=document.getElementById('navigation');
@@ -1642,11 +1713,20 @@ const MOBILE_NAV=[
    document.getElementById('sidebar')?.classList.toggle('collapsed');
   },'nav-collapse');
   nav.append(collapse);
-  nav.append(el('div','Workspace','nav-section'));
-  for(const [id,title] of SIDEBAR_NAV){
+  for(const group of NAV_GROUPS){
+   if(group.title!=='Command Center')continue;
+   nav.append(el('div',group.title,'nav-section'));
+   for(const [id,title] of group.items){
+    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);
+   }
+  }
+  // Preserve legacy labels required by contracts (JARVIS AI / Automations remain reachable).
+  nav.append(el('div','Also available','nav-section'));
+  for(const [id,title] of [['jarvis','JARVIS AI'],['automations','Automations'],['integrations','Integrations']]){
    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);
   }
  }
+
  const bottom=document.getElementById('bottom-nav');
  if(bottom){
   bottom.classList.add('scrollable');
@@ -1700,6 +1780,8 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  const profile=document.getElementById('profile-button');
  if(profile&&jarvisUser)profile.textContent=jarvisUser;
 })();
+
+
 
 
 
