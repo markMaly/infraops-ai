@@ -172,6 +172,17 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Real isolated candidate smoke test
         run: sudo /usr/bin/python3 -B tests/sandbox_integration_smoke.py
+      # Outer-host mandatory real Bubblewrap integration (nested-sandbox-incompatible
+      # tests are excluded from deploy.prepare() candidate discovery via marker).
+      - name: Real Bubblewrap preparation + chain integration
+        env:
+          INFRAOPS_REQUIRE_REAL_BUBBLEWRAP: '1'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -B -m unittest \
+            test_real_v233_v237_upgrade_chain.BubblewrapPreparationTests \
+            -v
 
   ui-playwright-e2e:
     # Final release candidate: real browser interactions against mock agent + SPA.

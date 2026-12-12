@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "3d1af0bf81e1b033b6acd4eac7e797c7eca83182",
+  "commit": "dfa753a695d3a6aae9c66d226f818caa28ed1720",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-3d1af0bf81e1 3d1af0bf81e1b033b6acd4eac7e797c7eca83182 -m \"InfraOps AI RC 2.37 3d1af0bf81e1b033b6acd4eac7e797c7eca83182\""
+    "tag_instruction": "git tag -s rc-2.37-dfa753a695d3 dfa753a695d3a6aae9c66d226f818caa28ed1720 -m \"InfraOps AI RC 2.37 dfa753a695d3a6aae9c66d226f818caa28ed1720\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "f51e985f26648031db0de25b2fca03c1eb694e07a1f0de12cffa8255cfdb9aab",
+      "sha256": "17febd037057a9bb987bc6aeae626225523874daaf15155e2935f91134909649",
       "bytes": 2557
     },
     "deploy/install.sh": {
@@ -121,8 +121,8 @@
       "bytes": 3264
     },
     "scripts/deploy.py": {
-      "sha256": "1c39ccfc4a5a0cbd7759879892b49fee45110aa077a7f59a60e485c2385dfe2a",
-      "bytes": 90664
+      "sha256": "bb1f0f878959f70b278175198421b6184019f635ddd08c52a4841aee5702bdcd",
+      "bytes": 91344
     },
     "scripts/m610_deployment_readiness.py": {
       "sha256": "0989035f7f8e837627c783f7c2c6925d0081ef7f4f90b989c716fccf695ce880",
@@ -149,7 +149,7 @@
       "bytes": 276
     }
   },
-  "package_sha256": "ef7cf43f178cb4c1ff63b649ffbbd16d3118c4d6e0ea31848e16b00ccae09a89",
+  "package_sha256": "da83457f7f0b44e729869ab3fd17f19d032daf22cf3f341bf2d5e9305df75ba6",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"

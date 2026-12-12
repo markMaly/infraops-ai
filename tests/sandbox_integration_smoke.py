@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as d:
 import os
 from pathlib import Path
 assert os.geteuid()==65534
+assert os.environ.get('INFRAOPS_DEPLOYMENT_SANDBOX')=='1', os.environ
 assert not Path('/var/run/docker.sock').exists()
 assert not Path('/root').exists()
 assert not Path(os.environ['HOST_SENTINEL']).exists() if 'HOST_SENTINEL' in os.environ else True

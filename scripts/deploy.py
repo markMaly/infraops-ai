@@ -120,6 +120,18 @@ class UpgradeStageError(RuntimeError):
 		super().__init__(message)
 
 
+# Explicit context marker for processes executed inside sandbox_candidate_run.
+# Outer-host Bubblewrap integration tests must refuse nested re-entry when set.
+DEPLOYMENT_SANDBOX_MARKER='INFRAOPS_DEPLOYMENT_SANDBOX'
+DEPLOYMENT_SANDBOX_VALUE='1'
+
+
+def in_deployment_sandbox(environ=None):
+	"""True when the current process is inside sandbox_candidate_run."""
+	env=os.environ if environ is None else environ
+	return env.get(DEPLOYMENT_SANDBOX_MARKER)==DEPLOYMENT_SANDBOX_VALUE
+
+
 def candidate_environment(work):
 	# Do not inherit API keys, SSH agents, Python hooks or production settings.
 	home=work/'candidate-home'
@@ -147,6 +159,9 @@ def sandbox_candidate_run(work,cwd,argv,timeout=300):
 	env['HOME']='/work/candidate-home'
 	env['TMPDIR']='/tmp'
 	env['INFRAOPS_DEPLOYMENT']='test'
+	# Always mark candidate execution so nested real-bwrap integration tests
+	# can exclude themselves without masking unrelated permission failures.
+	env[DEPLOYMENT_SANDBOX_MARKER]=DEPLOYMENT_SANDBOX_VALUE
 	cmd=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session',
 	     '--uid','65534','--gid','65534','--cap-drop','ALL',
 	     '--clearenv','--ro-bind','/usr','/usr','--proc','/proc','--dev','/dev',
