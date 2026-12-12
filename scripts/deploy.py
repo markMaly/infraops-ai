@@ -23,6 +23,11 @@ import time
 import urllib.parse
 import urllib.request
 
+# install.sh executes this file as scripts/deploy.py → ensure repo root imports work.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+	sys.path.insert(0, str(_REPO_ROOT))
+
 
 EXAMPLE = {
 	# Production NUC mixed layout (Docker Compose agent + systemd executor).
@@ -1299,6 +1304,57 @@ def check_install_space(config, original, sources, previous_state, database_esti
 			raise OSError(f'Insufficient free space before deployment: {parent}')
 
 
+def apply_authorized_live_schema_migration(config, plan):
+	"""Initialize empty legacy resolver_settings + V2.37 ledgers inside the install transaction.
+
+	Runs only while services are stopped and after SQLite backups. Never clears an
+	engaged emergency_stop. Idempotent when schema is already current. Physical
+	infra writes remain unauthorized; this is software-install schema only.
+	"""
+	try:
+		import schema_migration_admission as admit
+	except ImportError:
+		from scripts import schema_migration_admission as admit
+
+	current = plan.get('current')
+	target = plan.get('target')
+	if not isinstance(current, str) or not isinstance(target, str):
+		raise ValueError('upgrade_versions_unavailable_for_schema_migration')
+	if admit.parse_version(target) < admit.V237_LEDGER_SINCE:
+		return []
+	if admit.parse_version(current) >= admit.V237_LEDGER_SINCE:
+		# Already on ≥2.37: admission must have rejected empty/missing ledgers.
+		results = []
+		for path in validate_database_paths(config):
+			snap = admit.inspect_database(path)
+			if not snap['settings_ok'] or snap['missing_v237_ledgers']:
+				raise RuntimeError(
+					'live_schema_migration_blocked_on_v237: '
+					f'path={path} settings_ok={snap["settings_ok"]} '
+					f'missing_ledgers={snap["missing_v237_ledgers"]}'
+				)
+			results.append({'path': str(path), 'action': 'already_current'})
+		return results
+
+	results = []
+	for path in validate_database_paths(config):
+		before = admit.inspect_database(path)
+		if before['settings_ok'] and not before['missing_v237_ledgers']:
+			results.append({'path': str(path), 'action': 'already_current'})
+			continue
+		applied = admit.apply_authorized_schema_migration(path)
+		if before.get('emergency_stop') is True and applied['after'].get('emergency_stop') is not True:
+			raise RuntimeError('migration_cleared_emergency_stop:' + str(path))
+		results.append({
+			'path': str(path),
+			'action': 'migrated',
+			'settings': applied['settings'],
+			'created_ledgers': applied['ledgers']['created'],
+			'emergency_stop': applied['after']['emergency_stop'],
+		})
+	return results
+
+
 def install(config, plan, sources, *, config_path=None):
 	require_no_pending(config)
 	original = installed_sources(config)
@@ -1374,6 +1430,14 @@ def install(config, plan, sources, *, config_path=None):
 			stop_confirmed=False
 			observe_quiescence(config,stopped=True)
 			stop_confirmed=True
+			# Authorized software-install schema migration (empty V2.33 settings + ledgers).
+			schema_migration = apply_authorized_live_schema_migration(config, plan)
+			if schema_migration:
+				manifest['schema_migration']=schema_migration
+				atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
+				marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
+				marker['schema_migration']=schema_migration
+				atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			touched = True
 			candidate_hashes = {key: digest(data) for key, data in sources.items()}
 			for key, data in sources.items():

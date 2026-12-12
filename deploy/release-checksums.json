@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "d82708edf7951c4f8d800f9b673b4cd09d7a894d",
+  "commit": "b684332ab6567e7f23a3f353dcf5f2f6834f7785",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-d82708edf795 d82708edf7951c4f8d800f9b673b4cd09d7a894d -m \"InfraOps AI RC 2.37 d82708edf7951c4f8d800f9b673b4cd09d7a894d\""
+    "tag_instruction": "git tag -s rc-2.37-b684332ab656 b684332ab6567e7f23a3f353dcf5f2f6834f7785 -m \"InfraOps AI RC 2.37 b684332ab6567e7f23a3f353dcf5f2f6834f7785\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "062c49ddbe8be3b76c2def4e6fe85a2f1f87b4154e9be4e45c52e6fea28e4b16",
+      "sha256": "3353fa0e672bafcfcbd6c0c9003c16c348190cdb02333404d6576c73f1a83c0a",
       "bytes": 2557
     },
     "deploy/install.sh": {
@@ -121,20 +121,20 @@
       "bytes": 3264
     },
     "scripts/deploy.py": {
-      "sha256": "60640cbd077779b0058c5b0bd7aa595d194028fdd80df1c20972113c982cd6dc",
-      "bytes": 71211
+      "sha256": "c1b5794d3b3b2f0caf57457c81b201be1a6a9b123eb1305708962b4251f9747c",
+      "bytes": 74003
     },
     "scripts/m610_deployment_readiness.py": {
-      "sha256": "678ad5a0436b916e81acf4af445aaa2cf4a38e2298b784081870eb7b363ef45b",
-      "bytes": 17803
+      "sha256": "0989035f7f8e837627c783f7c2c6925d0081ef7f4f90b989c716fccf695ce880",
+      "bytes": 20404
     },
     "scripts/production_preflight.py": {
-      "sha256": "3c42b629d3b3f936cfce2dd53ae603d84fdedfd0db9bb05b385b194594f41fb5",
-      "bytes": 17063
+      "sha256": "3183ccd1c7518f1921382811817cc3082f39ad6e535dac88a132752bbd310b1c",
+      "bytes": 17412
     },
     "scripts/shadow_acceptance.py": {
-      "sha256": "61f1ff110d91f234fa6fc645a730b96483d661dfe26b9886c23deb26569d7e39",
-      "bytes": 4456
+      "sha256": "c7788c021647aa89d4d0b1ea5efeb53e0af3143c9b903d792928ba62818c0c7a",
+      "bytes": 4520
     },
     "scripts/release_artifacts.py": {
       "sha256": "0da39648d0e0663bae7493ee49e55133eee05c39a771d7bf866cfa8324ca44c8",
@@ -149,7 +149,7 @@
       "bytes": 276
     }
   },
-  "package_sha256": "803d1fc562dc3dc2d0af38fee5a99664d15f63f9fb932ce7f6b43116a16707a5",
+  "package_sha256": "e399bc19cc32827e961f9d54b24ad7b88e8e367c88aed8fb528c8f3df72cbf3b",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"
@@ -159,5 +159,6 @@
     "nuc_deploy": false,
     "physical_writes": false,
     "production_registries_empty": true
-  }
+  },
+  "artifact_checksums_updated": true
 }

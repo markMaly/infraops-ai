@@ -13,8 +13,16 @@ import platform
 import re
 import shutil
 import sqlite3
+import sys
 import time
 from contextlib import closing
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPTS_DIR.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
 
 try:
     from . import deploy
@@ -158,6 +166,12 @@ def _unresolved_claims(config, *, installed_version=None):
 
 
 def _emergency_stop_readable(config):
+    """Read emergency_stop without mutating. Empty legacy tables are not ambiguous.
+
+    Zero rows: legitimate V2.33 uninitialized settings → report clear stop with
+    legacy_empty=True (migration initializes safe defaults during install).
+    Multiple id=1 rows or non-bool stop: fail-closed.
+    """
     for path in deploy.validate_database_paths(config):
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             if not db.execute(
@@ -165,16 +179,39 @@ def _emergency_stop_readable(config):
             ).fetchone():
                 continue
             rows = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
-            if len(rows) != 1:
-                raise ValueError("ambiguous_resolver_settings")
-            settings = json.loads(rows[0][0])
+            if len(rows) > 1:
+                raise ValueError(
+                    "ambiguous_resolver_settings: multiple id=1 rows in "
+                    f"{path}; previous emergency_stop cannot be established (fail-closed)"
+                )
+            if len(rows) == 0:
+                return {
+                    "emergency_stop": False,
+                    "legacy_empty": True,
+                    "path": str(path),
+                }
+            try:
+                settings = json.loads(rows[0][0])
+            except Exception as exc:
+                raise ValueError(
+                    "resolver_settings_invalid_json: fail-closed "
+                    f"path={path} error={type(exc).__name__}"
+                ) from None
             if not isinstance(settings, dict) or "emergency_stop" not in settings:
-                raise ValueError("emergency_stop_missing")
+                raise ValueError(
+                    "emergency_stop_missing: resolver_settings.id=1 lacks boolean "
+                    f"emergency_stop; fail-closed path={path}"
+                )
             stop = settings.get("emergency_stop")
             if type(stop) is not bool:
-                raise ValueError("emergency_stop_not_bool")
-            return {"emergency_stop": stop is True}
-    raise ValueError("resolver_settings_unavailable")
+                raise ValueError(
+                    "emergency_stop_not_bool: "
+                    f"got {type(stop).__name__}; fail-closed path={path}"
+                )
+            return {"emergency_stop": stop is True, "legacy_empty": False, "path": str(path)}
+    raise ValueError(
+        "resolver_settings_unavailable: no readable resolver_settings table in database_paths"
+    )
 
 
 def _require_signature(verify_signature, candidate):
@@ -224,11 +261,32 @@ def readiness(
             return True, value
         except Exception as exc:
             checks[name] = {"status": "FAIL", "error_type": type(exc).__name__}
-            # Only attach sanitized contract errors from os_compatibility helpers.
-            if name == "os_compatibility":
-                message = str(exc)
-                if message and re.fullmatch(r"[a-z0-9_]{1,64}", message):
-                    checks[name]["error"] = message
+            message = str(exc).strip()
+            # Actionable sanitized codes only — never free-form config/secret text.
+            if message and "\n" not in message and "\x00" not in message:
+                code = message.split(":", 1)[0].strip()
+                if re.fullmatch(r"[a-z0-9_]{1,80}", code):
+                    if name in (
+                        "os_compatibility",
+                        "python_version",
+                        "schema_migration_admission",
+                        "emergency_stop_readable",
+                        "active_execution_claims",
+                        "trusted_signature",
+                        "release_authorization",
+                        "database_integrity",
+                    ):
+                        # Optional single sanitized detail segment after the code.
+                        if ":" in message:
+                            detail = message.split(":", 1)[1].strip()
+                            if detail and re.fullmatch(
+                                r"[A-Za-z0-9_./,=+\- ]{1,160}", detail
+                            ):
+                                checks[name]["error"] = f"{code}:{detail[:160]}"
+                            else:
+                                checks[name]["error"] = code
+                        else:
+                            checks[name]["error"] = code
             return False, None
 
     def host_check():
