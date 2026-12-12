@@ -2,8 +2,8 @@
 
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Feature tip verified green:** `ce0ac0c` (11/11)  
-**FR-13…15 polish tip:** `3fb64af` (awaiting CI)  
+**Tip verified green:** `50db0c7` (11/11)  
+**Prior feature tip green:** `ce0ac0c` (11/11)  
 **Checksum content tip:** `96b0637`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
@@ -59,4 +59,4 @@ This document separates **release-scoped complete** work from **honest residuals
 | Merge | **Blocked** until operator authorization |
 | NUC deploy | **Blocked** |
 | Physical writes | **Blocked** |
-| Tip CI (feature slice) | Green @ `ce0ac0c` (11/11) |
+| Tip CI (current) | Green @ `50db0c7` (11/11) |

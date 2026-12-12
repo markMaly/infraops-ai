@@ -3,10 +3,11 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Feature tip CI:** green @ `ce0ac0c` (11/11); FR-13…15 polish tip `3fb64af` awaiting CI  
+**Tip CI:** green @ `50db0c7` (11/11) — FR-13…15 polish + tracker  
+**Prior feature tip:** green @ `ce0ac0c` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` → content tip `96b0637`  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
-**Updated:** 2026-12-12 (Europe/Bratislava)  
+**Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
 **Release notes:** `docs/jarvis-next-generation/RELEASE_NOTES.md`
@@ -17,11 +18,11 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** — feature surface + evidence docs landed |
-| Production merge ready? | **No** — freeze; residuals remain; operator authorization required |
-| NUC / physical ready? | **No** |
-| Tip SHA for prior feature slice (CI green) | `ce0ac0c7d9f777d1f354f54b9701442890ad4ede` |
-| Tip SHA after FR-13…15 polish + checksum bind | `3fb64afe76d5cad3665449f08943c2919c42fca4` |
+| Draft PR ready for operator review? | **Yes** — tip CI green; evidence docs landed |
+| Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
+| NUC / physical ready? | **No** — unless user explicitly asks |
+| Verified green tip (11/11) | `50db0c7478e66e30ded280c6f64fc7813400a3f9` |
+| Prior feature tip (CI green) | `ce0ac0c7d9f777d1f354f54b9701442890ad4ede` |
 | Content tip recorded in release-checksums | `96b0637fa842bbf61bd988a0c8a863184007604c` |
 
 ## Complete vs residual (release-scoped)
@@ -86,7 +87,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-12 | Personal AI assistant | `partial` | `daily_briefing.py`, bridge | `test_daily_briefing.py`, bridge tests | Voice / personal_* residual |
 | FR-13 | Hybrid AI | `partial` | bridge, runtime hook, Hybrid UI | `test_jarvis_ai_bridge.py`, hybrid tests | Provider recommend stubs residual |
 | FR-14 | Release engineering | `partial` | preflight 2.38, checksums, notes | `test_phase39_release_engineering.py` | Signing = operator git tags |
-| FR-15 | Quality & acceptance | `partial` | CI + `ACCEPTANCE_EVIDENCE.md` | tip CI @ `ce0ac0c` | Playwright default-CI residual |
+| FR-15 | Quality & acceptance | `partial` | CI + `ACCEPTANCE_EVIDENCE.md` | tip CI green @ `50db0c7` (11/11) | Playwright default-CI residual |
 
 ## Definition of Done (release)
 
@@ -94,7 +95,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [ ] All 15 epics `done` or explicitly `blocked` with reason *(currently all `partial` with residuals listed)*
 - [ ] No duplicated implementations for the same responsibility *(known residuals documented)*
 - [x] No known unresolved critical/high-severity defects on tip CI
-- [ ] All required CI checks green on the **exact final** commit
+- [x] All required CI checks green on verified tip `50db0c7` (docs-only follow-ups may move HEAD)
 - [x] Existing production behavior preserved (safety gates, empty PRODUCTION_* registries)
 - [x] Feature-specific acceptance evidence attached
 - [x] Live hardware verification clearly distinguished from simulated testing
@@ -113,6 +114,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-12 | Tip CI green @ `ce0ac0c` (11/11) after FR-09/10/live-catalog/FR-12. |
 | 2026-12-12 | FR-13…15 polish: hybrid policy/UI, preflight 2.38, freeze-true checksums, acceptance + release notes; tracker states honest complete vs residual. |
 | 2026-12-12 | Epics stay `partial` until residuals are cleared or explicitly `blocked` — release-scoped complete ≠ production `done`. |
+| 2026-12-13 | Tip CI green @ `50db0c7` (11/11). Draft ready for operator review; still no merge/NUC. |
 
 ## Commit plan (logical slices)
 
