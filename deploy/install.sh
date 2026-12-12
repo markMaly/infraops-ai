@@ -20,7 +20,9 @@ if [[ ! "${CANDIDATE}" =~ ^[0-9a-f]{40}$ ]]; then
 fi
 
 # Single entrypoint: unified preflight + signed exact-SHA apply (unattended-capable).
-# deploy.py verifies release checksums, host/deps/config/auth/signers/m610, then mutates.
+# deploy.py verifies release checksums, auth/signers, bootstraps missing host
+# dependencies, runs unified preflight, then builds and smoke-tests the exact
+# candidate Docker image before stopping production services.
 EXTRA_ARGS=()
 if [[ "${INFRAOPS_REQUIRE_INTERACTIVE_CONFIRM:-0}" == "1" ]]; then
   EXTRA_ARGS+=(--require-interactive-confirm)
