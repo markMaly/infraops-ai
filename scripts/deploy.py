@@ -2220,6 +2220,123 @@ def apply_authorized_plan(
 	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
 
 
+def finalize_running_candidate(repo, config, *, authorization, signers, production_config, commit):
+	"""Explicitly accept a recovered, already running candidate; never restart or replay.
+
+	Only unchanged executor ledgers and exact backed-up candidate hashes qualify.
+	All normal readiness/profile checks remain mandatory. No emergency stop clear.
+	"""
+	import auto_deploy
+	import release_authorization
+	import deployment_gates
+	from scripts import release_artifacts
+	if os.environ.get('INFRAOPS_ALLOW_PRODUCTION_DEPLOY') != '1':
+		raise PermissionError('finalization_requires_freeze_lift')
+	if not re.fullmatch(r'[0-9a-f]{40}', commit or ''):
+		raise ValueError('finalization_commit_invalid')
+	signers_path = deployment_gates.verify_signers_file(signers)
+	auto_deploy.verify_signed_revision(repo, signers_path, commit)
+	head = signed_git(repo, 'rev-parse', 'HEAD').decode().strip()
+	auto_deploy.verify_signed_revision(repo, signers_path, head)
+	if signed_git(repo, 'status', '--porcelain', '--untracked-files=no').strip():
+		raise PermissionError('finalization_requires_clean_checkout')
+	signed_git(repo, 'merge-base', '--is-ancestor', commit, head)
+	release = json.loads(signed_git(repo, 'show', head + ':deploy/release-checksums.json'))
+	if release_artifacts.verify_against_disk(release, repo=Path(repo)):
+		raise RuntimeError('finalization_verifier_checksum_mismatch')
+	auth = release_authorization.verify_candidate_authorized(authorization, commit)
+	if (auth.get('authorized') is not True or auth.get('scope') != 'software_install_only'
+	    or auth.get('physical_writes') is not False
+	    or (auth.get('authorized_commit') or auth.get('candidate')) != commit):
+		raise PermissionError('finalization_not_authorized')
+	with ApplyLock(config):
+		marker = pending_path(config)
+		private_file(marker)
+		raw = marker.read_bytes()
+		payload = json.loads(raw)
+		if (payload.get('schema') != 1 or payload.get('commit') != commit
+		    or payload.get('candidate_start_attempted') is not True):
+			raise ValueError('finalization_pending_candidate_mismatch')
+		backup = Path(payload['backup'])
+		if backup.resolve() != backup or backup.parent != Path(config['backup_root']).resolve():
+			raise ValueError('finalization_backup_path_invalid')
+		info = backup.lstat()
+		if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+			raise ValueError('finalization_backup_untrusted')
+		manifest_path = backup / 'deployment.json'
+		private_file(manifest_path)
+		manifest = json.loads(manifest_path.read_bytes())
+		if manifest.get('commit') != commit or manifest.get('hashes') != payload.get('original_hashes'):
+			raise ValueError('finalization_backup_manifest_mismatch')
+		expected = payload.get('candidate_hashes')
+		live = installed_sources(config)
+		if expected != {key: digest(value) for key, value in live.items()}:
+			raise ValueError('finalization_candidate_hash_mismatch')
+		for key, expected_original in payload['original_hashes'].items():
+			if key not in live:
+				raise ValueError('finalization_original_key_invalid')
+			path = backup / (key + '.bak')
+			private_file(path)
+			if digest(path.read_bytes()) != expected_original:
+				raise ValueError('finalization_source_backup_mismatch')
+		for field, required_paths in (
+			('database_backups', set(map(str, validate_database_paths(config)))),
+			('executor_ledger_backups', set(r['path'] for r in validate_executor_ledgers(config))),
+		):
+			records = payload.get(field)
+			if not isinstance(records, list) or records != manifest.get(field):
+				raise ValueError('finalization_backup_records_mismatch')
+			if {r['source'] for r in records} != required_paths or len(records) != len(required_paths):
+				raise ValueError('finalization_backup_coverage_mismatch')
+			for row in records:
+				if Path(row['file']).name != row['file']:
+					raise ValueError('finalization_backup_filename_invalid')
+				path = backup / row['file']
+				private_file(path)
+				if digest(path.read_bytes()) != row['sha256']:
+					raise ValueError('finalization_backup_digest_mismatch')
+				if field == 'executor_ledger_backups' and digest(Path(row['source']).read_bytes()) != row['sha256']:
+					raise RuntimeError('finalization_executor_ledger_changed')
+		version = application_version(live['agent_path'])
+		release_manifest = json.loads(signed_git(repo, 'show', commit + ':deploy/manifest.json'))
+		if version != release_manifest.get('latest') or version != manifest.get('target'):
+			raise ValueError('finalization_version_mismatch')
+		observe_quiescence(config)
+		check_health(config, version)
+		database_preflight(config)
+		ready = _fetch_ready_payload(config)
+		if (ready.get('deployed_release') != commit or ready.get('ready') is not True
+		    or ready.get('trusted_database') is not True or ready.get('shadow_mode_enforced') is not True
+		    or ready.get('physical_writes_blocked') is not True or ready.get('production_writes_authorized') is not False
+		    or ready.get('unified_stop_active') is not False
+		    or any(type(ready.get(k)) is not int or ready[k] != 0 for k in
+		           ('unresolved_claims', 'quarantined_claims', 'verifying_pending_claims'))):
+			raise RuntimeError('finalization_live_readiness_mismatch')
+		check_production_readiness(config, version, commit, expected_hashes=expected)
+		profile = verify_production_runtime_profile(config, production_config_path=production_config)
+		if profile.get('status') != 'PASS':
+			raise RuntimeError('finalization_profile_failed')
+		# Recheck immutable transaction evidence before committing the recovered state.
+		if marker.read_bytes() != raw or {k: digest(v) for k,v in installed_sources(config).items()} != expected:
+			raise RuntimeError('finalization_evidence_changed')
+		for row in payload['executor_ledger_backups']:
+			if digest(Path(row['source']).read_bytes()) != row['sha256']:
+				raise RuntimeError('finalization_executor_ledger_changed')
+		state_path = Path(config['state_path'])
+		private_file(state_path)
+		previous = json.loads(state_path.read_bytes())
+		if previous.get('hashes') not in (payload['original_hashes'], expected):
+			raise RuntimeError('finalization_previous_state_mismatch')
+		state = {'schema': 1, 'commit': commit, 'version': version, 'time': time.time(),
+		         'hashes': expected, 'backup': str(backup)}
+		manifest['manual_recovery_acceptance'] = {'status': 'PASS', 'verifier_commit': head,
+		                                      'physical_writes_authorized': False, 'time': time.time()}
+		atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
+		atomic_write(state_path, json.dumps(state, indent=2).encode())
+		clear_pending(config)
+		return {'status': 'finalized', 'commit': commit, 'version': version, 'pending': False}
+
+
 def main():
 	parser = argparse.ArgumentParser(
 		description=(
@@ -2244,6 +2361,7 @@ def main():
 	)
 	parser.add_argument('--preflight-only', action='store_true', help='Run unified production preflight and exit (no mutations)')
 	parser.add_argument('--example-config', action='store_true')
+	parser.add_argument('--finalize-running-candidate', action='store_true', help='Explicitly accept verified running pending candidate; no restart')
 	args = parser.parse_args()
 	if args.example_config:
 		print(json.dumps(EXAMPLE, indent=2))
@@ -2251,6 +2369,11 @@ def main():
 	if args.config is None:
 		parser.error('--config is required; generate a template with --example-config')
 	config = load_config(args.config)
+	if args.finalize_running_candidate:
+		if args.apply or args.preflight_only or not args.authorization or not args.signers or not args.production_config:
+			parser.error('finalization requires authorization, signers and production config; not --apply')
+		print(json.dumps(finalize_running_candidate(args.repo, config, authorization=args.authorization, signers=args.signers, production_config=args.production_config, commit=args.ref), indent=2))
+		return
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
 	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
