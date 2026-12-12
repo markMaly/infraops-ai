@@ -241,39 +241,49 @@ def build_ready_snapshot(
         if workers_ok is None:
             workers_ok = False
 
-    # Prefer production operating mode (INFRAOPS_OPERATING_MODE / production.config)
-    # over auto_mode display aliases — safe ≠ Autonomous under shadow.
+    # Same resolution as execution_admission._operating_mode_blocks_mutations:
+    # INFRAOPS_OPERATING_MODE → production.config → unbound (do not claim shadow).
     operating_mode_name = None
     shadow_mode_enforced = False
+    bound_operating_raw = None
     ai_mode = None
     openai_secret_present = False
     try:
         from pathlib import Path as _Path
 
-        operating_env = os.environ.get("INFRAOPS_OPERATING_MODE")
-        if operating_env:
-            key = operating_env.strip().lower().replace(" ", "_").replace("-", "_")
+        bound_operating_raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+        if not bound_operating_raw:
+            cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+            path = _Path(cfg_path) if cfg_path else _Path("/root/infraops-production.config.json")
+            if path.is_file():
+                try:
+                    cfg_payload = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(cfg_payload, dict) and cfg_payload.get("operating_mode") is not None:
+                        bound_operating_raw = str(cfg_payload.get("operating_mode"))
+                except Exception:
+                    if cfg_path:
+                        # Explicit path unreadable → fail-closed Monitoring Only display.
+                        bound_operating_raw = "shadow"
+            elif cfg_path:
+                bound_operating_raw = "shadow"
+        if bound_operating_raw:
+            key = bound_operating_raw.strip().lower().replace(" ", "_").replace("-", "_")
             if key in ("shadow", "shadow_mode", "monitoring", "monitoring_only", "observe", "mode3", "mode_3", "3"):
                 operating_mode_name = "Monitoring Only"
                 shadow_mode_enforced = True
             elif key in ("without_rollback", "automatic", "mode2", "mode_2", "2"):
                 operating_mode_name = "Automatic"
-            else:
+            elif key in ("with_rollback", "autonomous", "mode1", "mode_1", "1"):
                 operating_mode_name = "Autonomous"
-        else:
-            try:
-                from resolver.operating_modes import resolve_operating_mode
-
-                operating_mode_name = resolve_operating_mode(mode="shadow")["name"]
-                shadow_mode_enforced = True
-            except Exception:
+            else:
+                # Unknown bound mode → fail-closed (matches admission).
                 operating_mode_name = "Monitoring Only"
                 shadow_mode_enforced = True
         secret = _Path("/run/secrets/openai")
         openai_secret_present = secret.is_file() and secret.stat().st_size > 0
     except Exception:
-        operating_mode_name = "Monitoring Only"
-        shadow_mode_enforced = True
+        operating_mode_name = None
+        shadow_mode_enforced = False
     if trusted_database and db_path.is_file():
         try:
             with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1)) as settings_db:
@@ -294,7 +304,7 @@ def build_ready_snapshot(
         and production_writes_authorized is True
     )
     effective_runtime = {
-        "operating_mode": os.environ.get("INFRAOPS_OPERATING_MODE") or "shadow",
+        "operating_mode": bound_operating_raw,
         "operating_mode_name": operating_mode_name,
         "shadow_mode_enforced": shadow_mode_enforced,
         "mutations_allowed": mutations_allowed,

@@ -83,33 +83,31 @@ def production_resolver_overlay(cfg: dict | None = None) -> dict:
 	return overlay
 
 
-def effective_operating_mode_name(*, env=None, production_config: dict | None = None) -> str:
-	"""Resolve shadow/with_rollback/without_rollback → canonical name."""
-	environ = os.environ if env is None else env
-	raw = environ.get("INFRAOPS_OPERATING_MODE")
-	if not raw and production_config is not None:
-		raw = production_config.get("operating_mode")
-	if not raw:
-		try:
-			cfg = load_production_config()
-			raw = cfg.get("operating_mode")
-		except Exception:
-			raw = "shadow"  # fail-closed to Monitoring Only when unknown
+def effective_operating_mode_name(*, env=None, production_config: dict | None = None) -> str | None:
+	"""Resolve bound mode → canonical name. None when no mode is bound (gate idle)."""
+	try:
+		raw = resolve_bound_operating_mode(env=env, production_config=production_config)
+	except Exception:
+		return "Monitoring Only"  # explicit path unreadable → fail-closed display
+	if raw is None:
+		return None
 	try:
 		from resolver.operating_modes import resolve_operating_mode
 	except ImportError:
-		# Flattened / scripts-only context.
-		if str(raw).strip().lower() in ("shadow", "shadow_mode", "monitoring", "monitoring_only", "3", "mode3"):
+		key = str(raw).strip().lower().replace(" ", "_").replace("-", "_")
+		if key in ("shadow", "shadow_mode", "monitoring", "monitoring_only", "3", "mode3", "mode_3", "observe"):
 			return "Monitoring Only"
-		if str(raw).strip().lower() in ("without_rollback", "automatic", "2", "mode2"):
+		if key in ("without_rollback", "automatic", "2", "mode2", "mode_2"):
 			return "Automatic"
 		return "Autonomous"
 	return resolve_operating_mode(mode=raw)["name"]
 
 
 def operating_mode_blocks_mutations(*, env=None, production_config: dict | None = None) -> bool:
-	"""True when authorized production posture forbids recovery mutations."""
+	"""True when bound production posture forbids recovery mutations (matches admission)."""
 	name = effective_operating_mode_name(env=env, production_config=production_config)
+	if name is None:
+		return False  # unbound — same idle gate as execution_admission
 	return name == "Monitoring Only"
 
 
@@ -161,7 +159,9 @@ def build_effective_runtime_config(
 		errors.append(f"production_config:{type(exc).__name__}")
 
 	operating = effective_operating_mode_name(env=environ, production_config=cfg)
-	mutations_allowed = operating != "Monitoring Only"
+	# Unbound mode: do not claim shadow enforcement (matches admission idle gate).
+	mutations_blocked_by_mode = operating == "Monitoring Only"
+	mutations_allowed = operating != "Monitoring Only" if operating is not None else True
 	ai_mode_expected = approved_ai_mode(cfg) if cfg else "cloud_only"
 	settings = None
 	emergency_stop = None
@@ -196,7 +196,7 @@ def build_effective_runtime_config(
 		"operating_mode": (cfg or {}).get("operating_mode") if cfg else environ.get("INFRAOPS_OPERATING_MODE"),
 		"operating_mode_name": operating,
 		"mutations_allowed": mutations_allowed,
-		"shadow_mode_enforced": operating == "Monitoring Only" and mutations_allowed is False,
+		"shadow_mode_enforced": mutations_blocked_by_mode is True and mutations_allowed is False,
 		"physical_writes_authorized": physical_writes_authorized,
 		"ai_mode_expected": ai_mode_expected,
 		"ai_mode_live": ai_mode_live,
@@ -272,6 +272,50 @@ def verify_authorized_production_profile(
 			),
 		},
 	}
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+	"""Parse KEY=VALUE EnvironmentFile lines (no secrets required)."""
+	path = Path(path)
+	result: dict[str, str] = {}
+	if not path.is_file():
+		return result
+	for line in path.read_text(encoding="utf-8").splitlines():
+		stripped = line.strip()
+		if not stripped or stripped.startswith("#") or "=" not in stripped:
+			continue
+		key, _, value = stripped.partition("=")
+		result[key.strip()] = value.strip()
+	return result
+
+
+def resolve_bound_operating_mode(*, env=None, production_config: dict | None = None) -> str | None:
+	"""Same resolution order as execution_admission._operating_mode_blocks_mutations.
+
+	Returns raw mode string, or None when no operating mode is bound (gate idle).
+	"""
+	environ = os.environ if env is None else env
+	raw = environ.get("INFRAOPS_OPERATING_MODE")
+	if raw:
+		return str(raw)
+	cfg = production_config
+	cfg_path = environ.get("INFRAOPS_PRODUCTION_CONFIG")
+	if cfg is None:
+		path = Path(cfg_path) if cfg_path else Path("/root/infraops-production.config.json")
+		if path.is_file():
+			try:
+				payload = load_production_config(path)
+				raw = payload.get("operating_mode")
+				return str(raw) if raw is not None else None
+			except Exception:
+				if cfg_path:
+					raise
+				return None
+		if cfg_path:
+			raise FileNotFoundError(f"production_config_missing:{path}")
+		return None
+	raw = cfg.get("operating_mode")
+	return str(raw) if raw is not None else None
 
 
 def ensure_agent_env_profile(

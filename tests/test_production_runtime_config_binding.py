@@ -201,6 +201,123 @@ class ProductionRuntimeProfileTests(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY", text)
 
 
+class AlreadyCurrentAlignmentTests(unittest.TestCase):
+    def test_live_migration_aligns_already_current_v237(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "infraops_deploy_align", ROOT / "scripts" / "deploy.py"
+        )
+        deploy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(deploy)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            db = base / "history.db"
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT INTO resolver_settings(id, data) VALUES (1, ?)",
+                    (
+                        json.dumps(
+                            {
+                                "emergency_stop": False,
+                                "auto_mode": "safe",
+                                "ai_mode": "local_first",
+                            }
+                        ),
+                    ),
+                )
+                for table in (
+                    "recovery_execution_claims",
+                    "recovery_execution_journal",
+                ):
+                    conn.execute(f"CREATE TABLE {table}(id INTEGER PRIMARY KEY)")
+            config = {
+                "database_paths": [str(db)],
+                "agent_path": str(base / "app.py"),
+                "executor_path": str(base / "executor.py"),
+                "state_path": str(base / "state.json"),
+            }
+            for key in ("agent_path", "executor_path", "state_path"):
+                Path(config[key]).write_text("x\n", encoding="utf-8")
+                Path(config[key]).chmod(0o600)
+            plan = {"current": "2.37", "target": "2.37"}
+            rows = deploy.apply_authorized_live_schema_migration(
+                config, plan, production_config=_production_config()
+            )
+            self.assertEqual(rows[0]["settings"]["action"], "aligned")
+            with sqlite3.connect(db) as conn:
+                raw = json.loads(
+                    conn.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()[0]
+                )
+            self.assertEqual(raw["ai_mode"], "cloud_only")
+            self.assertEqual(raw["auto_mode"], "safe")
+
+
+class ReadinessAdmissionParityTests(unittest.TestCase):
+    def test_unbound_mode_does_not_claim_shadow_enforced(self):
+        from resolver.readiness_observability import build_ready_snapshot
+
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "history.db"
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT INTO resolver_settings VALUES (1, ?)",
+                    (json.dumps({"emergency_stop": False, "auto_mode": "safe", "ai_mode": "cloud_only"}),),
+                )
+            env = {
+                "INFRAOPS_AGENT_STOP_DATABASE": str(db),
+            }
+            # Ensure production default path is not accidentally present / override.
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                os.environ.pop("INFRAOPS_PRODUCTION_CONFIG", None)
+                snap = build_ready_snapshot(
+                    database=db, stop_active=False, trusted_database=True
+                )
+            self.assertIs(snap.get("shadow_mode_enforced"), False)
+            self.assertIsNot(snap.get("safety", {}).get("SHADOW_MODE_ENFORCED"), True)
+
+    def test_production_config_automatic_not_reported_as_shadow(self):
+        from resolver.readiness_observability import build_ready_snapshot
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            db = base / "history.db"
+            cfg = base / "production.config.json"
+            cfg.write_text(
+                json.dumps(_production_config(operating_mode="without_rollback")),
+                encoding="utf-8",
+            )
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT INTO resolver_settings VALUES (1, ?)",
+                    (json.dumps({"emergency_stop": False, "auto_mode": "safe", "ai_mode": "cloud_only"}),),
+                )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "INFRAOPS_AGENT_STOP_DATABASE": str(db),
+                    "INFRAOPS_PRODUCTION_CONFIG": str(cfg),
+                },
+                clear=False,
+            ):
+                os.environ.pop("INFRAOPS_OPERATING_MODE", None)
+                snap = build_ready_snapshot(
+                    database=db, stop_active=False, trusted_database=True
+                )
+            self.assertEqual(snap.get("operating_mode"), "Automatic")
+            self.assertIs(snap.get("shadow_mode_enforced"), False)
+
+
 class ShadowMutationBoundaryTests(unittest.TestCase):
     def setUp(self):
         from resolver.execution_admission import claim_execution

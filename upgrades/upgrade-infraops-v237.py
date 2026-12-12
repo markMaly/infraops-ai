@@ -137,17 +137,38 @@ READY_ROUTE = '''
                 deployed_release = None
             ready = (stop_active is False) and trusted is True and unresolved == 0
             production_writes_authorized = False
+            # Same resolution as execution_admission._operating_mode_blocks_mutations.
             operating_env = os.environ.get('INFRAOPS_OPERATING_MODE')
-            operating_key = (operating_env or 'shadow').strip().lower().replace(' ', '_').replace('-', '_')
+            if not operating_env:
+                cfg_path = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
+                cfg_file = Path(cfg_path) if cfg_path else Path('/root/infraops-production.config.json')
+                try:
+                    if cfg_file.is_file():
+                        cfg_payload = json.loads(cfg_file.read_text(encoding='utf-8'))
+                        if isinstance(cfg_payload, dict) and cfg_payload.get('operating_mode') is not None:
+                            operating_env = str(cfg_payload.get('operating_mode'))
+                    elif cfg_path:
+                        operating_env = 'shadow'  # explicit missing path → fail-closed
+                except Exception:
+                    if cfg_path:
+                        operating_env = 'shadow'
             shadow_aliases = ('shadow', 'shadow_mode', 'monitoring', 'monitoring_only', 'observe', 'mode3', 'mode_3', '3')
-            # Unset operating mode defaults to Monitoring Only for /ready observation.
-            shadow_mode_enforced = operating_key in shadow_aliases or operating_env is None
-            if shadow_mode_enforced:
-                operating_mode_name = 'Monitoring Only'
-            elif operating_key in ('without_rollback', 'automatic', 'mode2', 'mode_2', '2'):
-                operating_mode_name = 'Automatic'
-            else:
-                operating_mode_name = 'Autonomous'
+            automatic_aliases = ('without_rollback', 'automatic', 'mode2', 'mode_2', '2')
+            autonomous_aliases = ('with_rollback', 'autonomous', 'mode1', 'mode_1', '1')
+            operating_mode_name = None
+            shadow_mode_enforced = False
+            if operating_env:
+                operating_key = operating_env.strip().lower().replace(' ', '_').replace('-', '_')
+                if operating_key in shadow_aliases:
+                    operating_mode_name = 'Monitoring Only'
+                    shadow_mode_enforced = True
+                elif operating_key in automatic_aliases:
+                    operating_mode_name = 'Automatic'
+                elif operating_key in autonomous_aliases:
+                    operating_mode_name = 'Autonomous'
+                else:
+                    operating_mode_name = 'Monitoring Only'
+                    shadow_mode_enforced = True
             openai_secret_present = False
             try:
                 secret = Path('/run/secrets/openai')
@@ -167,7 +188,7 @@ READY_ROUTE = '''
             # Never claim auto recovery available when all ops are blocked.
             auto_recovery_available = (ops_blocked is False) and recovery_mode == 'full'
             effective_runtime = {
-                "operating_mode": operating_env or 'shadow',
+                "operating_mode": operating_env,
                 "operating_mode_name": operating_mode_name,
                 "shadow_mode_enforced": shadow_mode_enforced,
                 "mutations_allowed": mutations_allowed,

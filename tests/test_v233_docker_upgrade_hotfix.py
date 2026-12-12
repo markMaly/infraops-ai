@@ -94,7 +94,8 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             return_value={
                 "production_config_path": "/root/infraops-production.config.json",
                 "operating_mode": "shadow",
-                "agent_env": {"action": "skipped"},
+                "agent_env": {"action": "unchanged"},
+                "agent_env_file": "/etc/infraops/agent.env",
                 "physical_writes_authorized": False,
             },
         ).start()
