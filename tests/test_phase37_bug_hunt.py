@@ -140,8 +140,30 @@ class Phase37BootstrapTests(unittest.TestCase):
         self.assertTrue(boot.production_registries_empty)
 
 
+class Phase37PresentationTests(unittest.TestCase):
+    def test_ready_payload_never_authorizes_mutation(self):
+        from resolver.presentation.api.health import health_payload, ready_payload
+
+        ready = ready_payload(
+            stop_active=False,
+            trusted_database=True,
+            freeze_intact=True,
+        )
+        self.assertTrue(ready["ready"])
+        self.assertFalse(ready["authorize_mutation"])
+        blocked = ready_payload(
+            stop_active=True,
+            trusted_database=True,
+            freeze_intact=True,
+        )
+        self.assertFalse(blocked["ready"])
+        self.assertIn("emergency_stop", blocked["blockers"])
+        self.assertFalse(health_payload(ok=True)["authorize_mutation"])
+
+
 class Phase37ConcurrencyTests(unittest.TestCase):
     def test_dns_reservation_multiprocess_style_threads(self):
+
         tmp = tempfile.mkdtemp()
         db = str(Path(tmp) / "res.sqlite")
         with closing(sqlite3.connect(db)) as conn, conn:
@@ -169,6 +191,59 @@ class Phase37ConcurrencyTests(unittest.TestCase):
         t2.join()
         self.assertEqual(results.count("claimed"), 1)
         self.assertIn("redundancy_exclusion", results)
+
+    def test_dns_reservation_multiprocess_crash_safe(self):
+        """Two OS processes: at most one claim; loser sees exclusion (no orphan pair)."""
+        import multiprocessing as mp
+
+        tmp = tempfile.mkdtemp()
+        db = str(Path(tmp) / "mp.sqlite")
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE resolver_cases "
+                "(id TEXT PRIMARY KEY, generation INTEGER, phase TEXT, grafana TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO resolver_cases VALUES ('inc',1,'resolving','firing')"
+            )
+
+        def _worker(peer, dispatch, path, queue):
+            try:
+                queue.put(
+                    reserve_authoritative_dns_peer(
+                        path,
+                        peer=peer,
+                        incident="inc",
+                        generation=1,
+                        dispatch=dispatch,
+                        now=2000.0,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                queue.put(f"error:{exc}")
+
+        q: mp.Queue = mp.Queue()
+        procs = [
+            mp.Process(target=_worker, args=("dns1", "c" * 64, db, q)),
+            mp.Process(target=_worker, args=("dns2", "d" * 64, db, q)),
+        ]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(timeout=30)
+            self.assertFalse(p.is_alive())
+            self.assertEqual(p.exitcode, 0)
+        outcomes = [q.get(timeout=5), q.get(timeout=5)]
+        self.assertEqual(outcomes.count("claimed"), 1)
+        self.assertTrue(
+            any(o in ("redundancy_exclusion", "busy", "duplicate") for o in outcomes)
+        )
+        with closing(sqlite3.connect(db)) as conn:
+            rows = conn.execute(
+                "SELECT target,state FROM recovery_reservations"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], "claimed")
 
 
 if __name__ == "__main__":

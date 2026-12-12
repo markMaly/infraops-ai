@@ -1,7 +1,7 @@
 # Phase XXXVII status — deep bug hunt & architecture integrity
 
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
-**Updated:** 2026-12-12 09:35 CET (Europe/Bratislava)  
+**Updated:** 2026-12-12 09:46 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no new engine
 
 ## Tips
@@ -9,9 +9,9 @@
 | Role | SHA |
 |------|-----|
 | Prior architecture CI-green | `fcbd9adb56b3f5910acefbc1f8271b745bcd04b5` |
-| Software tip (this phase) | `23976b1edc257f1e3d095913c2e3035dc5e8413c` |
 | Prior fencing tip CI-green | `e069f65383519bf0a188db18bb8ff5d37fc38918` |
-| CI-green tip | _(pending)_ |
+| Software tip | `23976b1edc257f1e3d095913c2e3035dc5e8413c` |
+| CI-green tip | `1d5b4585cab4164cdd5c957ad34b34be59c5446f` |
 
 ## BUG outcomes (summary)
 
@@ -27,8 +27,8 @@
 | BUG-XXXVII-008 | P1 | Partial — independent evidence moved to domain/verification |
 | BUG-XXXVII-009 | P1 | Fixed — compatibility aliases use explicit exports |
 | BUG-XXXVII-010 | P1 | Verified — no `__pycache__` in HEAD; grafana secret is staging placeholder |
-| BUG-XXXVII-011 | P0 | Partial — concurrent DNS reservation regression retained/extended |
-| BUG-XXXVII-012 | P1 | Open — runtime integration matrix audit ongoing |
+| BUG-XXXVII-011 | P0 | Partial — thread + multiprocess DNS claim regressions |
+| BUG-XXXVII-012 | P1 | Partial — `docs/architecture/RUNTIME_INTEGRATION_MATRIX.md` |
 
 ## Remaining production blockers
 
