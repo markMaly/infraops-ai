@@ -1,0 +1,21 @@
+groups:
+  - name: infraops-hybrid-ai
+    rules:
+      - alert: InfraOpsAiBackendDown
+        expr: infraops_ai_backend_up{status!~"not_configured|configured_unverified|endpoint_enrolled_unverified"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          component: hybrid-ai
+        annotations:
+          summary: "InfraOps AI backend {{ $labels.backend }} unavailable"
+          description: "AI backend health probe reports down for {{ $labels.backend }} (status={{ $labels.status }})."
+      - alert: InfraOpsAiBackendHighLatency
+        expr: infraops_ai_backend_latency_ms > 30000
+        for: 15m
+        labels:
+          severity: warning
+          component: hybrid-ai
+        annotations:
+          summary: "InfraOps AI backend {{ $labels.backend }} high latency"
+          description: "Observed AI backend latency {{ $value }}ms exceeds 30s soft threshold (advisory SLA window is 1800s)."

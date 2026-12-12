@@ -32,6 +32,8 @@ class HybridAiProviderTests(unittest.TestCase):
         for kind in ("openai_compat", "ollama", "vllm", "null", "deterministic"):
             self.assertIn(kind, matrix["local_providers"])
         self.assertIn("openai", matrix["cloud_providers"])
+        for mode in ("local_first", "local_only", "cloud_first", "cloud_only", "hybrid", "offline"):
+            self.assertIn(mode, matrix["modes"])
         self.assertEqual(matrix["wol_idle_sla_seconds"], 1800)
         self.assertEqual(matrix["ai_advisory_deadline_seconds_default"], 1800)
         self.assertEqual(matrix["incident_memory_rag"], "concept_vocabulary_sqlite")

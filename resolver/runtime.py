@@ -301,7 +301,7 @@ def resolver_config(body=None):
 		import re, os
 		if not isinstance(body['local_model'],str) or (body['local_model'] and not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}',body['local_model'])):
 			raise ValueError('Invalid local model name')
-		if body['ai_mode'] not in ('local_first','local_only','cloud_first','hybrid'):
+		if body['ai_mode'] not in ('local_first','local_only','cloud_first','cloud_only','hybrid','offline'):
 			raise ValueError('Invalid AI routing mode')
 		if body['auto_mode'] not in ('safe', 'full') or type(body['emergency_stop']) is not bool:
 			raise ValueError('Invalid automatic repair policy')
@@ -559,8 +559,11 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
 	model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
 	cloud_model = settings[stage+'_model']
-	if mode not in ('local_first', 'local_only', 'cloud_first', 'hybrid'):
+	if mode not in ('local_first', 'local_only', 'cloud_first', 'cloud_only', 'hybrid', 'offline'):
 		raise ValueError('Invalid AI routing mode')
+	# Offline: deterministic Mode 1 only — no LLM assist transport.
+	if mode == 'offline':
+		raise RuntimeError('Configured AI backends unavailable')
 	def record(backend, outcome, latency_ms=0):
 		with resolver_database.connect(DB) as db:
 			resolver_log(db, case['id'], 'ai_backend', {'backend': backend, 'stage': stage, 'outcome': outcome})
@@ -597,7 +600,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			raise ValueError('Empty local model response')
 		return report
 	def cloud():
-		if mode=='local_only' or resolver_settings().get('ai_mode') not in ('local_first','cloud_first','hybrid'):
+		if mode in ('local_only','offline') or resolver_settings().get('ai_mode') not in ('local_first','cloud_first','cloud_only','hybrid'):
 			raise RuntimeError('Cloud inference is not authorized by current routing policy')
 		# Cloud receives only a fixed incident category and bounded outcome metadata.
 		# Do not send free-form labels, previous reports, topology or local credentials.
@@ -617,7 +620,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
 		# Use the same transactional budget ledger as the existing chat API.
 		reservation=reserve_cost(payload,session,True)
-		if resolver_settings().get('ai_mode') not in ('local_first','cloud_first','hybrid'):
+		if resolver_settings().get('ai_mode') not in ('local_first','cloud_first','cloud_only','hybrid'):
 			raise RuntimeError('Cloud authorization revoked before transport')
 		with opener.open(request, timeout=20) as response:
 			raw=response.read(1048577)
@@ -655,14 +658,30 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		decision=adaptive_route(mode,stage,supported,known,local_ready,cloud_ready)
 	except NameError:
 		# Compatibility with standalone V2.32 regression fixture.
-		decision={'backends':['local'] if mode=='local_only' else ['cloud','local'] if mode=='cloud_first' else ['local','cloud'],'reason':'legacy_route'}
+		if mode=='local_only':
+			decision={'backends':['local'],'reason':'legacy_route'}
+		elif mode=='cloud_only':
+			decision={'backends':['cloud'],'reason':'legacy_route'}
+		elif mode=='offline':
+			decision={'backends':[],'reason':'legacy_route'}
+		elif mode=='cloud_first':
+			decision={'backends':['cloud','local'],'reason':'legacy_route'}
+		else:
+			decision={'backends':['local','cloud'],'reason':'legacy_route'}
 	if os.environ.get('INFRAOPS_CONTINUOUS_LEARNING_ENABLED')=='1':
 		decision=feedback_route(DB,decision,stage,{'local':model,'cloud':cloud_model})
 	with resolver_database.connect(DB) as db:
 		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,'local_provider':local_kind,'cloud_provider':cloud_kind,**decision})
 	providers={'local':local,'cloud':cloud}
 	# Routing plugins may restrict or reorder providers, never grant new authority.
-	allowed={'local'} if mode=='local_only' else {'local','cloud'}
+	if mode=='local_only':
+		allowed={'local'}
+	elif mode=='cloud_only':
+		allowed={'cloud'}
+	elif mode=='offline':
+		allowed=set()
+	else:
+		allowed={'local','cloud'}
 	backends=[]
 	for name in dict.fromkeys(decision['backends']):
 		if name not in allowed:
@@ -680,7 +699,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 				if deadline<=now:
 					RESOLVER_BACKEND_FAILURES.pop(expired,None)
 			blocked=RESOLVER_BACKEND_FAILURES.get(circuit_key,0)>now
-		if name=='cloud' and resolver_settings().get('ai_mode') not in ('local_first','cloud_first','hybrid'):
+		if name=='cloud' and resolver_settings().get('ai_mode') not in ('local_first','cloud_first','cloud_only','hybrid'):
 			continue
 		if blocked:
 			record(name, 'circuit_open')

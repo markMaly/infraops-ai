@@ -223,7 +223,7 @@ def provider_matrix() -> dict[str, Any]:
         "schema": 1,
         "local_providers": sorted(LOCAL_PROVIDER_KINDS),
         "cloud_providers": sorted(CLOUD_PROVIDER_KINDS),
-        "modes": ["local_first", "local_only", "cloud_first", "hybrid"],
+        "modes": ["local_first", "local_only", "cloud_first", "cloud_only", "hybrid", "offline"],
         "transports": {
             "openai_compat": "INFRAOPS_LOCAL_AI_URL + /chat/completions (ollama/vllm/compat)",
             "openai": "https://api.openai.com/v1/responses",
@@ -261,7 +261,14 @@ def validate_ai_config_block(ai: dict | None) -> list[str]:
         return ["ai_block_not_object"]
     errors: list[str] = []
     mode = ai.get("mode")
-    if mode is not None and mode not in ("local_first", "local_only", "cloud_first", "hybrid"):
+    if mode is not None and mode not in (
+        "local_first",
+        "local_only",
+        "cloud_first",
+        "cloud_only",
+        "hybrid",
+        "offline",
+    ):
         errors.append(f"ai_mode_invalid:{mode}")
     local = ai.get("local_provider")
     if local is not None:
@@ -275,6 +282,15 @@ def validate_ai_config_block(ai: dict | None) -> list[str]:
             normalize_cloud_provider(str(cloud))
         except ValueError as exc:
             errors.append(str(exc))
+    # Cloud-only / offline installs must not require a local endpoint.
+    if mode == "cloud_only" and local not in (None, "null", "deterministic"):
+        # Allowed, but local is unused; null is the recommended profile.
+        pass
+    if mode == "offline" and (
+        (local is not None and local not in ("null", "deterministic"))
+        or (cloud is not None and cloud not in ("null", "deterministic"))
+    ):
+        errors.append("offline_mode_requires_null_providers")
     deadline = ai.get("advisory_deadline_seconds")
     if deadline is not None and (type(deadline) is not int or not 60 <= deadline <= 86400):
         errors.append("ai_advisory_deadline_invalid")

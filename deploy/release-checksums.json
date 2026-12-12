@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "fccbc25947b8bc6697a0823a378ff1255c6cbd85",
+  "commit": "54f77b8f1df06c27f534505b12ef4f044cce5783",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-fccbc25947b8 fccbc25947b8bc6697a0823a378ff1255c6cbd85 -m \"InfraOps AI RC 2.37 fccbc25947b8bc6697a0823a378ff1255c6cbd85\""
+    "tag_instruction": "git tag -s rc-2.37-54f77b8f1df0 54f77b8f1df06c27f534505b12ef4f044cce5783 -m \"InfraOps AI RC 2.37 54f77b8f1df06c27f534505b12ef4f044cce5783\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -109,12 +109,12 @@
       "bytes": 1189
     },
     "deploy/agent.env.example": {
-      "sha256": "78d22ea8f9d5d2418a3390f1dc29ab86c42be9d7c5ff160f337cf399128fc4fc",
-      "bytes": 2277
+      "sha256": "ef22e6af02dca1c8d931d35eb76b9d606abf8e5d64cad3de7388da3f0e0ec2fb",
+      "bytes": 2389
     },
     "deploy/production.config.example.json": {
-      "sha256": "f8e3294bdac268ca705a274c922167bc5b77c856241d732cc721c0f36dcde185",
-      "bytes": 5459
+      "sha256": "5061f9c023170d69a29f70be06fbdf8eab854c959e2a5f4c9a56bd7b93cead84",
+      "bytes": 5965
     },
     "deploy/adapter_activation_matrix.json": {
       "sha256": "c05348a13383a68bd41c919289723536c797c1869713a801aabc5a2e2e92f887",
@@ -149,7 +149,7 @@
       "bytes": 276
     }
   },
-  "package_sha256": "e58d1591c37f6f3b3d8d5c3145a5800a2765ee6b15d269365d0c0ca58dec6044",
+  "package_sha256": "ab51bf61f3cb4fa0c40cdd7104f8f6bf90546a20f556a951fd49c5fb2495f049",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"

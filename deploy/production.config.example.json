@@ -139,7 +139,17 @@
     "incident_memory_rag": "concept_vocabulary_sqlite",
     "recommendations_authorize_mutation": false,
     "grafana_dashboard": "monitoring/grafana/hybrid-ai.json",
-    "note": "Provider profiles: openai_compat|ollama|vllm (local OpenAI-compat transport), openai (cloud Responses), null|deterministic (no LLM). 30m is WoL idle + advisory assist SLA; mutation deadline_seconds stays >=3600."
+    "prometheus_rules": "monitoring/prometheus/hybrid-ai.rules.yml",
+    "modes": ["local_first", "local_only", "cloud_first", "cloud_only", "hybrid", "offline"],
+    "cloud_only_install": {
+      "mode": "cloud_only",
+      "local_provider": "null",
+      "cloud_provider": "openai",
+      "requires_local_endpoint": false,
+      "requires_openai_secret": true,
+      "note": "Copy deploy/ai.cloud-only.env.example into agent EnvironmentFile; leave INFRAOPS_LOCAL_AI_URL unset."
+    },
+    "note": "Modes: local_first|local_only|cloud_first|cloud_only|hybrid|offline. Providers: openai_compat|ollama|vllm (local), openai (cloud), null|deterministic. 1800s = WoL idle + advisory assist SLA; mutation deadline_seconds stays >=3600."
   },
   "deploy": {
     "config_path": "/root/infraops-deploy.json",

@@ -1,8 +1,19 @@
-# Hybrid AI — production readiness
+# Hybrid AI — production RC readiness
 
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty  
 **Engine rule:** no parallel AI/resolver engine — extends `resolver_ai` + existing modules.
+
+## Modes
+
+| Mode | Backends |
+|------|----------|
+| `local_first` | local → cloud |
+| `local_only` | local |
+| `cloud_first` | cloud → local |
+| `cloud_only` | cloud (no local GPU required) |
+| `hybrid` | incident-aware adaptive order |
+| `offline` | no LLM — deterministic Mode 1 only |
 
 ## Provider matrix
 
@@ -12,33 +23,24 @@
 | `ollama` | Local profile | Same OpenAI-compat transport |
 | `vllm` | Local profile | Same OpenAI-compat transport |
 | `openai` | Cloud (default) | `https://api.openai.com/v1/responses` |
-| `null` / `deterministic` | No LLM | Mode 1 deterministic recovery only |
+| `null` / `deterministic` | No LLM | Mode 1 / offline / offline |
 
-Modes: `local_first` · `local_only` · `cloud_first` · `hybrid` (`resolver_settings.ai_mode` / `production.config` `ai.mode`).
+## SLA
 
-## P0 coverage
+- **1800s** WoL idle (`ai_power`) + advisory assist deadline (`ai.advisory_deadline_seconds`)
+- Mutation `deadline_seconds` remains ≥3600 (unchanged)
 
-| Gate | Status |
-|------|--------|
-| Provider abstraction | Wired via `resolver.architecture.ai_providers` → `resolver_ai` |
-| Hybrid modes + routing | `adaptive_routing` + feedback route |
-| Resilience | 60s backend circuit + offline independence |
-| WoL local lifecycle | `ai_power` (idle default **1800s**) |
-| 30m SLA | WoL idle + `ai.advisory_deadline_seconds` (assist only; mutation `deadline_seconds` ≥3600) |
-| Incident memory RAG | Concept-vocabulary SQLite (`incident_retrieval`) — not embeddings |
-| Structured safety | `requires_safety_validation=True`; recommendations never authorize mutation |
-| Privacy / redaction | Cloud projection + training HMAC export |
-| Cost | `reserve_cost` / `settle_cost` ledger |
-| Config in one-click | `deploy/production.config.example.json` `ai` + `deploy/agent.env.example` |
+## Deploy + observability
 
-## P1 coverage
+| Artifact | Role |
+|----------|------|
+| `deploy/production.config.example.json` → `ai` | One-click AI block + `cloud_only_install` |
+| `deploy/ai.cloud-only.env.example` | Cloud-only EnvironmentFile profile |
+| `deploy/agent.env.example` | Hybrid AI env keys |
+| `monitoring/grafana/hybrid-ai.json` | Grafana panels |
+| `monitoring/prometheus/hybrid-ai.rules.yml` | Backend down / latency alerts |
+| `tests/test_hybrid_ai_e2e_matrix.py` | **22** hermetic E2E cases |
 
-| Gate | Status |
-|------|--------|
-| UI | AI Control Center in `ui/index.html` |
-| Grafana | `monitoring/grafana/hybrid-ai.json` (+ m69 soak AI panels) |
-| Training export | `training_privacy` / pipeline / UI |
+## Result target
 
-## Config keys (operator)
-
-See `deploy/agent.env.example` Hybrid AI section and `production.config.example.json` → `ai`.
+**HYBRID_AI_PRODUCTION_RC_READY** once CI is green on the closure tip.
