@@ -127,3 +127,31 @@ class RuntimeDependencyTests(unittest.TestCase):
         p = deps.PreparedAgent(IMAGE, "infraops-ai-agent", (), "0" * 64)
         with self.assertRaisesRegex(deps.RuntimeDependencyError, "docker_started_image_mismatch"):
             deps.verify_started_image(CID, p, run=lambda *a, **k: b"sha256:" + b"c" * 64)
+
+    def test_restore_runtime_configs_replaces_and_removes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = root / "backup"
+            backup.mkdir()
+            kept = root / "agent.env"
+            created = root / "compose.infraops-runtime.json"
+            kept.write_text("OLD=1\n")
+            (backup / "runtime-config-0.bak").write_bytes(b"OLD=1\n")
+            created.write_text("NEW=1\n")
+            writes = []
+
+            def atomic_write(path, data, metadata=None):
+                Path(path).write_bytes(data)
+                writes.append(Path(path))
+
+            calls = []
+            result = deps.restore_runtime_configs(
+                backup, [str(kept), str(created)],
+                run=lambda argv, **kwargs: calls.append(argv) or b"",
+                atomic_write=atomic_write,
+            )
+            self.assertEqual(result["restored"], [str(kept)])
+            self.assertEqual(result["removed"], [str(created)])
+            self.assertFalse(created.exists())
+            self.assertEqual(kept.read_bytes(), b"OLD=1\n")
+            self.assertFalse(any("daemon-reload" in " ".join(map(str, cmd)) for cmd in calls))

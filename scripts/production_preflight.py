@@ -78,10 +78,17 @@ def check_dependencies() -> dict:
     if not lock.is_file():
         return _err("dependency_lock_missing")
     if missing:
+        # Host bootstrap uses Ubuntu/Debian apt packages only — never system pip.
+        apt_map = {
+            "cryptography": "python3-cryptography",
+            "paramiko": "python3-paramiko",
+            "dns": "python3-dnspython",
+        }
+        packages = ",".join(apt_map[name] for name in missing if name in apt_map)
         detail = (
-            "Install: python3 -m pip install -r requirements-integrations.lock.txt ("
-            + ",".join(missing)
-            + ")"
+            "Host deps missing; authorized install bootstraps apt packages only ("
+            + packages
+            + "); never python3 -m pip on system Python"
         )
         if not bwrap_ok:
             detail += "; bubblewrap_missing:/usr/bin/bwrap"
