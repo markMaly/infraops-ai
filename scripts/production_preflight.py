@@ -16,6 +16,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# install.sh / systemd invoke this via scripts/*.py so sys.path[0] is scripts/.
+if str(ROOT) not in sys.path:
+	sys.path.insert(0, str(ROOT))
 
 
 def _err(code: str, detail: str | None = None) -> dict:
@@ -139,9 +142,14 @@ def check_production_config(path: Path | None) -> dict:
     cloud_only_consumed = False
     if ai_block is not None:
         try:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
             from resolver.architecture.ai_providers import validate_ai_config_block
         except ImportError as exc:
-            return _err("ai_validation_unavailable", type(exc).__name__)
+            return _err(
+                "ai_validation_unavailable",
+                f"{type(exc).__name__}:{exc}; repo_root={ROOT} sys.path0={sys.path[0] if sys.path else ''}",
+            )
         # Consume cloud_only Hybrid AI install profile when present (no local GPU).
         profile = ai_block.get("cloud_only_install")
         if isinstance(profile, dict):

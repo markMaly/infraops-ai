@@ -18,11 +18,16 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 import urllib.error
 import urllib.request
 from contextlib import closing
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+	sys.path.insert(0, str(_REPO_ROOT))
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 VERSION = re.compile(r"^\d+\.\d+$")
@@ -448,8 +453,11 @@ def _db_snapshot(database: Path, *, require_v237_ledgers: bool = True) -> dict:
             if "resolver_settings" not in tables:
                 return {"ok": False, "reason": "missing_resolver_settings"}
             rows = db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
-            if len(rows) != 1:
+            if len(rows) > 1:
                 return {"ok": False, "reason": "ambiguous_resolver_settings"}
+            if len(rows) == 0:
+                # Post-deploy V2.37 readiness requires initialized settings; empty is not ambiguous.
+                return {"ok": False, "reason": "resolver_settings_empty"}
             try:
                 settings = json.loads(rows[0][0])
             except Exception:

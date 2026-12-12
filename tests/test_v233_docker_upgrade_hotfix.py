@@ -56,6 +56,9 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         with sqlite3.connect(self.database) as db:
             db.execute("CREATE TABLE evidence (id INTEGER PRIMARY KEY)")
             db.execute("INSERT INTO evidence VALUES (1)")
+            db.execute(
+                "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+            )
         self.config["database_paths"] = [str(self.database)]
         ledger = self.base / "operations.jsonl"
         ledger.write_text('{"status":"executed"}\n')

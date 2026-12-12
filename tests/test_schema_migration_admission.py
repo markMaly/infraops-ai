@@ -200,6 +200,63 @@ class SchemaMigrationAdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "partial_v237_ledger_corrupt"):
                 admit.enroll_v237_ledgers_on_copy(db)
 
+    def test_empty_legacy_resolver_settings_admits_v233_to_v237(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "history.db"
+            with sqlite3.connect(path) as db:
+                db.execute(
+                    "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+                )
+                db.execute("CREATE TABLE evidence(id INTEGER PRIMARY KEY)")
+            snap = admit.inspect_database(path)
+            self.assertTrue(snap["settings_empty"])
+            self.assertFalse(snap["settings_ok"])
+            self.assertEqual(snap["settings_row_count"], 0)
+            result = admit.admit_upgrade_schema(
+                installed_version="2.33",
+                candidate_version="2.37",
+                database_paths=[path],
+            )
+            self.assertEqual(result["decision"], "GO")
+            self.assertTrue(result["authorized_migration"])
+            mig = result["databases"][0]["migration"]
+            self.assertTrue(mig["settings_initialized"])
+            self.assertIs(mig["after_emergency_stop"], False)
+            # Live DB unchanged by admission copy verification.
+            live = admit.inspect_database(path)
+            self.assertTrue(live["settings_empty"])
+            applied = admit.apply_authorized_schema_migration(path)
+            self.assertEqual(applied["settings"]["action"], "initialized")
+            after = admit.inspect_database(path)
+            self.assertTrue(after["settings_ok"])
+            self.assertFalse(after["settings_empty"])
+            self.assertIs(after["emergency_stop"], False)
+            self.assertEqual(after["missing_v237_ledgers"], [])
+
+    def test_empty_settings_rejected_when_already_on_v237(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "history.db"
+            with sqlite3.connect(path) as db:
+                db.execute(
+                    "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+                )
+            with self.assertRaisesRegex(ValueError, "resolver_settings_empty_on_v237"):
+                admit.admit_upgrade_schema(
+                    installed_version="2.37",
+                    candidate_version="2.37",
+                    database_paths=[path],
+                )
+
+    def test_initialize_never_clears_engaged_stop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = self._db(folder, with_ledgers=False, stop=True)
+            out = admit.initialize_legacy_resolver_settings(db)
+            self.assertEqual(out["action"], "unchanged")
+            self.assertTrue(out["emergency_stop"])
+            with sqlite3.connect(db) as conn:
+                raw = conn.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()[0]
+            self.assertTrue(json.loads(raw)["emergency_stop"])
+
 
 if __name__ == "__main__":
     unittest.main()
