@@ -520,6 +520,59 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertIn("disable_docker_restarts_for_quiescence", src)
         self.assertIn("restore_docker_permanent_restart_policies", src)
 
+    def test_enrolled_ids_include_extra_quiescence_docker_targets(self):
+        extra = "c" * 64
+        self.config["quiescence_targets"].append({"kind": "docker", "id": extra})
+        ids = DEPLOY.enrolled_docker_container_ids(self.config)
+        self.assertEqual(ids, [self.old_container, extra])
+
+    def test_reconcile_interrupted_deploy_restores_unless_stopped(self):
+        """Codex P1: auto_recovered must restore permanent restart before clearing pending."""
+        plan = self.plan()
+        marker = DEPLOY.pending_path(self.config)
+        original = {
+            key: DEPLOY.digest(value) for key, value in DEPLOY.installed_sources(self.config).items()
+        }
+        marker.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "commit": plan["commit"],
+                    "backup": str(self.base / "backup"),
+                    "original_hashes": original,
+                    "candidate_hashes": original,
+                }
+            ),
+            encoding="utf-8",
+        )
+        marker.chmod(0o600)
+        state = {self.old_container: "no"}
+
+        def inspect(cid):
+            return {
+                "container_id": cid,
+                "status": "exited",
+                "pid": 0,
+                "restart_policy": state[cid],
+                "compose_service": "agent",
+                "compose_project": "infraops-ai",
+                "mounts": [],
+            }
+
+        def update(cid, policy, **_kw):
+            state[cid] = policy
+            return inspect(cid)
+
+        with mock.patch.object(DEPLOY, "_docker_inspect_identity", side_effect=inspect), mock.patch.object(
+            DEPLOY, "docker_update_restart_policy", side_effect=update
+        ):
+            report = DEPLOY.reconcile_interrupted_deploy(self.config)
+
+        self.assertEqual(report["status"], "auto_recovered")
+        self.assertEqual(report["docker_restart_policies_restored"], [self.old_container])
+        self.assertEqual(state[self.old_container], "unless-stopped")
+        self.assertFalse(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

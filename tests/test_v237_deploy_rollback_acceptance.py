@@ -119,6 +119,16 @@ class V237DeployRollbackAcceptanceTests(unittest.TestCase):
         patcher = mock.patch.object(DEPLOY, "observe_quiescence")
         self.quiescence = patcher.start()
         self.addCleanup(patcher.stop)
+        disable_patcher = mock.patch.object(
+            DEPLOY, "disable_docker_restarts_for_quiescence", return_value=[]
+        )
+        restore_patcher = mock.patch.object(
+            DEPLOY, "restore_docker_permanent_restart_policies", return_value=[]
+        )
+        disable_patcher.start()
+        restore_patcher.start()
+        self.addCleanup(disable_patcher.stop)
+        self.addCleanup(restore_patcher.stop)
 
     def git(self, *args):
         return subprocess.run(
