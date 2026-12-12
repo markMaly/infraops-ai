@@ -1,0 +1,671 @@
+"""V2.38 F1 — Hybrid AI Engine.
+
+Unifies provider selection, complexity routing, GPU detection, health,
+token/cost budgets, context compression, structured validation, caching,
+and historical incident knowledge retrieval.
+
+Does not authorize mutations. Cloud-only without GPU remains fully supported.
+Never invents telemetry or evidence.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .adaptive_routing import AI_MODES, adaptive_route, adaptive_report_valid
+from .architecture.ai_providers import (
+    ALL_PROVIDER_KINDS,
+    build_cloud_provider,
+    build_local_provider,
+    normalize_cloud_provider,
+    normalize_local_provider,
+    provider_allows_transport,
+    provider_matrix,
+    validate_ai_config_block,
+)
+from .chat_extensions import attempt_parse_decision_artifact
+from .incident_retrieval import retrieve_related_incidents, symptom_concepts
+
+COMPLEXITY_LEVELS = frozenset({"trivial", "standard", "complex", "critical"})
+CACHE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hybrid_ai_cache (
+  cache_key TEXT PRIMARY KEY,
+  mode TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  response TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  created REAL NOT NULL,
+  expires REAL NOT NULL
+)
+"""
+USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hybrid_ai_token_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT,
+  backend TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  prompt_tokens INTEGER NOT NULL,
+  completion_tokens INTEGER NOT NULL,
+  estimated_usd REAL NOT NULL,
+  created REAL NOT NULL
+)
+"""
+
+# Rough USD estimates for budget dashboards (operator guidance, not invoice).
+_TOKEN_USD = {
+    "local": 0.0,
+    "cloud": 0.000002,
+    "null": 0.0,
+    "deterministic": 0.0,
+}
+
+
+@dataclass(frozen=True)
+class HybridAiSelection:
+    mode: str
+    stage: str
+    backends: tuple[str, ...]
+    reason: str
+    local_provider: str
+    cloud_provider: str
+    complexity: str
+    gpu_available: bool | None
+    cloud_only_without_gpu: bool
+
+
+@dataclass
+class HybridAiBudget:
+    daily_usd: float = 1.0
+    monthly_usd: float = 10.0
+    daily_spent: float = 0.0
+    monthly_spent: float = 0.0
+    daily_remaining: float = 1.0
+    monthly_remaining: float = 10.0
+    blocked: bool = False
+    authority: str = "none"
+
+
+@dataclass
+class HybridAiEngineResult:
+    ok: bool
+    report: str | None
+    backend: str | None
+    provider: str | None
+    selection: HybridAiSelection
+    evidence_class: str
+    structured: dict[str, Any] | None = None
+    cache_hit: bool = False
+    related_incidents: list[dict[str, Any]] = field(default_factory=list)
+    requires_safety_validation: bool = True
+    invented_data: bool = False
+    authority: str = "none"
+    reason: str | None = None
+
+
+def detect_gpu_availability(observation: dict | None = None) -> bool | None:
+    """Return True/False when observed, None when unknown — never invent a GPU."""
+    if observation is None:
+        env = os.environ.get("INFRAOPS_AI_GPU_OBSERVED", "").strip().lower()
+        if env in ("1", "true", "yes"):
+            return True
+        if env in ("0", "false", "no"):
+            return False
+        return None
+    if not isinstance(observation, dict):
+        return None
+    identity = observation.get("gpu_identity")
+    if isinstance(identity, str) and identity.strip():
+        return True
+    present = observation.get("gpu_present")
+    if present is True or present is False:
+        return present
+    vram = observation.get("vram_gb")
+    if type(vram) in (int, float) and vram > 0:
+        return True
+    return None
+
+
+def classify_complexity(incident: dict | None, prompt: str | None = None) -> str:
+    """Heuristic complexity for routing — advisory only, not authority."""
+    text_parts: list[str] = []
+    if isinstance(prompt, str):
+        text_parts.append(prompt.lower())
+    labels = {}
+    if isinstance(incident, dict):
+        labels = incident.get("labels") if isinstance(incident.get("labels"), dict) else {}
+        for key in ("alertname", "service", "job", "summary", "description"):
+            value = labels.get(key) if key in labels else incident.get(key)
+            if isinstance(value, str):
+                text_parts.append(value.lower())
+        severity = str(labels.get("severity") or incident.get("severity") or "").lower()
+        if severity in ("critical", "fatal", "p1"):
+            return "critical"
+    blob = " ".join(text_parts)
+    concepts = set(symptom_concepts(labels)) if labels else set()
+    if any(tok in blob for tok in ("cascade", "multi-site", "malachov", "blast radius", "outage")):
+        return "critical"
+    if len(concepts) >= 3 or any(tok in blob for tok in ("root cause", "correlate", "topology")):
+        return "complex"
+    if len(blob) < 80 and len(concepts) <= 1:
+        return "trivial"
+    return "standard"
+
+
+def complexity_prefers_cloud(complexity: str, gpu_available: bool | None) -> bool:
+    if complexity in ("complex", "critical"):
+        return True
+    if complexity == "standard" and gpu_available is False:
+        return True
+    return False
+
+
+def select_backends(
+    *,
+    mode: str | None = None,
+    stage: str = "analysis",
+    incident: dict | None = None,
+    prompt: str | None = None,
+    local_configured: bool | None = None,
+    cloud_configured: bool | None = None,
+    gpu_observation: dict | None = None,
+    local_provider: str | None = None,
+    cloud_provider: str | None = None,
+) -> HybridAiSelection:
+    resolved_mode = (mode or os.environ.get("INFRAOPS_AI_MODE") or "cloud_only").strip().lower()
+    if resolved_mode not in AI_MODES:
+        raise ValueError(f"invalid_ai_mode:{resolved_mode}")
+    local_kind = normalize_local_provider(local_provider)
+    cloud_kind = normalize_cloud_provider(cloud_provider)
+    gpu = detect_gpu_availability(gpu_observation)
+    complexity = classify_complexity(incident, prompt)
+
+    if local_configured is None:
+        local_configured = bool(os.environ.get("INFRAOPS_LOCAL_AI_URL", "").strip()) and provider_allows_transport(
+            local_kind
+        )
+    if cloud_configured is None:
+        cloud_configured = bool(
+            os.environ.get("OPENAI_API_KEY", "").strip()
+            or os.path.exists("/run/secrets/openai")
+        ) and provider_allows_transport(cloud_kind)
+
+    # Cloud-only without GPU must keep working even when local URL is unset.
+    if resolved_mode == "cloud_only":
+        local_configured = False
+    if resolved_mode == "offline":
+        local_configured = False
+        cloud_configured = False
+
+    supported = bool(incident and isinstance(incident, dict) and incident.get("supported") is True)
+    known = bool(incident and isinstance(incident, dict) and incident.get("known") is True)
+
+    # Complexity may prefer cloud-first when mode allows adaptive ordering.
+    route_mode = resolved_mode
+    if resolved_mode in ("hybrid", "local_first") and complexity_prefers_cloud(complexity, gpu) and cloud_configured:
+        route_mode = "cloud_first"
+
+    decision = adaptive_route(
+        route_mode,
+        stage,
+        supported,
+        known,
+        bool(local_configured),
+        bool(cloud_configured),
+    )
+    reason = decision["reason"]
+    if route_mode != resolved_mode:
+        reason = f"{reason}+complexity_{complexity}"
+    return HybridAiSelection(
+        mode=resolved_mode,
+        stage=stage,
+        backends=tuple(decision["backends"]),
+        reason=reason,
+        local_provider=local_kind,
+        cloud_provider=cloud_kind,
+        complexity=complexity,
+        gpu_available=gpu,
+        cloud_only_without_gpu=resolved_mode == "cloud_only" and gpu is not True,
+    )
+
+
+def compress_context(text: str, *, max_chars: int = 6000) -> str:
+    """Deterministic context compression — drop redundancy, never invent facts."""
+    if not isinstance(text, str):
+        raise ValueError("context_not_string")
+    cleaned = re.sub(r"[ \t]+", " ", text)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    head = cleaned[: max_chars // 2]
+    tail = cleaned[-(max_chars // 2) :]
+    return f"{head}\n\n…[compressed {len(cleaned) - max_chars} chars]…\n\n{tail}"
+
+
+def validate_structured_response(report: str, *, stage: str | None = None) -> dict[str, Any]:
+    """Validate advisory responses; structured artifacts remain non-authoritative."""
+    if not adaptive_report_valid(report):
+        return {
+            "valid": False,
+            "reason": "report_invalid",
+            "artifact": None,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    artifact = attempt_parse_decision_artifact(report, stage=stage)
+    if artifact is None:
+        return {
+            "valid": True,
+            "reason": "unstructured_ok",
+            "artifact": None,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    confidence = artifact.get("confidence")
+    if type(confidence) not in (int, float) or not 0.0 <= float(confidence) <= 1.0:
+        return {
+            "valid": False,
+            "reason": "artifact_confidence_invalid",
+            "artifact": artifact,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    if artifact.get("authorize_mutation") is True or artifact.get("execute") is True:
+        return {
+            "valid": False,
+            "reason": "artifact_must_not_authorize_mutation",
+            "artifact": artifact,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    return {
+        "valid": True,
+        "reason": "artifact_ok",
+        "artifact": artifact,
+        "requires_safety_validation": True,
+        "authority": "none",
+    }
+
+
+def _cache_key(mode: str, stage: str, prompt: str, provider: str) -> str:
+    material = json.dumps(
+        {"mode": mode, "stage": stage, "provider": provider, "prompt": prompt},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def cache_get(database: str, key: str, *, now: float | None = None) -> str | None:
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db:
+        db.execute(CACHE_SCHEMA)
+        row = db.execute(
+            "SELECT response, expires FROM hybrid_ai_cache WHERE cache_key=?",
+            (key,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[1] < now:
+            db.execute("DELETE FROM hybrid_ai_cache WHERE cache_key=?", (key,))
+            db.commit()
+            return None
+        return row[0]
+
+
+def cache_put(
+    database: str,
+    key: str,
+    *,
+    mode: str,
+    stage: str,
+    response: str,
+    provider: str,
+    ttl_seconds: int = 900,
+    now: float | None = None,
+) -> None:
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(CACHE_SCHEMA)
+        db.execute(
+            "INSERT OR REPLACE INTO hybrid_ai_cache VALUES (?,?,?,?,?,?,?)",
+            (key, mode, stage, response, provider, now, now + max(60, ttl_seconds)),
+        )
+
+
+def record_token_usage(
+    database: str,
+    *,
+    session: str | None,
+    backend: str,
+    provider: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    now: float | None = None,
+) -> float:
+    if type(prompt_tokens) is not int or prompt_tokens < 0 or prompt_tokens > 2_000_000:
+        raise ValueError("invalid_prompt_tokens")
+    if type(completion_tokens) is not int or completion_tokens < 0 or completion_tokens > 2_000_000:
+        raise ValueError("invalid_completion_tokens")
+    rate = _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
+    estimated = round((prompt_tokens + completion_tokens) * rate, 8)
+    now = time.time() if now is None else now
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(USAGE_SCHEMA)
+        db.execute(
+            "INSERT INTO hybrid_ai_token_usage "
+            "(session,backend,provider,prompt_tokens,completion_tokens,estimated_usd,created) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (session, backend, provider, prompt_tokens, completion_tokens, estimated, now),
+        )
+    return estimated
+
+
+def budget_dashboard(
+    database: str,
+    *,
+    daily_limit: float = 1.0,
+    monthly_limit: float = 10.0,
+    now: float | None = None,
+) -> HybridAiBudget:
+    now = time.time() if now is None else now
+    day_start = now - (now % 86400)
+    # Approximate month window as last 30 days for hermetic installs.
+    month_start = now - 30 * 86400
+    with closing(sqlite3.connect(database)) as db:
+        db.execute(USAGE_SCHEMA)
+        daily = db.execute(
+            "SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage WHERE created>=?",
+            (day_start,),
+        ).fetchone()[0]
+        monthly = db.execute(
+            "SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage WHERE created>=?",
+            (month_start,),
+        ).fetchone()[0]
+    daily = float(daily or 0.0)
+    monthly = float(monthly or 0.0)
+    blocked = daily >= daily_limit or monthly >= monthly_limit
+    return HybridAiBudget(
+        daily_usd=float(daily_limit),
+        monthly_usd=float(monthly_limit),
+        daily_spent=daily,
+        monthly_spent=monthly,
+        daily_remaining=max(0.0, float(daily_limit) - daily),
+        monthly_remaining=max(0.0, float(monthly_limit) - monthly),
+        blocked=blocked,
+        authority="none",
+    )
+
+
+def provider_health_snapshot(probes: dict | None = None) -> dict[str, Any]:
+    """Normalize health probes; missing backends are unknown, not fabricated healthy."""
+    probes = probes if isinstance(probes, dict) else {}
+    out: dict[str, Any] = {"schema": 1, "backends": {}, "authority": "none", "invented_data": False}
+    for name in ("local", "cloud"):
+        row = probes.get(name)
+        if not isinstance(row, dict):
+            out["backends"][name] = {"status": "unknown", "observed": None}
+            continue
+        status = row.get("status")
+        out["backends"][name] = {
+            "status": status if isinstance(status, str) else "unknown",
+            "observed": row.get("observed") if type(row.get("observed")) in (int, float) else None,
+            "latency_ms": row.get("latency_ms")
+            if type(row.get("latency_ms")) in (int, float)
+            else None,
+            "error_type": row.get("error_type") if isinstance(row.get("error_type"), str) else None,
+        }
+    return out
+
+
+def retrieve_incident_knowledge(
+    database: str | None,
+    labels: dict | None,
+    fingerprint: str | None = None,
+    *,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    if not database or not isinstance(labels, dict):
+        return []
+    try:
+        return retrieve_related_incidents(database, labels, fingerprint or "", limit=limit)
+    except (TypeError, ValueError, sqlite3.Error, OSError):
+        return []
+
+
+def run_hybrid_ai(
+    *,
+    prompt: str,
+    stage: str = "analysis",
+    mode: str | None = None,
+    incident: dict | None = None,
+    database: str | None = None,
+    local_call: Callable[[str], str] | None = None,
+    cloud_call: Callable[[str], str] | None = None,
+    local_configured: bool | None = None,
+    cloud_configured: bool | None = None,
+    gpu_observation: dict | None = None,
+    health_probes: dict | None = None,
+    use_cache: bool = True,
+    session: str | None = None,
+    daily_budget: float = 1.0,
+    monthly_budget: float = 10.0,
+    now: float | None = None,
+) -> HybridAiEngineResult:
+    """Execute one advisory Hybrid AI turn with safety invariants intact."""
+    now = time.time() if now is None else now
+    if not isinstance(prompt, str) or not 1 <= len(prompt) <= 100_000:
+        raise ValueError("invalid_prompt")
+    compressed = compress_context(prompt)
+    selection = select_backends(
+        mode=mode,
+        stage=stage,
+        incident=incident,
+        prompt=compressed,
+        local_configured=local_configured if local_configured is not None else bool(local_call),
+        cloud_configured=cloud_configured if cloud_configured is not None else bool(cloud_call),
+        gpu_observation=gpu_observation,
+    )
+    labels = incident.get("labels") if isinstance(incident, dict) else None
+    related = retrieve_incident_knowledge(
+        database,
+        labels if isinstance(labels, dict) else {},
+        (incident or {}).get("fingerprint") if isinstance(incident, dict) else None,
+    )
+
+    if database:
+        budget = budget_dashboard(
+            database, daily_limit=daily_budget, monthly_limit=monthly_budget, now=now
+        )
+        if budget.blocked and selection.backends:
+            return HybridAiEngineResult(
+                ok=False,
+                report=None,
+                backend=None,
+                provider=None,
+                selection=selection,
+                evidence_class="hermetic",
+                related_incidents=related,
+                reason="budget_exceeded",
+            )
+
+    health = provider_health_snapshot(health_probes)
+    callers = {
+        "local": (local_call, selection.local_provider, build_local_provider(selection.local_provider)),
+        "cloud": (cloud_call, selection.cloud_provider, build_cloud_provider(selection.cloud_provider)),
+    }
+
+    if not selection.backends:
+        return HybridAiEngineResult(
+            ok=False,
+            report=None,
+            backend=None,
+            provider=None,
+            selection=selection,
+            evidence_class="hermetic",
+            related_incidents=related,
+            reason="no_available_backend",
+        )
+
+    last_reason = "backend_failed"
+    for backend in selection.backends:
+        call, provider_kind, provider_obj = callers[backend]
+        probe = health["backends"].get(backend) or {}
+        if probe.get("status") in ("circuit_open", "unauthorized_endpoint"):
+            last_reason = f"{backend}_circuit_open"
+            continue
+        if call is None or not provider_allows_transport(provider_kind):
+            last_reason = f"{backend}_unavailable"
+            continue
+        cache_key = None
+        if use_cache and database:
+            cache_key = _cache_key(selection.mode, stage, compressed, provider_kind)
+            hit = cache_get(database, cache_key, now=now)
+            if hit is not None:
+                validation = validate_structured_response(hit, stage=stage)
+                return HybridAiEngineResult(
+                    ok=validation["valid"],
+                    report=hit,
+                    backend=backend,
+                    provider=provider_kind,
+                    selection=selection,
+                    evidence_class="hermetic",
+                    structured=validation.get("artifact"),
+                    cache_hit=True,
+                    related_incidents=related,
+                    reason="cache_hit" if validation["valid"] else validation["reason"],
+                )
+        try:
+            report = call(compressed)
+        except Exception as exc:  # noqa: BLE001 — advisory path fail-closed per backend
+            last_reason = f"{backend}_{type(exc).__name__}"
+            continue
+        validation = validate_structured_response(report if isinstance(report, str) else "", stage=stage)
+        if not validation["valid"]:
+            last_reason = validation["reason"]
+            continue
+        # Keep recommendation object for safety assertion surface.
+        _ = provider_obj.recommend(incident or {}, knowledge={"related": related})
+        if database and cache_key:
+            cache_put(
+                database,
+                cache_key,
+                mode=selection.mode,
+                stage=stage,
+                response=report,
+                provider=provider_kind,
+                now=now,
+            )
+            prompt_tokens = max(1, len(compressed) // 4)
+            completion_tokens = max(1, len(report) // 4)
+            record_token_usage(
+                database,
+                session=session,
+                backend=backend,
+                provider=provider_kind,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                now=now,
+            )
+        return HybridAiEngineResult(
+            ok=True,
+            report=report,
+            backend=backend,
+            provider=provider_kind,
+            selection=selection,
+            evidence_class="hermetic",
+            structured=validation.get("artifact"),
+            related_incidents=related,
+            reason=selection.reason,
+        )
+
+    return HybridAiEngineResult(
+        ok=False,
+        report=None,
+        backend=None,
+        provider=None,
+        selection=selection,
+        evidence_class="hermetic",
+        related_incidents=related,
+        reason=last_reason,
+    )
+
+
+def hybrid_ai_engine_snapshot(
+    *,
+    mode: str | None = None,
+    gpu_observation: dict | None = None,
+    health_probes: dict | None = None,
+    database: str | None = None,
+    ai_config: dict | None = None,
+) -> dict[str, Any]:
+    """Operator-facing engine status for command center / settings."""
+    errors = validate_ai_config_block(ai_config)
+    try:
+        selection = select_backends(mode=mode, gpu_observation=gpu_observation)
+        selection_payload = {
+            "mode": selection.mode,
+            "backends": list(selection.backends),
+            "reason": selection.reason,
+            "local_provider": selection.local_provider,
+            "cloud_provider": selection.cloud_provider,
+            "complexity": selection.complexity,
+            "gpu_available": selection.gpu_available,
+            "cloud_only_without_gpu": selection.cloud_only_without_gpu,
+        }
+    except ValueError as exc:
+        selection_payload = {"error": str(exc)}
+    budget = None
+    if database:
+        budget_obj = budget_dashboard(database)
+        budget = {
+            "daily_usd": budget_obj.daily_usd,
+            "monthly_usd": budget_obj.monthly_usd,
+            "daily_spent": budget_obj.daily_spent,
+            "monthly_spent": budget_obj.monthly_spent,
+            "daily_remaining": budget_obj.daily_remaining,
+            "monthly_remaining": budget_obj.monthly_remaining,
+            "blocked": budget_obj.blocked,
+        }
+    return {
+        "schema": 1,
+        "feature": "F1",
+        "matrix": provider_matrix(),
+        "selection": selection_payload,
+        "health": provider_health_snapshot(health_probes),
+        "budget": budget,
+        "config_errors": errors,
+        "providers": sorted(ALL_PROVIDER_KINDS),
+        "safety": {
+            "recommendations_authorize_mutation": False,
+            "requires_safety_validation": True,
+            "physical_writes": False,
+        },
+        "authority": "none",
+        "invented_data": False,
+    }
+
+
+def ensure_hybrid_ai_schema(database: str) -> dict[str, Any]:
+    """Idempotent DB migration for V2.38 Hybrid AI tables."""
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(CACHE_SCHEMA)
+        db.execute(USAGE_SCHEMA)
+        tables = {
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN ('hybrid_ai_cache','hybrid_ai_token_usage')"
+            )
+        }
+    return {
+        "ok": tables == {"hybrid_ai_cache", "hybrid_ai_token_usage"},
+        "tables": sorted(tables),
+        "authority": "none",
+    }
