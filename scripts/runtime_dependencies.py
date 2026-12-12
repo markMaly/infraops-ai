@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import sys
 from dataclasses import dataclass
 
@@ -223,7 +224,9 @@ def start_prepared_agent(config, prepared, *, run):
          "docker_promote_verified_image", timeout=30)
     for argv in config["start_commands"]:
         if len(argv) > 3 and argv[0] in ("docker", DOCKER) and argv[1] == "compose" and "up" in argv:
-            command = prepared.compose_up
+            command = tuple(arg for arg in argv if arg != "--build")
+            if "--no-build" not in command:
+                command = (*command[:-1], "--no-build", "--pull", "never", command[-1])
         else:
             command = argv
         _run(run, list(command), "candidate_service_start",
@@ -236,3 +239,139 @@ def verify_started_image(container_id, prepared, *, run):
                   "docker_started_image_inspect", timeout=15).decode().strip()
     if actual != prepared.image_id:
         raise RuntimeDependencyError("docker_started_image_mismatch")
+
+
+def _trusted_private_parent(path):
+    if path.resolve() != path:
+        raise RuntimeDependencyError("runtime_path_symlink")
+    for parent in (path, *path.parents):
+        if not parent.exists():
+            continue
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeDependencyError("runtime_parent_untrusted")
+
+
+def _secure_database(path):
+    _trusted_private_parent(path.parent)
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        item = Path(str(path) + suffix)
+        try:
+            fd = os.open(item, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            if suffix:
+                continue
+            raise
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0:
+                raise RuntimeDependencyError("database_file_untrusted")
+            os.fchmod(stream.fileno(), 0o600)
+    os.chmod(path.parent, 0o700)
+
+
+def _merge_env(path, assignments, atomic_write):
+    lines = []
+    if path.exists() or path.is_symlink():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise RuntimeDependencyError("runtime_env_untrusted")
+        lines = [line for line in path.read_text().splitlines()
+                 if line.strip().partition("=")[0].strip() not in assignments]
+    lines.extend(key + "=" + value for key, value in sorted(assignments.items()))
+    atomic_write(path, ("\n".join(lines) + "\n").encode())
+
+
+def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, *, run, atomic_write):
+    """Apply managed NUC settings only while services are quiescent.
+
+    Keep existing Compose volumes and env files. Add a dedicated override rather
+    than rewriting the user's Compose YAML. The override is also used on future
+    deployments; it contains no secret material.
+    """
+    if not re.fullmatch(r"[a-f0-9]{40}", commit or ""):
+        raise RuntimeDependencyError("runtime_release_invalid")
+    if os.geteuid() != 0:
+        raise RuntimeDependencyError("runtime_root_required")
+    root = Path(config["command_cwd"]).resolve()
+    dbs = config.get("database_paths") or []
+    if len(dbs) != 1 or Path(dbs[0]) != root / "data/history.db":
+        raise RuntimeDependencyError("runtime_database_layout_unsupported")
+    db = Path(dbs[0])
+    row = config["process_identity"]["executor"]
+    if row["kind"] != "systemd":
+        raise RuntimeDependencyError("runtime_executor_layout_unsupported")
+    unit = row["unit"]
+    user = _run(run, ["/usr/bin/systemctl", "show", "-p", "User", "--value", unit],
+                "executor_user", timeout=10).decode().strip()
+    if user not in ("", "root"):
+        raise RuntimeDependencyError("runtime_executor_uid_unsupported")
+    agent = config["process_identity"]["agent"]
+    service = agent["compose_service"]
+    original = json.loads(_run(run, [*prepared.compose_prefix, "config", "--format", "json"],
+                               "runtime_compose_config", cwd=str(root), timeout=30))
+    spec = original["services"][service]
+    if str(spec.get("user") or "0") not in ("0", "0:0", "root"):
+        raise RuntimeDependencyError("runtime_agent_uid_unsupported")
+    if not any(v.get("type") == "bind" and v.get("source") == str(db.parent)
+               and v.get("target") == "/data" and not v.get("read_only")
+               for v in spec.get("volumes", []) if isinstance(v, dict)):
+        raise RuntimeDependencyError("runtime_database_mount_missing")
+    _trusted_private_parent(agent_env.parent)
+    agent_env.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    executor_env = agent_env.with_name("executor.env")
+    dropdir = Path("/etc/systemd/system") / (unit + ".d")
+    _trusted_private_parent(dropdir)
+    dropdir.mkdir(mode=0o755, exist_ok=True)
+    dropin = dropdir / "zz-executor-runtime.conf"
+    # Preserve the existing start/stop Compose configuration. The generated
+    # file is appended to the actual commands used for every subsequent start.
+    override = root / "compose.infraops-runtime.json"
+    files = (agent_env, executor_env, dropin, override)
+    for index, item in enumerate(files):
+        if item.exists() or item.is_symlink():
+            info = item.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+                raise RuntimeDependencyError("runtime_config_untrusted")
+            atomic_write(Path(backup) / ("runtime-config-%s.bak" % index), item.read_bytes())
+    # Only add a config mount when absent. Existing mounts are otherwise untouched.
+    mounts = spec.get("volumes", [])
+    if not any(v.get("source") == str(prod_config) and v.get("target") == str(prod_config)
+               and v.get("read_only") for v in mounts if isinstance(v, dict)):
+        raise RuntimeDependencyError("runtime_production_config_mount_missing")
+    base = {"INFRAOPS_OPERATING_MODE": "shadow", "INFRAOPS_ALLOW_PHYSICAL_WRITES": "0",
+            "INFRAOPS_PRODUCTION_CONFIG": str(prod_config), "INFRAOPS_AI_CLOUD_PROVIDER": "openai",
+            "INFRAOPS_AI_LOCAL_PROVIDER": "null", "INFRAOPS_DEPLOYED_COMMIT": commit,
+            "INFRAOPS_AGENT_DATABASE_UID": "0"}
+    _secure_database(db)
+    _merge_env(agent_env, {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"}, atomic_write)
+    _merge_env(executor_env, {**base, "INFRAOPS_AGENT_STOP_DATABASE": str(db)}, atomic_write)
+    atomic_write(dropin, ("[Service]\nEnvironmentFile=" + str(executor_env) +
+                         "\nUMask=0077\n").encode())
+    # Explicit non-secret environment wins over stale Compose env_file values.
+    desired = {"services": {service: {"pids_limit": max(prepared.pids_limit, int(spec.get("pids_limit") or 0)),
+                "mem_limit": max(prepared.memory_limit, int(spec.get("mem_limit") or 0)),
+                "environment": {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"},
+                "command": ["python", "app.py"]}}}
+    # SQLite sidecars inherit the secured database's mode. Preserve bounded
+    # resources; do not disable seccomp, caps, or the container sandbox.
+    atomic_write(override, json.dumps(desired, indent=2).encode())
+    prefix = list(prepared.compose_prefix)
+    if str(override) not in prefix:
+        prefix += ["-f", str(override)]
+    _run(run, [*prefix, "config", "--quiet"], "runtime_compose_validate", cwd=str(root), timeout=30)
+    _run(run, ["/usr/bin/systemctl", "daemon-reload"], "runtime_systemd_reload", timeout=30)
+    effective = _run(run, ["/usr/bin/systemctl", "show", "-p", "EnvironmentFiles", "--value", unit],
+                     "runtime_executor_env_verify", timeout=10).decode()
+    if not effective.strip().splitlines()[-1].startswith(str(executor_env) + " "):
+        raise RuntimeDependencyError("runtime_executor_env_order")
+    # Persist the override in the existing command list, not in unrelated Compose services.
+    for key in ("start_commands", "stop_commands"):
+        for i, argv in enumerate(config[key]):
+            if len(argv) > 2 and argv[0] in ("docker", DOCKER) and argv[1] == "compose":
+                action = "up" if key == "start_commands" else "stop"
+                if action in argv and str(override) not in argv:
+                    idx = argv.index(action)
+                    config[key][i] = [*argv[:idx], "-f", str(override), *argv[idx:]]
+    return tuple([*prefix, "up", "-d", "--force-recreate", "--no-deps", "--no-build",
+                  "--pull", "never", service])
