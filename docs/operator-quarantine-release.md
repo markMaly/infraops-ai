@@ -82,6 +82,25 @@ extra claims are rejected. The sequence moves to `blocked`, which clears the
 forward write quarantine. Tokens and history are preserved; previously claimed
 operations are never authorized for replay.
 
+## DNS recovery release
+
+Use this only when offline DNS acceptance reports
+`evidence=CONSISTENT_UNAUTHENTICATED` / `release_candidate=true` for the exact
+role and dispatch. Orphaned fences and interrupted attempts remain blocked.
+
+```bash
+python -m resolver.reconciliation_cli release-dns \
+  --role dns1 \
+  --dispatch <64-hex> \
+  --reason verified_consistent_unauthenticated \
+  --evidence INFRA-123 \
+  --remote-quiescence-reviewed
+```
+
+A durable `dns_operator_release` row is appended with fencing token, recovery
+generation, verification digest, authority and evidence. History tables are
+never deleted. The same dispatch cannot be reserved again.
+
 ## Safety rules
 
 - Root interactive TTY is required.

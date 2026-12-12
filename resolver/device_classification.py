@@ -1,4 +1,6 @@
 """F69: classify network hosts from enrolled evidence without privileged auto-enrollment."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -166,6 +168,13 @@ def classify_evidence(row, enrolled=None):
 
 
 def device_classification_collect(database, observations, enrollment=None, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     enrolled = device_classification_enrollment(enrollment or [])
     if not isinstance(observations, list) or len(observations) > 5000:
@@ -243,9 +252,9 @@ def device_classification_worker():
         try:
             if os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_ENABLED") == "1":
                 # Observations are supplied by enrolled collectors; empty batch keeps table stable.
-                observations = json.loads(os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_OBSERVATIONS", "[]"))
+                observations = live_payload_or_skip("INFRAOPS_DEVICE_CLASSIFICATION_TEST_INJECT", "INFRAOPS_DEVICE_CLASSIFICATION_OBSERVATIONS", "[]")
                 enrollment = json.loads(os.environ.get("INFRAOPS_DEVICE_CLASSIFICATION_ENROLLMENT", "[]"))
                 device_classification_collect(DB, observations, enrollment)
         except Exception as exc:
-            print("Device classification:", type(exc).__name__, flush=True)
+            log_worker_failure('device_classification', exc)
         time.sleep(120)

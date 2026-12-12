@@ -1,4 +1,6 @@
 """F152: verify management path independence before network modifications."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 import json
 import re
 import sqlite3
@@ -55,19 +57,37 @@ def gate_network_modification(enrollment, proposed_change, path_status=None):
     if kind not in DEP_KINDS or not isinstance(name, str) or not _ID.fullmatch(name):
         raise ValueError("Invalid change target")
     path_status = path_status if isinstance(path_status, dict) else {}
+    # BUG-212/244: empty graph or missing freshness flags cannot authorize changes.
+    has_deps = len(spec["depends_on"]) > 0
+    graph_complete = path_status.get("graph_complete") is True
+    graph_fresh = path_status.get("graph_fresh") is True
     affects = any(d["kind"] == kind and d["name"] == name for d in spec["depends_on"])
     oob_ok = spec["oob_path"] is True and path_status.get("oob_available") is True
-    independent = path_status.get("independent_recovery") is True or oob_ok
-    blocked = affects and not independent
+    # Independent recovery must be an explicit boolean True from verified enrolled path.
+    independent_flag = path_status.get("independent_recovery")
+    independent = (independent_flag is True and path_status.get("independent_path_verified") is True) or oob_ok
+    if not has_deps or not graph_complete or not graph_fresh:
+        blocked, reason = True, "management_graph_incomplete_or_stale"
+    elif independent_flag is not None and type(independent_flag) is not bool:
+        blocked, reason = True, "independent_recovery_unverified"
+    elif independent_flag is True and path_status.get("independent_path_verified") is not True and not oob_ok:
+        # Asserted independent_recovery without verified enrolled path evidence.
+        blocked, reason = True, "independent_recovery_unverified"
+    elif affects and not independent:
+        blocked, reason = True, "would_disconnect_executor"
+    else:
+        blocked, reason = False, None
     return {
         "executor_id": eid,
         "management_device": spec["management_device"],
         "change_affects_management_path": affects,
         "oob_path_enrolled": spec["oob_path"],
         "oob_available": path_status.get("oob_available") is True if spec["oob_path"] else None,
-        "independent_recovery": independent,
+        "independent_recovery": independent if independent_flag is True or oob_ok else False,
+        "graph_complete": graph_complete,
+        "graph_fresh": graph_fresh,
         "allowed": not blocked,
-        "reason": "would_disconnect_executor" if blocked else None,
+        "reason": reason,
         "authority": "none",
         "automatic_write": False,
     }
@@ -80,10 +100,14 @@ def mikrotik_management_path_collect(database, enrollment, proposed_change, path
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_management_path_latest (executor_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
         prior = db.execute(
-            "SELECT observed FROM mikrotik_management_path_latest WHERE executor_id=?", (result["executor_id"],)
+            "SELECT observed,result FROM mikrotik_management_path_latest WHERE executor_id=?", (result["executor_id"],)
         ).fetchone()
+        # REM-007 class: monotonic skip must return durable snapshot, not discarded payload.
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"executor_id": result.get("executor_id"), "allowed": False, "authority": "none", "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO mikrotik_management_path_latest VALUES (?,?,?)",
             (result["executor_id"], now, json.dumps(result)),
@@ -102,8 +126,12 @@ def mikrotik_management_path_snapshot(database, now=None):
     executors = []
     for eid, stamp, raw in rows:
         value = json.loads(raw)
-        if not -5 <= now - stamp <= 1800:
+        if not -5 <= now - stamp <= 120:
             value["status"] = "stale"
+            value["allowed"] = False
+            value["graph_fresh"] = False
+            value["independent_recovery"] = False
+            value["reason"] = "management_graph_incomplete_or_stale"
         value["authority"] = "none"
         executors.append({"executor_id": eid, "observed": stamp, **value})
     return {"executors": executors, "authority": "none"}
@@ -114,14 +142,24 @@ def mikrotik_management_path_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_ENABLED") == "1":
-                change = json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_CHANGE", "{}"))
-                if change:
+                # AUD-040: CHANGE/STATUS are live feeds — only under TEST_INJECT.
+                change = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_CHANGE",
+                    "{}",
+                )
+                path_status = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_MGMT_PATH_STATUS",
+                    "{}",
+                )
+                if substantive_payload(change) and path_status is not None:
                     mikrotik_management_path_collect(
                         DB,
-                        json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_ENROLLMENT", "[]")),
+                        env_json("INFRAOPS_MIKROTIK_MGMT_PATH_ENROLLMENT", "[]"),
                         change,
-                        json.loads(os.environ.get("INFRAOPS_MIKROTIK_MGMT_PATH_STATUS", "{}")),
+                        path_status,
                     )
         except Exception as exc:
-            print("MikroTik management path:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_management_path', exc)
         time.sleep(60)

@@ -1,4 +1,5 @@
 """F102: fine-tuning preparation extending training_pipeline — no self-rewriting of safety policies."""
+from .worker_diagnostics import log_worker_failure
 import hashlib
 import json
 import re
@@ -137,5 +138,5 @@ def local_model_finetune_worker():
                     json.loads(os.environ.get("INFRAOPS_LOCAL_MODEL_FINETUNE_PROVENANCE", "{}")),
                 )
         except Exception as exc:
-            print("Local model finetune:", type(exc).__name__, flush=True)
+            log_worker_failure('local_model_finetune', exc)
         time.sleep(600)

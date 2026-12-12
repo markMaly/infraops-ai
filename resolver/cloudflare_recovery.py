@@ -4,6 +4,46 @@ working origin, DNS, TLS or client access.
 """
 import math
 import re
+import time
+
+
+def independent_public_endpoint_verify(observation, *, now=None, max_age=120):
+    """Validate an independent public probe observation. Never authorizes writes."""
+    now = time.time() if now is None else now
+    if not isinstance(observation, dict):
+        raise ValueError("Invalid public endpoint observation")
+    required = {"source", "endpoint", "status", "sample_time"}
+    if not required <= set(observation):
+        raise ValueError("Incomplete public endpoint observation")
+    source = observation["source"]
+    endpoint = observation["endpoint"]
+    status = observation["status"]
+    stamp = observation["sample_time"]
+    if not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", source):
+        raise ValueError("Invalid probe source")
+    if not isinstance(endpoint, str) or not re.fullmatch(r"https://[A-Za-z0-9._:/-]{1,256}", endpoint):
+        raise ValueError("Invalid public endpoint")
+    if status not in ("healthy", "unhealthy", "unknown"):
+        raise ValueError("Invalid public status")
+    if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp < 0:
+        raise ValueError("Invalid sample time")
+    if stamp > now + 5 or now - stamp > max_age:
+        return {
+            "verified": False,
+            "status": "stale_or_future",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    return {
+        "verified": status in ("healthy", "unhealthy"),
+        "status": status,
+        "source": source,
+        "endpoint": endpoint,
+        "sample_time": stamp,
+        "authority": "none",
+        "automatic_write": False,
+    }
+
 
 def cloudflare_recovery_enrollment(entries):
     if not isinstance(entries,list) or len(entries)>12:
@@ -40,7 +80,25 @@ def cloudflare_recovery_diagnose(target,tunnel,probes,now):
     status=row.get("status") if isinstance(row,dict) and row.get("id")==target["tunnel_id"] else None
     if status not in ("healthy","degraded","down","inactive"):
         status="unknown"
-    result={**base,"tunnel_status":status,"origin_status":origin,"dns_status":dns,"tls_status":tls,"public_status":public}
+    public_probe=probes.get(target["public_probe"]) if isinstance(probes,dict) else None
+    public_verify=None
+    if isinstance(public_probe,dict) and isinstance(public_probe.get("endpoint"),str):
+        try:
+            public_verify=independent_public_endpoint_verify(
+                {
+                    "source": target["public_probe"],
+                    "endpoint": public_probe["endpoint"],
+                    "status": public if public in ("healthy","unhealthy") else "unknown",
+                    "sample_time": public_probe.get("sample_time"),
+                },
+                now=now,
+            )
+            if public_verify.get("verified") is not True and public != "unknown":
+                public="unknown"
+        except ValueError:
+            public="unknown"
+            public_verify={"verified":False,"status":"invalid","authority":"none","automatic_write":False}
+    result={**base,"tunnel_status":status,"origin_status":origin,"dns_status":dns,"tls_status":tls,"public_status":public,"public_verify":public_verify}
     if public=="healthy":
         return {**result,"status":"public_access_observed","recommendation":"observe"}
     if origin=="unhealthy":

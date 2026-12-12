@@ -24,31 +24,133 @@ resolver_database = ResolverDatabase()
 
 def resolver_init():
 	with resolver_database.connect(DB) as db:
+		# SQLite DDL is not automatically transactional in legacy Python sqlite3.
+		# Acquire the write reservation before any schema change or backfill.
+		db.execute('BEGIN IMMEDIATE')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_settings (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_cases (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, phase TEXT NOT NULL, generation INTEGER NOT NULL, attempts INTEGER NOT NULL, operation TEXT, next_at REAL NOT NULL, started REAL NOT NULL, attempt_at REAL, grafana TEXT NOT NULL, last_received REAL NOT NULL, detail TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_journal (seq INTEGER PRIMARY KEY, incident TEXT NOT NULL, ts REAL NOT NULL, phase TEXT NOT NULL, data TEXT NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_memory (id TEXT PRIMARY KEY, incident TEXT NOT NULL, fingerprint TEXT NOT NULL, runbook TEXT NOT NULL, evidence TEXT NOT NULL, created REAL NOT NULL)')
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_episodes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, started REAL NOT NULL, ended REAL, outcome TEXT, PRIMARY KEY(incident,generation))')
-		db.execute("INSERT OR IGNORE INTO resolver_episodes SELECT id,generation,fingerprint,started,NULL,NULL FROM resolver_cases")
+		# Backfill only missing episodes. Existing terminal outcomes are immutable.
+		db.execute("""INSERT OR IGNORE INTO resolver_episodes
+			SELECT id,generation,fingerprint,started,
+			CASE WHEN phase IN ('resolved','escalated') THEN MAX(started,last_received) ELSE NULL END,
+			CASE WHEN phase IN ('resolved','escalated') THEN phase ELSE NULL END
+			FROM resolver_cases""")
 		db.execute('CREATE TABLE IF NOT EXISTS resolver_outcomes (incident TEXT NOT NULL, generation INTEGER NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL, operation TEXT, detail TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (incident,generation,outcome))')
+		# Keep hot queries indexed as historical incident volume grows.
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_cases_fingerprint_received ON resolver_cases(fingerprint,last_received DESC)')
+		db.execute("CREATE INDEX IF NOT EXISTS resolver_cases_active_due ON resolver_cases(next_at,id) WHERE phase NOT IN ('resolved','escalated','observing')")
+		db.execute("CREATE INDEX IF NOT EXISTS resolver_cases_firing_started ON resolver_cases(started DESC) WHERE grafana='firing'")
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_journal_incident_phase ON resolver_journal(incident,phase,seq)')
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_outcomes_fingerprint_created ON resolver_outcomes(fingerprint,created DESC)')
+		db.execute('CREATE INDEX IF NOT EXISTS resolver_memory_fingerprint_created ON resolver_memory(fingerprint,created DESC)')
 		# Terminal episode events are enqueued by SQLite in the same transaction,
 		# including startup recovery, supersession and watchdog transitions.
 		resolver_jira_outbox_schema(db)
 		# A process may have died after dispatch. Never infer that a retry is safe.
+		# AUD-027 / REM-002: if forward finalization already committed, resume verifying
+		# instead of escalating and orphaning a completed physical sequence.
+		# Acquire the writer reservation before reading interrupted generations.
+		if not db.in_transaction:
+			db.execute('BEGIN IMMEDIATE')
 		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
-		db.execute("UPDATE resolver_cases SET phase='escalated',detail='Interrupted stage; inspect journal and executor audit before retrying.' WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')")
 		for ident,generation,fingerprint,attempts,operation in interrupted:
-			detail='Process interrupted during active stage; inspect audit before retrying.'
+			if _resume_completed_forward_dispatch(db,ident,generation,operation):
+				resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
+				continue
+			detail='Interrupted stage; inspect journal and executor audit before retrying.'
+			if db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",(detail,ident,generation)).rowcount!=1:
+				continue
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
 			resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':detail})
 		db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE EXISTS (SELECT 1 FROM resolver_cases c WHERE c.id=resolver_episodes.incident AND c.generation=resolver_episodes.generation AND c.phase='escalated')",(time.time(),))
-		db.execute("UPDATE incidents SET state='analysis_incomplete' WHERE id IN (SELECT id FROM resolver_cases WHERE phase='escalated')")
+		db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE state<>'analysis_incomplete' AND id IN (SELECT id FROM resolver_cases WHERE phase='escalated')",(time.time(),))
 		if 'release_undispatched_reservations' in globals():
 			release_undispatched_reservations(db,time.time())
 		if 'quarantine_orphaned_reservations' in globals():
 			quarantine_orphaned_reservations(db,time.time())
 		if 'halt_interrupted_plans' in globals():
 			halt_interrupted_plans(db,time.time())
+
+
+def _resume_completed_forward_dispatch(db,ident,generation,operation):
+	"""AUD-027 / REM-002: resume verifying after forward terminal commit.
+
+	Covers the crash window where finalization (or degraded state) is durable but
+	resolver_cases.operation is still NULL because the lifecycle move never ran.
+	"""
+	tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+	if 'recovery_sequences' not in tables:
+		return False
+	sequence=None
+	# Bound operation after successful lifecycle move.
+	if operation and 'forward_finalizations' in tables:
+		row=db.execute(
+			"""SELECT f.sequence_id FROM forward_finalizations f
+			   JOIN recovery_sequences s ON s.id=f.sequence_id AND s.contract=f.contract
+			   WHERE f.sequence_id=? AND f.incident=? AND f.generation=? AND s.state='completed' LIMIT 1""",
+			(operation,ident,generation),
+		).fetchone()
+		if row:
+			sequence=row[0]
+	# Crash window: finalization committed, operation still NULL.
+	if sequence is None and 'forward_finalizations' in tables and 'forward_sequence_bindings' in tables:
+		row=db.execute(
+			"""SELECT f.sequence_id FROM forward_finalizations f
+			   JOIN recovery_sequences s ON s.id=f.sequence_id AND s.contract=f.contract
+			   JOIN forward_sequence_bindings b ON b.sequence_id=f.sequence_id
+			   WHERE b.incident=? AND b.generation=? AND f.incident=? AND f.generation=?
+			     AND s.state='completed' AND (? IS NULL OR f.sequence_id=?) LIMIT 1""",
+			(ident,generation,ident,generation,operation,operation),
+		).fetchone()
+		if row:
+			sequence=row[0]
+	# Degraded observational terminal has no finalization row.
+	if sequence is None and 'forward_sequence_bindings' in tables:
+		row=db.execute(
+			"""SELECT s.id FROM recovery_sequences s
+			   JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+			   WHERE b.incident=? AND b.generation=? AND s.state='degraded'
+			     AND (? IS NULL OR s.id=?) LIMIT 1""",
+			(ident,generation,operation,operation),
+		).fetchone()
+		if row:
+			sequence=row[0]
+	# RES-001: terminal_review crash window — physical done, finalize not committed.
+	# Hold dispatching so the next tick can finalize; never escalate.
+	if sequence is None and 'forward_sequence_bindings' in tables:
+		row=db.execute(
+			"""SELECT s.id FROM recovery_sequences s
+			   JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+			   WHERE b.incident=? AND b.generation=? AND s.state='terminal_review'
+			     AND (? IS NULL OR s.id=?) LIMIT 1""",
+			(ident,generation,operation,operation),
+		).fetchone()
+		if row:
+			# Keep operation NULL so resolver_forward_tick remains eligible to finalize.
+			return db.execute(
+				"""UPDATE resolver_cases SET next_at=?,detail=?
+				   WHERE id=? AND generation=? AND phase='dispatching'""",
+				(time.time(),'Resume forward finalize after terminal_review interrupt.',ident,generation),
+			).rowcount==1
+	if not sequence:
+		return False
+	# Dispatch crash window: advance into verifying.
+	if db.execute(
+		"""UPDATE resolver_cases SET phase='verifying',detail=?,next_at=?,operation=COALESCE(operation,?)
+		   WHERE id=? AND generation=? AND phase='dispatching'""",
+		('Interrupted after forward terminal commit; resume verification.',time.time(),sequence,ident,generation),
+	).rowcount==1:
+		return True
+	# NEW-001: already in forward terminal phases — hold for terminal tick; never escalate.
+	return db.execute(
+		"""UPDATE resolver_cases SET next_at=?,detail=?,operation=COALESCE(operation,?)
+		   WHERE id=? AND generation=? AND phase IN ('verifying','verification_review','review_running')
+		     AND (operation IS NULL OR operation=?)""",
+		(time.time(),'Resume forward terminal after interrupt.',sequence,ident,generation,sequence),
+	).rowcount==1
 
 
 def resolver_worker_restarted(worker):
@@ -58,8 +160,17 @@ def resolver_worker_restarted(worker):
 			db.execute('BEGIN IMMEDIATE')
 			rows=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
 			for ident,generation,fingerprint,attempts,operation in rows:
+				if _resume_completed_forward_dispatch(db,ident,generation,operation):
+					resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
+					continue
 				detail='Worker terminated during active stage; inspect audit before retrying.'
-				db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=?",(detail,ident,generation))
+				# RES-003: phase CAS so a concurrent resume/move is not overwritten.
+				escalated=db.execute(
+					"UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",
+					(detail,ident,generation),
+				).rowcount==1
+				if not escalated:
+					continue
 				db.execute("UPDATE incidents SET state='analysis_incomplete',updated=? WHERE id=?",(time.time(),ident))
 				db.execute("UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,'escalated') WHERE incident=? AND generation=?",(time.time(),ident,generation))
 				db.execute("INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)",(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
@@ -118,10 +229,47 @@ def resolver_worker_health():
 	return result
 
 
+def resolver_offline_recovery_pending(db=None):
+	if db is None:
+		with resolver_database.connect(DB) as connection:
+			return resolver_offline_recovery_pending(connection)
+	if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offline_recovery_manifest'").fetchone():
+		return False
+	return db.execute('SELECT 1 FROM offline_recovery_manifest WHERE requires_operator_review IS NOT 0 LIMIT 1').fetchone() is not None
+
+
+def _resolver_settings_from_row(row):
+	"""Merge defaults but never silently clear Emergency Stop.
+
+	Missing or non-boolean emergency_stop is treated as engaged (True).
+	"""
+	raw = {}
+	if row:
+		try:
+			parsed = json.loads(row[0])
+		except Exception:
+			parsed = None
+		if isinstance(parsed, dict):
+			raw = parsed
+	settings = {**RESOLVER_DEFAULTS, **raw}
+	if type(raw.get('emergency_stop')) is not bool:
+		settings['emergency_stop'] = True
+	if type(raw.get('auto_mode')) is not str or raw.get('auto_mode') not in ('safe', 'full'):
+		# Invalid auto_mode must not unlock full autonomy.
+		if 'auto_mode' not in raw:
+			settings['auto_mode'] = RESOLVER_DEFAULTS['auto_mode']
+		else:
+			settings['auto_mode'] = 'safe'
+	return settings
+
+
 def resolver_settings():
 	with resolver_database.connect(DB) as db:
 		row = db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
-	return {**RESOLVER_DEFAULTS, **(json.loads(row[0]) if row else {})}
+		settings = _resolver_settings_from_row(row)
+		if resolver_offline_recovery_pending(db):
+			settings.update(emergency_stop=True,auto_mode='safe')
+	return settings
 
 
 def resolver_local_backend_status():
@@ -153,7 +301,7 @@ def resolver_config(body=None):
 		import re, os
 		if not isinstance(body['local_model'],str) or (body['local_model'] and not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}',body['local_model'])):
 			raise ValueError('Invalid local model name')
-		if body['ai_mode'] not in ('local_first','local_only','cloud_first','hybrid'):
+		if body['ai_mode'] not in ('local_first','local_only','cloud_first','cloud_only','hybrid','offline'):
 			raise ValueError('Invalid AI routing mode')
 		if body['auto_mode'] not in ('safe', 'full') or type(body['emergency_stop']) is not bool:
 			raise ValueError('Invalid automatic repair policy')
@@ -166,7 +314,20 @@ def resolver_config(body=None):
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
 			row=db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
-			current_domains=json.loads(row[0]).get('recovery_failure_domains',[]) if row else []
+			current_settings=_resolver_settings_from_row(row)
+			# Preserve fields omitted by legacy clients using the current committed
+			# settings, not the pre-transaction validation snapshot.
+			for key in RESOLVER_DEFAULTS:
+				if key not in provided:
+					body[key]=current_settings[key]
+			# Refuse transitions that would clear stop unless the operator sent an exact False.
+			if current_settings.get('emergency_stop') is True and body.get('emergency_stop') is not True:
+				if provided.get('emergency_stop') is not False:
+					raise ValueError('Emergency stop clear requires exact boolean false')
+			if resolver_offline_recovery_pending(db):
+				if body['emergency_stop'] is not True or body['auto_mode']!='safe':
+					raise ValueError('Offline recovery review required before enabling repair')
+			current_domains=current_settings['recovery_failure_domains']
 			if 'recovery_failure_domains' not in provided:
 				body['recovery_failure_domains']=current_domains
 			elif body['recovery_failure_domains']!=current_domains and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservations'").fetchone() and db.execute('SELECT 1 FROM recovery_reservations LIMIT 1').fetchone():
@@ -183,9 +344,32 @@ def resolver_config(body=None):
 			'runbook': 'alloy_start', 'note': 'Limits apply to Alloy only; other repairs require an operator.'}
 
 
+def resolver_ai_backend_journal_payload(data):
+	"""Fail closed on malformed AI backend journal events before persistence."""
+	if not isinstance(data, dict):
+		raise ValueError('Invalid AI backend journal payload')
+	required = {'backend', 'stage', 'outcome'}
+	if not required.issubset(data) or set(data) - required - {'latency_ms', 'model'}:
+		raise ValueError('Invalid AI backend journal fields')
+	if data['backend'] not in ('local', 'cloud'):
+		raise ValueError('Invalid AI backend identity')
+	if not isinstance(data['stage'], str) or not data['stage'] or len(data['stage']) > 64:
+		raise ValueError('Invalid AI backend stage')
+	if not isinstance(data['outcome'], str) or not data['outcome'] or len(data['outcome']) > 64:
+		raise ValueError('Invalid AI backend outcome')
+	if 'latency_ms' in data and (type(data['latency_ms']) not in (int, float) or data['latency_ms'] < 0):
+		raise ValueError('Invalid AI backend latency')
+	if 'model' in data and (not isinstance(data['model'], str) or len(data['model']) > 128):
+		raise ValueError('Invalid AI backend model')
+	return {key: data[key] for key in data}
+
+
 def resolver_log(db, ident, phase, data):
+	payload = data
+	if phase == 'ai_backend':
+		payload = resolver_ai_backend_journal_payload(data)
 	db.execute('INSERT INTO resolver_journal (incident,ts,phase,data) VALUES (?,?,?,?)',
-			   (ident, time.time(), phase, json.dumps(data, ensure_ascii=True)))
+			   (ident, time.time(), phase, json.dumps(payload, ensure_ascii=True)))
 
 
 # Explicit case transitions. Terminal cases can only recur via ingestion.
@@ -202,7 +386,7 @@ RESOLVER_PHASE_EDGES = {
     'review_running': frozenset(('resolved','escalated')),
 }
 
-def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **values):
+def resolver_move(ident, generation, phase, detail, *, expected_phase=None, verification_writer=None, **values):
 	allowed = {'operation', 'attempts', 'attempt_at', 'next_at'}
 	if set(values) - allowed:
 		raise ValueError('Invalid transition field')
@@ -231,6 +415,10 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, **va
 		changed = db.execute('UPDATE resolver_cases SET phase=?,detail=?' + ''.join(',' + key + '=?' for key in values) + ' WHERE id=? AND generation=?',
 							 (phase, str(detail)[:1000], *values.values(), ident, generation)).rowcount
 		if changed:
+			if verification_writer is not None and not plan_denied:
+				if phase!='verification_review' or not callable(verification_writer) or verification_writer(db) is not True:
+					db.rollback()
+					return False
 			resolver_log(db, ident, phase, {'detail': str(detail)[:1000], **values})
 			if phase in ('resolved','escalated'):
 				db.execute('UPDATE resolver_episodes SET ended=COALESCE(ended,?),outcome=COALESCE(outcome,?) WHERE incident=? AND generation=?', (time.time(),phase,ident,generation))
@@ -325,15 +513,16 @@ def resolver_ingest():
 					report=existing[1] if existing and isinstance(existing[1],str) else ''
 					proposal=existing[2] if existing and isinstance(existing[2],str) else ''
 					db.execute('INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?)',
-							   (ident, json.dumps(event), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, session, report, proposal))
+							   (ident, json.dumps(dict(event,id=ident)), 'queued' if phase == 'diagnosing' else 'monitoring', received, now, session, report, proposal))
 					if event['status'] == 'firing':
 						db.execute('INSERT OR IGNORE INTO resolver_episodes VALUES (?,?,?,?,NULL,NULL)', (ident,generation,fingerprint,now))
 					index_concepts=globals().get('record_incident_concepts')
 					if index_concepts: index_concepts(db,ident,generation,event['labels'])
 					resolver_log(db, ident, phase, {'received': received, 'generation': generation})
 			path.unlink()
-		except (sqlite3.OperationalError,OSError):
-			# Retain a committed but not yet removed batch for idempotent retry.
+		except (sqlite3.Error,OSError):
+			# Database corruption, full disk or lock failure is not malformed input.
+			# Retain the batch for reconciliation, including committed but not removed batches.
 			continue
 		except Exception:
 			try:
@@ -370,8 +559,11 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
 	model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
 	cloud_model = settings[stage+'_model']
-	if mode not in ('local_first', 'local_only', 'cloud_first', 'hybrid'):
+	if mode not in ('local_first', 'local_only', 'cloud_first', 'cloud_only', 'hybrid', 'offline'):
 		raise ValueError('Invalid AI routing mode')
+	# Offline: deterministic Mode 1 only — no LLM assist transport.
+	if mode == 'offline':
+		raise RuntimeError('Configured AI backends unavailable')
 	def record(backend, outcome, latency_ms=0):
 		with resolver_database.connect(DB) as db:
 			resolver_log(db, case['id'], 'ai_backend', {'backend': backend, 'stage': stage, 'outcome': outcome})
@@ -408,6 +600,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			raise ValueError('Empty local model response')
 		return report
 	def cloud():
+		if mode in ('local_only','offline') or resolver_settings().get('ai_mode') not in ('local_first','cloud_first','cloud_only','hybrid'):
+			raise RuntimeError('Cloud inference is not authorized by current routing policy')
 		# Cloud receives only a fixed incident category and bounded outcome metadata.
 		# Do not send free-form labels, previous reports, topology or local credentials.
 		# Direct model call avoids chat history and tool-result leakage.
@@ -426,6 +620,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
 		# Use the same transactional budget ledger as the existing chat API.
 		reservation=reserve_cost(payload,session,True)
+		if resolver_settings().get('ai_mode') not in ('local_first','cloud_first','cloud_only','hybrid'):
+			raise RuntimeError('Cloud authorization revoked before transport')
 		with opener.open(request, timeout=20) as response:
 			raw=response.read(1048577)
 		if len(raw)>1048576:
@@ -448,17 +644,52 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		known=bool(supported and runbook_performance(DB,case['fingerprint'])['verified'])
 	except (NameError,sqlite3.Error,ValueError,TypeError):
 		known=False
+	# Provider profiles (openai / openai_compat / ollama / vllm / null) — same transports.
+	# Keep resolution inline: generated runtime must not import resolver.* packages.
+	local_kind=(os.environ.get('INFRAOPS_AI_LOCAL_PROVIDER') or 'openai_compat').strip().lower()
+	cloud_kind=(os.environ.get('INFRAOPS_AI_CLOUD_PROVIDER') or 'openai').strip().lower()
+	if local_kind not in ('openai_compat','ollama','vllm','null','deterministic'):
+		local_kind='openai_compat'
+	if cloud_kind not in ('openai','null','deterministic'):
+		cloud_kind='openai'
+	local_ready=bool(endpoint and model) and local_kind not in ('null','deterministic')
+	cloud_ready=bool(globals().get('KEY')) and cloud_kind not in ('null','deterministic')
 	try:
-		decision=adaptive_route(mode,stage,supported,known,bool(endpoint and model),bool(globals().get('KEY')))
+		decision=adaptive_route(mode,stage,supported,known,local_ready,cloud_ready)
 	except NameError:
 		# Compatibility with standalone V2.32 regression fixture.
-		decision={'backends':['local'] if mode=='local_only' else ['cloud','local'] if mode=='cloud_first' else ['local','cloud'],'reason':'legacy_route'}
+		if mode=='local_only':
+			decision={'backends':['local'],'reason':'legacy_route'}
+		elif mode=='cloud_only':
+			decision={'backends':['cloud'],'reason':'legacy_route'}
+		elif mode=='offline':
+			decision={'backends':[],'reason':'legacy_route'}
+		elif mode=='cloud_first':
+			decision={'backends':['cloud','local'],'reason':'legacy_route'}
+		else:
+			decision={'backends':['local','cloud'],'reason':'legacy_route'}
 	if os.environ.get('INFRAOPS_CONTINUOUS_LEARNING_ENABLED')=='1':
 		decision=feedback_route(DB,decision,stage,{'local':model,'cloud':cloud_model})
 	with resolver_database.connect(DB) as db:
-		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,**decision})
+		resolver_log(db,case['id'],'ai_routing_decision',{'stage':stage,'local_provider':local_kind,'cloud_provider':cloud_kind,**decision})
 	providers={'local':local,'cloud':cloud}
-	backends=[(name,providers[name]) for name in decision['backends']]
+	# Routing plugins may restrict or reorder providers, never grant new authority.
+	if mode=='local_only':
+		allowed={'local'}
+	elif mode=='cloud_only':
+		allowed={'cloud'}
+	elif mode=='offline':
+		allowed=set()
+	else:
+		allowed={'local','cloud'}
+	backends=[]
+	for name in dict.fromkeys(decision['backends']):
+		if name not in allowed:
+			continue
+		kind=local_kind if name=='local' else cloud_kind
+		if kind in ('null','deterministic'):
+			continue
+		backends.append((name,providers[name]))
 	for name, backend in backends:
 		circuit_key=('local',model,endpoint) if name=='local' else ('cloud',cloud_model)
 		# Retire expired entries so configuration changes do not accumulate indefinitely.
@@ -468,6 +699,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 				if deadline<=now:
 					RESOLVER_BACKEND_FAILURES.pop(expired,None)
 			blocked=RESOLVER_BACKEND_FAILURES.get(circuit_key,0)>now
+		if name=='cloud' and resolver_settings().get('ai_mode') not in ('local_first','cloud_first','cloud_only','hybrid'):
+			continue
 		if blocked:
 			record(name, 'circuit_open')
 			continue
@@ -501,13 +734,41 @@ def resolver_recurrence(fingerprint):
 	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
 
 
+def _resolver_eff_flag(name):
+	import os
+	fn=globals().get('env_flag')
+	if callable(fn):
+		return fn(name)
+	return os.environ.get(name)=='1'
+
+
+def _resolver_eff_raw(name, default=None):
+	import os
+	fn=globals().get('env_raw')
+	if callable(fn):
+		value=fn(name, default)
+		return default if value is None else value
+	raw=os.environ.get(name)
+	return default if raw is None or raw=='' else raw
+
+
+def _resolver_eff_json(name, default):
+	import os,json as _json
+	fn=globals().get('env_json')
+	if callable(fn):
+		return fn(name, default)
+	raw=os.environ.get(name)
+	if raw is None or raw=='':
+		return _json.loads(default) if isinstance(default,str) else default
+	return _json.loads(raw)
+
+
 def resolver_jira_client():
 	import os
-	# The operator must explicitly enroll the Jira site and project outside the UI.
-	# Credentials come from the encrypted store; legacy environment credentials remain supported.
-	origin=os.environ['INFRAOPS_JIRA_URL']
-	project=os.environ['INFRAOPS_JIRA_PROJECT']
-	device=os.environ.get('INFRAOPS_JIRA_PROFILE')
+	# Site/project may come from UI operator-config overlay; secrets stay encrypted/env.
+	origin=_resolver_eff_raw('INFRAOPS_JIRA_URL')
+	project=_resolver_eff_raw('INFRAOPS_JIRA_PROJECT')
+	device=_resolver_eff_raw('INFRAOPS_JIRA_PROFILE')
 	if device:
 		service,_=integration_context()
 		profile=service.resolve_for_adapter('jira',device)
@@ -518,9 +779,11 @@ def resolver_jira_client():
 
 
 def resolver_jira_open():
+	if resolver_offline_recovery_pending():
+		return
 	# Optional early ticket creation. A separate durable claim protects ambiguous writes.
 	import os
-	if os.environ.get('INFRAOPS_JIRA_ENABLED')!='1' or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or os.environ.get('INFRAOPS_JIRA_OPEN_ON_FIRING')!='1':
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -544,7 +807,16 @@ def resolver_jira_open():
 		marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
 		if len(matches)>1:
 			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
-		key=client._validate_key(matches[0]['key']) if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		if matches:
+			key=client._validate_key(matches[0]['key'])
+		else:
+			if resolver_offline_recovery_pending() or not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1' or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
+				raise RuntimeError('Early Jira write authorization revoked')
+			with resolver_database.connect(DB) as db:
+				current=db.execute("SELECT generation,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
+			if current!=(generation,'firing'):
+				raise RuntimeError('Early Jira episode no longer firing')
+			key=client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
 		state='sent'
 	except Exception as exc:
 		with resolver_database.connect(DB) as db:
@@ -578,18 +850,21 @@ def resolver_jira_outbox_schema(db):
 
 
 def resolver_jira_publish():
+	import urllib.error
+	if resolver_offline_recovery_pending():
+		return
 	# Explicit opt-in; ambiguous write results are never automatically replayed.
 	import os
-	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1' or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED') != '1':
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED') != '1':
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
 		db.execute("CREATE TABLE IF NOT EXISTS jira_delivery (incident TEXT,generation INTEGER,state TEXT,issue_key TEXT,updated REAL,PRIMARY KEY(incident,generation))")
 		resolver_jira_outbox_schema(db)
-		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE d.incident IS NULL ORDER BY e.created,e.incident,e.generation LIMIT 1").fetchone()
+		row=db.execute("SELECT e.incident,e.generation,e.fingerprint,e.outcome,COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0) FROM resolver_jira_outbox e LEFT JOIN jira_delivery d ON d.incident=e.incident AND d.generation=e.generation WHERE (d.incident IS NULL OR (d.state='read_retry' AND d.updated<=?)) AND NOT EXISTS (SELECT 1 FROM resolver_jira_outbox older JOIN jira_delivery retry ON retry.incident=older.incident AND retry.generation=older.generation WHERE older.fingerprint=e.fingerprint AND retry.state='read_retry' AND (older.created,older.incident,older.generation)<(e.created,e.incident,e.generation)) ORDER BY e.created,e.incident,e.generation LIMIT 1",(time.time()-60,)).fetchone()
 		if not row: return
 		ident,generation,fingerprint,outcome,attempts=row
-		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?)",(ident,generation,time.time()))
+		db.execute("INSERT INTO jira_delivery VALUES (?,?,'claimed',NULL,?) ON CONFLICT(incident,generation) DO UPDATE SET state='claimed',updated=excluded.updated WHERE jira_delivery.state='read_retry'",(ident,generation,time.time()))
 	key=None
 	state='uncertain'
 	try:
@@ -609,10 +884,28 @@ def resolver_jira_publish():
 			raise RuntimeError('Early Jira ticket creation requires reconciliation')
 		if not prior and opened and opened[1]:
 			prior=(opened[1],)
-		matches=client.search(fingerprint) if not prior else []
+		try:
+			matches=client.search(fingerprint) if not prior else []
+		except (TimeoutError,ConnectionError,urllib.error.URLError):
+			# Search is read-only: only this pre-mutation failure can be retried.
+			state='read_retry'
+			raise
 		if not prior and len(matches)>1:
 			raise RuntimeError('Ambiguous Jira fingerprint matches require reconciliation')
-		key=prior[0] if prior else matches[0]['key'] if matches else client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		if prior or matches:
+			key=prior[0] if prior else matches[0]['key']
+		else:
+			if resolver_offline_recovery_pending() or not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1':
+				raise RuntimeError('Jira write authorization revoked')
+			key=client.create_incident(fingerprint,os.environ['INFRAOPS_JIRA_ISSUE_TYPE_ID'],marker)
+		# Persist the known ticket before attempting the comment. A crash must not
+		# erase the ticket identity needed for read-only reconciliation.
+		with resolver_database.connect(DB) as db:
+			db.execute('BEGIN IMMEDIATE')
+			if db.execute("UPDATE jira_delivery SET issue_key=?,updated=? WHERE incident=? AND generation=? AND state='claimed'",(key,time.time(),ident,generation)).rowcount!=1:
+				return
+		if resolver_offline_recovery_pending() or not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or os.environ.get('INFRAOPS_JIRA_WRITE_ENABLED')!='1':
+			raise RuntimeError('Jira write authorization revoked')
 		client.append_episode(key,marker,outcome,attempts)
 		state='sent'
 
@@ -621,15 +914,17 @@ def resolver_jira_publish():
 			resolver_log(db,ident,'jira_delivery_uncertain',{'generation':generation,'error_type':type(exc).__name__})
 	finally:
 		with resolver_database.connect(DB) as db:
-			db.execute('UPDATE jira_delivery SET state=?,issue_key=?,updated=? WHERE incident=? AND generation=?',(state,key,time.time(),ident,generation))
+			db.execute("UPDATE jira_delivery SET state=?,issue_key=COALESCE(?,issue_key),updated=? WHERE incident=? AND generation=? AND state='claimed'",(state,key,time.time(),ident,generation))
 			resolver_log(db,ident,'jira_delivery',{'generation':generation,'state':state,'issue_key':key})
 
 
 def resolver_jira_reopen_pending():
+	if resolver_offline_recovery_pending():
+		return
 	"""Reopen a previously confirmed closed ticket once per firing episode."""
 	import os
 	flags=('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_REOPEN')
-	if any(os.environ.get(k)!='1' for k in flags):
+	if any(not _resolver_eff_flag(k) for k in flags):
 		return
 	transition=os.environ.get('INFRAOPS_JIRA_REOPEN_TRANSITION_ID','')
 	if not transition.isascii() or not transition.isdecimal():
@@ -656,7 +951,7 @@ def resolver_jira_reopen_pending():
 	try:
 		with resolver_database.connect(DB) as db:
 			current=db.execute("SELECT generation,grafana FROM resolver_cases WHERE id=?",(ident,)).fetchone()
-		if current!=(generation,'firing') or any(os.environ.get(k)!='1' for k in flags):
+		if current!=(generation,'firing') or resolver_offline_recovery_pending() or any(not _resolver_eff_flag(k) for k in flags):
 			state='cancelled'
 		else:
 			reply=resolver_jira_client().reopen_recurring_incident(key,transition)
@@ -670,9 +965,11 @@ def resolver_jira_reopen_pending():
 
 
 def resolver_jira_close_pending():
+	if resolver_offline_recovery_pending():
+		return
 	"""Independent durable closure claim; never replay an ambiguous transition."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -704,7 +1001,7 @@ def resolver_jira_close_pending():
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
 			return
-		if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
+		if resolver_offline_recovery_pending() or any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_AUTO_CLOSE')):
 			with resolver_database.connect(DB) as db:
 				db.execute("DELETE FROM jira_closure WHERE incident=? AND generation=? AND state='claimed'",(ident,generation))
 			return
@@ -719,8 +1016,10 @@ def resolver_jira_close_pending():
 
 
 def resolver_jira_problems():
+	if resolver_offline_recovery_pending():
+		return
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_PROBLEM_ENABLED','INFRAOPS_MAINTENANCE_ENABLED')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_PROBLEM_ENABLED','INFRAOPS_MAINTENANCE_ENABLED')):
 		return
 	client=resolver_jira_client()
 	issue_type=os.environ['INFRAOPS_JIRA_PROBLEM_TYPE_ID']
@@ -966,10 +1265,39 @@ def resolver_multi_reconciliation_tick():
 		return
 
 
+def resolver_jira_open_reconcile():
+	"""BUG-253: heal uncertain/claimed early-open via GET-only search; never create."""
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED') or not _resolver_eff_flag('INFRAOPS_JIRA_OPEN_ON_FIRING'):
+		return
+	with resolver_database.connect(DB) as db:
+		db.execute('BEGIN IMMEDIATE')
+		db.execute("CREATE TABLE IF NOT EXISTS jira_open_cases (fingerprint TEXT PRIMARY KEY,state TEXT,issue_key TEXT,updated REAL)")
+		rows=db.execute(
+			"SELECT fingerprint,state FROM jira_open_cases WHERE state IN ('claimed','uncertain') AND updated<=? ORDER BY updated LIMIT 3",
+			(time.time()-60,),
+		).fetchall()
+		stamp=time.time()
+		for fingerprint,state in rows:
+			db.execute("UPDATE jira_open_cases SET updated=? WHERE fingerprint=? AND state=?",(stamp,fingerprint,state))
+	for fingerprint,state in rows:
+		try:
+			key=resolver_jira_client().find_early_open(fingerprint)
+			if not key:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute(
+					"UPDATE jira_open_cases SET state='sent',issue_key=?,updated=? WHERE fingerprint=? AND state=? AND updated=?",
+					(key,time.time(),fingerprint,state,stamp),
+				)
+				resolver_log(db,fingerprint,'jira_open_reconciled',{'state':'sent','issue_key':key})
+		except Exception:
+			continue
+
+
 def resolver_jira_forward_reconcile():
 	"""Confirm ambiguous deliveries using exact positive evidence, never POST."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1015,9 +1343,11 @@ def resolver_forward_history(fingerprint):
 
 
 def resolver_jira_forward_publish():
+	if resolver_offline_recovery_pending():
+		return
 	"""Publish observational forward evidence once, with durable delivery claim."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_JIRA_FORWARD_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1049,8 +1379,10 @@ def resolver_jira_forward_publish():
 
 
 def resolver_jira_multi_publish():
+	if resolver_offline_recovery_pending():
+		return
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_JIRA_WRITE_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1076,7 +1408,7 @@ def resolver_jira_multi_publish():
 def resolver_jira_multi_reconcile():
 	"""Confirm ambiguous deliveries using positive remote evidence; never POST."""
 	import os
-	if any(os.environ.get(k)!='1' for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
+	if any(not _resolver_eff_flag(k) for k in ('INFRAOPS_JIRA_ENABLED','INFRAOPS_MULTI_AUDIT_ENABLED','INFRAOPS_JIRA_MULTI_REPORT')):
 		return
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
@@ -1094,11 +1426,43 @@ def resolver_jira_multi_reconcile():
 			continue
 
 
+def resolver_jira_delivery_reconcile():
+	"""Positive proof only: never repeat an ambiguous create or comment."""
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED'):
+		return
+	with resolver_database.connect(DB) as db:
+		if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_delivery'").fetchone():
+			return
+		rows=db.execute("""SELECT d.incident,d.generation,d.state,d.issue_key,d.updated,e.fingerprint,e.outcome,
+			COALESCE((SELECT MAX(o.attempts) FROM resolver_outcomes o WHERE o.incident=e.incident AND o.generation=e.generation),0)
+			FROM jira_delivery d JOIN resolver_jira_outbox e ON e.incident=d.incident AND e.generation=d.generation
+			WHERE d.state IN ('claimed','uncertain') AND d.updated<=? ORDER BY d.updated LIMIT 3""",(time.time()-60,)).fetchall()
+	for ident,generation,state,key,updated,fingerprint,outcome,attempts in rows:
+		try:
+			client=resolver_jira_client()
+			if not key:
+				matches=client.search(fingerprint)
+				if len(matches)!=1:
+					continue
+				key=client._validate_key(matches[0]['key'])
+			marker='episode-'+hashlib.sha256((ident+':'+str(generation)).encode()).hexdigest()[:32]
+			if client.find_episode(key,marker,outcome,attempts) is not True:
+				continue
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if db.execute("UPDATE jira_delivery SET state='sent',issue_key=?,updated=? WHERE incident=? AND generation=? AND state=? AND updated=?",(key,time.time(),ident,generation,state,updated)).rowcount==1:
+					resolver_log(db,ident,'jira_delivery_reconciled',{'generation':generation,'issue_key':key})
+		except Exception:
+			continue
+
+
 def resolver_jira_worker():
 	while True:
 		try:
 			resolver_worker_heartbeat('jira','running')
 			resolver_jira_open()
+			resolver_jira_open_reconcile()
+			resolver_jira_delivery_reconcile()
 			resolver_jira_publish()
 			resolver_jira_multi_reconcile()
 			resolver_jira_multi_publish()
@@ -1119,7 +1483,7 @@ def resolver_jira_worker():
 def resolver_jira_history(case):
 	# Explicit opt-in; disabled by default, and never authorizes a repair.
 	import os
-	if os.environ.get('INFRAOPS_JIRA_ENABLED') != '1':
+	if not _resolver_eff_flag('INFRAOPS_JIRA_ENABLED'):
 		return []
 	try:
 		client = resolver_jira_client()
@@ -1205,7 +1569,11 @@ def resolver_training_rows_internal():
 			AND NOT EXISTS (SELECT 1 FROM resolver_outcomes x WHERE x.incident=o.incident AND x.generation=o.generation
 				AND (x.outcome IN ('escalated','observed_recovery') OR (x.operation IS NOT NULL AND x.operation<>o.operation)))
 			AND """+ack_sql+""") AS eligible
-			FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation ORDER BY o.created""",params).fetchall()
+			FROM resolver_outcomes o LEFT JOIN resolver_episodes e ON e.incident=o.incident AND e.generation=o.generation
+			WHERE o.outcome IN ('verified_repair','observed_recovery','escalated')
+			ORDER BY o.created,o.incident,o.generation,o.outcome LIMIT 10001""",params).fetchall()
+	if len(rows)>10000:
+		raise ValueError('Training export exceeds bounded record limit; offline partitioning required')
 	for fingerprint, outcome, attempts, created, started, ended, eligible in rows:
 		if outcome not in ('verified_repair', 'observed_recovery', 'escalated'):
 			continue
@@ -1250,17 +1618,21 @@ def resolver_forward_training_rows():
 			return
 		rows=db.execute("""SELECT m.fingerprint,m.sequence_id,m.evidence,e.outcome,e.started,e.ended,s.state
 			FROM resolver_forward_memory m
-			JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation
+			JOIN resolver_episodes e ON e.incident=m.incident AND e.generation=m.generation AND e.fingerprint=m.fingerprint
 			JOIN recovery_sequences s ON s.id=m.sequence_id
 			WHERE e.ended IS NOT NULL AND e.outcome IN ('resolved','escalated','superseded')
 			ORDER BY e.ended,m.created LIMIT 10001""").fetchall()
 		recon=[]
 		if 'forward_reconciliation' in tables:
 			recon=db.execute("""SELECT r.sequence_id,r.disposition,r.previous_state FROM forward_reconciliation r
-				ORDER BY r.observed DESC LIMIT 10001""").fetchall()
+				ORDER BY r.observed DESC,r.rowid DESC LIMIT 10001""").fetchall()
 	if len(rows)>10000:
 		raise ValueError('Forward training export exceeds review bound')
-	dispositions={sequence:disposition for sequence,disposition,_ in recon}
+	if len(recon)>10000:
+		raise ValueError('Forward reconciliation export exceeds review bound')
+	dispositions={}
+	for sequence,disposition,_ in recon:
+		dispositions.setdefault(sequence,disposition)
 	for fingerprint,sequence,raw,outcome,started,ended,state in rows:
 		try:
 			proof=json.loads(raw)
@@ -1293,7 +1665,11 @@ def forward_recovery_snapshot(database=None):
 		with resolver_database.connect(path) as db:
 			tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 			if 'recovery_sequences' in tables:
-				result['quarantine']=bool(db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+				# RES-008: use AUD-005 quarantine semantics (degraded may release).
+				if 'forward_recovery_quarantine' in globals():
+					result['quarantine']=bool(forward_recovery_quarantine(db))
+				else:
+					result['quarantine']=bool(db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
 				for sequence,contract,state,next_step,updated in db.execute("SELECT id,contract,state,next_step,updated FROM recovery_sequences ORDER BY updated DESC LIMIT 50"):
 					binding=db.execute("SELECT incident,generation,targets FROM forward_sequence_bindings WHERE sequence_id=?",(sequence,)).fetchone() if 'forward_sequence_bindings' in tables else None
 					steps=db.execute("SELECT step,dispatch,state,updated FROM recovery_sequence_steps WHERE sequence_id=? ORDER BY step",(sequence,)).fetchall() if 'recovery_sequence_steps' in tables else []
@@ -1416,7 +1792,7 @@ def resolver_service_target(labels):
 	try:
 		if os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENABLED')!='1':
 			return None
-		return match_service_recovery(labels,service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))))
+		return match_service_recovery(labels,service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
 	except (NameError,ValueError,TypeError,KeyError):
 		return None
 
@@ -1474,11 +1850,8 @@ def resolver_alloy_operation_matches(c,state,operation):
 
 def resolver_service_verified(c,target,observation,*,service_action=None):
 	ident,generation=c['id'],c['generation']
-	# Advance phase first; only then commit durable verified_repair proof.
-	if not resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],next_at=time.time()):
-		return False
-	with resolver_database.connect(DB) as db:
-		db.execute('BEGIN IMMEDIATE')
+	# Commit the proof and phase atomically; a crash cannot leave review without evidence.
+	def write_proof(db):
 		current=db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
 		if not current or current[0]!=generation or current[1]!=c['operation'] or current[2]!='verification_review':
 			return False
@@ -1495,11 +1868,10 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 			db.execute('INSERT OR IGNORE INTO resolver_memory VALUES (?,?,?,?,?,?)',(ident+':'+str(generation),ident,c['fingerprint'],runbook,json.dumps(proof),time.time()))
 		db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,c['fingerprint'],'verified_repair' if c['operation'] else 'observed_recovery',c['attempts'],c['operation'],'Independent service health verified',time.time()))
 		resolver_log(db,ident,'independent_service_health_verified',proof)
-		if 'settle_recovery_reservation' in globals():
-			settle_recovery_reservation(db,ident,generation,'verification_review',time.time())
 		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
-	return True
+		return True
+	return resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],verification_writer=write_proof,next_at=time.time())
 
 
 def resolver_has_bound_repair_plan(ident,generation):
@@ -1596,7 +1968,7 @@ def resolver_service_tick(c,target,settings):
 	try:
 		policy=resolver_settings()
 		current=resolver_case(ident)
-		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or resolver_service_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('emergency_stop') is not False or resolver_service_target(json.loads(current['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Service policy or enrollment changed before dispatch.')
 			return
 		if json.loads(c['event']).get('origin')=='preventive_maintenance' and (not resolver_preventive_guard(c) or policy.get('auto_mode')!='full' or not os_service_full_auto_enabled()):
@@ -1779,7 +2151,7 @@ def resolver_docker_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['grafana']!='firing' or current['phase']!='dispatching' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_docker_target(json.loads(current['event'])['labels'])!=target:
 			resolver_move(ident,generation,'escalated','Policy changed before container dispatch.')
 			return
 		if not resolver_preventive_guard(c):
@@ -1839,9 +2211,17 @@ def resolver_cloudflare_auto_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(current['event'])['labels'])!=target:
 			raise ValueError('Connector policy changed')
-		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch,'expected_id':observation['id']})
+		# Reservation or a slow database transaction may have invalidated preflight.
+		fresh=cloudflare_auto_observe(target,device_rpc,application_health,c['started'])
+		if fresh.get('status')!='repair_candidate' or fresh.get('id')!=observation.get('id'):
+			raise ValueError('Connector preflight no longer confirmed')
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or current['attempts']!=1 or current['operation'] is not None or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_cloudflare_auto_target(json.loads(current['event'])['labels'])!=target:
+			raise ValueError('Connector policy changed during preflight')
+		result=device_rpc({'_ui':'full_auto_docker_start','service':'cloudflared','dispatch_id':dispatch,'expected_id':fresh['id']})
 		if result.get('id')!=dispatch or result.get('status')!='executed':
 			raise ValueError('Connector start not confirmed')
 	except Exception:
@@ -2111,7 +2491,7 @@ def resolver_maintenance_tick(c,target,settings):
 	try:
 		current=resolver_case(ident)
 		policy=resolver_settings()
-		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_maintenance_target(json.loads(c['event'])['labels'])!=target:
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or policy.get('auto_mode')!='full' or policy.get('emergency_stop') is not False or resolver_maintenance_target(json.loads(current['event'])['labels'])!=target:
 			raise ValueError('Maintenance policy changed')
 		if not resolver_preventive_guard(c):
 			raise ValueError('Preventive evidence no longer authorizes dispatch')
@@ -2151,21 +2531,21 @@ def resolver_forward_enrollment(case):
 	"""Explicit fingerprint binding and independent monitoring probe enrollment."""
 	import os,re
 	try:
-		if os.environ.get('INFRAOPS_FORWARD_RECOVERY_ENABLED')!='1':
+		if not _resolver_eff_flag('INFRAOPS_FORWARD_RECOVERY_ENABLED'):
 			return None
-		entries=json.loads(os.environ.get('INFRAOPS_FORWARD_RECOVERY_BINDINGS','{}'))
+		entries=_resolver_eff_json('INFRAOPS_FORWARD_RECOVERY_BINDINGS','{}')
 		if not isinstance(entries,dict) or len(entries)>128:
 			return None
 		entry=entries.get(case['fingerprint'])
-		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario'] not in ('dns-redundancy-v1','monitoring-recovery-v1'):
+		if not isinstance(entry,dict) or set(entry)!={'scenario','contract_sha256','targets'} or entry['scenario'] not in ('dns-redundancy-v1','dns-redundancy-v2','monitoring-recovery-v1'):
 			return None
 		contract=recovery_scenario(entry['scenario'])
 		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict) or set(entry['targets'])!={s['target'] for s in contract['steps']}:
 			return None
-		if entry['scenario']=='dns-redundancy-v1':
-			services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+		if entry['scenario'] in ('dns-redundancy-v1','dns-redundancy-v2'):
+			services=service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))
 			targets={name:services[alias] for name,alias in entry['targets'].items()}
-			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device']==targets['dns2']['device']:
+			if any(t['kind']!='technitium' or t['dns_server']!=name for name,t in targets.items()) or targets['dns1']['device'].lower()==targets['dns2']['device'].lower():
 				return None
 		else:
 			if os.environ.get('INFRAOPS_FORWARD_MONITORING_ENABLED')!='1':
@@ -2210,11 +2590,19 @@ def resolver_forward_tick(case,binding):
 	try:
 		if not binding or resolver_multi_enrollment(case) is not None:
 			raise ValueError('Missing or conflicting enrollment')
-		if case['phase'] not in ('resolving','dispatching') or case['operation'] is not None or case['grafana']!='firing':
+		if case['phase'] not in ('resolving','dispatching') or case['operation'] is not None:
 			raise ValueError('Ineligible phase')
 		if resolver_settings().get('auto_mode')!='full' or resolver_settings().get('emergency_stop') is not False:
 			raise ValueError('Policy revoked')
 		sequence=hashlib.sha256(json.dumps([ident,generation,binding],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+		# BUG-225: once terminal_review is durable, allow read-only finalize after alert resolves.
+		# New physical writes still require grafana=firing below.
+		terminal_only=False
+		with resolver_database.connect(DB) as db:
+			seq_row=db.execute("SELECT state FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+			terminal_only=bool(seq_row and seq_row[0]=='terminal_review' and case['phase']=='dispatching' and case['attempts']==1)
+		if not terminal_only and case['grafana']!='firing':
+			raise ValueError('Ineligible phase')
 		targets=binding['targets']
 		physical={name:('docker:'+t['service'] if t['kind']=='docker' else 'service:'+t['device']) for name,t in targets.items()}
 		def admitted():
@@ -2230,19 +2618,35 @@ def resolver_forward_tick(case,binding):
 				return reply=={'id':dispatch,'status':'executed'}
 			return {'observe':observe,'start':start,'verify':lambda after: resolver_forward_observe(target,after,bootstrap=True)=='healthy','accepted':lambda: admitted() and device_rpc({'_ui':'forward_recovery_readiness','target':key,**identity})=={'status':'ready','authority':'none'}}
 		adapters={name:adapter(target) for name,target in targets.items()}
-		if case['phase']=='resolving':
-			if case['attempts']!=0 or not all(a['accepted']() for a in adapters.values()):
+		if terminal_only:
+			status='terminal_review'
+		elif case['phase']=='resolving':
+			# AUD-006: dns-redundancy-v2 admits when at least one peer adapter is ready.
+			if case['attempts']!=0:
+				raise ValueError('Executor not ready')
+			peer=binding.get('scenario')=='dns-redundancy-v2'
+			if peer:
+				if not any(a['accepted']() is True for a in adapters.values()):
+					raise ValueError('No recoverable DNS peer ready')
+			elif not all(a['accepted']() is True for a in adapters.values()):
 				raise ValueError('Executor not ready')
 			if not resolver_move(ident,generation,'dispatching','Forward recovery started; no replay of claimed steps.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 				return
+			status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
 		elif case['attempts']!=1:
 			raise ValueError('Invalid attempt')
-		status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
+		else:
+			status=forward_recovery_tick(DB,sequence,binding['scenario'],adapters,admitted,physical_targets=physical,incident=ident,generation=generation)
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'forward_recovery_progress',{'generation':generation,'sequence':sequence,'status':status})
 		if status=='terminal_review':
-			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:resolver_forward_observe(targets[name],case['started']),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
+			# BUG-225: terminal observe threshold is post-operation proof time, not case start.
+			with resolver_database.connect(DB) as _db:
+				proof_row=_db.execute("SELECT MAX(updated) FROM recovery_sequence_steps WHERE sequence_id=?",(sequence,)).fetchone()
+			after=proof_row[0] if proof_row and type(proof_row[0]) in (int,float) else time.time()
+			status=forward_finalize(DB,sequence,ident,generation,binding['contract_sha256'],physical,lambda name:resolver_forward_observe(targets[name],after),admitted,lambda target,dispatch:device_rpc({'_ui':'repair_application_ack','target':target,'dispatch_id':dispatch}))
 		if status=='completed':
+			# BUG-224: finalize evidence in one writer, commit, then generation-bound CAS move.
 			with resolver_database.connect(DB) as db:
 				db.execute('BEGIN IMMEDIATE')
 				row=db.execute("SELECT evidence FROM forward_finalizations WHERE sequence_id=? AND incident=? AND generation=? AND contract=?",(sequence,ident,generation,binding['contract_sha256'])).fetchone()
@@ -2255,16 +2659,46 @@ def resolver_forward_tick(case,binding):
 				resolver_log(db,ident,'forward_recovery_finalized',{'generation':generation,**proof})
 				# Multi-target proof remains observational; it must not enter
 				# single-target repair learning or authorize a future fast path.
+				db.commit()
 			resolver_move(ident,generation,'verifying','Forward recovery acknowledged; final incident verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
-		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack'):
-			# A same-phase transition may be forbidden by the generic state
-			# machine; update scheduling only with the exact generation CAS.
+		elif status=='degraded':
+			# REM-001: intentional partial redundancy — observational terminal without
+			# requiring forward_finalizations (those exist only for completed sequences).
 			with resolver_database.connect(DB) as db:
-				db.execute("UPDATE resolver_cases SET next_at=? WHERE id=? AND generation=? AND phase='dispatching'",(time.time()+15,ident,generation))
+				db.execute('BEGIN IMMEDIATE')
+				resolver_log(db,ident,'forward_recovery_degraded',{'generation':generation,'sequence':sequence,'redundancy_complete':False})
+				db.commit()
+			resolver_move(ident,generation,'verifying','Forward recovery degraded redundancy; surviving peers protected; independent verification required.',expected_phase='dispatching',operation=sequence,next_at=time.time())
+		elif status in ('pending','waiting_dependency','waiting_evidence','waiting_health','waiting_ack','busy','claimed'):
+			# busy/claimed = temporary write-domain contention; never escalate a healthy wait.
+			with resolver_database.connect(DB) as db:
+				db.execute(
+					"UPDATE resolver_cases SET next_at=?,detail=? WHERE id=? AND generation=? AND phase='dispatching'",
+					(time.time()+15,'Forward recovery '+status+'; wait for settle/reconcile.',ident,generation),
+				)
+		elif status in ('uncertain','blocked','identity_conflict','case_changed'):
+			# NEW-002: identity/ledger conflicts stay quarantined — hold, never escalate.
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				resolver_log(db,ident,'forward_recovery_'+status,{'generation':generation,'sequence':sequence,'status':status})
+				db.execute("UPDATE resolver_cases SET next_at=?,detail=? WHERE id=? AND generation=? AND phase='dispatching'",(time.time()+60,'Forward recovery '+status+'; operator reconciliation required before replay.',ident,generation))
+				db.commit()
 		else:
 			raise ValueError('Forward recovery blocked or ambiguous')
 	except Exception:
-		resolver_move(ident,generation,'escalated','Forward recovery unavailable or ambiguous; inspect journal; no replay.')
+		# BUG-224: never escalate a sequence that already reached a durable terminal state.
+		held=False
+		try:
+			with resolver_database.connect(DB) as db:
+				db.execute('BEGIN IMMEDIATE')
+				if _resume_completed_forward_dispatch(db,ident,generation,None):
+					resolver_log(db,ident,'forward_recovery_hold_terminal',{'generation':generation,'detail':'refuse_escalate_after_terminal'})
+					held=True
+				db.commit()
+		except Exception:
+			held=False
+		if not held:
+			resolver_move(ident,generation,'escalated','Forward recovery unavailable or ambiguous; inspect journal; no replay.')
 
 
 def resolver_forward_terminal_tick(case,binding):
@@ -2284,13 +2718,56 @@ def resolver_forward_terminal_tick(case,binding):
 			raise ValueError('Terminal identity mismatch')
 		with resolver_database.connect(DB) as db:
 			row=db.execute("SELECT f.evidence FROM forward_finalizations f JOIN recovery_sequences s ON s.id=f.sequence_id AND s.contract=f.contract WHERE f.sequence_id=? AND f.incident=? AND f.generation=? AND f.contract=? AND s.state='completed'",(sequence,ident,generation,binding['contract_sha256'])).fetchone()
-		if not row:
+			seq_state=db.execute("SELECT state FROM recovery_sequences WHERE id=?",(sequence,)).fetchone()
+		degraded=bool(seq_state and seq_state[0]=='degraded')
+		if not row and not degraded:
 			raise ValueError('Missing durable finalization')
-		proof=json.loads(row[0])
-		if proof.get('sequence')!=sequence or proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
-			raise ValueError('Invalid finalization')
-		if any(resolver_forward_observe(t,proof['observed'])!='healthy' for t in binding['targets'].values()):
-			raise ValueError('Terminal health lost')
+		if row:
+			proof=json.loads(row[0])
+			if proof.get('sequence')!=sequence or proof.get('independent_health') is not True or proof.get('causal_attribution') is not False:
+				raise ValueError('Invalid finalization')
+			if any(resolver_forward_observe(t,proof['observed'])!='healthy' for t in binding['targets'].values()):
+				raise ValueError('Terminal health lost')
+			observed_at=proof.get('observed')
+			redundancy_complete=True
+		else:
+			# REM-001: degraded observational close — verify surviving enrolled peers only.
+			# Refuse close while physical claims lack verified/observed_healthy steps.
+			# Hold verifying (do not escalate) so operator/reconcile can finish claims.
+			with resolver_database.connect(DB) as db:
+				unsafe=db.execute("""SELECT 1 FROM forward_step_tokens f
+					LEFT JOIN recovery_sequence_steps s
+					  ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
+					WHERE f.sequence_id=?
+					  AND (s.state IS NULL OR s.state NOT IN ('verified','observed_healthy'))
+					LIMIT 1""",(sequence,)).fetchone()
+			if unsafe:
+				with resolver_database.connect(DB) as db:
+					db.execute(
+						"UPDATE resolver_cases SET next_at=?,detail=? WHERE id=? AND generation=? AND phase='verifying'",
+						(time.time()+30,'Degraded terminal waiting for verified physical claims.',ident,generation),
+					)
+				return
+			# RES-010: observe after the last durable step stamp, not wall clock.
+			with resolver_database.connect(DB) as db:
+				floor=db.execute(
+					"SELECT MAX(updated) FROM recovery_sequence_steps WHERE sequence_id=?",
+					(sequence,),
+				).fetchone()
+			observed_at=floor[0] if floor and type(floor[0]) in (int,float) else case['started']
+			healthy_any=False
+			for name,target in binding['targets'].items():
+				obs=resolver_forward_observe(target,observed_at)
+				if obs=='healthy':
+					healthy_any=True
+				elif obs in ('unknown','stopped','unhealthy',None):
+					continue
+				else:
+					raise ValueError('Terminal health lost')
+			if not healthy_any:
+				raise ValueError('Degraded terminal requires at least one healthy peer')
+			proof={'sequence':sequence,'independent_health':True,'causal_attribution':False,'observed':observed_at,'redundancy_complete':False,'degraded':True}
+			redundancy_complete=False
 		if resolver_forward_enrollment(case)!=binding:
 			raise ValueError('Enrollment changed')
 		if case['phase']=='verifying':
@@ -2298,14 +2775,16 @@ def resolver_forward_terminal_tick(case,binding):
 				db.execute('BEGIN IMMEDIATE')
 				if db.execute("SELECT generation,phase,operation FROM resolver_cases WHERE id=?",(ident,)).fetchone()!=(generation,'verifying',sequence):
 					return
-				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False})
+				resolver_log(db,ident,'forward_terminal_health_verified',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'redundancy_complete':redundancy_complete,'degraded':degraded})
 				# Enrich observational memory without contaminating single-target learning.
 				memory={**proof,'fingerprint':case['fingerprint'],'scenario':binding['scenario'],
 					'targets':{name:({'kind':'docker','service':t['service'],'id':t['id']} if t['kind']=='docker' else {'kind':'technitium','device':t['device'],'dns_server':t.get('dns_server',name)}) for name,t in binding['targets'].items()},
-					'authority':'none','automatic_replay':False,'write_authorization':False}
+					'authority':'none','automatic_replay':False,'write_authorization':False,'redundancy_complete':redundancy_complete}
 				db.execute("CREATE TABLE IF NOT EXISTS resolver_forward_memory (sequence_id TEXT PRIMARY KEY,incident TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,evidence TEXT NOT NULL,created REAL NOT NULL)")
 				db.execute("INSERT OR IGNORE INTO resolver_forward_memory VALUES (?,?,?,?,?,?)",(sequence,ident,generation,case['fingerprint'],json.dumps(memory,sort_keys=True),time.time()))
-			resolver_move(ident,generation,'verification_review','All forward recovery operations acknowledged and applications independently healthy.',expected_phase='verifying',next_at=time.time())
+				db.commit()
+			detail=('Forward recovery degraded; surviving peers independently healthy.' if degraded else 'All forward recovery operations acknowledged and applications independently healthy.')
+			resolver_move(ident,generation,'verification_review',detail,expected_phase='verifying',next_at=time.time())
 		elif case['phase']=='verification_review':
 			resolver_move(ident,generation,'review_running','Forward terminal review; observational multi-target evidence only.',expected_phase='verification_review',next_at=time.time())
 		else:
@@ -2316,8 +2795,10 @@ def resolver_forward_terminal_tick(case,binding):
 					return
 				if db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair'",(ident,generation)).fetchone():
 					raise ValueError('Forward episode contaminated by verified_repair')
-				resolver_log(db,ident,'forward_terminal_resolved',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'authority':'none'})
-			resolver_move(ident,generation,'resolved','Forward recovery completed; independent application health confirmed.',expected_phase='review_running')
+				resolver_log(db,ident,'forward_terminal_resolved',{'generation':generation,'sequence':sequence,'independent_health':True,'causal_attribution':False,'authority':'none','redundancy_complete':redundancy_complete,'degraded':degraded})
+				db.commit()
+			detail=('Forward recovery closed degraded; redundancy incomplete.' if degraded else 'Forward recovery completed; independent application health confirmed.')
+			resolver_move(ident,generation,'resolved',detail,expected_phase='review_running')
 	except Exception:
 		resolver_move(ident,generation,'escalated','Forward terminal verification unavailable; no replay.')
 
@@ -2338,7 +2819,7 @@ def resolver_recovery_scenario_context(case):
 		if entry['contract_sha256']!=contract['contract_sha256'] or not isinstance(entry['targets'],dict):
 			return None
 		targets={}
-		services=service_recovery_enrollment(json.loads(os.environ.get('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]')))
+		services=service_recovery_enrollment(_resolver_eff_json('INFRAOPS_SERVICE_RECOVERY_ENROLLMENT','[]'))
 		probes=application_health_enrollment(json.loads(os.environ.get('INFRAOPS_APPLICATION_HEALTH_ENROLLMENT','[]')))
 		if set(entry['targets'])!={s['target'] for s in contract['steps']}:
 			return None
@@ -2481,8 +2962,10 @@ def resolver_multi_dispatch_tick(case,binding):
 			return
 		if not resolver_move(ident,generation,'dispatching','Persisted before multi-step RPC; no replay.',expected_phase='resolving',attempts=1,attempt_at=time.time()):
 			return
-		if resolver_multi_enrollment(case)!=binding or resolver_multi_health_probes(case,binding)!=probes:
-			resolver_move(ident,generation,'escalated','Multi-step enrollment revoked; inspect reservation.')
+		current=resolver_case(ident)
+		policy=resolver_settings()
+		if not current or current['generation']!=generation or current['phase']!='dispatching' or current['grafana']!='firing' or current['attempts']!=1 or current['operation'] is not None or policy.get('emergency_stop') is not False or policy.get('auto_mode') not in ('safe','full') or resolver_multi_enrollment(current)!=binding or resolver_multi_health_probes(current,binding)!=probes:
+			resolver_move(ident,generation,'escalated','Multi-step enrollment or live policy revoked; inspect reservation.')
 			return
 		reply=device_rpc({'_ui':'multi_repair','plan':plan,'dispatch':dispatch})
 		# Only the independently fetched, validated executor journal settles the gate.
@@ -2557,6 +3040,11 @@ def resolver_tick():
 	ident, generation, phase = c['id'], c['generation'], c['phase']
 	event = json.loads(c['event'])
 	labels = event['labels']
+	# Self-monitoring is diagnostic only; use the existing terminal Jira outbox.
+	# Do not intercept reconciliation of previously dispatched operations.
+	if phase=='diagnosing' and not c['operation'] and c['attempts']==0 and (labels.get('remediation')=='manual_review' or labels.get('component')=='infraops-soak'):
+		resolver_move(ident,generation,'escalated','Self-monitoring alert requires operator review; no automatic recovery.',expected_phase='diagnosing')
+		return
 	if event.get('origin')=='preventive_maintenance' and not c['operation'] and phase not in ('verification_review',) and not resolver_preventive_guard(c):
 		resolver_move(ident,generation,'escalated','Preventive enrollment or evidence no longer valid.')
 		return
@@ -2571,9 +3059,21 @@ def resolver_tick():
 	with resolver_database.connect(DB) as db:
 		forward_claim=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_sequence_bindings'").fetchone() and db.execute("SELECT 1 FROM forward_sequence_bindings WHERE incident=? AND generation=?",(ident,generation)).fetchone())
 	if forward_claim or forward_binding is not None:
+		# RES-005 / NEW-003: do not orphan terminal or quarantined mid-claim behind deadline escalate.
 		if time.time()-c['started']>settings['deadline_seconds']:
-			resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
-			return
+			seq_state=None
+			with resolver_database.connect(DB) as db:
+				if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone():
+					row=db.execute(
+						"""SELECT s.state FROM recovery_sequences s
+						   JOIN forward_sequence_bindings b ON b.sequence_id=s.id
+						   WHERE b.incident=? AND b.generation=? LIMIT 1""",
+						(ident,generation),
+					).fetchone()
+					seq_state=row[0] if row else None
+			if seq_state not in ('terminal_review','degraded','completed','claimed','uncertain','blocked','pending'):
+				resolver_move(ident,generation,'escalated','Forward recovery deadline reached; no replay.')
+				return
 		if forward_claim and phase in ('verifying','verification_review','review_running'):
 			resolver_forward_terminal_tick(c,forward_binding)
 			return
@@ -2867,10 +3367,7 @@ def resolver_tick():
 			if not resolver_alloy_operation_matches(c,state,operation) or operation.get('status') != 'executed':
 				resolver_move(ident, generation, 'escalated', 'Health recovered but operation execution is unverified; inspect audit.')
 				return
-		if not resolver_move(ident, generation, 'verification_review', 'Independent container and fresh Prometheus checks passed; awaiting Grafana separately.', expected_phase=phase,next_at=time.time()):
-			return
-		with resolver_database.connect(DB) as db:
-			db.execute('BEGIN IMMEDIATE')
+		def write_alloy_proof(db):
 			current = db.execute('SELECT generation,operation,phase FROM resolver_cases WHERE id=?', (ident,)).fetchone()
 			if not current or current[0]!=generation or current[1]!=c['operation'] or current[2]!='verification_review':
 				return
@@ -2880,8 +3377,8 @@ def resolver_tick():
 			resolver_log(db, ident, 'independent_health_verified', proof)
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 				(ident, generation, c['fingerprint'], 'verified_repair' if operation else 'observed_recovery', c['attempts'], c['operation'], 'Independent health checks passed', time.time()))
-			if 'settle_recovery_reservation' in globals():
-				settle_recovery_reservation(db,ident,generation,'verification_review',time.time())
+			return True
+		resolver_move(ident,generation,'verification_review','Independent container and fresh Prometheus checks passed; awaiting Grafana separately.',expected_phase=phase,verification_writer=write_alloy_proof,next_at=time.time())
 		return
 	# A recovered Grafana alert is not permission to repair a possibly unrelated target.
 	current = resolver_case(ident)
@@ -2969,6 +3466,9 @@ def resolver_tick():
 		result=device_rpc({'_ui':'full_auto_docker_start','service':'alloy','dispatch_id':aid,'expected_id':state['id']})
 	except Exception:
 		resolver_move(ident, generation, 'escalated', 'Executor response unknown; inspect executor audit, no automatic replay.')
+		return
+	if not isinstance(result,dict):
+		resolver_move(ident,generation,'escalated','Malformed executor response; inspect audit, no automatic replay.',expected_phase='dispatching')
 		return
 	# Persist an allowlisted audit projection, not arbitrary executor output.
 	with resolver_database.connect(DB) as db:

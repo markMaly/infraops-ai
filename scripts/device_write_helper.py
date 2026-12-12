@@ -34,7 +34,10 @@ def run_fixed(argv):
 
 def systemd_state(unit,run):
     raw=run(["/usr/bin/systemctl","show","--property=ActiveState,InvocationID","--",unit])
-    fields=dict(line.split("=",1) for line in raw.splitlines())
+    pairs=[line.split("=",1) for line in raw.splitlines()]
+    if len(pairs)!=2 or any(len(pair)!=2 for pair in pairs) or {pair[0] for pair in pairs}!={"ActiveState","InvocationID"}:
+        raise ValueError("Ambiguous systemd identity response")
+    fields=dict(pairs)
     return fields["ActiveState"]+":"+fields["InvocationID"]
 
 def docker_state(ident,run):
@@ -44,7 +47,7 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
     if type(token) is not int or not 1<=token<2**63 or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         raise ValueError("Invalid fence identity")
     if kind=="systemd":
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service",target) or action not in ("start","restart") or not re.fullmatch(r"(?:active|failed|inactive):[a-f0-9]{0,32}",expected):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service",target) or action not in ("start","restart") or not re.fullmatch(r"(?:active|failed|inactive):[a-f0-9]{32}",expected):
             raise ValueError("Invalid service request")
         if action=="start" and not expected.startswith(("failed:","inactive:")):
             return "blocked"
@@ -77,7 +80,11 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
                 prior=db.execute("SELECT target,token,action,expected,status FROM host_writes WHERE dispatch=?",(dispatch,)).fetchone()
                 if prior:
                     return "duplicate" if prior[:4]==(key,token,action,expected) else "identity_conflict"
-                if db.execute("SELECT 1 FROM host_writes WHERE target=? AND (token>=? OR status='applying')",(key,token)).fetchone():
+                # Unknown physical outcome quarantines the entire host, not only
+                # its resource alias. A different subsystem can share dependencies.
+                if db.execute("SELECT 1 FROM host_writes WHERE status IS NULL OR status NOT IN ('completed','blocked') LIMIT 1").fetchone():
+                    return "blocked"
+                if db.execute("SELECT 1 FROM host_writes WHERE target=? AND token>=? LIMIT 1",(key,token)).fetchone():
                     return "blocked"
                 if stop() is not False or read()!=expected:
                     return "blocked"
@@ -104,7 +111,8 @@ def execute(database,policy,kind,target,action,token,dispatch,expected,run=run_f
             elif kind=="docker" and read()!=target+":running":
                 return "uncertain"
             with db:
-                db.execute("UPDATE host_writes SET status='completed' WHERE dispatch=? AND status='applying'",(dispatch,))
+                if db.execute("UPDATE host_writes SET status='completed' WHERE dispatch=? AND status='applying'",(dispatch,)).rowcount != 1:
+                    return "uncertain"
             return "applied"
     except BlockingIOError:
         return "busy"

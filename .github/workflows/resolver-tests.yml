@@ -2,9 +2,15 @@ name: Resolver tests
 on:
   pull_request:
   push:
-    branches: [feature/autoresolver-local-first]
+    branches:
+      - feature/autoresolver-local-first
+      - 'fix/**'
+      - 'gp*/**'
 permissions:
   contents: read
+env:
+  INFRAOPS_DEPLOYMENT: test
+
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -15,13 +21,184 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - run: pip install coverage
-      - run: coverage run --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+      # AUD-023: fail if generated Python bytecode is tracked.
+      - name: Reject tracked bytecode
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files '**/__pycache__/**' '*.pyc' '*.pyo' || true)"
+          if [ -n "$tracked" ]; then
+            echo "Tracked bytecode artifacts are forbidden:"
+            echo "$tracked"
+            exit 1
+          fi
+      # Phase XXXVI: architecture boundaries + production freeze + lifecycle completeness.
+      - name: Architecture boundary enforcement
+        run: python3 scripts/architecture_boundaries.py
+      - run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
-        run: coverage report -m --fail-under=70
+        run: coverage report -m --fail-under=70 --show-missing
+      - if: always()
+        name: Phase XII safety-critical coverage
+        # Global gate stays --fail-under=70. Track runtime-integrity modules separately:
+        # enrollment + worker diagnostics aim ≥95%; readiness/contracts report progress toward ≥85%.
+        run: |
+          set -euo pipefail
+          coverage report -m --fail-under=95 \
+            --include='resolver/enrollment_lifecycle.py,resolver/worker_diagnostics.py' \
+            | tee safety-critical-coverage.txt
+          coverage report -m --fail-under=70 \
+            --include='scripts/production_readiness.py,resolver/software_rollback_contracts.py,resolver/readiness_observability.py,resolver/root_cause.py,resolver/adapter_priority.py' \
+            | tee -a safety-critical-coverage.txt
+          # Acceptance/DNS transport surfaces (moved out of phase-named modules).
+          coverage report -m --fail-under=85 \
+            --include='resolver/application/acceptance/software_acceptance.py,resolver/infrastructure/transports/dns_peer.py,resolver/adapter_priority.py' \
+            | tee -a safety-critical-coverage.txt
+          coverage report -m --fail-under=70 \
+            --include='resolver/application/orchestration/runtime_integration.py' \
+            | tee -a safety-critical-coverage.txt
+          # Runtime integration + readiness (no parallel engine).
+          coverage report -m --fail-under=70 \
+            --include='resolver/application/orchestration/runtime_integration.py,resolver/readiness_observability.py' \
+            | tee -a safety-critical-coverage.txt
+          # Phase XXVII: topology priority + zero-touch deploy helpers.
+          coverage report -m --fail-under=70 \
+            --include='resolver/adapter_priority.py,scripts/zero_touch_deploy.py' \
+            | tee -a safety-critical-coverage.txt
+          # Phase XXXVI: architecture package (freeze/lifecycle/catalog/AI seams).
+          coverage report -m --fail-under=70 \
+            --include='resolver/architecture/*.py,scripts/architecture_boundaries.py' \
+            | tee -a safety-critical-coverage.txt
+      - if: always()
+        name: Branch coverage report
+        run: coverage report --fail-under=0 | tee branch-coverage.txt
       - if: always()
         run: coverage xml
       - if: always()
         uses: actions/upload-artifact@v4
         with:
+          name: resolver-branch-coverage
+          path: |
+            branch-coverage.txt
+            safety-critical-coverage.txt
+          if-no-files-found: ignore
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
           name: resolver-coverage
           path: coverage.xml
+
+  v237-artifact-acceptance:
+    # PR12-AUD-006: mandatory generated artifact job — must not silently skip.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - name: Prepare mandatory artifact fixtures
+        run: |
+          set -euo pipefail
+          # Fixture must be readable by the non-root unittest process (PR12-AUD-006).
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+      - name: Run V2.37 production artifact acceptance
+        env:
+          INFRAOPS_REQUIRE_ARTIFACT_CI: '1'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          python -B -m unittest \
+            tests.test_v237_production_artifact_acceptance \
+            tests.test_v237_artifact_ast_runtime \
+            tests.test_upgrade_v237_write_path \
+            -v
+
+  v237-generated-runtime-recovery:
+    # PR21-AUD-007: mandatory full-runtime worker recovery — generated app.py +
+    # executor.py processes, inbox ingest, durable verified resolution, exactly
+    # one hermetic mutation. Separate from artifact startup acceptance.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - name: Prepare mandatory generated-runtime fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+      - name: Run generated app+executor continuous worker recovery
+        env:
+          INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_GENERATED_RUNTIME_EVIDENCE: '${{ runner.temp }}/generated-runtime-evidence.json'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          python -B -m unittest \
+            test_phase21_generated_runtime_worker_e2e.Phase21GeneratedRuntimeWorkerE2E \
+            -v
+          test -s "${INFRAOPS_GENERATED_RUNTIME_EVIDENCE}"
+          python -B -c "
+          import json, pathlib, sys
+          evidence = json.loads(pathlib.Path('${INFRAOPS_GENERATED_RUNTIME_EVIDENCE}').read_text())
+          assert evidence.get('outcome') == 'resolved', evidence
+          assert evidence.get('mutation_count') == 1, evidence
+          assert evidence.get('pids', {}).get('app'), evidence
+          assert evidence.get('pids', {}).get('executor'), evidence
+          print('generated-runtime-evidence-ok', evidence.get('agent_sha256', '')[:12], evidence.get('executor_sha256', '')[:12])
+          "
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-runtime-recovery-evidence
+          path: ${{ runner.temp }}/generated-runtime-evidence.json
+          if-no-files-found: ignore
+
+  sandbox-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Real isolated candidate smoke test
+        run: sudo /usr/bin/python3 -B tests/sandbox_integration_smoke.py
+
+  ui-playwright-e2e:
+    # Final release candidate: real browser interactions against mock agent + SPA.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Playwright E2E deps
+        run: |
+          set -euo pipefail
+          pip install -r requirements-ui-e2e.txt
+          python -m playwright install --with-deps chromium
+      - name: Run final release candidate Playwright suite
+        env:
+          INFRAOPS_PLAYWRIGHT: '1'
+          INFRAOPS_PLAYWRIGHT_SHOTS: '${{ runner.temp }}/final-rc-playwright'
+          PYTHONPATH: 'tests:.:scripts'
+        run: |
+          set -euo pipefail
+          python -B -m unittest tests.test_final_release_candidate_playwright -v
+          test -d "${INFRAOPS_PLAYWRIGHT_SHOTS}"
+          test "$(find "${INFRAOPS_PLAYWRIGHT_SHOTS}" -name '*.png' | wc -l)" -ge 8
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-rc-playwright-screenshots
+          path: ${{ runner.temp }}/final-rc-playwright
+          if-no-files-found: ignore

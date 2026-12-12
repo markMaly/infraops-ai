@@ -69,16 +69,55 @@ def unified_agent_stop_active(database=None):
         if not trusted_agent_database(path):
             return True
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
-            row=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
-        if not row:
+            rows=db.execute("SELECT data FROM resolver_settings WHERE id=1 LIMIT 2").fetchall()
+        # Ambiguous settings must never be interpreted as permission to write.
+        if len(rows)!=1:
             return True
-        settings=json.loads(row[0])
+        settings=json.loads(rows[0][0])
+        # Exact False clears stop. Missing/invalid/unknown keeps stop engaged.
         return not isinstance(settings,dict) or settings.get("emergency_stop") is not False
     except Exception:
         return True
 
 def unified_executor_stop_active():
     return executor_stop_active() or unified_agent_stop_active()
+
+
+def physical_candidate_quarantine(db):
+    """Conservative shared guard for unresolved physical claims in this database."""
+    for table in ("poe_execution_claims","port_execution_claims"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            if db.execute("SELECT 1 FROM "+table+" WHERE state IS NULL OR state NOT IN ('verified','blocked') LIMIT 1").fetchone():
+                return True
+    return False
+
+
+def distributed_coordination_quarantine(db):
+    """Until resource-bound cross-site permits exist, any central claim blocks writes.
+
+    A central claim is not a device-local fencing token. Never infer ownership
+    from an incident name or let an expired/uncertain claim release the gate.
+    """
+    if physical_candidate_quarantine(db):
+        return True
+    # Flatten-safe: upgrade chain replaces `from .x import` with `pass`. Never call
+    # a shadowed globals()["quarantine"] from another embedded module.
+    dns_peer_quarantine = None
+    try:
+        from .dns_peer_protection import quarantine as dns_peer_quarantine
+    except ImportError:
+        dns_peer_quarantine = None
+    if dns_peer_quarantine is not None:
+        if dns_peer_quarantine(db):
+            return True
+    elif db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dns_recovery_reservation'"
+    ).fetchone():
+        # DNS ledger present but helper stripped — fail closed.
+        return True
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_site_coordination_claims'").fetchone():
+        return False
+    return db.execute("SELECT 1 FROM cross_site_coordination_claims LIMIT 1").fetchone() is not None
 
 
 def executor_dispatch_fence(target,dispatch,database=None):
@@ -113,13 +152,23 @@ def executor_dispatch_fence(target,dispatch,database=None):
             # agent or an inconsistent ledger supplied a single-target claim.
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone() and db.execute("SELECT 1 FROM recovery_multi_gate LIMIT 1").fetchone():
                 return False
-            if forward_recovery_quarantine(db):
+            if distributed_coordination_quarantine(db) or forward_recovery_quarantine(db):
                 return False
             claims=db.execute("""SELECT r.state,c.phase,c.grafana,c.attempts,c.operation
                 FROM recovery_reservations r JOIN resolver_cases c
                 ON c.id=r.incident AND c.generation=r.generation
                 WHERE r.target=? AND r.dispatch=? LIMIT 2""",(target,dispatch)).fetchall()
             if claims!=[("claimed","dispatching","firing",1,None)]:
+                return False
+            if db.execute("SELECT 1 FROM recovery_reservations WHERE target=? AND dispatch<>? LIMIT 1",(target,dispatch)).fetchone():
+                return False
+            # Independently reject multiple claims for the same incident generation.
+            # Older or inconsistent agent state must not bypass single-dispatch ownership.
+            if db.execute("""SELECT 1 FROM recovery_reservations other
+                JOIN recovery_reservations owned ON other.incident=owned.incident
+                  AND other.generation=owned.generation
+                WHERE owned.target=? AND owned.dispatch=? AND other.dispatch<>owned.dispatch
+                LIMIT 1""",(target,dispatch)).fetchone():
                 return False
             # Recheck the global network exclusion at executor admission too,
             # including claims created by older agent versions.
@@ -176,9 +225,74 @@ def validate_recovery_failure_domains(groups):
     return domains
 
 
-def forward_recovery_quarantine(db):
-    """Shared database predicate; malformed ledgers fail closed at callers."""
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_sequences'").fetchone() and db.execute("SELECT 1 FROM recovery_sequences WHERE state NOT IN ('completed','blocked') LIMIT 1").fetchone())
+def forward_sequence_has_unresolved_claims(db,sequence_id):
+    """True when a sequence still owns physical forward tokens pending operator release."""
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "forward_step_tokens" not in tables:
+        return False
+    if not db.execute("SELECT 1 FROM forward_step_tokens WHERE sequence_id=? LIMIT 1",(sequence_id,)).fetchone():
+        return False
+    if "forward_reconciliation" in tables:
+        released=db.execute(
+            "SELECT 1 FROM forward_reconciliation WHERE sequence_id=? AND disposition='operator_released' LIMIT 1",
+            (sequence_id,),
+        ).fetchone()
+        if released:
+            return False
+    return True
+
+
+def forward_recovery_quarantine(db,exclude_sequence=None):
+    """Shared write-domain quarantine for ordinary, forward, manual and multi-step paths.
+
+    completed sequences never quarantine.
+    blocked-before-physical-claim may release the domain.
+    blocked-after-physical-claim stays quarantined until verified operator release.
+    Never force-unlocks; malformed ledgers fail closed at callers.
+    """
+    # Orphaned physical tokens are evidence of an inconsistent recovery ledger,
+    # not evidence that the write domain is safe. Check even if the sequence
+    # table itself was lost during an interrupted migration or restore.
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "forward_step_tokens" in tables:
+        if "recovery_sequences" not in tables:
+            return db.execute("SELECT 1 FROM forward_step_tokens LIMIT 1").fetchone() is not None
+        if db.execute("""SELECT 1 FROM forward_step_tokens f
+            LEFT JOIN recovery_sequences s ON s.id=f.sequence_id
+            WHERE s.id IS NULL LIMIT 1""").fetchone():
+            return True
+    if "recovery_sequences" not in tables:
+        return False
+    rows=db.execute("SELECT id,state FROM recovery_sequences").fetchall()
+    for sequence_id,state in rows:
+        if exclude_sequence is not None and sequence_id==exclude_sequence:
+            continue
+        if state=="completed":
+            continue
+        if state=="degraded":
+            # AUD-005: degraded releases the domain only when every physical claim maps to a
+            # verified/observed_healthy step. Uncertain/blocked claims keep quarantine.
+            if not forward_sequence_has_unresolved_claims(db,sequence_id):
+                continue
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "recovery_sequence_steps" not in tables:
+                return True
+            unsafe=db.execute("""SELECT 1 FROM forward_step_tokens f
+                LEFT JOIN recovery_sequence_steps s
+                  ON s.sequence_id=f.sequence_id AND s.step=f.step AND s.dispatch=f.dispatch
+                WHERE f.sequence_id=?
+                  AND (s.state IS NULL OR s.state NOT IN ('verified','observed_healthy'))
+                LIMIT 1""",(sequence_id,)).fetchone()
+            if unsafe:
+                return True
+            continue
+        if state=="blocked":
+            if forward_sequence_has_unresolved_claims(db,sequence_id):
+                return True
+            continue
+        # pending, claimed, uncertain, terminal_review, waiting_*, verified path leftovers
+        return True
+    return False
 
 
 def executor_multi_quarantine_active():
@@ -193,7 +307,7 @@ def executor_multi_quarantine_active():
             return True
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
             db.execute("BEGIN")
-            if forward_recovery_quarantine(db):
+            if distributed_coordination_quarantine(db) or forward_recovery_quarantine(db):
                 return True
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_multi_gate'").fetchone():
                 return False
@@ -213,14 +327,26 @@ EXECUTOR_RESTRICTED_READ_RPC = frozenset((
 ))
 EXECUTOR_RESTRICTED_WRITE_RPC = frozenset((
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_poe_cycle","full_auto_port_bounce",
     "full_auto_enrolled_maintenance","propose_bound_ssh_service_restart","multi_repair","forward_recovery_step",
 ))
 # Legacy or untyped write RPCs are never fail-open when fencing is off.
 EXECUTOR_LEGACY_WRITE_RPC = frozenset((
     "incident_runbook","propose_routeros_command","propose_bound_ssh_service_restart",
     "full_auto_service_start","full_auto_docker_start","full_auto_access_enable",
+    "full_auto_poe_cycle","full_auto_port_bounce",
     "full_auto_enrolled_maintenance","multi_repair","forward_recovery_step",
 ))
+
+def _deployment_is_production():
+    """True when INFRAOPS_DEPLOYMENT or INFRAOPS_ENV marks production/prod."""
+    import os
+    markers = frozenset(("production", "prod"))
+    return any(
+        (os.environ.get(name) or "").strip().lower() in markers
+        for name in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV")
+    )
+
 
 def executor_rpc_admitted(op):
     if not isinstance(op,str):
@@ -235,6 +361,39 @@ def executor_rpc_admitted(op):
     if os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1":
         return op in EXECUTOR_RESTRICTED_WRITE_RPC
     # Unfenced lab/compat mode must explicitly allow physical writes.
+    # Production deployments never honor INFRAOPS_ALLOW_UNFENCED_WRITES (fail closed).
     if op in EXECUTOR_LEGACY_WRITE_RPC or op.startswith("propose_") or op.startswith("full_auto_"):
+        if _deployment_is_production():
+            return False
         return os.environ.get("INFRAOPS_ALLOW_UNFENCED_WRITES")=="1"
     return True
+
+
+# Emergency stop is independent of the compatibility and quarantine admission
+# gates. Only explicitly typed observations and reconciliation acknowledgments
+# may proceed while physical writes are stopped.
+def executor_distributed_quarantine_active():
+    import os
+    import sqlite3
+    from pathlib import Path
+    from contextlib import closing
+    try:
+        path=Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE",""))
+        if not trusted_agent_database(path):
+            return True
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("BEGIN")
+            return distributed_coordination_quarantine(db)
+    except Exception:
+        return True
+
+
+def executor_rpc_stop_admitted(op):
+    if not isinstance(op,str):
+        return False
+    if op in EXECUTOR_RESTRICTED_READ_RPC:
+        return True
+    try:
+        return unified_executor_stop_active() is False and not executor_distributed_quarantine_active()
+    except Exception:
+        return False

@@ -1,4 +1,6 @@
 """F147: CCR2004 health diagnostics — no generic reboot as first recovery."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json, substantive_payload
 import json
 import re
 import sqlite3
@@ -69,9 +71,12 @@ def mikrotik_router_health_collect(database, enrollment, observation, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS mikrotik_router_health_latest (device TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM mikrotik_router_health_latest WHERE device=?", (result["device"],)).fetchone()
+        prior = db.execute("SELECT observed,result FROM mikrotik_router_health_latest WHERE device=?", (result["device"],)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "generic_reboot_first": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO mikrotik_router_health_latest VALUES (?,?,?)", (result["device"], now, json.dumps(result)))
     return result
 
@@ -98,11 +103,17 @@ def mikrotik_router_health_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_MIKROTIK_ROUTER_HEALTH_ENABLED") == "1":
-                mikrotik_router_health_collect(
-                    DB,
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_ROUTER_HEALTH_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_MIKROTIK_ROUTER_HEALTH_OBSERVATION", "{}")),
+                observation = live_payload_or_skip(
+                    "INFRAOPS_MIKROTIK_ROUTER_HEALTH_TEST_INJECT",
+                    "INFRAOPS_MIKROTIK_ROUTER_HEALTH_OBSERVATION",
+                    "{}",
                 )
+                if substantive_payload(observation):
+                    mikrotik_router_health_collect(
+                        DB,
+                        env_json("INFRAOPS_MIKROTIK_ROUTER_HEALTH_ENROLLMENT", "[]"),
+                        observation,
+                    )
         except Exception as exc:
-            print("MikroTik router health:", type(exc).__name__, flush=True)
+            log_worker_failure('mikrotik_router_health', exc)
         time.sleep(120)

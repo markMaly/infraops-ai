@@ -16,15 +16,24 @@ class ContinuousInspectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             continuous_inspection_enrollment([{
                 "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical",
-                "interval_seconds": 30, "max_poll_per_hour": 1,
+                "interval_seconds": 30, "max_poll_per_hour": 1, "site": "bernolakovo",
+            }])
+        with self.assertRaises(ValueError):
+            continuous_inspection_enrollment([{
+                "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical",
+                "interval_seconds": 120,
             }])
         spec = continuous_inspection_enrollment([{
-            "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical", "interval_seconds": 120,
+            "target": "dns1", "checks": ["dns_resolution"], "criticality": "critical",
+            "interval_seconds": 120, "site": "bernolakovo",
         }])[0]
         no_inc = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": False}})
+        self.assertFalse(no_inc["incident_candidate"])
         self.assertFalse(no_inc["incident_created"])
         yes = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": True, "observed": 100}}, now=100)
-        self.assertTrue(yes["incident_created"])
+        self.assertTrue(yes["incident_candidate"])
+        self.assertFalse(yes["incident_committed"])
+        self.assertFalse(yes["incident_created"])
         self.assertFalse(yes["grafana_required"])
         skipped = evaluate_inspection(spec, {"dns_resolution": {"status": "unhealthy", "evidence": True}}, now=150, last_polled=100)
         self.assertTrue(skipped["skipped"])
@@ -38,7 +47,7 @@ class HiddenProblemTests(unittest.TestCase):
         self.assertEqual(empty["problems"], [])  # no evidence flag
         found = detect_hidden_problems(
             enrollment,
-            {"d1": {"evidence": True, "container_running": True, "application_ok": False}},
+            {"d1": {"evidence": True, "container_running": True, "application_ok": False, "observed": 1000.0}},
             existing_alert_rules=[],
         )
         self.assertEqual(len(found["problems"]), 1)
@@ -108,7 +117,7 @@ class RecoveryEligibilityTests(unittest.TestCase):
         auto = classify_recovery_eligibility(
             enrollment,
             {"resource_id": "alloy", "evidence_sufficient": True},
-            {"emergency_stop": False, "fencing_ok": True, "independent_verification": True},
+            {"emergency_stop": False, "fencing_ok": True, "independent_verification": True, "maintenance_restricted": False, "recovery_in_progress": False},
             {"monitoring": 4},
         )
         self.assertEqual(auto["classification"], "automatically_recoverable")
@@ -120,6 +129,6 @@ class RecoveryEligibilityTests(unittest.TestCase):
         )
         self.assertEqual(stop["classification"], "operator_approval_required")
         unknown = classify_recovery_eligibility(
-            enrollment, {"resource_id": "unknown"}, {"emergency_stop": False, "fencing_ok": True, "independent_verification": True}, {}
+            enrollment, {"resource_id": "unknown"}, {"emergency_stop": False, "fencing_ok": True, "independent_verification": True, "maintenance_restricted": False, "recovery_in_progress": False}, {}
         )
         self.assertEqual(unknown["classification"], "unsupported_recovery")

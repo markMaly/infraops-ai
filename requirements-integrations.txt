@@ -1,2 +1,6 @@
-cryptography>=44
-paramiko>=3.5
+# Pinned production integration dependencies (InfraOps AI 2.37 RC).
+# Keep in sync with requirements-integrations.lock.txt.
+# Do not loosen pins to clear CI.
+cryptography==51.0.1
+paramiko==5.1.0
+dnspython==2.9.2

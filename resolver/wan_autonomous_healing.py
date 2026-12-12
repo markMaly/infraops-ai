@@ -2,6 +2,7 @@
 
 Never creates a competing Multi-WAN controller. Never replays queued physical writes offline.
 """
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -15,13 +16,94 @@ _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
 def wan_failure_diagnosis(binding, probes, components):
-    """F153: multi-destination WAN failure origin — one ping is insufficient."""
+    """F153: multi-destination WAN failure origin — one ping is insufficient.
+
+    BUG-217/218: require unique independent probe identities; return competing
+    hypotheses instead of first-truthy cause selection.
+    AUD-007/010: enforce observation age, clock skew, monotonic stream order,
+    and path/source binding — same destination over different paths is not
+    multiple independent destinations for one WAN outage proof.
+    """
     if not isinstance(probes, list) or len(probes) < 2 or len(probes) > 16:
         raise ValueError("At least two independent destinations required")
     if not isinstance(components, dict):
         raise ValueError("Invalid components")
-    failed = sum(1 for p in probes if isinstance(p, dict) and p.get("ok") is False)
-    ok = sum(1 for p in probes if isinstance(p, dict) and p.get("ok") is True)
+    import math
+    import os
+    try:
+        max_age = float(os.environ.get("INFRAOPS_WAN_PROBE_MAX_AGE_S", "120"))
+    except (TypeError, ValueError):
+        max_age = 120.0
+    if not math.isfinite(max_age) or max_age <= 0:
+        max_age = 120.0
+    try:
+        max_future = float(os.environ.get("INFRAOPS_WAN_PROBE_MAX_FUTURE_SKEW_S", "5"))
+    except (TypeError, ValueError):
+        max_future = 5.0
+    if not math.isfinite(max_future) or max_future < 0:
+        max_future = 5.0
+    # Prefer explicit evaluation time; else snapshot-relative newest probe stamp.
+    now = components.get("now")
+    if type(now) not in (int, float) or not math.isfinite(now):
+        stamps = [
+            p.get("observed")
+            for p in probes
+            if isinstance(p, dict) and type(p.get("observed")) in (int, float) and math.isfinite(p.get("observed"))
+        ]
+        now = max(stamps) if stamps else time.time()
+    valid = []
+    seen = set()
+    last_stamp_by_stream = {}
+    for p in probes:
+        if not isinstance(p, dict) or p.get("ok") not in (True, False):
+            continue
+        dest = p.get("destination")
+        # AUD-010: normalize destination; path/source/routing are binding, not dest identity.
+        path = p.get("path_id") or p.get("source_interface") or p.get("routing_table")
+        expected_wan = p.get("expected_wan") or p.get("wan_id")
+        if not isinstance(dest, str) or not _ID.fullmatch(dest):
+            continue
+        if path is not None and (not isinstance(path, str) or not _ID.fullmatch(path)):
+            continue
+        if expected_wan is not None and (not isinstance(expected_wan, str) or not _ID.fullmatch(expected_wan)):
+            continue
+        key = (dest, path, expected_wan)
+        if key in seen:
+            continue
+        # BUG-236 / AUD-007: missing/non-finite/stale/future timestamps fail closed.
+        stamp = p.get("observed")
+        if type(stamp) not in (int, float) or not math.isfinite(stamp):
+            continue
+        age = now - stamp
+        if age > max_age or stamp > now + max_future:
+            continue
+        stream = (path, expected_wan)
+        prior = last_stamp_by_stream.get(stream)
+        if prior is not None and stamp < prior:
+            continue  # reject replay / out-of-order within a probe stream
+        last_stamp_by_stream[stream] = stamp
+        seen.add(key)
+        enriched = dict(p)
+        enriched["_observed_source"] = stamp
+        valid.append(enriched)
+    # AUD-010: cross-WAN comparison requires distinct destinations on the same WAN binding,
+    # not the same destination counted once per path.
+    dest_by_wan = {}
+    for p in valid:
+        wan_key = p.get("expected_wan") or p.get("path_id") or p.get("source_interface") or "_unbound"
+        dest_by_wan.setdefault(wan_key, set()).add(p.get("destination"))
+    independent_enough = any(len(dests) >= 2 for dests in dest_by_wan.values()) or (
+        len({p.get("destination") for p in valid}) >= 2 and len(dest_by_wan) == 1
+    )
+    if len(valid) < 2 or not independent_enough:
+        return {
+            "origin": "insufficient_evidence",
+            "reason": "independent_probes_required",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    failed = sum(1 for p in valid if p.get("ok") is False)
+    ok = sum(1 for p in valid if p.get("ok") is True)
     if failed == 1 and ok >= 1:
         return {
             "origin": "insufficient_evidence",
@@ -29,9 +111,18 @@ def wan_failure_diagnosis(binding, probes, components):
             "authority": "none",
             "automatic_write": False,
         }
-    for name in ("starlink", "teltonika", "mikrotik_routing", "physical_wan", "dns", "nat", "conntrack", "external", "local_client"):
-        if components.get(name) is True:
-            return {"origin": name, "probe_failures": failed, "probe_ok": ok, "authority": "none", "automatic_write": False}
+    hypotheses = [name for name in ("starlink", "teltonika", "mikrotik_routing", "physical_wan", "dns", "nat", "conntrack", "external", "local_client") if components.get(name) is True]
+    if len(hypotheses) > 1:
+        return {
+            "origin": "ambiguous",
+            "hypotheses": hypotheses,
+            "probe_failures": failed,
+            "probe_ok": ok,
+            "authority": "none",
+            "automatic_write": False,
+        }
+    if len(hypotheses) == 1:
+        return {"origin": hypotheses[0], "probe_failures": failed, "probe_ok": ok, "authority": "none", "automatic_write": False}
     diagnosed = wan_recovery_diagnose(binding, components.get("snapshot") or [], components.get("lan") or {})
     return {"origin": diagnosed.get("status", "unknown"), "detail": diagnosed, "authority": "none", "automatic_write": False}
 
@@ -44,14 +135,17 @@ def starlink_degradation(observation, enrolled_actions=None):
         raise ValueError("Invalid enrolled actions")
     if "continuous_reboot" in enrolled_actions:
         raise ValueError("Continuous Starlink reboot is not an allowed enrolled action")
+    import math
+    def _finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
     loss = obs.get("packet_loss")
-    temporary = type(loss) in (int, float) and 0 < loss < 0.3 and obs.get("outage") is not True
+    temporary = _finite(loss) and 0 < loss < 0.3 and obs.get("outage") is not True
     local = obs.get("ethernet_ok") is False or obs.get("router_ok") is False
     return {
         "reachability": obs.get("reachability"),
-        "latency_ms": obs.get("latency_ms") if type(obs.get("latency_ms")) in (int, float) else None,
-        "packet_loss": loss if type(loss) in (int, float) else None,
-        "throughput_mbps": obs.get("throughput_mbps") if type(obs.get("throughput_mbps")) in (int, float) else None,
+        "latency_ms": obs.get("latency_ms") if _finite(obs.get("latency_ms")) else None,
+        "packet_loss": loss if _finite(loss) else None,
+        "throughput_mbps": obs.get("throughput_mbps") if _finite(obs.get("throughput_mbps")) else None,
         "obstruction": obs.get("obstruction"),
         "terminal_available": obs.get("terminal_available"),
         "router_available": obs.get("router_available"),
@@ -121,7 +215,8 @@ def multiwan_failover_verify(enrollment, starlink_failed, teltonika_available, o
     management = obs.get("management_ok") is True
     duration = obs.get("failover_duration_s") if type(obs.get("failover_duration_s")) in (int, float) else None
     failback_stable = obs.get("starlink_stable_for_failback") is True
-    hysteresis_ok = obs.get("hysteresis_respected") is not False
+    # BUG-237: missing/"false" hysteresis must not fail open.
+    hysteresis_ok = obs.get("hysteresis_respected") is True
     return {
         "paths": sorted(paths),
         "starlink_failed": starlink_failed,
@@ -132,7 +227,7 @@ def multiwan_failover_verify(enrollment, starlink_failed, teltonika_available, o
         "dns_ok": dns,
         "management_ok": management,
         "failover_duration_s": duration,
-        "failback_ready": bool(failback_stable and hysteresis_ok),
+        "failback_ready": failback_stable and hysteresis_ok,
         "repeated_switching_prevented": hysteresis_ok,
         "competing_controller": False,
         "authority": "none",
@@ -193,26 +288,76 @@ def complete_internet_outage(local_state, queued_writes=None):
 
 
 def wan_autonomous_collect(database, payload, now=None):
+    unavailable=payload is None
+    if unavailable:
+        payload={}
     now = time.time() if now is None else now
     if not isinstance(payload, dict):
         raise ValueError("Invalid WAN payload")
+    # Compose library diagnostics from injected observations; never authorize writes.
+    diagnosis = payload.get("diagnosis")
+    if diagnosis is None and isinstance(payload.get("probes"), list) and isinstance(payload.get("components"), dict):
+        try:
+            diagnosis = wan_failure_diagnosis(payload.get("binding") or {}, payload["probes"], payload["components"])
+        except ValueError:
+            diagnosis = {"origin": "insufficient_evidence", "authority": "none", "automatic_write": False}
+    starlink = payload.get("starlink")
+    if starlink is None and isinstance(payload.get("starlink_observation"), dict):
+        try:
+            starlink = starlink_degradation(
+                payload["starlink_observation"],
+                enrolled_actions=payload.get("starlink_actions"),
+            )
+        except ValueError:
+            starlink = {"status": "invalid", "authority": "none", "automatic_write": False}
+    teltonika = payload.get("teltonika")
+    if teltonika is None and isinstance(payload.get("teltonika_observation"), dict):
+        try:
+            teltonika = teltonika_recovery(
+                payload.get("teltonika_enrollment") or {},
+                payload["teltonika_observation"],
+            )
+        except ValueError:
+            teltonika = {"status": "invalid", "authority": "none", "automatic_write": False}
+    failover = payload.get("failover")
+    if failover is None and payload.get("starlink_failed") in (True, False) and payload.get("teltonika_available") in (True, False):
+        try:
+            failover = multiwan_failover_verify(
+                payload.get("multiwan_enrollment") or [],
+                payload["starlink_failed"],
+                payload["teltonika_available"],
+                payload.get("failover_observations") or {},
+            )
+        except ValueError:
+            failover = {"status": "invalid", "authority": "none", "automatic_write": False}
     result = {
-        "diagnosis": payload.get("diagnosis"),
-        "starlink": payload.get("starlink"),
-        "teltonika": payload.get("teltonika"),
-        "failover": payload.get("failover"),
+        "status":"unavailable" if unavailable else "observed",
+        "diagnosis": diagnosis,
+        "starlink": starlink,
+        "teltonika": teltonika,
+        "failover": failover,
         "performance": payload.get("performance"),
         "outage": payload.get("outage"),
         "competing_controller": False,
         "replay_queued_physical_writes": False,
+        "automatic_write": False,
         "authority": "none",
     }
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS wan_autonomous_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM wan_autonomous_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM wan_autonomous_latest WHERE scope=?", ("global",)).fetchone()
+        # REM-007: monotonic skip must return durable snapshot, not the discarded payload.
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {
+                    "authority": "none",
+                    "competing_controller": False,
+                    "replay_queued_physical_writes": False,
+                    "status": "unavailable",
+                }
         db.execute("INSERT OR REPLACE INTO wan_autonomous_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -229,6 +374,8 @@ def wan_autonomous_snapshot(database, now=None):
     value = json.loads(raw)
     if not -5 <= now - stamp <= 1800:
         value["status"] = "stale"
+        for field in ("diagnosis","starlink","teltonika","failover","performance","outage"):
+            value[field]=None
     value["authority"] = "none"
     value["competing_controller"] = False
     value["replay_queued_physical_writes"] = False
@@ -238,10 +385,18 @@ def wan_autonomous_snapshot(database, now=None):
 
 def wan_autonomous_healing_worker():
     import os
+    from .worker_inputs import live_payload_or_skip
     while True:
         try:
             if os.environ.get("INFRAOPS_WAN_AUTONOMOUS_ENABLED") == "1":
-                wan_autonomous_collect(DB, json.loads(os.environ.get("INFRAOPS_WAN_AUTONOMOUS_PAYLOAD", "{}")))
+                wan_autonomous_collect(
+                    DB,
+                    live_payload_or_skip(
+                        "INFRAOPS_WAN_AUTONOMOUS_TEST_INJECT",
+                        "INFRAOPS_WAN_AUTONOMOUS_PAYLOAD",
+                        "{}",
+                    ),
+                )
         except Exception as exc:
-            print("WAN autonomous healing:", type(exc).__name__, flush=True)
+            log_worker_failure('wan_autonomous_healing', exc)
         time.sleep(120)

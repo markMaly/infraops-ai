@@ -1,4 +1,5 @@
 """F84: QNAP storage intelligence layered on nas_health evidence. No pool rebuild/delete writes."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -6,6 +7,7 @@ import time
 from contextlib import closing
 
 from .nas_health import nas_enrollment, nas_snapshot
+from .worker_inputs import live_payload_or_skip, env_json
 
 
 def qnap_storage_enrollment(entries):
@@ -97,6 +99,13 @@ def project_qnap_storage(spec, observation, nas_view=None):
 
 
 def qnap_storage_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = qnap_storage_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 16:
@@ -150,8 +159,8 @@ def qnap_storage_worker():
                 qnap_storage_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_QNAP_STORAGE_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_QNAP_STORAGE_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_QNAP_STORAGE_TEST_INJECT", "INFRAOPS_QNAP_STORAGE_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("QNAP storage:", type(exc).__name__, flush=True)
+            log_worker_failure('qnap_storage', exc)
         time.sleep(180)

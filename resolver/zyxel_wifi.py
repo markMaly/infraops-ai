@@ -1,4 +1,5 @@
 """F70: Zyxel Nebula OpenAPI Wi-Fi intelligence. Official API only; capability discovery first."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -154,7 +155,45 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
                 })
         except Exception:
             limitations.append("ap-clients_unavailable")
-    detections = _detect_wifi_issues(access_points, clients)
+    site_clients = []
+    if "site-clients" in spec["reads"]:
+        try:
+            payload = reader(
+                spec, profile, f"/v1/nebula/{spec['site_id']}/site-clients",
+                body=["mac_address", "ipv4", "last_seen", "connected_device_id", "ssid"],
+                method="POST",
+            )
+            rows = payload if isinstance(payload, list) else []
+            for item in rows[:256]:
+                if not isinstance(item, dict):
+                    continue
+                site_clients.append({
+                    "mac": item.get("macAddress") if isinstance(item.get("macAddress"), str) else None,
+                    "ip": item.get("ipv4Address") if isinstance(item.get("ipv4Address"), str) else None,
+                    "ap_id": item.get("connectedTo") if isinstance(item.get("connectedTo"), str) else None,
+                    "ssid": (item.get("ssid") or {}).get("name") if isinstance(item.get("ssid"), dict) else None,
+                    "last_seen": item.get("lastSeen") if type(item.get("lastSeen")) in (int, float) else None,
+                })
+        except Exception:
+            limitations.append("site-clients_unavailable")
+    wlan_settings = []
+    if "wlan-settings" in spec["reads"]:
+        try:
+            payload = reader(spec, profile, f"/v1/nebula/{spec['site_id']}/wlan-settings")
+            rows = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) else [])
+            for item in rows[:64]:
+                if not isinstance(item, dict):
+                    continue
+                ssid = item.get("ssid") or item.get("name")
+                wlan_settings.append({
+                    "ssid": ssid if isinstance(ssid, str) else None,
+                    "enabled": item.get("enabled") if item.get("enabled") in (True, False) else None,
+                    "band": item.get("band") if isinstance(item.get("band"), str) else None,
+                    "vlan": item.get("vlan") if type(item.get("vlan")) is int else None,
+                })
+        except Exception:
+            limitations.append("wlan-settings_unavailable")
+    detections = _detect_wifi_issues(access_points, clients or site_clients)
     bindings = []
     for ap in access_points:
         ap_id = ap.get("dev_id")
@@ -162,25 +201,57 @@ def zyxel_wifi_collect_site(spec, profile, reader=zyxel_wifi_request):
             bind = spec["switch_bindings"][ap_id]
             if isinstance(bind, dict) and isinstance(bind.get("switch"), str) and isinstance(bind.get("port"), str):
                 bindings.append({"ap_id": ap_id, "switch": bind["switch"], "port": bind["port"], "basis": "administrator_enrolled"})
+    # AUD-018: collection success and verified AP identity — freshness alone is insufficient.
+    status_read_ok = "online-status" not in spec["reads"] or "online-status_unavailable" not in limitations
+    clients_read_ok = "ap-clients" not in spec["reads"] or "ap-clients_unavailable" not in limitations
+    site_clients_ok = "site-clients" not in spec["reads"] or "site-clients_unavailable" not in limitations
+    wlan_ok = "wlan-settings" not in spec["reads"] or "wlan-settings_unavailable" not in limitations
+    collection_ok = status_read_ok and clients_read_ok and site_clients_ok and wlan_ok and "api_unavailable" not in limitations
+    ap_identity_verified = bool(access_points) and all(
+        isinstance(ap.get("dev_id"), str) and ap["dev_id"] for ap in access_points
+    )
+    required_bindings = set(spec.get("switch_bindings", {}))
+    bound_ids = {b["ap_id"] for b in bindings}
+    switch_port_binding_verified = required_bindings <= bound_ids if required_bindings else True
+    unknown_ap = any(d.get("kind") == "access_point_status_unknown" for d in detections)
     return {
         "device": spec["device"],
         "site_id": spec["site_id"],
         "capabilities": caps,
         "access_points": access_points,
         "clients": clients,
+        "site_clients": site_clients,
+        "wlan_settings": wlan_settings,
         "detections": detections,
         "switch_port_bindings": bindings,
         "limitations": limitations,
+        "collection_ok": collection_ok,
+        "ap_identity_verified": ap_identity_verified,
+        "switch_port_binding_verified": switch_port_binding_verified,
+        "topology_conflict": False,
+        "unknown_ap_status": unknown_ap,
         "authority": "none",
         "automatic_repair": False,
+        "poe_cycle_authorized": False,
     }
 
 
+_AP_ONLINE = frozenset(("ONLINE", "online", "Online"))
+_AP_OFFLINE = frozenset(("OFFLINE", "offline", "Offline", "DOWN", "down"))
+
+
 def _detect_wifi_issues(access_points, clients):
+    """BUG-204/205: distinguish unknown vs offline; client density is not RF congestion."""
     detections = []
-    offline = [ap for ap in access_points if (ap.get("status") or "").upper() not in ("ONLINE", "")]
-    for ap in offline:
-        detections.append({"kind": "access_point_outage", "ap_id": ap.get("dev_id"), "evidence": ap.get("status")})
+    for ap in access_points:
+        status = ap.get("status")
+        if not isinstance(status, str) or not status.strip():
+            detections.append({"kind": "access_point_status_unknown", "ap_id": ap.get("dev_id"), "evidence": status})
+            continue
+        if status in _AP_OFFLINE or status.upper() == "OFFLINE":
+            detections.append({"kind": "access_point_outage", "ap_id": ap.get("dev_id"), "evidence": status})
+        elif status not in _AP_ONLINE and status.upper() != "ONLINE":
+            detections.append({"kind": "access_point_status_unknown", "ap_id": ap.get("dev_id"), "evidence": status})
     weak = [c for c in clients if type(c.get("rssi")) in (int, float) and c["rssi"] <= -80]
     if weak:
         detections.append({"kind": "weak_coverage", "count": len(weak), "sample_macs": [c.get("mac") for c in weak[:5]]})
@@ -189,9 +260,22 @@ def _detect_wifi_issues(access_points, clients):
         if type(c.get("channel")) is int and isinstance(c.get("band"), str):
             key = (c["band"], c["channel"])
             channels[key] = channels.get(key, 0) + 1
-    congested = [({"band": b, "channel": ch, "clients": n}) for (b, ch), n in channels.items() if n >= 12]
-    if congested:
-        detections.append({"kind": "congested_channels", "channels": congested[:8]})
+    dense = [({"band": b, "channel": ch, "clients": n}) for (b, ch), n in channels.items() if n >= 12]
+    if dense:
+        # Client count alone is density, not measured RF congestion.
+        detections.append({"kind": "high_client_density", "channels": dense[:8]})
+    for c in clients:
+        util = c.get("airtime_utilization") if c.get("airtime_utilization") is not None else c.get("utilization")
+        retries = c.get("retry_rate")
+        if type(util) in (int, float) and util >= 0.7 and type(retries) in (int, float) and retries >= 0.2:
+            detections.append({
+                "kind": "rf_congestion",
+                "band": c.get("band"),
+                "channel": c.get("channel"),
+                "utilization": util,
+                "retry_rate": retries,
+            })
+            break
     return detections
 
 
@@ -216,8 +300,14 @@ def zyxel_wifi_collect(database, entries, integration_enrollment, service, reade
                 "detections": [],
                 "switch_port_bindings": [],
                 "limitations": ["api_unavailable"],
+                "collection_ok": False,
+                "ap_identity_verified": False,
+                "switch_port_binding_verified": False,
+                "topology_conflict": False,
+                "unknown_ap_status": True,
                 "authority": "none",
                 "automatic_repair": False,
+                "poe_cycle_authorized": False,
             }
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -240,10 +330,37 @@ def zyxel_wifi_snapshot(database, now=None):
     sites = []
     for device, stamp, raw in rows:
         value = json.loads(raw)
+        # BUG-206: stale snapshots are historical only — clear actionable detections/bindings.
         if not -5 <= now - stamp <= 900:
-            value["limitations"] = list(value.get("limitations") or []) + ["stale"]
+            value = {
+                **value,
+                "detections": [],
+                "switch_port_bindings": [],
+                "clients": [],
+                "actionable": False,
+                "freshness": "stale",
+                "historical_only": True,
+            }
+            value.setdefault("limitations", [])
+            if "stale_snapshot" not in value["limitations"]:
+                value["limitations"] = list(value["limitations"]) + ["stale_snapshot"]
+        else:
+            # AUD-018: fresh alone never authorizes PoE or repair decisions.
+            collection_ok = value.get("collection_ok") is True
+            identity_ok = value.get("ap_identity_verified") is True
+            binding_ok = value.get("switch_port_binding_verified") is True
+            no_conflict = value.get("topology_conflict") is not True
+            unknown_ap = value.get("unknown_ap_status") is True or any(
+                isinstance(d, dict) and d.get("kind") == "access_point_status_unknown"
+                for d in (value.get("detections") or [])
+            )
+            site_ok = isinstance(value.get("site_id"), str) and bool(value.get("site_id"))
+            value["actionable"] = collection_ok and identity_ok and binding_ok and no_conflict and site_ok and not unknown_ap
+            value["freshness"] = "fresh"
+            value["historical_only"] = False
+            value["poe_cycle_authorized"] = False
         sites.append({"device": device, "observed": stamp, **value})
-    return {"sites": sites, "authority": "none", "automatic_repair": False}
+    return {"sites": sites, "authority": "none", "automatic_repair": False, "poe_cycle_authorized": False}
 
 
 def zyxel_wifi_worker():
@@ -259,5 +376,5 @@ def zyxel_wifi_worker():
                     service,
                 )
         except Exception as exc:
-            print("Zyxel Wi-Fi:", type(exc).__name__, flush=True)
+            log_worker_failure('zyxel_wi_fi', exc)
         time.sleep(180)

@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sqlite3
 import tarfile
 import tempfile
 import unittest
@@ -36,9 +37,22 @@ class DeploymentTests(unittest.TestCase):
 		self.config = dict(DEPLOY.EXAMPLE)
 		for key in ('agent_path', 'executor_path', 'state_path', 'backup_root'):
 			self.config[key] = str(self.base / key)
+		database=self.base/'history.db'
+		with sqlite3.connect(database) as db:
+			db.execute('CREATE TABLE evidence (id INTEGER PRIMARY KEY)')
+			db.execute('INSERT INTO evidence VALUES (1)')
+		self.config['database_paths']=[str(database)]
+		ledger=self.base/'operations.jsonl'
+		ledger.write_text('{"status":"executed"}\n')
+		ledger.chmod(0o600)
+		self.config['executor_ledger_paths']=[str(ledger)]
+		self.config['quiescence_targets']=[{'kind':'docker','id':'a'*64}]
+		patcher=mock.patch.object(DEPLOY,'observe_quiescence')
+		self.quiescence=patcher.start()
+		self.addCleanup(patcher.stop)
 		self.config['command_cwd'] = str(self.base)
-		self.config['stop_commands'] = [['fake-service', 'stop']]
-		self.config['start_commands'] = [['fake-service', 'start']]
+		self.config['stop_commands'] = [['true', 'stop']]
+		self.config['start_commands'] = [['true', 'start']]
 		Path(self.config['agent_path']).write_bytes(agent('2.30'))
 		Path(self.config['executor_path']).write_bytes(b'original = True\n')
 
@@ -61,10 +75,10 @@ class DeploymentTests(unittest.TestCase):
 		path.chmod(0o600)
 
 	def test_explicit_route_and_no_downgrades(self):
-		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35'])
+		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35', '2.36', '2.37'])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
-		for value in ('2.36', '2.20', 'unknown'):
+		for value in ('2.38', '2.20', 'unknown'):
 			with self.assertRaises(ValueError):
 				DEPLOY.upgrade_route(MANIFEST, value)
 
@@ -142,27 +156,34 @@ class DeploymentTests(unittest.TestCase):
 	def test_install_writes_sources_backup_and_ledger(self):
 		plan = self.plan()
 		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
-		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health'):
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health'), mock.patch.object(DEPLOY, 'check_production_readiness'):
 			backup = DEPLOY.install(self.config, plan, sources)
 		self.assertEqual(Path(self.config['agent_path']).read_bytes(), sources['agent_path'])
 		self.assertEqual((backup / 'agent_path.bak').read_bytes(), agent('2.30'))
+		manifest=json.loads((backup/'deployment.json').read_text())
+		self.assertEqual(len(manifest['database_backups']),1)
+		with sqlite3.connect(backup/manifest['database_backups'][0]['file']) as db:
+			self.assertEqual(db.execute('SELECT id FROM evidence').fetchall(),[(1,)])
 		self.assertEqual(json.loads(Path(self.config['state_path']).read_text())['commit'], plan['commit'])
 		self.assertEqual([c.args[1] for c in lifecycle.call_args_list], ['stop_commands', 'start_commands'])
 
-	def test_health_failure_restores_sources_and_prior_ledger(self):
+	def test_health_failure_preserves_candidate_and_prior_ledger(self):
 		plan = self.plan()
 		self.ledger(plan['commit'])
 		before = Path(self.config['state_path']).read_bytes()
 		original = DEPLOY.installed_sources(self.config)
 		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
-		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=[RuntimeError('bad health'), None]):
-			with self.assertRaisesRegex(RuntimeError, 'original sources restored'):
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('bad health')) as health, mock.patch.object(DEPLOY, 'check_production_readiness'):
+			with self.assertRaisesRegex(RuntimeError, 'database compatibility'):
 				DEPLOY.install(self.config, plan, sources)
-		self.assertEqual(DEPLOY.installed_sources(self.config), original)
+		self.assertEqual(DEPLOY.installed_sources(self.config), sources)
+		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','start_commands','stop_commands'])
+		health.assert_called_once()
+		self.assertTrue(json.loads(DEPLOY.pending_path(self.config).read_text())['candidate_start_attempted'])
 		self.assertEqual(Path(self.config['state_path']).read_bytes(), before)
 
 	def test_rollback_failure_is_not_reported_as_success(self):
-		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+		with mock.patch.object(DEPLOY, 'lifecycle'), mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')), mock.patch.object(DEPLOY, 'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError, 'rollback incomplete'):
 				DEPLOY.install(self.config, self.plan(), {'agent_path': agent('2.31'), 'executor_path': b'x=1\n'})
 
@@ -174,15 +195,118 @@ class DeploymentTests(unittest.TestCase):
 				DEPLOY.install(self.config, plan, {})
 			lifecycle.assert_not_called()
 
+	def test_post_write_hash_mismatch_blocks_start(self):
+		plan = self.plan()
+		sources = {'agent_path': agent('2.31'), 'executor_path': b'updated = True\n'}
+		real_write = DEPLOY.atomic_write
+		tampered = {'done': False}
+		seen = []
+
+		def write_then_tamper(path, data, metadata=None):
+			real_write(path, data, metadata)
+			agent_path = Path(self.config['agent_path'])
+			executor_path = Path(self.config['executor_path'])
+			# One-shot tamper only for the candidate executor write.
+			if (
+				not tampered['done']
+				and path == executor_path
+				and data == sources['executor_path']
+				and agent_path.read_bytes() == sources['agent_path']
+			):
+				agent_path.write_bytes(b'tampered')
+				tampered['done'] = True
+
+		def track_lifecycle(config, key):
+			seen.append(key)
+
+		with mock.patch.object(DEPLOY, 'lifecycle', side_effect=track_lifecycle), mock.patch.object(
+			DEPLOY, 'atomic_write', side_effect=write_then_tamper
+		), mock.patch.object(DEPLOY, 'check_health'), mock.patch.object(DEPLOY, 'check_production_readiness'):
+			with self.assertRaisesRegex(RuntimeError, 'Candidate hash mismatch'):
+				DEPLOY.install(self.config, plan, sources)
+		self.assertTrue(tampered['done'])
+		self.assertEqual(seen[0], 'stop_commands')
+		# Originals restored after failed candidate write (before start).
+		self.assertEqual(Path(self.config['agent_path']).read_bytes(), agent('2.30'))
+
 	def test_prepare_failure_cannot_stop_services(self):
 		with mock.patch.object(DEPLOY, 'materialize'), mock.patch.object(DEPLOY, 'run', side_effect=RuntimeError('test failure')), mock.patch.object(DEPLOY, 'lifecycle') as lifecycle:
 			with self.assertRaisesRegex(RuntimeError, 'test failure'):
 				DEPLOY.prepare(self.repo, self.config, self.plan(), self.base)
 			lifecycle.assert_not_called()
 
-	def test_noninteractive_apply_is_rejected(self):
-		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', ['deploy', '--repo', str(self.repo), '--config', 'unused', '--apply']), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO):
-			with self.assertRaisesRegex(ValueError, 'interactive terminal'):
+	def test_unattended_apply_uses_exact_sha_auth_without_tty(self):
+		"""Signed exact-SHA authorization replaces redundant interactive DEPLOY typing."""
+		argv = [
+			'deploy', '--repo', str(self.repo), '--config', 'unused', '--apply',
+			'--authorization', '/tmp/auth.json', '--signers', '/tmp/signers',
+		]
+		applied = mock.Mock(return_value={'commit': self.plan()['commit'], 'version': 'x', 'backup': 'b'})
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(
+			DEPLOY.sys, 'argv', argv
+		), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(
+			DEPLOY, 'apply_authorized_plan', applied
+		), mock.patch('sys.stdout', new_callable=io.StringIO):
+			DEPLOY.main()
+		applied.assert_called_once()
+		self.assertFalse(applied.call_args.kwargs.get('require_interactive_confirm'))
+
+	def test_require_interactive_confirm_needs_tty(self):
+		argv = [
+			'deploy', '--repo', str(self.repo), '--config', 'unused', '--apply',
+			'--authorization', '/tmp/auth.json', '--signers', '/tmp/signers',
+			'--require-interactive-confirm',
+		]
+		from scripts import deployment_gates as gates
+		from scripts import auto_deploy
+		from scripts import release_authorization as auth
+		from scripts import production_preflight as preflight
+		signers = Path('/tmp/signers')
+		plan = self.plan()
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(
+			DEPLOY.sys, 'argv', argv
+		), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(
+			DEPLOY, 'prepare'
+		) as prepare, mock.patch('sys.stdout', new_callable=io.StringIO), mock.patch.object(
+			gates, 'verify_signers_file', return_value=signers
+		), mock.patch.object(auto_deploy, 'verify_signed_revision'), mock.patch.object(
+			auth,
+			'verify_candidate_authorized',
+			return_value={
+				'authorized': True,
+				'scope': 'software_install_only',
+				'physical_writes': False,
+				'candidate': plan['commit'],
+			},
+		), mock.patch.object(
+			DEPLOY,
+			'run_unified_preflight',
+			return_value={'decision': 'GO', 'errors': [], 'actionable': []},
+		), mock.patch.object(
+			preflight, 'admit_preflight_for_install', return_value='PREFLIGHT_PASSED'
+		), mock.patch.dict(
+			'sys.modules',
+			{
+				'deployment_gates': gates,
+				'auto_deploy': auto_deploy,
+				'release_authorization': auth,
+				'production_preflight': preflight,
+			},
+		):
+			with self.assertRaisesRegex(ValueError, 'Interactive confirm requested'):
+				DEPLOY.main()
+		prepare.assert_not_called()
+
+	def test_apply_lock_released_after_failure(self):
+		lock = DEPLOY.ApplyLock(self.config)
+		with self.assertRaises(RuntimeError):
+			with lock:
+				raise RuntimeError('boom')
+		self.assertFalse(Path(self.config['state_path'] + '.lock').exists())
+
+	def test_apply_requires_authorization_and_signers(self):
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', ['deploy', '--repo', str(self.repo), '--config', 'unused', '--apply']), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO):
+			with self.assertRaises(SystemExit):
 				DEPLOY.main()
 			prepare.assert_not_called()
 
@@ -204,7 +328,7 @@ class DeploymentTests(unittest.TestCase):
 		plan = self.plan()
 		plan['route'] = []
 		original = DEPLOY.installed_sources(self.config)
-		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')):
+		with mock.patch.object(DEPLOY, 'lifecycle') as lifecycle, mock.patch.object(DEPLOY, 'check_health', side_effect=RuntimeError('offline')), mock.patch.object(DEPLOY, 'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError, 'services untouched'):
 				DEPLOY.install(self.config, plan, original)
 			lifecycle.assert_not_called()
@@ -248,7 +372,8 @@ class DeploymentTests(unittest.TestCase):
 			lifecycle.assert_not_called()
 
 
-	def test_interrupted_deployment_marker_blocks_replay(self):
+	def test_interrupted_pre_mutate_auto_recovers(self):
+		"""Interrupt before candidate write: live hashes still original → auto-clear pending."""
 		plan=self.plan()
 		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
 		with mock.patch.object(DEPLOY,'lifecycle',side_effect=KeyboardInterrupt):
@@ -259,36 +384,235 @@ class DeploymentTests(unittest.TestCase):
 		data=json.loads(marker.read_text())
 		self.assertEqual(data['commit'],plan['commit'])
 		self.assertTrue(Path(data['backup']).is_dir())
+		# Safe auto-recovery: originals intact, no candidate_start_attempted.
+		report=DEPLOY.reconcile_interrupted_deploy(self.config)
+		self.assertEqual(report['status'],'auto_recovered')
+		self.assertFalse(marker.exists())
+		retry=self.plan()
+		self.assertEqual(retry['commit'],plan['commit'])
+
+	def test_interrupted_after_candidate_start_blocks_auto_recover(self):
+		plan=self.plan()
+		marker=DEPLOY.pending_path(self.config)
+		original={key:DEPLOY.digest(value) for key,value in DEPLOY.installed_sources(self.config).items()}
+		marker.write_text(json.dumps({
+			'schema':1,
+			'commit':plan['commit'],
+			'backup':str(self.base/'backup'),
+			'original_hashes':original,
+			'candidate_hashes':original,
+			'candidate_start_attempted':True,
+		}),encoding='utf-8')
+		marker.chmod(0o600)
+		with self.assertRaisesRegex(RuntimeError,'candidate startup attempted'):
+			DEPLOY.reconcile_interrupted_deploy(self.config)
 		with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
 			self.plan()
-		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
-			with self.assertRaisesRegex(RuntimeError,'manual reconciliation'):
-				DEPLOY.install(self.config,plan,sources)
-			lifecycle.assert_not_called()
 
 	def test_pending_marker_cleared_only_after_success_or_complete_rollback(self):
-		for health,remain in (([None],False),([RuntimeError('offline'),None],False),([RuntimeError('offline'),RuntimeError('still offline')],True)):
+		for health,remain in (([None],False),([RuntimeError('offline'),None],True),([RuntimeError('offline'),RuntimeError('still offline')],True)):
 			with self.subTest(remain=remain,health=health):
 				plan=self.plan()
 				original=DEPLOY.installed_sources(self.config)
-				with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health',side_effect=health):
+				with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health',side_effect=health),mock.patch.object(DEPLOY,'check_production_readiness'):
 					if health[0] is None:
 						DEPLOY.install(self.config,plan,original)
 					else:
 						with self.assertRaises(RuntimeError):
 							DEPLOY.install(self.config,plan,original)
 				self.assertEqual(DEPLOY.pending_path(self.config).exists(),remain)
+				if remain:
+					# Independent fixture iteration, not production reconciliation.
+					DEPLOY.clear_pending(self.config)
 
+
+	def test_git_replace_ref_cannot_change_materialized_commit(self):
+		original=self.git('rev-parse','HEAD').decode().strip()
+		(self.repo/'deploy'/'manifest.json').write_text('{}',encoding='utf-8')
+		replacement=self.commit()
+		self.git('replace',original,replacement)
+		self.assertEqual(json.loads(DEPLOY.git(self.repo,'show',original+':deploy/manifest.json')),MANIFEST)
+
+	def test_partial_initial_stop_keeps_pending_and_never_restarts(self):
+		plan=self.plan()
+		original=DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=RuntimeError('partial stop')) as lifecycle,mock.patch.object(DEPLOY,'check_health') as health,mock.patch.object(DEPLOY,'check_production_readiness') as ready:
+			with self.assertRaisesRegex(RuntimeError,'initial stop incomplete'):
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_called_once_with(self.config,'stop_commands')
+			health.assert_not_called()
+			ready.assert_not_called()
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
 
 	def test_failed_rollback_stop_never_overwrites_or_restarts(self):
 		plan=self.plan()
 		sources={'agent_path':agent('2.31'),'executor_path':b'updated=True\n'}
-		with mock.patch.object(DEPLOY,'lifecycle',side_effect=[None,None,RuntimeError('stop failed')]) as lifecycle,mock.patch.object(DEPLOY,'check_health',side_effect=RuntimeError('offline')):
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=[None,None,RuntimeError('stop failed')]) as lifecycle,mock.patch.object(DEPLOY,'check_health',side_effect=RuntimeError('offline')),mock.patch.object(DEPLOY,'check_production_readiness'):
 			with self.assertRaisesRegex(RuntimeError,'rollback incomplete'):
 				DEPLOY.install(self.config,plan,sources)
 		self.assertEqual(DEPLOY.installed_sources(self.config),sources)
 		self.assertEqual([c.args[1] for c in lifecycle.call_args_list],['stop_commands','start_commands','stop_commands'])
 		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
+	def test_pre_start_source_failure_can_restore_old_sources(self):
+		plan=self.plan()
+		original=DEPLOY.installed_sources(self.config)
+		sources={'agent_path':agent('2.35'),'executor_path':b'updated=True\n'}
+		write=DEPLOY.atomic_write
+		def fail_candidate(path,data,metadata=None):
+			if path==Path(self.config['executor_path']) and data==sources['executor_path']:
+				raise OSError('simulated installation failure')
+			return write(path,data,metadata)
+		with mock.patch.object(DEPLOY,'atomic_write',side_effect=fail_candidate),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'),mock.patch.object(DEPLOY,'check_production_readiness'):
+			with self.assertRaisesRegex(RuntimeError,'original sources restored'):
+				DEPLOY.install(self.config,plan,sources)
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+		self.assertFalse(DEPLOY.pending_path(self.config).exists())
+		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','stop_commands','start_commands'])
+
+	def test_database_backup_failure_prevents_source_replacement(self):
+		plan=self.plan()
+		original=DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY,'deployment_database_backup',side_effect=OSError('backup failed')),mock.patch.object(DEPLOY,'lifecycle') as lifecycle,mock.patch.object(DEPLOY,'check_health'),mock.patch.object(DEPLOY,'check_production_readiness'):
+			with self.assertRaisesRegex(RuntimeError,'backup failed'):
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+		self.assertEqual([x.args[1] for x in lifecycle.call_args_list],['stop_commands','start_commands'])
+
+	def test_duplicate_database_paths_denied_before_service_stop(self):
+		self.config['database_paths']*=2
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'duplicate database'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
+
+	def test_candidate_environment_excludes_inherited_secrets(self):
+		with mock.patch.dict(DEPLOY.os.environ,{'OPENAI_API_KEY':'secret','SSH_AUTH_SOCK':'/secret','PYTHONPATH':'/untrusted','INFRAOPS_JIRA_TOKEN':'secret'}):
+			env=DEPLOY.candidate_environment(self.base)
+		self.assertNotIn('secret',str(env))
+		self.assertNotIn('PYTHONPATH',env)
+		self.assertEqual(env['INFRAOPS_ENV'],'test')
+		self.assertEqual(Path(env['HOME']).stat().st_mode&0o777,0o700)
+
+	def test_subprocess_failure_does_not_expose_argv_or_stderr(self):
+		plan=self.plan()
+		error=subprocess.CalledProcessError(1,['command','private-token'],stderr=b'private-token')
+		with mock.patch.object(DEPLOY,'lifecycle',side_effect=error):
+			with self.assertRaises(RuntimeError) as caught:
+				DEPLOY.install(self.config,plan,{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		self.assertNotIn('private-token',str(caught.exception))
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
+	def test_preflight_invalid_database_stops_before_lifecycle(self):
+		Path(self.config['database_paths'][0]).write_bytes(b'not sqlite')
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaises((ValueError,sqlite3.DatabaseError)):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
+
+	def test_missing_lifecycle_executable_stops_before_backup(self):
+		self.config['stop_commands']=[['/nonexistent/infraops-stop']]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(ValueError,'executable unavailable'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
+		self.assertFalse(Path(self.config['backup_root']).exists())
+
+	def test_database_estimates_are_included_in_disk_budget(self):
+		original=DEPLOY.installed_sources(self.config)
+		with mock.patch.object(DEPLOY.shutil,'disk_usage',return_value=mock.Mock(free=2*1024*1024)):
+			DEPLOY.check_install_space(self.config,original,original,None)
+			with self.assertRaisesRegex(OSError,'Insufficient free space'):
+				DEPLOY.check_install_space(self.config,original,original,None,[{'estimated_bytes':2*1024*1024}])
+
+	def test_lifecycle_timeout_is_bounded(self):
+		with mock.patch.object(DEPLOY,'run') as run:
+			DEPLOY.lifecycle(self.config,'stop_commands')
+			self.assertEqual(run.call_args.kwargs['timeout'],60)
+
+	def test_executor_ledger_backup_exact_bytes(self):
+		with mock.patch.object(DEPLOY,'lifecycle'),mock.patch.object(DEPLOY,'check_health'),mock.patch.object(DEPLOY,'check_production_readiness'):
+			backup=DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		row=json.loads((backup/'deployment.json').read_text())['executor_ledger_backups'][0]
+		self.assertEqual((backup/row['file']).read_bytes(),Path(row['source']).read_bytes())
+		self.assertEqual(row['sha256'],DEPLOY.digest((backup/row['file']).read_bytes()))
+		self.assertFalse(row['automatic_restore'])
+
+	def test_missing_ledger_prevents_service_stop(self):
+		Path(self.config['executor_ledger_paths'][0]).unlink()
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaises(OSError):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+			lifecycle.assert_not_called()
+
+	def test_sandbox_command_isolated_and_fail_closed(self):
+		with mock.patch.object(DEPLOY.sys,'executable','/usr/bin/python3'),mock.patch.object(DEPLOY,'run',side_effect=FileNotFoundError) as run:
+			with self.assertRaises(FileNotFoundError):
+				DEPLOY.sandbox_candidate_run(self.base,self.base,['/usr/bin/python3','-m','unittest'])
+		argv=run.call_args.args[0]
+		self.assertEqual(argv[0],'/usr/bin/bwrap')
+		for flag in ('--unshare-all','--clearenv','--cap-drop','--die-with-parent'):
+			self.assertIn(flag,argv)
+		self.assertNotIn('/var/run/docker.sock',argv)
+		self.assertNotIn('/root',argv)
+		self.assertEqual(run.call_args.kwargs['timeout'],300)
+
+	def test_candidate_output_rejects_symlink_and_hardlink(self):
+		target=self.base/'target.py'
+		target.write_text('x=1')
+		link=self.base/'link.py'
+		link.symlink_to(target)
+		with self.assertRaises(ValueError):
+			DEPLOY.read_candidate_output(self.base,link)
+		DEPLOY.os.link(target,self.base/'hard.py')
+		with self.assertRaises(ValueError):
+			DEPLOY.read_candidate_output(self.base,target)
+
+	def test_unverified_stop_keeps_pending_and_does_not_replace(self):
+		original=DEPLOY.installed_sources(self.config)
+		self.quiescence.side_effect=[None,RuntimeError('still running')]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError,'quiescence unknown'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		lifecycle.assert_called_once_with(self.config,'stop_commands')
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+
+	def test_restart_after_backup_keeps_pending(self):
+		original=DEPLOY.installed_sources(self.config)
+		self.quiescence.side_effect=[None,None,RuntimeError('restarted')]
+		with mock.patch.object(DEPLOY,'lifecycle') as lifecycle:
+			with self.assertRaisesRegex(RuntimeError,'quiescence unknown'):
+				DEPLOY.install(self.config,self.plan(),{'agent_path':agent('2.35'),'executor_path':b'x=1\n'})
+		lifecycle.assert_called_once()
+		self.assertEqual(DEPLOY.installed_sources(self.config),original)
+		self.assertTrue(DEPLOY.pending_path(self.config).exists())
+
+	def test_collect_process_specs_requires_agent_and_executor(self):
+		cfg = dict(self.config)
+		cfg['process_identity'] = {
+			'agent': {'kind': 'systemd', 'unit': 'infraops-agent.service'},
+			'executor': {'kind': 'systemd', 'unit': 'infraops-executor.service'},
+		}
+		agent_path = cfg['agent_path']
+		executor_path = cfg['executor_path']
+
+		def fake_pid(unit):
+			return {'infraops-agent.service': 1001, 'infraops-executor.service': 1002}[unit]
+
+		def reader(pid):
+			if pid == 1001:
+				exact = f'/usr/bin/python3\x00{agent_path}'.encode()
+				return {'pid': pid, 'exe': '/usr/bin/python3', 'cmdline_exact': exact}
+			exact = f'/usr/bin/python3\x00{executor_path}'.encode()
+			return {'pid': pid, 'exe': '/usr/bin/python3', 'cmdline_exact': exact}
+
+		with mock.patch.object(DEPLOY, '_systemd_main_pid', side_effect=fake_pid):
+			rows = DEPLOY.collect_process_specs(cfg, identity_reader=reader)
+		self.assertEqual({row['role'] for row in rows}, {'agent', 'executor'})
+		with self.assertRaisesRegex(ValueError, 'process_identity_agent_executor_required'):
+			DEPLOY.collect_process_specs({'process_identity': {'agent': cfg['process_identity']['agent']}}, identity_reader=reader)
 
 
 if __name__ == '__main__':

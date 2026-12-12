@@ -1,4 +1,5 @@
 """F75: Fibaro HC3 digital twin projection. Strips household names/values; never sends secrets to cloud AI."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -200,5 +201,5 @@ def fibaro_twin_worker():
                     reader,
                 )
         except Exception as exc:
-            print("Fibaro twin:", type(exc).__name__, flush=True)
+            log_worker_failure('fibaro_twin', exc)
         time.sleep(180)

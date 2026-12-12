@@ -1,0 +1,6 @@
+# Pinned production integration dependencies for InfraOps AI 2.37 RC.
+# Install: python3 -m pip install -r requirements-integrations.lock.txt
+# Do not loosen pins to clear CI. Bump only with explicit vulnerability review.
+cryptography==51.0.1
+paramiko==5.1.0
+dnspython==2.9.2

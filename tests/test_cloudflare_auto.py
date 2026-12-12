@@ -19,7 +19,7 @@ class CloudflareAutoTests(unittest.TestCase):
         self.state["running"]=True
         self.assertEqual(self.observe()["status"],"unknown")
     def test_verified_public_and_tunnel(self):
-        self.state["running"]=True
+        self.state.update(running=True,status="running")
         self.tunnel["result"]["status"]="healthy"
         for p in self.probes.values():p["status"]="healthy"
         self.assertEqual(self.observe()["status"],"healthy")
@@ -35,3 +35,20 @@ class CloudflareAutoTests(unittest.TestCase):
         self.assertEqual(match_cloudflare_auto(labels,b,{"t":self.target})["service"],"cloudflared")
         self.assertIsNone(match_cloudflare_auto(dict(labels,tunnel_id="other"),b,{"t":self.target}))
         with self.assertRaises(ValueError):cloudflare_auto_enrollment([dict(e,expected_enabled=False)])
+
+    def test_nodata_and_duplicate_probe_are_unknown(self):
+        for value in ("unknown","nodata",None):
+            self.probes["public"]["status"]=value
+            self.assertEqual(self.observe()["status"],"unknown")
+        self.target["public_probe"]="origin"
+        self.assertEqual(self.observe()["status"],"unknown")
+
+    def test_slow_probe_collection_expires_early_evidence(self):
+        from unittest.mock import patch
+        now=[1000]
+        def probe(name,after):
+            if name=="public":
+                now[0]=1121
+            return self.probes[name]
+        with patch("time.time",side_effect=lambda:now[0]):
+            self.assertEqual(cloudflare_auto_observe(self.target,self.rpc,probe,900)["status"],"unknown")

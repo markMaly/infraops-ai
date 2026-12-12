@@ -1,0 +1,43 @@
+/* Production UI/UX overhaul — additive styles */
+.sidebar.collapsed{width:72px}.sidebar.collapsed .brand,.sidebar.collapsed footer,.sidebar.collapsed .nav-button{font-size:0;padding:10px}.sidebar.collapsed .nav-button{text-align:center}
+.nav-collapse{margin:0 10px 12px;width:calc(100% - 20px)}
+.device-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px;margin:14px 0}
+.device-card{display:grid;gap:8px;cursor:pointer;transition:border-color .15s,transform .12s}.device-card:hover{border-color:var(--accent)}.device-card:focus-visible{outline:3px solid var(--accent)}
+.device-card .metric{font-size:1.1rem}
+.phase-rail{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px}
+.phase-pill{font-size:.72rem;padding:4px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:var(--raised)}
+.phase-pill.active{color:var(--text);border-color:var(--accent);background:color-mix(in oklab,var(--accent) 18%,var(--raised))}
+.phase-pill.done{color:var(--good);border-color:color-mix(in oklab,var(--good) 40%,var(--line))}
+.phase-pill.blocked{color:var(--bad);border-color:color-mix(in oklab,var(--bad) 40%,var(--line))}
+.timeline{display:grid;gap:0;margin:12px 0;border-left:2px solid var(--line);padding-left:14px}
+.timeline-item{position:relative;padding:0 0 14px}.timeline-item::before{content:"";position:absolute;left:-19px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.settings-nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.settings-nav button[aria-current=true]{border-color:var(--accent);background:var(--raised)}
+.wizard-steps{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.wizard-step{font-size:.75rem;padding:6px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.wizard-step.current{color:var(--accent);border-color:var(--accent)}
+.deploy-stages{display:grid;gap:8px;margin:12px 0}
+.deploy-stage{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--raised)}
+.deploy-stage[data-state=done]{border-color:color-mix(in oklab,var(--good) 45%,var(--line))}
+.deploy-stage[data-state=active]{border-color:var(--accent)}
+.deploy-stage[data-state=fail]{border-color:color-mix(in oklab,var(--bad) 45%,var(--line))}
+.tab-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.tab-row button[aria-selected=true]{background:var(--primary);color:#fff;border-color:var(--primary)}
+.mobile-card-list{display:grid;gap:10px}
+@media(max-width:768px){
+	.table-wrap{overflow:auto;max-width:100%}
+	.desktop-only-table{display:none}
+	.mobile-card-list{display:grid}
+}
+@media(min-width:769px){.mobile-card-list.as-cards-only{display:none}}
+.bottom-nav.scrollable{display:none;overflow-x:auto;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(64px,1fr);scrollbar-width:none}
+.bottom-nav.scrollable::-webkit-scrollbar{display:none}
+@media(max-width:900px){.bottom-nav.scrollable{display:grid}}
+.sidebar .nav-section{margin:14px 10px 6px;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.unsaved-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--warn);margin-left:6px}
+#command-palette{width:min(640px,96vw)}
+.cmd-meta{display:block;font-size:.75rem;color:var(--muted)}
+.filter-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.filter-bar input,.filter-bar select{max-width:220px}
+.stat-row{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
+.assist-banner{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--raised);margin-bottom:14px}

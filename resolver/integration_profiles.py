@@ -37,6 +37,9 @@ def validate_profile(integration, endpoint, credentials):
     if integration == "zyxel_nebula":
         if url.hostname != "api.nebula.zyxel.com" or url.port not in (None, 443) or url.path not in ("", "/"):
             raise ValueError("Invalid Zyxel Nebula API origin")
+    if integration == "cloudflare":
+        if url.hostname != "api.cloudflare.com" or url.port not in (None,443) or url.path not in ("","/"):
+            raise ValueError("Invalid Cloudflare API origin")
     if integration == "netatmo":
         if url.hostname != "api.netatmo.com" or url.port not in (None, 443) or url.path not in ("", "/"):
             raise ValueError("Invalid Netatmo API origin")

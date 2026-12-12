@@ -1,4 +1,6 @@
 """F72: physical switch port map from enrolled RouterOS evidence. FDB alone never proves attachment."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -112,6 +114,13 @@ def detect_port_anomalies(current, previous=None):
 
 
 def port_intelligence_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     specs = port_intelligence_enrollment(enrollment)
     if not isinstance(observations, list) or len(observations) > 2000:
@@ -187,8 +196,8 @@ def port_intelligence_worker():
                 port_intelligence_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_PORT_INTELLIGENCE_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_PORT_INTELLIGENCE_OBSERVATIONS", "[]")),
+                    live_payload_or_skip("INFRAOPS_PORT_INTELLIGENCE_TEST_INJECT", "INFRAOPS_PORT_INTELLIGENCE_OBSERVATIONS", "[]"),
                 )
         except Exception as exc:
-            print("Port intelligence:", type(exc).__name__, flush=True)
+            log_worker_failure('port_intelligence', exc)
         time.sleep(120)

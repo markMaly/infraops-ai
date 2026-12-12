@@ -18,6 +18,7 @@ import urllib.request
 
 SERVICES={"prometheus":"/-/ready","grafana":"/api/health"}
 STOP=Path("/run/infraops-executor/emergency-stop")
+DEPLOY_STATE=Path("/var/lib/infraops-deploy/state.json")
 
 class WatchdogNoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
@@ -67,7 +68,31 @@ def watchdog_inspect(service):
         raise ValueError("Invalid container identity")
     return ident,status,running=="true"
 
+def watchdog_deployment_blocked():
+    """An incomplete deployment or untrusted deployment state blocks recovery."""
+    try:
+        state=Path(os.environ.get("INFRAOPS_DEPLOY_STATE_PATH",str(DEPLOY_STATE)))
+        if not state.is_absolute():
+            return True
+        for parent in state.parents:
+            info=parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
+                return True
+        for suffix in (".pending",".lock"):
+            try:
+                Path(str(state)+suffix).lstat()
+                return True
+            except FileNotFoundError:
+                pass
+        info=state.lstat()
+        return not (stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_nlink==1 and not info.st_mode&0o077)
+    except (OSError,ValueError):
+        return True
+
+
 def watchdog_stopped():
+    if watchdog_deployment_blocked():
+        return True
     try:
         from resolver.distributed_stop import distributed_stop_active
     except ImportError:
@@ -111,26 +136,26 @@ def watchdog_tick(database,config,inspect=watchdog_inspect,probe=watchdog_probe,
                     result["status"]="healthy" if running else "identity_or_endpoint_conflict"
                 elif not failed:
                     result["status"]="unverified_failure"
-                elif config["mode"]!="full" or stop():
+                elif config["mode"]!="full" or stop() is not False:
                     result["status"]="observe_only"
                 elif consecutive<2:
                     result["status"]="awaiting_confirmation"
                 else:
                     with db:
                         db.execute("BEGIN IMMEDIATE")
-                        blocked=db.execute("SELECT 1 FROM watchdog_attempts WHERE service=? AND (created>? OR status NOT IN ('verified','blocked'))",(service,now-3600)).fetchone()
+                        blocked=db.execute("SELECT 1 FROM watchdog_attempts WHERE status NOT IN ('verified','blocked') OR (service=? AND created>?)",(service,now-3600)).fetchone()
                         if blocked:
                             result["status"]="quarantined_or_cooldown"
                             results.append(result)
                             continue
                         claim=db.execute("INSERT INTO watchdog_attempts(service,container,created,status) VALUES (?,?,?,'claimed')",(service,ident,now)).lastrowid
-                    if stop() or inspect(service)!=before or probe(service,url)!="down":
+                    if stop() is not False or inspect(service)!=before or probe(service,url)!="down":
                         outcome="blocked"
                     else:
                         with db:
                             db.execute("UPDATE watchdog_attempts SET status='executing' WHERE id=?",(claim,))
                         try:
-                            if stop():
+                            if stop() is not False:
                                 outcome="blocked"
                             else:
                                 start(ident)
@@ -150,7 +175,10 @@ def watchdog_tick(database,config,inspect=watchdog_inspect,probe=watchdog_probe,
                         db.execute("UPDATE watchdog_attempts SET status=? WHERE id=?",(outcome,claim))
                     result["status"]=outcome
             except Exception:
-                # A durable claimed/executing row remains quarantined after interruption.
+                # Unknown observations must break consecutive failure confirmation.
+                # Never remove durable claims: interrupted writes remain quarantined.
+                with db:
+                    db.execute("DELETE FROM watchdog_state WHERE service=?",(service,))
                 result["status"]="unknown"
             results.append(result)
     return results

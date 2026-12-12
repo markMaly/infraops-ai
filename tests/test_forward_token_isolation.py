@@ -30,7 +30,10 @@ class ForwardTokenIsolationTests(unittest.TestCase):
             db.execute("INSERT INTO recovery_sequence_steps VALUES (?,0,?,?,1)",("s"*64,self.dispatch,"claimed"))
             db.execute("INSERT INTO forward_sequence_bindings VALUES (?,'case',1,?)",("s"*64,json.dumps({"dns1":self.target},sort_keys=True,separators=(",",":"))))
             token=db.execute("INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,'case',1,?,'forward_claimed',1)",(self.target,self.dispatch)).lastrowid
-            db.execute("INSERT INTO forward_step_tokens VALUES (?,?,?,?,0)",(self.dispatch,self.target,token,"s"*64))
+            db.execute(
+                "INSERT INTO forward_step_tokens(dispatch,target,token,sequence_id,step,logical_step,operation) VALUES (?,?,?,?,0,'dns1','start')",
+                (self.dispatch,self.target,token,"s"*64),
+            )
 
     def test_ordinary_write_never_consumes_forward_token(self):
         with patch.dict(os.environ,self.env,clear=False),patch("resolver.production_device_adapters.trusted_agent_database",return_value=True):

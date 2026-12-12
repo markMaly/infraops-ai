@@ -1,0 +1,80 @@
+{
+  "title": "InfraOps Staging Host Resources",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Available memory",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [{"expr": "infraops_soak_host_memory_available_bytes", "refId": "A"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "Swap free",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [{"expr": "infraops_soak_host_swap_free_bytes", "refId": "A"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "PSI memory",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {"expr": "infraops_soak_host_memory_pressure_some_avg10_percent", "refId": "A"},
+        {"expr": "infraops_soak_host_memory_pressure_full_avg10_percent", "refId": "B"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "OOM kills",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [{"expr": "infraops_soak_host_oom_kills_total", "refId": "A"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "Filesystem available",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "targets": [{"expr": "infraops_soak_host_filesystem_available_bytes", "refId": "A"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "Inodes available",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "targets": [{"expr": "infraops_soak_host_inodes_available", "refId": "A"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU idle / iowait",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+      "targets": [
+        {"expr": "rate(infraops_soak_host_cpu_idle_seconds_total[5m])", "refId": "A"},
+        {"expr": "rate(infraops_soak_host_cpu_iowait_seconds_total[5m])", "refId": "B"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Runnable / blocked processes",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+      "targets": [
+        {"expr": "infraops_soak_host_processes_runnable", "refId": "A"},
+        {"expr": "infraops_soak_host_processes_blocked", "refId": "B"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "File handles",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32},
+      "targets": [
+        {"expr": "infraops_soak_host_file_handles_allocated", "refId": "A"},
+        {"expr": "infraops_soak_host_file_handles_maximum", "refId": "B"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Host uptime",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 32},
+      "targets": [{"expr": "infraops_soak_host_uptime_seconds", "refId": "A"}]
+    }
+  ]
+}

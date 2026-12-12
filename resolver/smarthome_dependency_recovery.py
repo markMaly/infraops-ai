@@ -1,4 +1,6 @@
 """F78: correlate Smart Home symptoms with underlying network/integration failures."""
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, env_json
 import json
 import re
 import sqlite3
@@ -78,6 +80,13 @@ def correlate_dependencies(enrollment, observations):
 
 
 def smarthome_dependency_collect(database, enrollment, observations, now=None):
+    if observations is None:
+        return {
+            "status": "unavailable",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "fabricated": False,
+        }
     now = time.time() if now is None else now
     result = correlate_dependencies(enrollment, observations)
     with closing(sqlite3.connect(database)) as db, db:
@@ -118,8 +127,8 @@ def smarthome_dependency_worker():
                 smarthome_dependency_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_SMARTHOME_DEPENDENCY_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_SMARTHOME_DEPENDENCY_OBSERVATIONS", "{}")),
+                    live_payload_or_skip("INFRAOPS_SMARTHOME_DEPENDENCY_TEST_INJECT", "INFRAOPS_SMARTHOME_DEPENDENCY_OBSERVATIONS", "{}"),
                 )
         except Exception as exc:
-            print("Smart-home dependency:", type(exc).__name__, flush=True)
+            log_worker_failure('smart_home_dependency', exc)
         time.sleep(120)

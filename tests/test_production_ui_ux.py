@@ -1,0 +1,136 @@
+"""Hermetic + interaction-oriented acceptance for production UI/UX overhaul."""
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UI = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+SW = (ROOT / "ui" / "sw.js").read_text(encoding="utf-8")
+MODULES_JS = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+MODULES_CSS = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
+
+
+class ProductionUiUxTests(unittest.TestCase):
+    def test_primary_workspaces_present(self):
+        for label in (
+            "Overview",
+            "Infrastructure",
+            "Incidents",
+            "JARVIS AI",
+            "Automations",
+            "Integrations",
+            "Deployment",
+            "Settings",
+        ):
+            self.assertIn(label, UI)
+
+    def test_mobile_and_desktop_nav_contracts(self):
+        self.assertIn("SIDEBAR_NAV", UI)
+        self.assertIn("MOBILE_NAV", UI)
+        self.assertIn("bottom-nav", UI)
+        self.assertIn("@media(max-width:430px)", UI)
+        self.assertIn("@media(max-width:900px)", UI)
+        self.assertIn("viewport-fit=cover", UI)
+
+    def test_command_palette_and_search(self):
+        self.assertIn("command-palette", UI)
+        self.assertIn("global-search", UI)
+        self.assertIn("fuzzyIncludes", UI)
+        self.assertIn("searchCatalog", UI)
+        self.assertIn("DEVICE_CATALOG", UI)
+
+    def test_device_inventory_covers_required_fleet(self):
+        for name in (
+            "MikroTik CCR2004",
+            "MikroTik CRS310",
+            "MikroTik CRS328",
+            "Starlink",
+            "Teltonika 5G",
+            "Technitium DNS",
+            "Zyxel access points",
+            "QNAP",
+            "Ubuntu NUC",
+            "Raspberry Pi",
+            "Fibaro HC3",
+            "Cloudflare",
+            "Grafana",
+            "Prometheus",
+        ):
+            self.assertIn(name, UI)
+
+    def test_incident_phases_and_deployment_center(self):
+        for phase in (
+            "detected",
+            "diagnosing",
+            "planning",
+            "resolving",
+            "verifying",
+            "rolling_back",
+            "resolved",
+            "requires_attention",
+        ):
+            self.assertIn(phase, UI)
+        self.assertIn("Deployment Center", UI)
+        self.assertIn("deploy/install.sh", UI)
+        self.assertIn("signed release authorization", UI.lower())
+
+    def test_six_ai_modes_and_emergency_stop(self):
+        for mode in (
+            "local_first",
+            "local_only",
+            "cloud_first",
+            "cloud_only",
+            "hybrid",
+            "offline",
+        ):
+            self.assertIn(mode, UI)
+        self.assertIn("Emergency Stop", UI)
+        self.assertIn("emergency_stop", UI)
+
+    def test_themes_and_preferences_persist_key(self):
+        self.assertIn("infraops.workspace.v1", UI)
+        for theme in ("system", "light", "dark", "oled"):
+            self.assertIn(theme, UI)
+
+    def test_service_worker_does_not_cache_secrets_or_api(self):
+        self.assertIn("jarvis-shell-", SW)
+        self.assertNotIn("cache.put('/'", SW.replace(" ", ""))
+        self.assertIn("offline.html", SW)
+        # Authenticated APIs must remain network-only.
+        self.assertNotRegex(SW, r"cache\.put\([^\)]*/(resolver|integrations|budget)")
+
+    def test_transport_contract_still_embedded(self):
+        self.assertIn("url.origin!==location.origin", UI)
+        self.assertIn("redirect:'error'", UI)
+        self.assertIn("if(publicPath)token=''", UI)
+
+    def test_modules_are_source_of_overhaul(self):
+        self.assertIn("SIDEBAR_NAV", MODULES_JS)
+        self.assertIn("device-card", MODULES_CSS)
+        self.assertIn("/* __UX_OVERHAUL_JS__ */", UI)
+        self.assertIn("/* __UX_OVERHAUL_CSS__ */", UI)
+
+    def test_settings_categories(self):
+        for section in (
+            "General",
+            "Notifications",
+            "Network and devices",
+            "AI providers",
+            "AI budgets",
+            "Jira",
+            "Automatic resolving",
+            "Safety",
+            "Deployment",
+            "Security",
+            "Appearance",
+        ):
+            self.assertIn(section, UI)
+
+    def test_no_placeholder_todo_markers_in_overhaul(self):
+        self.assertIsNone(re.search(r"\bTODO\b|\bFIXME\b|lorem ipsum", MODULES_JS, flags=re.I))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,6 +2,8 @@
 
 Notification automation never grants infrastructure execution authorization. Profiles never bypass Emergency Stop.
 """
+from .worker_diagnostics import log_worker_failure
+from .worker_inputs import live_payload_or_skip, substantive_payload
 import json
 import re
 import sqlite3
@@ -124,7 +126,9 @@ def evaluate_automation_rule(rule, event, now=None, last_fired=None):
         raise ValueError("Invalid cooldown")
     if event.get("type") != rule["trigger"]:
         return {"matched": False, "fired": False, "authority": "none", "execution_authorization": False}
-    conditions = rule["conditions"] if isinstance(rule["conditions"], dict) else {}
+    conditions = rule["conditions"]
+    if not isinstance(conditions, dict):
+        raise ValueError("Invalid automation conditions")
     for key, expected in conditions.items():
         if event.get(key) != expected:
             return {"matched": False, "fired": False, "authority": "none", "execution_authorization": False}
@@ -208,7 +212,9 @@ def classify_notification(event, quiet_hours=False, escalation_rules=None):
         raise ValueError("Invalid event")
     escalation_rules = escalation_rules if isinstance(escalation_rules, dict) else {}
     kind = event.get("class")
-    if kind not in NOTIFICATION_CLASSES:
+    if event.get("safety_critical") is True or event.get("immediate") is True:
+        kind = "immediate_action"
+    elif kind not in NOTIFICATION_CLASSES:
         # Derive
         if event.get("safety_critical") is True or event.get("immediate") is True:
             kind = "immediate_action"
@@ -251,9 +257,9 @@ def prepare_maintenance(prerequisites):
     missing = [k for k in required_flags if prerequisites.get(k) is not True]
     active_plex = prerequisites.get("active_plex_sessions")
     active_incidents = prerequisites.get("active_incidents")
-    if type(active_plex) is int and active_plex > 0:
+    if type(active_plex) is not int or active_plex != 0:
         missing.append("active_plex_sessions")
-    if type(active_incidents) is int and active_incidents > 0:
+    if type(active_incidents) is not int or active_incidents != 0:
         missing.append("active_incidents")
     return {
         "ready": not missing,
@@ -304,9 +310,12 @@ def personal_automation_collect(database, payload, now=None):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS personal_automation_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM personal_automation_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM personal_automation_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"authority": "none", "execution_authorization": False, "automatic_write": False, "status": "unavailable"}
         db.execute("INSERT OR REPLACE INTO personal_automation_latest VALUES (?,?,?)", ("global", now, json.dumps(result)))
     return result
 
@@ -335,7 +344,13 @@ def personal_automation_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_PERSONAL_AUTOMATION_ENABLED") == "1":
-                personal_automation_collect(DB, json.loads(os.environ.get("INFRAOPS_PERSONAL_AUTOMATION_PAYLOAD", "{}")))
+                payload = live_payload_or_skip(
+                    "INFRAOPS_PERSONAL_AUTOMATION_TEST_INJECT",
+                    "INFRAOPS_PERSONAL_AUTOMATION_PAYLOAD",
+                    "{}",
+                )
+                if substantive_payload(payload):
+                    personal_automation_collect(DB, payload)
         except Exception as exc:
-            print("Personal automation:", type(exc).__name__, flush=True)
+            log_worker_failure('personal_automation', exc)
         time.sleep(120)

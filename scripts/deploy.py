@@ -4,6 +4,7 @@
 import argparse
 import ast
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -11,6 +12,8 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import sqlite3
+from contextlib import closing
 import stat
 import subprocess
 import sys
@@ -22,23 +25,121 @@ import urllib.request
 
 
 EXAMPLE = {
-	'agent_path': '/REPLACE/installed/app.py',
-	'executor_path': '/REPLACE/installed/executor.py',
+	# Fill from: python3 -B scripts/nuc_discovery.py  (read-only inventory)
+	'database_paths': ['/var/lib/infraops/history.db'],
+	'executor_ledger_paths': ['/var/lib/infraops-executor/audit/operations.jsonl'],
+	'quiescence_targets': [
+		{'kind': 'systemd', 'id': 'infraops-agent.service'},
+		{'kind': 'systemd', 'id': 'infraops-executor.service'},
+	],
+	'agent_path': '/opt/infraops/app.py',
+	'executor_path': '/opt/infraops/executor.py',
 	'state_path': '/var/lib/infraops-deploy/state.json',
 	'backup_root': '/var/lib/infraops-deploy/backups',
-	'command_cwd': '/REPLACE/service-directory',
-	'stop_commands': [['systemctl', 'stop', 'REPLACE-agent.service'], ['systemctl', 'stop', 'REPLACE-executor.service']],
-	'start_commands': [['systemctl', 'start', 'REPLACE-executor.service'], ['systemctl', 'start', 'REPLACE-agent.service']],
+	'command_cwd': '/opt/infraops',
+	'stop_commands': [['systemctl', 'stop', 'infraops-agent.service'], ['systemctl', 'stop', 'infraops-executor.service']],
+	'start_commands': [['systemctl', 'start', 'infraops-executor.service'], ['systemctl', 'start', 'infraops-agent.service']],
 	'health_url': 'http://127.0.0.1:8090/health',
+	# PR12-AUD-005: map roles to enrolled systemd units for post-install process identity.
+	'process_identity': {
+		'agent': {'kind': 'systemd', 'unit': 'infraops-agent.service'},
+		'executor': {'kind': 'systemd', 'unit': 'infraops-executor.service'},
+	},
 }
 
 
-def run(argv, cwd=None):
-	return subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+def run(argv, cwd=None, *, env=None, timeout=None):
+	return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+
+def candidate_environment(work):
+	# Do not inherit API keys, SSH agents, Python hooks or production settings.
+	home=work/'candidate-home'
+	home.mkdir(mode=0o700,exist_ok=True)
+	return {'PATH':'/usr/bin:/bin','HOME':str(home),'LANG':'C.UTF-8','INFRAOPS_DEPLOYMENT_ENV':'test','INFRAOPS_ENV':'test'}
+
+
+def sandbox_candidate_run(work,cwd,argv,timeout=300):
+	"""No host-root mount, host network, inherited environment or host sockets."""
+	work=Path(work).resolve()
+	cwd=Path(cwd).resolve()
+	if not cwd.is_relative_to(work):
+		raise ValueError('Candidate working directory escapes workspace')
+	def inside(value):
+		p=Path(value)
+		if p.is_absolute() and p.is_relative_to(work):
+			return '/work/'+str(p.relative_to(work))
+		return value
+	python=Path(sys.executable)
+	if not python.is_absolute() or not python.is_relative_to('/usr'):
+		raise ValueError('Candidate Python must be installed under /usr')
+	env=candidate_environment(work)
+	env['HOME']='/work/candidate-home'
+	env['TMPDIR']='/tmp'
+	env['INFRAOPS_DEPLOYMENT']='test'
+	cmd=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session',
+	     '--uid','65534','--gid','65534','--cap-drop','ALL',
+	     '--clearenv','--ro-bind','/usr','/usr','--proc','/proc','--dev','/dev',
+	     '--tmpfs','/tmp','--dir','/etc','--dir','/run','--dir','/var','--dir','/home']
+	for name in ('bin','sbin','lib','lib64'):
+		path=Path('/')/name
+		if path.is_symlink():
+			target=os.readlink(path)
+			if target not in ('usr/'+name,'/usr/'+name):
+				raise ValueError('Unsupported system library layout')
+			cmd+=['--symlink',target,str(path)]
+		elif path.is_dir():
+			cmd+=['--ro-bind',str(path),str(path)]
+	# Root-owned staging inputs are readable but immutable to the sandbox UID.
+	# Only a dedicated output directory is writable; never chown arbitrary trees.
+	output=work/'candidate-output'
+	output.mkdir(mode=0o700,exist_ok=True)
+	if output.is_symlink() or not output.is_dir():
+		raise ValueError('Invalid candidate output directory')
+	# Bubblewrap maps its requested inner UID to the invoking host UID.
+	# Keep host ownership; chown to an unmapped host UID denies writes.
+	for folder in (output,work/'candidate-home'):
+		info=folder.lstat()
+		if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+			raise ValueError('Untrusted sandbox writable directory')
+	cmd+=['--ro-bind',str(work),'/work','--bind',str(output),'/work/candidate-output','--bind',str(work/'candidate-home'),'/work/candidate-home','--chdir',inside(str(cwd))]
+	for key,value in env.items():
+		cmd+=['--setenv',key,value]
+	cmd+=['--',*map(inside,argv)]
+	# Missing bwrap, namespace denial and test failures all abort preparation.
+	return run(cmd,env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},timeout=timeout)
+
+
+def read_candidate_output(work,path):
+	work=Path(work).resolve()
+	path=Path(path)
+	if not path.is_relative_to(work) or path.resolve()!=path:
+		raise ValueError('Candidate output escapes workspace or uses symlink')
+	for parent in path.parents:
+		if parent==work:
+			break
+		if not stat.S_ISDIR(parent.lstat().st_mode):
+			raise ValueError('Candidate output parent is not a directory')
+	fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+	with os.fdopen(fd,'rb') as stream:
+		info=os.fstat(stream.fileno())
+		if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>32*1024*1024:
+			raise ValueError('Invalid candidate output')
+		data=stream.read(32*1024*1024+1)
+		if len(data)>32*1024*1024:
+			raise ValueError('Candidate output too large')
+	return data
 
 
 def git(repo, *args):
-	return run(['git', '--no-pager', '-C', str(repo), *args])
+	return run(['git', '--no-replace-objects', '--no-pager', '-C', str(repo), *args])
+
+
+def signed_git(repo,*args):
+	# Ignore inherited Git configuration overrides and executable search paths.
+	# Use the system SSH verifier, no external diff/filter or remote helpers.
+	env={'PATH':'/usr/bin:/bin','HOME':'/root','LANG':'C.UTF-8','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_TERMINAL_PROMPT':'0','GIT_ALLOW_PROTOCOL':'https:ssh'}
+	return run(['/usr/bin/git','--no-replace-objects','--no-pager','-c','core.hooksPath=/dev/null','-c','gpg.ssh.program=/usr/bin/ssh-keygen','-C',str(repo),*args],env=env)
 
 
 def digest(data):
@@ -47,8 +148,8 @@ def digest(data):
 
 def private_file(path):
 	info = path.lstat()
-	if not stat.S_ISREG(info.st_mode):
-		raise ValueError(f'Expected a regular, non-symlink file: {path}')
+	if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+		raise ValueError(f'Expected a regular, non-symlink file with one link: {path}')
 	if os.name == 'posix' and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
 		raise ValueError(f'File must be private and deployment-user owned: {path}')
 
@@ -76,7 +177,110 @@ def load_config(path):
 	paths = [Path(config[k]).resolve() for k in ('agent_path', 'executor_path', 'state_path')]
 	if len(set(paths)) != 3:
 		raise ValueError('Agent, executor and state paths must differ')
+	validate_database_paths(config)
+	validate_executor_ledgers(config)
+	validate_quiescence_targets(config)
+	identity = config.get('process_identity')
+	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
+		raise ValueError('process_identity must define agent and executor')
+	for role, row in identity.items():
+		if not isinstance(row, dict) or row.get('kind') != 'systemd':
+			raise ValueError('process_identity entries must be systemd units')
+		unit = row.get('unit')
+		if not isinstance(unit, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service', unit) or 'REPLACE' in unit:
+			raise ValueError(f'Configure an actual process_identity.{role}.unit')
 	return config
+
+
+def validate_database_paths(config):
+	values=config.get('database_paths')
+	if not isinstance(values,list) or not 1<=len(values)<=16:
+		raise ValueError('Configure all host-visible SQLite database_paths')
+	seen=set()
+	reserved={Path(config[k]).resolve() for k in ('agent_path','executor_path','state_path')}
+	for value in values:
+		if not isinstance(value,str) or not Path(value).is_absolute() or 'REPLACE' in value:
+			raise ValueError('Invalid database path')
+		path=Path(value)
+		info=path.lstat()
+		identity=(info.st_dev,info.st_ino)
+		if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or identity in seen or path.resolve() in reserved:
+			raise ValueError('Invalid or duplicate database identity')
+		seen.add(identity)
+	return [Path(v) for v in values]
+
+
+def validate_executor_ledgers(config):
+	values=config.get('executor_ledger_paths')
+	if not isinstance(values,list) or not 1<=len(values)<=128:
+		raise ValueError('Explicit executor_ledger_paths required')
+	reserved={Path(config[k]).resolve() for k in ('agent_path','executor_path','state_path')}
+	reserved.update(p.resolve() for p in validate_database_paths(config))
+	seen=set()
+	result=[]
+	for value in values:
+		if not isinstance(value,str) or not Path(value).is_absolute() or 'REPLACE' in value:
+			raise ValueError('Invalid executor ledger path')
+		path=Path(value)
+		info=path.lstat()
+		ident=(info.st_dev,info.st_ino)
+		if path.resolve()!=path or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode&0o077 or ident in seen or path in reserved:
+			raise ValueError('Invalid or duplicate private executor ledger')
+		if path.suffix not in ('.json','.jsonl'):
+			raise ValueError('Only explicit JSON/JSONL executor ledgers; SQLite belongs in database_paths')
+		seen.add(ident)
+		result.append({'path':str(path),'device':info.st_dev,'inode':info.st_ino,'estimated_bytes':info.st_size})
+	return result
+
+
+def backup_executor_ledgers(config,backup,expected):
+	# Copy exact bytes; no interpretation, replay, or implicit restoration.
+	current=validate_executor_ledgers(config)
+	if [(r['path'],r['device'],r['inode']) for r in current]!=[(r['path'],r['device'],r['inode']) for r in expected]:
+		raise ValueError('Executor ledger identity changed')
+	result=[]
+	for index,row in enumerate(current):
+		path=Path(row['path'])
+		name=f'executor-ledger-{index}.bak'
+		dest=backup/name
+		fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+		with os.fdopen(fd,'rb') as src:
+			before=os.fstat(src.fileno())
+			identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+			if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_mode&0o077 or (before.st_dev,before.st_ino)!=(row['device'],row['inode']):
+				raise ValueError('Executor ledger changed before backup')
+			checksum=hashlib.sha256()
+			outfd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+			with os.fdopen(outfd,'wb') as out:
+				for chunk in iter(lambda:src.read(1048576),b''):
+					checksum.update(chunk)
+					out.write(chunk)
+				out.flush()
+				os.fsync(out.fileno())
+			if identity(before)!=identity(os.fstat(src.fileno())) or identity(before)!=identity(path.lstat()):
+				raise ValueError('Executor ledger changed during backup')
+		private_file(dest)
+		with dest.open('rb') as copied:
+			if hashlib.file_digest(copied,'sha256').hexdigest()!=checksum.hexdigest():
+				raise ValueError('Executor ledger backup checksum mismatch')
+		result.append({'source':str(path),'file':name,'sha256':checksum.hexdigest(),'bytes':before.st_size,'automatic_restore':False})
+	sync_directory(backup)
+	return result
+
+
+def deployment_database_backup(config,backup):
+	# Load the trusted installed sibling, not code from the candidate snapshot.
+	spec=importlib.util.spec_from_file_location('deployment_sqlite_backup',Path(__file__).with_name('sqlite_backup.py'))
+	module=importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	result=[]
+	for index,source in enumerate(validate_database_paths(config)):
+		name=f'database-{index}.sqlite'
+		path=backup/name
+		checksum=module.online_backup(source,path)
+		module.verify_backup(path,checksum)
+		result.append({'source':str(source),'file':name,'sha256':checksum})
+	return result
 
 
 def installed_sources(config):
@@ -132,16 +336,73 @@ def pending_path(config):
 	return Path(config['state_path'] + '.pending')
 
 
-def require_no_pending(config):
-	marker = pending_path(config)
-	if marker.exists() or marker.is_symlink():
-		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: {marker}')
+def apply_lock_path(config):
+	return Path(config['state_path'] + '.lock')
 
 
 def clear_pending(config):
 	marker = pending_path(config)
 	marker.unlink()
 	sync_directory(marker.parent)
+
+
+def reconcile_interrupted_deploy(config):
+	"""Safe auto-recovery for interrupted software installs.
+
+	Auto-clears a pending marker only when live sources still match the
+	pre-mutate ``original_hashes`` and candidate startup was never attempted.
+	Any candidate write/start ambiguity fails closed for operator review.
+	"""
+	marker = pending_path(config)
+	lock = apply_lock_path(config)
+	if not marker.exists() and not marker.is_symlink() and not lock.exists():
+		return {'status': 'clean', 'pending': False, 'lock': False}
+	if marker.is_symlink() or (lock.exists() and lock.is_symlink()):
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: untrusted marker/lock at {marker}')
+	if not marker.exists():
+		# Stale empty apply lock without a pending marker — clear if empty dir.
+		if lock.is_dir() and not any(lock.iterdir()):
+			lock.rmdir()
+			sync_directory(lock.parent)
+			return {'status': 'cleared_stale_lock', 'pending': False, 'lock': False}
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: apply lock held: {lock}')
+	private_file(marker)
+	payload = json.loads(marker.read_text(encoding='utf-8'))
+	if not isinstance(payload, dict) or payload.get('schema') != 1:
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: invalid pending marker {marker}')
+	if payload.get('candidate_start_attempted') is True:
+		raise RuntimeError(
+			f'Interrupted deployment requires manual reconciliation: candidate startup attempted ({marker})'
+		)
+	original = payload.get('original_hashes')
+	if not isinstance(original, dict) or not original:
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: missing original hashes ({marker})')
+	live = {key: digest(value) for key, value in installed_sources(config).items()}
+	if live != original:
+		raise RuntimeError(
+			f'Interrupted deployment requires manual reconciliation: live sources drifted from pre-mutate hashes ({marker})'
+		)
+	clear_pending(config)
+	if lock.is_dir():
+		if any(lock.iterdir()):
+			raise RuntimeError(f'Interrupted deployment requires manual reconciliation: non-empty apply lock {lock}')
+		lock.rmdir()
+		sync_directory(lock.parent)
+	return {
+		'status': 'auto_recovered',
+		'pending': False,
+		'lock': False,
+		'commit': payload.get('commit'),
+		'backup': payload.get('backup'),
+	}
+
+
+def require_no_pending(config):
+	# Safe auto-recovery first; ambiguous interruptions still fail closed.
+	reconcile_interrupted_deploy(config)
+	marker = pending_path(config)
+	if marker.exists() or marker.is_symlink():
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: {marker}')
 
 
 def make_plan(repo, config, ref):
@@ -200,22 +461,35 @@ def materialize(repo, commit, destination):
 
 
 def prepare(repo, config, plan, work):
+	outer=Path(work).resolve()
+	work=outer/'sandbox-work'
+	work.mkdir(mode=0o700)
 	snapshot = work / 'snapshot'
 	snapshot.mkdir(mode=0o700)
 	materialize(repo, plan['commit'], snapshot)
+	# The private outer temp directory is mounted read-only. Files inside it
+	# must be readable by the mapped non-root user.
+	if os.geteuid()==0:
+		work.chmod(0o711)
+		for path in [snapshot,*snapshot.rglob('*')]:
+			path.chmod(0o755 if path.is_dir() else 0o644)
 	# Candidate code is executed only after the explicit commit confirmation.
-	run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=snapshot)
+	sandbox_candidate_run(work,snapshot,[sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'])
 	live = installed_sources(config)
 	agent, executor = work / 'app.py', work / 'executor.py'
 	agent.write_bytes(live['agent_path'])
 	executor.write_bytes(live['executor_path'])
+	if os.geteuid()==0:
+		for path in (agent,executor):
+			os.chown(path,0,65534)
+			path.chmod(0o640)
 	for number, item in enumerate(plan['route']):
-		output = work / ('stage-' + str(number))
-		run([sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)], cwd=snapshot)
+		output = work / 'candidate-output' / ('stage-' + str(number))
+		sandbox_candidate_run(work,snapshot,[sys.executable, '-B', str(snapshot / item['script']), str(agent), str(executor), str(output)])
 		agent, executor = output / 'app.py', output / 'executor.py'
-		if application_version(agent.read_bytes()) != item['version']:
+		if application_version(read_candidate_output(work,agent)) != item['version']:
 			raise ValueError('Staged upgrade version differs from manifest')
-	sources = {'agent_path': agent.read_bytes(), 'executor_path': executor.read_bytes()}
+	sources = {'agent_path': read_candidate_output(work,agent), 'executor_path': read_candidate_output(work,executor)}
 	for key, source in sources.items():
 		compile(source, key, 'exec')
 	return sources
@@ -273,12 +547,189 @@ def check_health(config, version, attempts=30):
 	raise RuntimeError(f'Health/version check failed for {version}')
 
 
+def _systemd_main_pid(unit):
+	raw = run(['/usr/bin/systemctl', 'show', '--property=MainPID,ActiveState', '--', unit], timeout=8).decode()
+	fields = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+	if fields.get('ActiveState') != 'active':
+		raise RuntimeError('process_unit_not_active:' + unit)
+	pid = int(fields.get('MainPID') or '0')
+	if pid <= 0:
+		raise RuntimeError('process_pid_unavailable:' + unit)
+	return pid
+
+
+def collect_process_specs(config, *, identity_reader=None):
+	"""PR12-AUD-005: build agent+executor process specs from live enrolled units."""
+	spec = importlib.util.spec_from_file_location(
+		'infraops_production_readiness',
+		Path(__file__).resolve().with_name('production_readiness.py'),
+	)
+	mod = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(mod)
+	reader = identity_reader or mod.read_process_identity
+	identity = config.get('process_identity')
+	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
+		raise ValueError('process_identity_agent_executor_required')
+	rows = []
+	for role in ('agent', 'executor'):
+		row = identity[role]
+		if not isinstance(row, dict) or row.get('kind') != 'systemd':
+			raise ValueError('process_identity_systemd_required')
+		unit = row.get('unit')
+		if not isinstance(unit, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service', unit):
+			raise ValueError('process_identity_unit_invalid')
+		pid = _systemd_main_pid(unit)
+		observed = reader(pid)
+		artifact = config['agent_path' if role == 'agent' else 'executor_path']
+		# Exact cmdline must include the enrolled installed artifact path.
+		exact = observed.get('cmdline_exact')
+		if not isinstance(exact, (bytes, bytearray)) or artifact.encode() not in exact:
+			raise RuntimeError('process_cmdline_missing_artifact:' + role)
+		rows.append({
+			'role': role,
+			'pid': pid,
+			'exe': observed.get('exe'),
+			'cmdline_exact': bytes(exact),
+		})
+	return rows
+
+
+def check_production_readiness(config, version, commit, *, state_file=None, expected_hashes=None, process_specs=None):
+	"""Require production_readiness GO after /health version match.
+
+	Pending deploy markers remain until install() returns successfully, so this
+	gate checks live health/ready/database + installed artifact digests + process
+	identity (PR12-AUD-005) before success is persisted by the caller.
+	"""
+	spec = importlib.util.spec_from_file_location(
+		'infraops_production_readiness',
+		Path(__file__).resolve().with_name('production_readiness.py'),
+	)
+	mod = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(mod)
+	parts = urllib.parse.urlsplit(config['health_url'])
+	ready_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/ready', '', ''))
+	databases = config.get('database_paths') or []
+	database = databases[0] if databases else None
+	# post_install: version required; commit optional but pinned when known.
+	expected_commit = commit if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) else None
+	artifact_paths = {
+		'agent_path': config['agent_path'],
+		'executor_path': config['executor_path'],
+	}
+	if process_specs is None:
+		process_specs = collect_process_specs(config, identity_reader=mod.read_process_identity)
+	report = mod.evaluate(
+		health_url=config['health_url'],
+		ready_url=ready_url,
+		expected_version=version,
+		expected_commit=expected_commit,
+		database=database,
+		state_path=str(state_file) if state_file is not None else None,
+		scope='post_install',
+		artifact_paths=artifact_paths,
+		expected_artifact_hashes=expected_hashes,
+		process_specs=process_specs,
+		process_identity_reader=mod.read_process_identity,
+	)
+	if report.get('decision') != 'GO':
+		raise RuntimeError('Production readiness NO_GO: ' + ','.join(report.get('failed') or ['unknown']))
+	report['deploy_commit'] = commit
+	return report
+
+
 def lifecycle(config, key):
 	for argv in config[key]:
-		run(argv, cwd=config['command_cwd'])
+		run(argv, cwd=config['command_cwd'],timeout=60)
 
 
-def check_install_space(config, original, sources, previous_state):
+def preflight_lifecycle(config):
+	# Resolve executables without running any lifecycle command.
+	cwd=Path(config['command_cwd'])
+	if not cwd.is_dir():
+		raise ValueError('Lifecycle working directory unavailable')
+	for key in ('stop_commands','start_commands'):
+		if not 1<=len(config[key])<=16:
+			raise ValueError('Lifecycle command count outside limit')
+		for argv in config[key]:
+			if '/' in argv[0]:
+				path=Path(argv[0])
+				if not path.is_absolute():
+					raise ValueError('Relative lifecycle executable not allowed')
+				valid=path.is_file() and os.access(path,os.X_OK)
+			else:
+				valid=shutil.which(argv[0]) is not None
+			if not valid:
+				raise ValueError('Lifecycle executable unavailable')
+
+
+def validate_quiescence_targets(config):
+	targets=config.get('quiescence_targets')
+	if not isinstance(targets,list) or not 1<=len(targets)<=32:
+		raise ValueError('Explicit quiescence_targets required')
+	seen=set()
+	for row in targets:
+		if not isinstance(row,dict) or set(row)!={'kind','id'} or not isinstance(row['id'],str):
+			raise ValueError('Invalid quiescence target')
+		kind,ident=row['kind'],row['id']
+		if not ((kind=='docker' and re.fullmatch(r'[a-f0-9]{64}',ident)) or (kind=='systemd' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,100}\\.(?:service|timer|socket|path)',ident))):
+			raise ValueError('Invalid quiescence identity')
+		if (kind,ident) in seen:
+			raise ValueError('Duplicate quiescence target')
+		seen.add((kind,ident))
+	return targets
+
+
+def observe_quiescence(config,stopped=False):
+	"""Check explicitly enrolled identities, not service names inferred from commands."""
+	for row in validate_quiescence_targets(config):
+		ident=row['id']
+		if row['kind']=='docker':
+			fmt='{{.Id}}|{{.State.Status}}|{{.State.Pid}}|{{.HostConfig.RestartPolicy.Name}}'
+			raw=run(['/usr/bin/docker','inspect','--type','container','--format',fmt,'--',ident],timeout=8).decode().strip()
+			parts=raw.split('|')
+			if len(parts)!=4 or parts[0]!=ident or parts[3]!='no':
+				raise RuntimeError('Docker identity or restart policy unsafe')
+			if stopped and (parts[1]!='exited' or parts[2]!='0'):
+				raise RuntimeError('Docker quiescence not verified')
+		else:
+			raw=run(['/usr/bin/systemctl','show','--property=Id,LoadState,ActiveState,SubState,MainPID,ControlPID','--',ident],timeout=8).decode()
+			fields=dict(line.split('=',1) for line in raw.splitlines())
+			if fields.get('Id')!=ident or fields.get('LoadState')!='loaded':
+				raise RuntimeError('Systemd identity unavailable')
+			if stopped and (fields.get('ActiveState')!='inactive' or fields.get('SubState')!='dead' or fields.get('MainPID','0')!='0' or fields.get('ControlPID','0')!='0'):
+				raise RuntimeError('Systemd quiescence not verified')
+
+
+def database_preflight(config):
+	# Read-only schema/quick_check; include WAL and journal bytes in estimates.
+	result=[]
+	for path in validate_database_paths(config):
+		info=path.lstat()
+		deadline=time.monotonic()+15
+		with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+			db.set_progress_handler(lambda:int(time.monotonic()>=deadline),1000)
+			if db.execute('PRAGMA quick_check(1)').fetchall()!=[('ok',)]:
+				raise ValueError('Database preflight integrity check failed')
+			pages=db.execute('PRAGMA page_count').fetchone()[0]
+			page_size=db.execute('PRAGMA page_size').fetchone()[0]
+		current=path.lstat()
+		if (current.st_dev,current.st_ino)!=(info.st_dev,info.st_ino):
+			raise ValueError('Database identity changed during preflight')
+		size=max(info.st_size,current.st_size,pages*page_size)
+		for suffix in ('-wal','-journal','-shm'):
+			try:
+				sidecar=Path(str(path)+suffix).lstat()
+			except FileNotFoundError:
+				continue
+			if not stat.S_ISREG(sidecar.st_mode) or sidecar.st_nlink!=1:
+				raise ValueError('Untrusted SQLite sidecar')
+			size+=sidecar.st_size
+		result.append({'path':str(path),'estimated_bytes':size,'device':info.st_dev,'inode':info.st_ino})
+	return result
+
+
+def check_install_space(config, original, sources, previous_state, database_estimates=()):
 	# Aggregate requirements for paths sharing a filesystem. Keep a small reserve
 	# for state, manifests, filesystem metadata and rollback temporary files.
 	needs = {}
@@ -289,7 +740,7 @@ def check_install_space(config, original, sources, previous_state):
 		device = parent.stat().st_dev
 		entry = needs.setdefault(device, [parent, 1048576])
 		entry[1] += size
-	account(Path(config['backup_root']) / 'backup', sum(map(len, original.values())) + len(previous_state or b''))
+	account(Path(config['backup_root']) / 'backup', sum(map(len, original.values())) + len(previous_state or b'') + sum(2*r['estimated_bytes'] for r in database_estimates))
 	for key, data in original.items():
 		account(config[key], max(len(data), len(sources[key])))
 	account(config['state_path'], len(previous_state or b'') + 65536)
@@ -312,7 +763,14 @@ def install(config, plan, sources):
 		raise ValueError('Candidate source set differs from installed source set')
 	if not plan['route'] and sources != original:
 		raise ValueError('Metadata-only deployment cannot change source hashes')
-	check_install_space(config, original, sources, previous_state)
+	estimates=[]
+	ledgers=[]
+	if plan['route']:
+		preflight_lifecycle(config)
+		observe_quiescence(config)
+		estimates=database_preflight(config)
+		ledgers=validate_executor_ledgers(config)
+	check_install_space(config, original, sources, previous_state, estimates+ledgers)
 	backup = Path(config['backup_root']) / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4))
 	backup.mkdir(mode=0o700, parents=True, exist_ok=False)
 	sync_directory(backup.parent)
@@ -335,37 +793,89 @@ def install(config, plan, sources):
 	atomic_write(pending_path(config), json.dumps({'schema': 1, 'commit': plan['commit'], 'backup': str(backup), 'original_hashes': plan['hashes'], 'candidate_hashes': {key: digest(data) for key, data in sources.items()}}, indent=2).encode())
 	touched = False
 	lifecycle_attempted = False
+	stop_confirmed = False
+	candidate_start_attempted = False
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
 			lifecycle(config, 'stop_commands')
+			observe_quiescence(config,stopped=True)
+			stop_confirmed = True
+			stopped_estimates=database_preflight(config)
+			if [(r['path'],r['device'],r['inode']) for r in stopped_estimates]!=[(r['path'],r['device'],r['inode']) for r in estimates]:
+				raise ValueError('Database identity changed after preflight')
+			check_install_space(config, original, sources, previous_state, stopped_estimates+validate_executor_ledgers(config))
+			# Snapshot after service stop and before replacing any source.
+			manifest['database_backups']=deployment_database_backup(config,backup)
+			manifest['executor_ledger_backups']=backup_executor_ledgers(config,backup,ledgers)
+			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
+			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
+			marker['database_backups']=manifest['database_backups']
+			marker['executor_ledger_backups']=manifest['executor_ledger_backups']
+			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
+			# An unexpected restart invalidates the previously confirmed stop.
+			stop_confirmed=False
+			observe_quiescence(config,stopped=True)
+			stop_confirmed=True
 			touched = True
+			candidate_hashes = {key: digest(data) for key, data in sources.items()}
 			for key, data in sources.items():
 				atomic_write(Path(config[key]), data, metadata[key])
+			# Fail closed if live candidate digests drift after write.
+			live = installed_sources(config)
+			for key, expected in candidate_hashes.items():
+				if digest(live[key]) != expected:
+					raise ValueError(f'Candidate hash mismatch after write: {key}')
+			# Persist the boundary before startup: the candidate may migrate the
+			# database or dispatch an external operation even if startup fails.
+			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
+			marker['candidate_start_attempted']=True
+			marker['candidate_hashes']=candidate_hashes
+			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
+			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
 		check_health(config, plan['target'])
+		installed_hashes = {key: digest(value) for key, value in sources.items()}
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
-				 'hashes': {key: digest(value) for key, value in sources.items()}, 'backup': str(backup)}
+				 'hashes': installed_hashes, 'backup': str(backup)}
 		atomic_write(state_path, json.dumps(state, indent=2).encode())
+		# Persist state before readiness so deployed_commit + artifact digests are available.
+		check_production_readiness(
+			config,
+			plan['target'],
+			plan['commit'],
+			state_file=state_path,
+			expected_hashes=installed_hashes,
+		)
 	except Exception as error:
 		failures = []
+		if lifecycle_attempted and not stop_confirmed:
+			# A partially stopped stack is not a verified rollback. Keep the
+			# pending marker and require manual reconciliation before restart.
+			failures.append('initial stop incomplete; service quiescence unknown')
 		if touched:
 			try:
 				lifecycle(config, 'stop_commands')
+				observe_quiescence(config,stopped=True)
 			except Exception as failure:
-				failures.append('stop: ' + str(failure))
+				failures.append('stop: ' + type(failure).__name__)
+			if candidate_start_attempted:
+				# No proven backwards-compatible DB migration or external ledger
+				# reconciliation exists. Preserve candidate sources and evidence;
+				# never automatically start old code over possibly upgraded data.
+				failures.append('candidate startup attempted; database compatibility and external operation reconciliation required')
 			if not failures:
 				for key, data in original.items():
 					try:
 						atomic_write(Path(config[key]), data, metadata[key])
 					except Exception as failure:
-						failures.append(key + ': ' + str(failure))
+						failures.append(key + ': ' + type(failure).__name__)
 		try:
 			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
 				check_health(config, plan['current'])
 		except Exception as failure:
-			failures.append('restart/health: ' + str(failure))
+			failures.append('restart/health: ' + type(failure).__name__)
 		try:
 			if previous_state is not None:
 				atomic_write(state_path, previous_state)
@@ -373,24 +883,192 @@ def install(config, plan, sources):
 				state_path.unlink()
 				sync_directory(state_path.parent)
 		except Exception as failure:
-			failures.append('state: ' + str(failure))
+			failures.append('state: ' + type(failure).__name__)
 		if not failures:
 			try:
 				clear_pending(config)
 			except Exception as failure:
-				failures.append('pending marker: ' + str(failure))
+				failures.append('pending marker: ' + type(failure).__name__)
 		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else ('; original sources restored/restarted' if lifecycle_attempted else '; services untouched')
-		raise RuntimeError(f'Deployment failed: {error}{detail}. Backup: {backup}') from error
+		reason=type(error).__name__ if isinstance(error,subprocess.SubprocessError) else str(error)
+		raise RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}') from None
 	clear_pending(config)
 	return backup
 
 
+def run_unified_preflight(
+	*,
+	repo,
+	config_path,
+	config,
+	candidate,
+	authorization=None,
+	signers=None,
+	production_config=None,
+	discover=False,
+):
+	"""Single abort-before-mutate gate used by --preflight-only and --apply."""
+	try:
+		import production_preflight as preflight
+	except ImportError:
+		from scripts import production_preflight as preflight
+	report = preflight.run_preflight(
+		repo=Path(repo),
+		candidate=candidate,
+		deploy_config=Path(config_path) if config_path is not None else None,
+		production_config=Path(production_config) if production_config is not None else None,
+		authorization=Path(authorization) if authorization is not None else None,
+		signers=Path(signers) if signers is not None else None,
+		discover=bool(discover),
+	)
+	preflight.persist_preflight_report(config, report)
+	return report
+
+
+class ApplyLock:
+	"""Crash-safe exclusive apply lock (directory mkdir). Leaves pending marker alone."""
+
+	def __init__(self, config):
+		self.path = apply_lock_path(config)
+		self._held = False
+
+	def __enter__(self):
+		self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+		try:
+			self.path.mkdir(mode=0o700)
+		except FileExistsError as exc:
+			raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from exc
+		self._held = True
+		return self
+
+	def __exit__(self, exc_type, exc, tb):
+		if self._held:
+			try:
+				self.path.rmdir()
+			except OSError:
+				# Fail closed: leave lock for operator if unexpected contents appear.
+				pass
+			self._held = False
+		return False
+
+
+def apply_authorized_plan(
+	*,
+	repo,
+	config,
+	config_path,
+	plan,
+	authorization,
+	signers,
+	production_config=None,
+	discover=False,
+	require_interactive_confirm=False,
+):
+	"""Shared manual/auto install path after signed exact-SHA authorization.
+
+	Interactive SHA re-typing is redundant when release authorization already
+	binds the exact candidate; optional --require-interactive-confirm restores it.
+	"""
+	try:
+		import deployment_gates
+	except ImportError:
+		from scripts import deployment_gates
+	try:
+		import production_preflight as preflight
+	except ImportError:
+		from scripts import production_preflight as preflight
+	try:
+		import auto_deploy
+	except ImportError:
+		from scripts import auto_deploy
+	import release_authorization
+
+	if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
+		raise ValueError('Apply requires a 40-character Git SHA1 candidate')
+	if sys.platform != 'linux':
+		raise ValueError('Apply requires Linux/NUC host')
+
+	report = run_unified_preflight(
+		repo=repo,
+		config_path=config_path,
+		config=config,
+		candidate=plan['commit'],
+		authorization=authorization,
+		signers=signers,
+		production_config=production_config,
+		discover=discover,
+	)
+	print(json.dumps({'unified_preflight': {'decision': report.get('decision'), 'actionable': report.get('actionable')}}, indent=2))
+	preflight_token = preflight.admit_preflight_for_install(report)
+	signers_path = deployment_gates.verify_signers_file(signers)
+	auto_deploy.verify_signed_revision(repo, signers_path, plan['commit'])
+	auth = release_authorization.verify_candidate_authorized(authorization, plan['commit'])
+	gates = deployment_gates.evaluate_software_install_gates(
+		signature_ok=True,
+		authorization=auth,
+		preflight_decision=preflight_token,
+		readiness_decision=None,
+	)
+	if gates.get('decision') != 'PREFLIGHT_OK' or auth.get('authorized') is not True:
+		raise PermissionError('release_authorization_required:' + str(auth.get('reason') or gates.get('failed')))
+	if auth.get('scope') != 'software_install_only' or auth.get('physical_writes') is not False:
+		raise PermissionError('release_scope_not_software_install')
+	authorized_commit = auth.get('authorized_commit') or auth.get('candidate')
+	if authorized_commit != plan['commit']:
+		raise PermissionError('authorization_commit_mismatch')
+
+	# Signed exact-SHA auth is the confirmation. Optional interactive re-type only.
+	if require_interactive_confirm:
+		if not sys.stdin.isatty():
+			raise ValueError('Interactive confirm requested but no TTY')
+		if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:
+			raise ValueError('Not confirmed; no changes made')
+
+	with ApplyLock(config):
+		current = make_plan(repo, config, plan['commit'])
+		if current != plan:
+			raise ValueError('Deployment plan changed; preview again')
+		report2 = run_unified_preflight(
+			repo=repo,
+			config_path=config_path,
+			config=config,
+			candidate=plan['commit'],
+			authorization=authorization,
+			signers=signers,
+			production_config=production_config,
+			discover=False,
+		)
+		preflight.admit_preflight_for_install(report2)
+		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
+			sources = prepare(repo, config, plan, Path(temporary))
+			backup = install(config, plan, sources)
+	print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
+	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
+
+
 def main():
-	parser = argparse.ArgumentParser(description=__doc__)
+	parser = argparse.ArgumentParser(
+		description=(
+			'One-click software deploy entrypoint: unified preflight (auth, artifacts, '
+			'host/deps/config, m610), signed apply, backup/quiesce/migrate/start/verify, '
+			'pending-marker recovery, and concurrent apply lock. '
+			'Operators should use deploy/install.sh which calls this module.'
+		)
+	)
 	parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
 	parser.add_argument('--config', type=Path)
 	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
-	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
+	parser.add_argument('--apply', action='store_true', help='Apply signed exact-SHA authorized install (unattended-capable)')
+	parser.add_argument('--authorization', type=Path, help='Private release authorization bound to exact SHA (required for --apply)')
+	parser.add_argument('--signers', type=Path, help='SSH allowedSignersFile (required for --apply)')
+	parser.add_argument('--production-config', type=Path, help='Production operating config JSON (integrated preflight)')
+	parser.add_argument('--discover', action='store_true', help='Include NUC discovery reminder in unified preflight')
+	parser.add_argument(
+		'--require-interactive-confirm',
+		action='store_true',
+		help='Optional: require typing DEPLOY <sha> even when exact-SHA authorization exists',
+	)
+	parser.add_argument('--preflight-only', action='store_true', help='Run unified production preflight and exit (no mutations)')
 	parser.add_argument('--example-config', action='store_true')
 	args = parser.parse_args()
 	if args.example_config:
@@ -401,37 +1079,49 @@ def main():
 	config = load_config(args.config)
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
-	print('Lifecycle commands:', json.dumps({key: config[key] for key in ('stop_commands', 'start_commands')}))
+	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
+	if args.preflight_only:
+		candidate = plan['commit']
+		if not re.fullmatch(r'[0-9a-f]{40}', candidate):
+			raise ValueError('Preflight requires a 40-character Git SHA1 candidate')
+		report = run_unified_preflight(
+			repo=args.repo,
+			config_path=args.config,
+			config=config,
+			candidate=candidate,
+			authorization=args.authorization,
+			signers=args.signers,
+			production_config=args.production_config,
+			discover=args.discover,
+		)
+		print(json.dumps(report, indent=2))
+		# Diagnostics exit 0 for GO / freeze-held GO_SOFTWARE_ONLY without errors.
+		raise SystemExit(0 if report.get('decision') in ('GO', 'GO_SOFTWARE_ONLY') and not report.get('errors') else 1)
 	if not plan['pending']:
 		print('Already deployed; no changes.')
 		return
 	if not args.apply:
 		print('PREVIEW ONLY. No candidate code, service commands or deployment writes executed.')
 		return
-	if sys.platform != 'linux' or not sys.stdin.isatty():
-		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
-	if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:
-		raise ValueError('Not confirmed; no changes made')
-	lock = Path(config['state_path'] + '.lock')
-	lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-	lock.mkdir(mode=0o700)
-	try:
-		current = make_plan(args.repo, config, plan['commit'])
-		if current != plan:
-			raise ValueError('Deployment plan changed; preview again')
-		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
-			sources = prepare(args.repo, config, plan, Path(temporary))
-			backup = install(config, plan, sources)
-		print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
-	finally:
-		lock.rmdir()
+	if args.authorization is None or args.signers is None:
+		parser.error('--apply requires --authorization and --signers')
+	apply_authorized_plan(
+		repo=args.repo,
+		config=config,
+		config_path=args.config,
+		plan=plan,
+		authorization=args.authorization,
+		signers=args.signers,
+		production_config=args.production_config,
+		discover=args.discover,
+		require_interactive_confirm=args.require_interactive_confirm,
+	)
 
 
 if __name__ == '__main__':
 	try:
 		main()
-	except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
-		print('ERROR:', error, file=sys.stderr)
-		if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-			print(error.stderr.decode(errors='replace')[-6000:], file=sys.stderr)
+	except (ValueError, RuntimeError, OSError, PermissionError, subprocess.SubprocessError) as error:
+		# Child stderr and argv can contain credentials. Never forward them to journald.
+		print('ERROR: deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
 		raise SystemExit(1)

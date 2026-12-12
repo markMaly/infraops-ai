@@ -180,14 +180,29 @@ def qnap_probe(enrolled_endpoint, ca_file=None):
             nodes=root.findall(name)
             return nodes[0].text if len(nodes)==1 and not len(nodes[0]) else None
         sid=single("authSid")
-        if single("authPassed")!="1" or not isinstance(sid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",sid):
+        from .qnap_session import SESSION_ID, session_contract, redact_credentials
+        if single("authPassed")!="1" or not isinstance(sid,str) or not SESSION_ID.fullmatch(sid):
             return False
         # A partial second-factor challenge is not authenticated evidence.
         factors=root.findall("need_2sv")
         if factors and single("need_2sv")!="0":
             return False
+        # Validate the complete original SID; never truncate before identity checks.
+        issued=time.time()
+        try:
+            contract=session_contract(session_id=sid, issued_at=issued, last_activity_at=issued, now=issued)
+        except ValueError:
+            return False
+        if contract.get("alive") is not True or contract.get("destructive_storage_ops") is not False:
+            return False
         # End the temporary login session; failure is not a healthy probe.
+        # Logout still requires the live sid; never persist credentials in diagnostics.
+        _ = redact_credentials({"sid": sid, "password": profile.get("password"), "nested": [{"token": sid}]})
         logout=urllib.request.Request(origin+"/cgi-bin/authLogout.cgi",data=urlencode({"sid":sid}).encode("ascii"),headers={"Content-Type":"application/x-www-form-urlencoded","Cache-Control":"no-store"},method="POST")
-        with opener.open(logout,timeout=5) as response:
-            return response.status==200 and read_bounded_response(response,deadline,65536) is not None
+        try:
+            with opener.open(logout,timeout=5) as response:
+                return response.status==200 and read_bounded_response(response,deadline,65536) is not None
+        except Exception:
+            # Session was created; treat failed logout cleanup as probe failure.
+            return False
     return probe

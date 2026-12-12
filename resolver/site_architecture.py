@@ -1,5 +1,7 @@
 """F87: explicit multi-site identities and scoped resource inventory."""
+from .worker_diagnostics import log_worker_failure
 import json
+import ipaddress
 import re
 import sqlite3
 import time
@@ -28,11 +30,15 @@ def site_architecture_enrollment(entries):
             not isinstance(c, str) or not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}", c) for c in cidrs
         ):
             raise ValueError("Invalid cidr_hints")
+        cidrs=[str(ipaddress.IPv4Network(c,strict=True)) for c in cidrs]
+        if len(set(cidrs))!=len(cidrs):
+            raise ValueError('Duplicate network hints')
         shared = entry.get("shared_domain", False)
         if shared is not True and shared is not False:
             raise ValueError("Invalid shared_domain")
-        if role == "shared" and not shared:
-            raise ValueError("Shared role requires shared_domain")
+        expected={"bernolakovo":"primary","malachov":"secondary","shared":"shared"}[site_id]
+        if role!=expected or shared!=(site_id=="shared"):
+            raise ValueError("Site role or shared domain conflicts with site identity")
         seen.add(site_id)
         result.append({
             "site_id": site_id,
@@ -72,26 +78,36 @@ def resolve_resource_selection(candidates, preferred_site=None):
         raise ValueError("Invalid candidates")
     by_address = {}
     selected = []
+    seen=set()
     for item in candidates:
         if not isinstance(item, dict):
             raise ValueError("Invalid candidate")
         bound = bind_resource(item.get("site_id"), item.get("resource_kind"), item.get("resource_id"), item.get("address"))
+        if bound["global_id"] in seen:
+            raise ValueError("Duplicate scoped resource identity")
+        seen.add(bound["global_id"])
         address = bound["address"]
         if address:
-            by_address.setdefault(address, []).append(bound)
+            try:
+                canonical=str(ipaddress.ip_address(address))
+            except ValueError:
+                canonical=address.lower().rstrip(".")
+            by_address.setdefault(canonical, []).append(bound)
         selected.append(bound)
     ambiguous = []
     for address, rows in by_address.items():
         sites = {r["site_id"] for r in rows}
-        if len(sites) > 1:
+        if len(sites) > 1 or len([r for r in rows if r["resource_kind"]=="device"])>1:
             ambiguous.append({"address": address, "sites": sorted(sites), "resources": [r["global_id"] for r in rows]})
     if preferred_site is not None and preferred_site not in KNOWN_SITES:
         raise ValueError("Invalid preferred_site")
     filtered = [r for r in selected if preferred_site is None or r["site_id"] == preferred_site]
+    selected_ids={r["global_id"] for r in filtered}
+    blocked=any(len(selected_ids.intersection(a["resources"]))>1 for a in ambiguous)
     return {
         "resources": filtered,
         "ambiguous_addresses": ambiguous,
-        "selection_blocked": bool(ambiguous) and preferred_site is None,
+        "selection_blocked": blocked,
         "identical_addressing_assumed": False,
         "authority": "none",
     }
@@ -102,10 +118,16 @@ def site_architecture_collect(database, enrollment, inventory, now=None):
     sites = site_architecture_enrollment(enrollment)
     if not isinstance(inventory, list) or len(inventory) > 256:
         raise ValueError("Invalid inventory")
+    if any(not isinstance(r,dict) or r.get("site_id") not in {s["site_id"] for s in sites} for r in inventory):
+        raise ValueError("Inventory resource site not enrolled")
     projection = resolve_resource_selection(inventory)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS site_architecture_latest (site_id TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
+        active={s["site_id"] for s in sites}
+        for (site_id,) in db.execute("SELECT site_id FROM site_architecture_latest").fetchall():
+            if site_id not in active:
+                db.execute("DELETE FROM site_architecture_latest WHERE site_id=? AND observed<=?",(site_id,now))
         for site in sites:
             prior = db.execute("SELECT observed FROM site_architecture_latest WHERE site_id=?", (site["site_id"],)).fetchone()
             if prior and prior[0] >= now:
@@ -137,6 +159,7 @@ def site_architecture_snapshot(database, now=None):
         value = json.loads(raw)
         if not -5 <= now - stamp <= 3600:
             value["status"] = "stale"
+            value["selection_blocked"]=True
         value["authority"] = "none"
         sites.append({"site_id": site_id, "observed": stamp, **value})
     return {"sites": sites, "authority": "none", "identical_addressing_assumed": False}
@@ -153,5 +176,5 @@ def site_architecture_worker():
                     json.loads(os.environ.get("INFRAOPS_SITE_INVENTORY", "[]")),
                 )
         except Exception as exc:
-            print("Site architecture:", type(exc).__name__, flush=True)
+            log_worker_failure('site_architecture', exc)
         time.sleep(300)

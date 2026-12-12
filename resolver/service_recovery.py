@@ -11,6 +11,7 @@ def service_recovery_enrollment(data):
     if not isinstance(data,list) or len(data)>20:
         raise ValueError("Invalid service recovery enrollment")
     result={}
+    enrolled_units=set()
     for entry in data:
         if not isinstance(entry,dict) or set(entry)!={"instance","device","kind","dns_server","probe_domain","expected_address","unit"}:
             raise ValueError("Invalid service enrollment")
@@ -29,6 +30,10 @@ def service_recovery_enrollment(data):
                 raise ValueError("Unexpected DNS settings")
         else:
             raise ValueError("Unsupported recovery kind")
+        physical=(device.lower(),entry["unit"])
+        if physical in enrolled_units:
+            raise ValueError("Duplicate enrolled service target")
+        enrolled_units.add(physical)
         result[instance]=dict(entry)
     return result
 
@@ -46,7 +51,7 @@ def match_service_recovery(labels,enrollment):
 
 def service_recovery_observe(target,rpc,dns_reader):
     reply=rpc({"_ui":"ssh_host_status","device":target["device"]})
-    if not isinstance(reply,dict) or reply.get("device")!=target["device"] or reply.get("exit_code")!=0:
+    if not isinstance(reply,dict) or reply.get("device")!=target["device"] or type(reply.get("exit_code")) is not int or reply["exit_code"]!=0:
         return {"status":"unknown"}
     state=reply.get("service")
     if not isinstance(state,dict) or state.get("LoadState")!="loaded" or state.get("ActiveState") not in ("active","inactive","failed"):
@@ -69,7 +74,9 @@ def service_recovery_observe(target,rpc,dns_reader):
         return {"status":"stopped" if not active and response["error"] in ("TimeoutError","ConnectionRefusedError") else "unknown","independent_health":False,**identity}
     if not isinstance(response.get("answers"),list):
         return {"status":"unknown",**identity}
-    healthy=response.get("rcode")==0 and response.get("truncated") is False and target["expected_address"] in response.get("answers",[])
+    answers=response["answers"]
+    healthy=(type(response.get("rcode")) is int and response["rcode"]==0 and response.get("truncated") is False
+             and bool(answers) and all(isinstance(a,str) and a==target["expected_address"] for a in answers))
     return {"status":"healthy" if active and healthy else "unknown","independent_health":bool(active and healthy),**identity}
 
 def service_recovery_proposal(target,rpc,dispatch):

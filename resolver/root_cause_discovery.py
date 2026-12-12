@@ -1,4 +1,5 @@
 """F143: investigate underlying cause — extends root_cause; avoid multi-downstream restarts."""
+from .worker_diagnostics import log_worker_failure
 import json
 import re
 import sqlite3
@@ -6,6 +7,7 @@ import time
 from contextlib import closing
 
 from .root_cause import root_cause_candidates
+from .worker_inputs import live_payload_or_skip, env_json
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
@@ -57,24 +59,46 @@ def discover_root_causes(enrollment, cases, dependencies, evidence_packs, now=No
                 "confidence": "candidate",
             })
         if config_changes:
-            hypotheses.append({"device": spec["device"], "reason": "recent_config_change", "confidence": "correlated"})
+            # BUG-231: historical correlation alone is not causal proof.
+            hypotheses.append({"device": spec["device"], "reason": "recent_config_change", "confidence": "hypothesis"})
         # Conflict: multiple distinct upstream devices claimed.
         devices = {h.get("device") for h in hypotheses if isinstance(h, dict) and h.get("device")}
         conflict = len(devices) > 1
+        supporting = (
+            topology.get("upstream_failed") is True
+            or metrics.get("local_failure") is True
+            or bool(logs)
+            or any(isinstance(h, dict) and h.get("confidence") in ("candidate", "probable", "confirmed") for h in hypotheses)
+        )
+        # Only promote confirmed/probable with independent supporting evidence.
+        confirmed = [
+            h for h in hypotheses
+            if isinstance(h, dict) and h.get("confidence") in ("confirmed", "probable") and h.get("device")
+        ]
         root = None
-        if len(devices) == 1:
+        confidence = "hypothesis"
+        if conflict:
+            confidence = "investigation_required"
+        elif len(confirmed) == 1 and supporting:
+            root = confirmed[0]["device"]
+            confidence = confirmed[0].get("confidence", "probable")
+        elif len(devices) == 1 and supporting and not (len(hypotheses) == 1 and hypotheses[0].get("reason") == "recent_config_change"):
             root = next(iter(devices))
+            confidence = "probable"
         elif not devices and metrics.get("local_failure") is True:
             root = spec["device"]
+            confidence = "probable"
+        need_more = conflict or root is None or confidence == "hypothesis" or not supporting
         discoveries.append({
             "incident_id": spec["incident_id"],
             "device": spec["device"],
             "symptom": spec["symptom"],
             "site_id": spec["site_id"],
-            "root_cause_device": root,
+            "root_cause_device": root if confidence in ("probable", "confirmed") and not conflict else None,
+            "cause_confidence": confidence,
             "hypotheses": hypotheses[:8],
             "conflict": conflict,
-            "need_more_evidence": conflict or (root is None and not hypotheses),
+            "need_more_evidence": need_more,
             "evidence_sources": {
                 "topology": bool(topology),
                 "logs": bool(logs),
@@ -95,14 +119,19 @@ def discover_root_causes(enrollment, cases, dependencies, evidence_packs, now=No
 
 
 def root_cause_discovery_collect(database, enrollment, cases, dependencies, evidence_packs, now=None):
+    if evidence_packs is None:
+        return {"status": "unavailable", "reason": "live_collector_not_configured", "authority": "none", "fabricated": False}
     now = time.time() if now is None else now
     result = discover_root_causes(enrollment, cases, dependencies, evidence_packs, now)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS root_cause_discovery_latest (scope TEXT PRIMARY KEY, observed REAL, result TEXT)")
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT observed FROM root_cause_discovery_latest WHERE scope=?", ("global",)).fetchone()
+        prior = db.execute("SELECT observed,result FROM root_cause_discovery_latest WHERE scope=?", ("global",)).fetchone()
         if prior and prior[0] >= now:
-            return result
+            try:
+                return json.loads(prior[1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {"discoveries": [], "authority": "none", "restart_all_downstream": False, "status": "unavailable"}
         db.execute(
             "INSERT OR REPLACE INTO root_cause_discovery_latest VALUES (?,?,?)",
             ("global", now, json.dumps(result)),
@@ -136,10 +165,10 @@ def root_cause_discovery_worker():
                 root_cause_discovery_collect(
                     DB,
                     json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_ENROLLMENT", "[]")),
-                    json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_CASES", "[]")),
+                    live_payload_or_skip("INFRAOPS_ROOT_CAUSE_DISCOVERY_TEST_INJECT", "INFRAOPS_ROOT_CAUSE_DISCOVERY_CASES", "[]"),
                     json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_DEPS", "{}")),
-                    json.loads(os.environ.get("INFRAOPS_ROOT_CAUSE_DISCOVERY_EVIDENCE", "{}")),
+                    live_payload_or_skip("INFRAOPS_ROOT_CAUSE_DISCOVERY_TEST_INJECT", "INFRAOPS_ROOT_CAUSE_DISCOVERY_EVIDENCE", "{}"),
                 )
         except Exception as exc:
-            print("Root cause discovery:", type(exc).__name__, flush=True)
+            log_worker_failure('root_cause_discovery', exc)
         time.sleep(60)

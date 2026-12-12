@@ -104,6 +104,9 @@ def execute_state_bound_repair(database,dispatch_id,mode,target,adapter_version,
         baseline=authenticated()
         if not admission() or canonical_state(read_state())!=baseline.before:
             return False
+        # The state read itself may block while authorization is revoked.
+        if not admission():
+            return False
         return compare_and_apply(json.loads(baseline.before),json.loads(baseline.expected_after)) is True
     def verify():
         if canonical_state(read_state())!=authenticated().expected_after:
@@ -158,7 +161,7 @@ def production_rollback_acceptance(target,version,contract_sha256,*,path="/etc/i
         fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,"rb") as stream:
             info=os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077 or info.st_nlink!=1:
                 return False
             raw=stream.read(32769)
         if len(raw)>32768:
@@ -177,7 +180,7 @@ def production_rollback_acceptance(target,version,contract_sha256,*,path="/etc/i
         return (r["contract_sha256"]==contract_sha256 and all(r[k] is True for k in ("atomic_apply_restore","independent_health","crash_tests"))
                 and isinstance(r["evidence"],str) and bool(re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}",r["evidence"]))
                 and all(type(v) in (int,float) and math.isfinite(v) for v in (start,end,now))
-                and start<=now<end and 0<end-start<=86400)
+                and 0<=start<=now<end and 0<end-start<=86400)
     except Exception:
         return False
 
