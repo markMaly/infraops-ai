@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from resolver.recovery_orchestration import (  # noqa: F401
     recovery_reservation_schema,
+    reconcile_authoritative_dns_reservations,
     reserve_authoritative_dns_peer,
     settle_authoritative_dns_reservation,
 )
 
 __all__ = [
     "recovery_reservation_schema",
+    "reconcile_authoritative_dns_reservations",
     "reserve_authoritative_dns_peer",
     "settle_authoritative_dns_reservation",
 ]

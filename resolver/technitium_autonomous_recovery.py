@@ -314,6 +314,7 @@ def execute_technitium_autonomous_recovery(
         )
 
     # BUG-XXXIV-003: claim authoritative DNS reservation + global redundancy exclusion.
+    # Flatten-safe sibling import (same implementation SqliteReservationGateway wraps).
     from .recovery_orchestration import (
         require_durable_rollback_ownership,
         reserve_authoritative_dns_peer,

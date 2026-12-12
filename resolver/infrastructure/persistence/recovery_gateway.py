@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from resolver.domain.contracts.recovery import RecoveryDispatch
 from resolver.infrastructure.persistence.dns_reservation import (
+    reconcile_authoritative_dns_reservations,
     reserve_authoritative_dns_peer,
     settle_authoritative_dns_reservation,
 )
@@ -52,3 +53,7 @@ class SqliteReservationGateway:
             now=now,
             ledger_verified=ledger_verified,
         )
+
+    def reconcile_dns_peers(self, db, *, now: float) -> int:
+        """Crash/startup reconciler for authoritative Technitium peer claims."""
+        return reconcile_authoritative_dns_reservations(db, now)

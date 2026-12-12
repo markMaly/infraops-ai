@@ -25,6 +25,21 @@ from resolver.production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, phy
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 
 
+def _fail_closed_emergency_stop_probe() -> bool:
+    """Default Technitium stop probe — unknown/malformed stop blocks mutations."""
+    try:
+        from resolver.executor_guard import unified_executor_stop_active
+
+        active = unified_executor_stop_active()
+    except Exception:
+        return True
+    if active is True:
+        return True
+    if active is False:
+        return False
+    return True
+
+
 WORKER_ADAPTER_ORDER = (
     "ccr2004",
     "starlink",
@@ -495,7 +510,11 @@ def continuous_worker_adapter_tick(
                     resource_id=tech_kwargs.get("resource_id") or (next_case or {}).get("resource_id") or "systemd:technitium.service",
                     release_commit_sha=execution["release_commit_sha"],
                     independent_peer_probe=tech_kwargs.get("independent_peer_probe"),
-                    emergency_stop_probe=tech_kwargs.get("emergency_stop_probe") or execution.get("test_stop_probe") or (lambda: False),
+                    emergency_stop_probe=(
+                        tech_kwargs.get("emergency_stop_probe")
+                        or execution.get("test_stop_probe")
+                        or _fail_closed_emergency_stop_probe
+                    ),
                     transport=execution["transport"],
                     fence_database=execution["fence_database"],
                     ledger_database=execution["ledger_database"],

@@ -41,7 +41,7 @@ Updated through Phase XXVIII (effective priority + topology evidence on PR #3; a
 | `mode1_runtime_registration` | Runtime integrated (software) | enrollment DB acceptance | N/A | Mode 1 without filling `PRODUCTION_*` |
 | Mode 2 (`rollback_on_failure=False`) | Runtime integrated | software contracts | N/A | Confirmed failure → no automatic stop |
 | Mode 3 (observe / stop / missing verifier) | Runtime integrated | software contracts | N/A | Zero mutations |
-| `phase24_runtime_integration` (XXV hardened) | Runtime integrated (software) | claims / Mode 1 / DNS / HTTP | N/A | No authority seeding; stop+owner mandatory |
+| `phase24_runtime_integration` (XXV hardened) | Runtime integrated (software/hermetic) | claims / Mode 1 / DNS / HTTP | N/A | Production NUC uses flattened artifact + continuous worker; lab transports in this module are acceptance-only — not silent prod fallbacks |
 | `tests/phase25_test_fixtures` | Test-only | unit/integration | N/A | Synthetic seed never imported by production |
 | Isolated Jira lifecycle helper | Hermetic acceptance | phase24/25/27 tests | N/A | Not live SaaS; topology/root-cause labels |
 | Readiness verified/failure/rollback metrics | Runtime integrated | `/ready` + Prometheus text | N/A | Authoritative claim/journal counts only |

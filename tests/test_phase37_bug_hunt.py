@@ -163,7 +163,6 @@ class Phase37PresentationTests(unittest.TestCase):
 
 class Phase37ConcurrencyTests(unittest.TestCase):
     def test_dns_reservation_multiprocess_style_threads(self):
-
         tmp = tempfile.mkdtemp()
         db = str(Path(tmp) / "res.sqlite")
         with closing(sqlite3.connect(db)) as conn, conn:
@@ -244,6 +243,108 @@ class Phase37ConcurrencyTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][1], "claimed")
+
+    def test_dns_reconcile_quarantines_stale_peer_claims(self):
+        from resolver.recovery_orchestration import (
+            reconcile_authoritative_dns_reservations,
+            recovery_reservation_schema,
+        )
+
+        tmp = tempfile.mkdtemp()
+        db_path = str(Path(tmp) / "res.sqlite")
+        with closing(sqlite3.connect(db_path)) as db, db:
+            recovery_reservation_schema(db)
+            db.execute(
+                "CREATE TABLE resolver_cases "
+                "(id TEXT PRIMARY KEY, generation INTEGER, phase TEXT, grafana TEXT)"
+            )
+            db.execute(
+                "INSERT INTO resolver_cases VALUES ('inc',1,'escalated','firing')"
+            )
+            db.execute(
+                "INSERT INTO recovery_reservations VALUES (?,?,?,?,?,?)",
+                ("service:dns1", "inc", 1, "c" * 64, 1000.0, "claimed"),
+            )
+            n = reconcile_authoritative_dns_reservations(db, 2000.0)
+            state = db.execute(
+                "SELECT state FROM recovery_reservations WHERE target='service:dns1'"
+            ).fetchone()[0]
+        self.assertEqual(n, 1)
+        self.assertEqual(state, "quarantined")
+
+    def test_legacy_dns_slot_blocks_authoritative_claim(self):
+        tmp = tempfile.mkdtemp()
+        db = str(Path(tmp) / "res.sqlite")
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE resolver_cases "
+                "(id TEXT PRIMARY KEY, generation INTEGER, phase TEXT, grafana TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO resolver_cases VALUES ('inc',1,'resolving','firing')"
+            )
+            conn.execute(
+                """CREATE TABLE dns_recovery_reservation (
+                    slot INTEGER PRIMARY KEY, role TEXT, dispatch TEXT, created REAL, state TEXT)"""
+            )
+            conn.execute(
+                "INSERT INTO dns_recovery_reservation VALUES (1,?,?,?,?)",
+                ("dns1", "d" * 64, 1000.0, "claimed"),
+            )
+        out = reserve_authoritative_dns_peer(
+            db, peer="dns2", incident="inc", generation=1, dispatch="e" * 64, now=1000.0
+        )
+        self.assertEqual(out, "legacy_slot_active")
+
+    def test_fail_closed_emergency_stop_default_exported(self):
+        from resolver.application.workers.continuous_adapters import (
+            _fail_closed_emergency_stop_probe,
+        )
+
+        self.assertTrue(callable(_fail_closed_emergency_stop_probe))
+
+    def test_production_adapter_states_explicit(self):
+        from resolver.architecture.device_catalog import (
+            CapabilityStatus,
+            ProductionAdapterState,
+            catalog_snapshot,
+            production_adapter_state,
+        )
+
+        self.assertEqual(
+            production_adapter_state(
+                CapabilityStatus.SUPPORTED_RO, configured=True
+            ),
+            ProductionAdapterState.READY_READ_ONLY,
+        )
+        self.assertEqual(
+            production_adapter_state(
+                CapabilityStatus.SUPPORTED_ENROLLED,
+                configured=True,
+                freeze_blocks_writes=True,
+            ),
+            ProductionAdapterState.READY_READ_ONLY,
+        )
+        self.assertEqual(
+            production_adapter_state(
+                CapabilityStatus.UNVERIFIED, configured=False
+            ),
+            ProductionAdapterState.DISABLED_MISSING_CONFIGURATION,
+        )
+        snap = catalog_snapshot()
+        self.assertIn("production_adapter_states", snap)
+        self.assertTrue(all("production_adapter_state" in d for d in snap["devices"]))
+
+    def test_shadow_operating_mode_alias(self):
+        from resolver.operating_modes import resolve_operating_mode
+
+        shadow = resolve_operating_mode(mode="shadow")
+        self.assertEqual(shadow["name"], "Monitoring Only")
+        self.assertFalse(shadow["mutations"])
+        self.assertEqual(shadow["activation"], "shadow")
+        auto = resolve_operating_mode(mode="with_rollback")
+        self.assertEqual(auto["name"], "Autonomous")
+        self.assertTrue(auto["rollback_on_failure"])
 
 
 if __name__ == "__main__":

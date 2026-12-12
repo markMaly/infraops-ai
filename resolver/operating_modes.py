@@ -11,22 +11,46 @@ OPERATING_MODE_ALIASES = {
     "mode_1": "Autonomous",
     "1": "Autonomous",
     "autonomous": "Autonomous",
+    "automatic_resolving_with_rollback": "Autonomous",
+    "with_rollback": "Autonomous",
     "mode2": "Automatic",
     "mode_2": "Automatic",
     "2": "Automatic",
     "automatic": "Automatic",
+    "automatic_resolving_without_rollback": "Automatic",
+    "without_rollback": "Automatic",
     "mode3": "Monitoring Only",
     "mode_3": "Monitoring Only",
     "3": "Monitoring Only",
     "monitoring": "Monitoring Only",
     "monitoring_only": "Monitoring Only",
     "observe": "Monitoring Only",
+    "shadow": "Monitoring Only",
+    "shadow_mode": "Monitoring Only",
 }
 
 CANONICAL_OPERATING_MODES = (
-    {"id": "mode1", "name": "Autonomous", "rollback_on_failure": True, "mutations": True},
-    {"id": "mode2", "name": "Automatic", "rollback_on_failure": False, "mutations": True},
-    {"id": "mode3", "name": "Monitoring Only", "rollback_on_failure": False, "mutations": False},
+    {
+        "id": "mode1",
+        "name": "Autonomous",
+        "activation": "automatic_resolving_with_rollback",
+        "rollback_on_failure": True,
+        "mutations": True,
+    },
+    {
+        "id": "mode2",
+        "name": "Automatic",
+        "activation": "automatic_resolving_without_rollback",
+        "rollback_on_failure": False,
+        "mutations": True,
+    },
+    {
+        "id": "mode3",
+        "name": "Monitoring Only",
+        "activation": "shadow",
+        "rollback_on_failure": False,
+        "mutations": False,
+    },
 )
 
 

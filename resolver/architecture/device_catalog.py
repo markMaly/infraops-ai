@@ -17,6 +17,41 @@ class CapabilityStatus(str, Enum):
     NOT_DEPLOYED = "not_deployed"
 
 
+class ProductionAdapterState(str, Enum):
+    """Operator-facing production adapter readiness (freeze-aware)."""
+
+    READY_READ_ONLY = "READY_READ_ONLY"
+    READY_REMEDIATION = "READY_REMEDIATION"
+    DISABLED_MISSING_CONFIGURATION = "DISABLED_MISSING_CONFIGURATION"
+    BLOCKED = "BLOCKED"
+
+
+def production_adapter_state(
+    status: CapabilityStatus,
+    *,
+    configured: bool,
+    freeze_blocks_writes: bool = True,
+) -> ProductionAdapterState:
+    """Map catalog status + config presence to explicit production readiness."""
+    if status in (CapabilityStatus.UNSUPPORTED, CapabilityStatus.NOT_DEPLOYED):
+        return ProductionAdapterState.BLOCKED
+    if status == CapabilityStatus.UNVERIFIED:
+        return (
+            ProductionAdapterState.DISABLED_MISSING_CONFIGURATION
+            if not configured
+            else ProductionAdapterState.BLOCKED
+        )
+    if not configured:
+        return ProductionAdapterState.DISABLED_MISSING_CONFIGURATION
+    if status == CapabilityStatus.SUPPORTED_RO:
+        return ProductionAdapterState.READY_READ_ONLY
+    if status == CapabilityStatus.SUPPORTED_ENROLLED:
+        if freeze_blocks_writes:
+            return ProductionAdapterState.READY_READ_ONLY
+        return ProductionAdapterState.READY_REMEDIATION
+    return ProductionAdapterState.BLOCKED
+
+
 @dataclass(frozen=True)
 class DeviceCapability:
     device_id: str
@@ -67,7 +102,8 @@ def classify_capability(device_id: str) -> DeviceCapability:
     )
 
 
-def catalog_snapshot() -> dict:
+def catalog_snapshot(*, configured_device_ids: set[str] | None = None) -> dict:
+    configured = configured_device_ids or set()
     rows = []
     for row in DEVICE_CATALOG:
         payload = asdict(row)
@@ -78,12 +114,27 @@ def catalog_snapshot() -> dict:
             CapabilityStatus.UNVERIFIED,
             CapabilityStatus.NOT_DEPLOYED,
         ) else None
+        # Freeze still holds: enrolled remediation evidence is not activation.
+        state = production_adapter_state(
+            row.status,
+            configured=row.device_id in configured,
+            freeze_blocks_writes=True,
+        )
+        payload["production_adapter_state"] = state.value
         rows.append(payload)
     return {
         "devices": rows,
         "counts": {
             status.value: sum(1 for r in DEVICE_CATALOG if r.status == status)
             for status in CapabilityStatus
+        },
+        "production_adapter_states": {
+            state.value: sum(
+                1
+                for r in rows
+                if r["production_adapter_state"] == state.value
+            )
+            for state in ProductionAdapterState
         },
         "authority": "none",
         "automatic_write": False,

@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "latest": "2.37",
+  "artifact_checksums": {
+    "note": "Populate sha256 digests for signed release artifacts at authorization time. Empty under freeze. Optional under schema 1.",
+    "upgrade_infraops_v237_py": null,
+    "deploy_package": null
+  },
   "upgrades": [
     {
       "version": "2.22",

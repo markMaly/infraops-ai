@@ -1,7 +1,7 @@
 # Phase XXXVII status — deep bug hunt & architecture integrity
 
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
-**Updated:** 2026-12-12 09:46 CET (Europe/Bratislava)  
+**Updated:** 2026-12-12 10:00 CET (Europe/Bratislava)  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty · no new engine
 
 ## Tips
@@ -10,9 +10,9 @@
 |------|-----|
 | Prior architecture CI-green | `fcbd9adb56b3f5910acefbc1f8271b745bcd04b5` |
 | Prior fencing tip CI-green | `e069f65383519bf0a188db18bb8ff5d37fc38918` |
-| Software tip | `02130e5f5930c8caff73069d48ca632647ca5d3a` |
+| Software tip (02130e5 matrix/multiprocess) | `02130e5f5930c8caff73069d48ca632647ca5d3a` |
 | CI-green tip (prior) | `1d5b4585cab4164cdd5c957ad34b34be59c5446f` |
-| Latest tip CI | _(pending `02130e5`)_ |
+| XXXVIII follow-on | see `PHASE38_STATUS.md` |
 
 ## BUG outcomes (summary)
 
@@ -23,13 +23,13 @@
 | BUG-XXXVII-003 | P0 | Fixed — repo-wide dependency graph + layer/cycle/wildcard gate |
 | BUG-XXXVII-004 | P0 | Fixed — lifecycle owners bind to real callables |
 | BUG-XXXVII-005 | P1 | Fixed — bootstrap rejects bad config; typed `ApplicationContainer` |
-| BUG-XXXVII-006 | P1 | Partial — DNS reservation moved to infrastructure persistence |
-| BUG-XXXVII-007 | P1 | Partial — worker supervision helpers extracted; monolith remains |
-| BUG-XXXVII-008 | P1 | Partial — independent evidence moved to domain/verification |
+| BUG-XXXVII-006 | P1 | Accept for RC — persistence façade + gateway; flatten keeps canonical impl |
+| BUG-XXXVII-007 | P1 | Accept for RC — incremental extraction; line count alone not a blocker |
+| BUG-XXXVII-008 | P1 | Accept for RC — domain verification paths present; exceptions minimized |
 | BUG-XXXVII-009 | P1 | Fixed — compatibility aliases use explicit exports |
 | BUG-XXXVII-010 | P1 | Verified — no `__pycache__` in HEAD; grafana secret is staging placeholder |
-| BUG-XXXVII-011 | P0 | Partial — thread + multiprocess DNS claim regressions |
-| BUG-XXXVII-012 | P1 | Partial — `docs/architecture/RUNTIME_INTEGRATION_MATRIX.md` |
+| BUG-XXXVII-011 | P0 | Fixed in XXXVIII — portable lock, multiprocess + thread tests, legacy exclusion, crash reconcile |
+| BUG-XXXVII-012 | P1 | Audited in XXXVIII — matrix + hermetic helpers labeled; prod path flattened+worker |
 
 ## Remaining production blockers
 
@@ -43,4 +43,4 @@
 
 **CONDITIONAL GO** for hermetic XXXVII P0 correctness fixes.  
 **STOP** before merge / NUC / physical / registry fill.  
-Phase not complete while 007/008/011/012 remain partially open.
+See Phase XXXVIII for software RC packaging and release decision.

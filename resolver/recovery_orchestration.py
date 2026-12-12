@@ -7,8 +7,13 @@ import sqlite3
 import math
 import time
 import re
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 from .executor_guard import recovery_domain_conflict, forward_recovery_quarantine
+
+# In-process serialization when OS file locks are unavailable (e.g. win32 tests).
+# Production NUC agents use POSIX flock + SQLite BEGIN IMMEDIATE.
+_DNS_RESERVE_THREAD_LOCK = threading.Lock()
 
 def recovery_target(kind,alias):
     if kind not in ("service","docker","network","maintenance") or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",alias):
@@ -222,6 +227,38 @@ RESERVATION_LIFECYCLE_STATES = (
 )
 
 
+@contextmanager
+def _dns_reserve_file_lock(database):
+    """Exclusive lock around DNS peer claim (flock on POSIX, thread lock otherwise)."""
+    from pathlib import Path
+
+    lock_path = Path(str(database) + ".dns_reserve.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    thread_held = False
+    fcntl_mod = None
+    try:
+        try:
+            import fcntl as fcntl_mod
+        except ImportError:
+            fcntl_mod = None
+        if fcntl_mod is not None:
+            fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_EX)
+        else:
+            _DNS_RESERVE_THREAD_LOCK.acquire()
+            thread_held = True
+        yield
+    finally:
+        if thread_held:
+            _DNS_RESERVE_THREAD_LOCK.release()
+        elif fcntl_mod is not None:
+            try:
+                fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_UN)
+            except Exception:
+                pass
+        lock_file.close()
+
+
 def reserve_authoritative_dns_peer(database, *, peer, incident, generation, dispatch, now=None):
     """Authoritative DNS1/DNS2 reservation: atomic BEGIN IMMEDIATE + process flock.
 
@@ -229,9 +266,6 @@ def reserve_authoritative_dns_peer(database, *, peer, incident, generation, disp
     land between check and insert. A process-level flock serializes hosts that
     share the reservation DB path. Never leaves an orphan claim on exclusion.
     """
-    import fcntl
-    from pathlib import Path
-
     if peer not in ("dns1", "dns2"):
         return "peer_invalid"
     if (
@@ -248,13 +282,19 @@ def reserve_authoritative_dns_peer(database, *, peer, incident, generation, disp
     if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
         raise ValueError("Invalid reservation timestamp")
     target = "service:" + peer
-    lock_path = Path(str(database) + ".dns_reserve.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "a+", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+    with _dns_reserve_file_lock(database):
         with closing(sqlite3.connect(database, timeout=10)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             recovery_reservation_schema(db)
+            # Legacy single-slot table must not race the authoritative peer pair.
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dns_recovery_reservation'"
+            ).fetchone():
+                legacy = db.execute(
+                    "SELECT 1 FROM dns_recovery_reservation WHERE state IN ('claimed','uncertain') LIMIT 1"
+                ).fetchone()
+                if legacy:
+                    return "legacy_slot_active"
             # Global redundancy exclusion for the Technitium peer pair.
             conflict = db.execute(
                 "SELECT target,state FROM recovery_reservations WHERE target IN (?,?) LIMIT 1",
@@ -331,6 +371,44 @@ def reserve_authoritative_dns_peer(database, *, peer, incident, generation, disp
                 (target, incident, generation, dispatch, "claimed", now),
             )
     return "claimed"
+
+
+def reconcile_authoritative_dns_reservations(db, now):
+    """Startup/crash reconciler for Technitium peer reservations.
+
+    Quarantines ``service:dns1|dns2`` claims when the resolver case is missing
+    or no longer ``resolving``+``firing``. Does not auto-release verified work;
+    operator release remains required for ambiguous mutations.
+    """
+    recovery_reservation_schema(db)
+    rows = db.execute(
+        """SELECT r.target,r.incident,r.generation,r.dispatch,r.state
+           FROM recovery_reservations r
+           WHERE r.target IN ('service:dns1','service:dns2') AND r.state!='quarantined'"""
+    ).fetchall()
+    quarantined = 0
+    for target, incident, generation, dispatch, state in rows:
+        case = db.execute(
+            "SELECT generation,phase,grafana FROM resolver_cases WHERE id=?",
+            (incident,),
+        ).fetchone()
+        keep_active = (
+            case == (generation, "resolving", "firing")
+            and state in ("claimed", "awaiting_executor_ack", "pre_dispatch")
+        )
+        if keep_active:
+            continue
+        db.execute(
+            "UPDATE recovery_reservations SET state='quarantined' WHERE target=? AND dispatch=?",
+            (target, dispatch),
+        )
+        db.execute(
+            "INSERT INTO recovery_reservation_history"
+            "(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+            (target, incident, generation, dispatch, "quarantined", now),
+        )
+        quarantined += 1
+    return quarantined
 
 
 def settle_authoritative_dns_reservation(
