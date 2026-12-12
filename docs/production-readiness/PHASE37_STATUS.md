@@ -9,7 +9,7 @@
 | Role | SHA |
 |------|-----|
 | Prior architecture CI-green | `fcbd9adb56b3f5910acefbc1f8271b745bcd04b5` |
-| Software tip (this phase) | _(pending push)_ |
+| Software tip (this phase) | `a2fa087505fcea7da50843e4f948017ceb4cd596` |
 | CI-green tip | _(pending)_ |
 
 ## BUG outcomes (summary)
