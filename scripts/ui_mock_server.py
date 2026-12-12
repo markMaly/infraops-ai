@@ -12,7 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "ui"
 
 FIXTURES = {
-    "/health": {"status": "ok", "version": "2.37"},
+    "/health": {"status": "ok", "version": "2.38"},
+    "/auth/session": {
+        "authenticated": True,
+        "username": "admin",
+        "csrf": "mock-csrf-token-for-ui-e2e",
+    },
     "/health/inventory": {"devices": 14},
     "/device-operations": [{"id": "op-1", "status": "pending", "summary": "Approve DNS TTL change"}],
     "/incidents": [
@@ -84,8 +89,8 @@ FIXTURES = {
     },
     "/ready": {
         "ready": True,
-        "agent_version": "2.37",
-        "available_version": "2.37",
+        "agent_version": "2.38",
+        "available_version": "2.38",
         "release_sha": "df11bbaaeef407bd74aadb07c68f49fd725c6898",
         "unified_stop_active": False,
         "unresolved_claims": 0,
@@ -109,7 +114,16 @@ FIXTURES = {
     "/approvals": [],
     "/knowledge": [],
     "/policy": {"chat_auto": False, "incident_auto": False},
-    "/topology": {"nodes": [], "edges": []},
+    "/topology": {
+        "nodes": ["ccr2004", "crs310", "starlink", "technitium"],
+        "edges": [
+            {"source": "ccr2004", "target": "crs310", "confidence": "reciprocal", "kind": "neighbor"},
+            {"source": "ccr2004", "target": "starlink", "confidence": "single_sided", "kind": "mapping"},
+            {"source": "ccr2004", "target": "technitium", "kind": "enrolled_dependency"},
+        ],
+        "dependency_status": "observed",
+        "wifi_clients": [],
+    },
     "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
     "/ai-quality": {"score": 0.9},
     "/model-registry": {"models": []},
@@ -149,7 +163,23 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         _ = self.rfile.read(length)
         path = urlparse(self.path).path
-        if path in FIXTURES or path in {"/chat", "/decision", "/device-decision", "/resolver-local-test"}:
+        if path == "/auth/login":
+            body = {
+                "ok": True,
+                "username": "admin",
+                "csrf": "mock-csrf-token-for-ui-e2e",
+                "next": "#home",
+            }
+            return self._send(200, json.dumps(body).encode(), "application/json")
+        if path == "/auth/logout":
+            return self._send(200, json.dumps({"ok": True}).encode(), "application/json")
+        if path in FIXTURES or path in {
+            "/chat",
+            "/decision",
+            "/device-decision",
+            "/resolver-local-test",
+            "/auth/password",
+        }:
             return self._send(200, json.dumps({"status": "ok"}).encode(), "application/json")
         return self._send(404, b'{"error":"not_found"}', "application/json")
 

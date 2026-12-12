@@ -110,16 +110,53 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_05_automations_emergency_stop(self):
         self._goto("automations")
-        expect(self.page.locator("#main")).to_contain_text("Emergency stop")
+        expect(self.page.locator("#main")).to_contain_text("Emergency Stop")
+        expect(self.page.locator("#main")).to_contain_text("Automatic resolving")
         self.page.locator("#stop-button").click()
         self.page.wait_for_timeout(500)
         expect(self.page.locator("#main")).to_contain_text("Emergency")
         self._shot("desktop-automations")
 
+    def test_05b_infrastructure_topology_tab(self):
+        self._goto("infrastructure")
+        self.page.get_by_role("button", name="Topology").click()
+        self.page.wait_for_timeout(500)
+        body = self.page.locator("#main").inner_text().lower()
+        self.assertTrue(
+            "undiscovered" in body or "topology" in body or "observed" in body,
+            body[:400],
+        )
+        self._shot("desktop-infrastructure-topology")
+
+    def test_05c_auth_login_gate_when_session_denied(self):
+        self.context.close()
+        self.context = self.browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            color_scheme="light",
+        )
+        self.page = self.context.new_page()
+
+        def deny_session(route):
+            route.fulfill(
+                status=401,
+                content_type="application/json",
+                body='{"authenticated":false,"error":"not authenticated"}',
+            )
+
+        self.page.route("**/auth/session", deny_session)
+        self.page.goto(f"{self.base}/#home", wait_until="domcontentloaded")
+        self.page.wait_for_selector("#login-gate", state="visible", timeout=15000)
+        expect(self.page.locator("#login-gate")).to_contain_text("Sign in")
+        expect(self.page.locator("#login-user")).to_be_visible()
+        expect(self.page.locator("#login-pass")).to_be_visible()
+        self._shot("desktop-login-gate")
+        self.page.unroute("**/auth/session")
+
     def test_06_integrations_wizard(self):
         self._goto("integrations")
         expect(self.page.locator("#main")).to_contain_text("Connection wizard")
-        expect(self.page.locator("#main")).to_contain_text("Unlock integration settings")
+        expect(self.page.locator("#main")).to_contain_text("Integrations")
+        expect(self.page.locator("#main")).to_contain_text("Test Connection")
         self._shot("desktop-integrations")
 
     def test_07_deployment_center_authorized_path(self):

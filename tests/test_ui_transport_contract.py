@@ -7,7 +7,10 @@ class UiTransportTests(unittest.TestCase):
         request=ui.split('async function request(path,body,token){',1)[1].split('finally{clearTimeout(timeout);}',1)[0]
         self.assertIn("url.origin!==location.origin",request)
         self.assertIn("redirect:'error'",request)
-        self.assertIn("if(publicPath)token=''",request)
+        self.assertIn("credentials:'same-origin'",request)
+        self.assertIn("X-Jarvis-CSRF",request)
+        self.assertIn("/auth/session",request)
+        self.assertNotIn("if(publicPath)token=''",request)
         self.assertIn("Outcome unknown; refresh status before retrying.",request)
         self.assertLess(request.index("r.status===401"),request.index("await r.json()"))
     def test_navigation_offline_contract(self):

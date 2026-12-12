@@ -104,7 +104,10 @@ class ProductionUiUxTests(unittest.TestCase):
     def test_transport_contract_still_embedded(self):
         self.assertIn("url.origin!==location.origin", UI)
         self.assertIn("redirect:'error'", UI)
-        self.assertIn("if(publicPath)token=''", UI)
+        self.assertIn("credentials:'same-origin'", UI)
+        self.assertIn("X-Jarvis-CSRF", UI)
+        self.assertIn("/auth/session", UI)
+        self.assertNotIn("if(publicPath)token=''", UI)
 
     def test_modules_are_source_of_overhaul(self):
         self.assertIn("SIDEBAR_NAV", MODULES_JS)

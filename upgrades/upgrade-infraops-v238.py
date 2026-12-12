@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Stage V2.38: JARVIS browser session authentication + UI shell refresh.
+
+- Embeds admin_browser_auth and wires session OR Bearer authorization.
+- Adds /auth/login|/logout|/session|/password routes.
+- Re-embeds ui/index.html (login page, no Unlock API token UX).
+- Preserves INFRAOPS_INTEGRATION_ADMIN_TOKEN for machine-to-machine callers.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def once(source, old, new):
+    if source.count(old) != 1:
+        raise ValueError("Missing or ambiguous upgrade anchor: " + old[:80])
+    return source.replace(old, new, 1)
+
+
+def once_if_present(source, old, new):
+    count = source.count(old)
+    if count == 0:
+        return source
+    if count != 1:
+        raise ValueError("Ambiguous upgrade anchor: " + old[:80])
+    return source.replace(old, new, 1)
+
+
+def flatten_module(block):
+    out = []
+    skipping_import = False
+    for line in block.splitlines():
+        stripped = line.lstrip()
+        if skipping_import:
+            if ")" in stripped:
+                skipping_import = False
+            continue
+        if stripped.startswith("from __future__"):
+            continue
+        if stripped.startswith("from .") or stripped.startswith("from resolver."):
+            indent = line[: len(line) - len(stripped)]
+            if "(" in stripped and ")" not in stripped:
+                skipping_import = True
+            if indent:
+                out.append(indent + "pass  # flattened package import")
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _load(name):
+    path = ROOT / "resolver" / (name + ".py")
+    if not path.is_file():
+        raise FileNotFoundError(name)
+    return flatten_module(path.read_text(encoding="utf-8"))
+
+
+AUTH_ROUTE_GET = '''
+        if self.path.split('?',1)[0]=='/auth/session':
+            try:
+                require_auth_ready()
+            except AuthConfigError as exc:
+                return self.respond(503,json.dumps({'error':str(exc),'authenticated':False}))
+            cookie=self.headers.get('Cookie')
+            row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=None,require_csrf=False)
+            if not row:
+                return self.respond(401,json.dumps({'authenticated':False}))
+            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'csrf':row['csrf']}))
+'''
+
+AUTH_ROUTE_POST = '''
+        if self.path=='/auth/login':
+            try:
+                require_auth_ready()
+            except AuthConfigError as exc:
+                return self.respond(503,json.dumps({'error':str(exc)}))
+            try:
+                if self.headers.get('Transfer-Encoding') is not None:
+                    return self.respond(400,'{}')
+                lengths=self.headers.get_all('Content-Length') or []
+                if len(lengths)!=1 or not lengths[0].isdigit():
+                    return self.respond(400,'{}')
+                size=int(lengths[0])
+                if not 0<size<=4096:
+                    return self.respond(400,'{}')
+                raw=self.rfile.read(size)
+                body=json.loads(raw.decode('utf-8'))
+                if not isinstance(body,dict):
+                    return self.respond(400,'{}')
+                remote=self.client_address[0] if self.client_address else None
+                session=authenticate_password(str(body.get('username') or ''),str(body.get('password') or ''),remote=remote)
+                next_path=safe_next_path(body.get('next'))
+                secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
+                cfg=load_auth_config()
+                headers=[
+                    ('Set-Cookie',session_cookie_header(session['session_id'],max_age=cfg.session_ttl_seconds,secure=secure)),
+                    ('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=cfg.session_ttl_seconds,secure=secure)),
+                ]
+                return self.respond(200,json.dumps({'ok':True,'username':load_auth_config().username,'csrf':session['csrf'],'next':next_path}),headers=headers)
+            except AuthDenied as exc:
+                return self.respond(401,json.dumps({'error':str(exc)}))
+            except AuthConfigError as exc:
+                return self.respond(503,json.dumps({'error':str(exc)}))
+            except Exception:
+                return self.respond(400,json.dumps({'error':'invalid login request'}))
+        if self.path=='/auth/logout':
+            cookie=self.headers.get('Cookie')
+            sid=parse_cookie_header(cookie,COOKIE_NAME)
+            if sid:
+                revoke_session(sid)
+            secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
+            return self.respond(200,json.dumps({'ok':True}),headers=[
+                ('Set-Cookie',clear_session_cookie_header(secure=secure)),
+                ('Set-Cookie',clear_csrf_cookie_header(secure=secure)),
+            ])
+        if self.path=='/auth/password':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                lengths=self.headers.get_all('Content-Length') or []
+                size=int(lengths[0])
+                body=json.loads(self.rfile.read(size).decode('utf-8'))
+                cookie=self.headers.get('Cookie')
+                row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=self.headers.get(CSRF_HEADER),require_csrf=True)
+                username=(row or {}).get('username') or load_auth_config().username
+                change_password(username,str(body.get('current_password') or ''),str(body.get('new_password') or ''))
+                return self.respond(200,json.dumps({'ok':True}))
+            except AuthDenied as exc:
+                return self.respond(401,json.dumps({'error':str(exc)}))
+            except Exception:
+                return self.respond(400,json.dumps({'error':'password change failed'}))
+'''
+
+
+def patch_agent(source: str) -> str:
+    # Embed auth module before Handler class.
+    auth_block = _load("admin_browser_auth")
+    if "def application_admin_authorized(" in source and "COOKIE_NAME" not in source:
+        start = source.index("class Handler(")
+        source = source[:start] + "\n" + auth_block + "\n" + source[start:]
+
+    # Replace Bearer-only gate with session OR Bearer.
+    old_gate = """    def application_admin_authorized(self):
+        import hmac
+        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
+        supplied=self.headers.get_all('Authorization') or []
+        return self.valid() and len(admin)>=32 and len(supplied)==1 and hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())"""
+    new_gate = """    def application_admin_authorized(self):
+        return application_admin_authorized(
+            host_valid=self.valid(),
+            authorization_values=self.headers.get_all('Authorization') or [],
+            cookie_header=self.headers.get('Cookie'),
+            csrf_header=self.headers.get(CSRF_HEADER),
+            method=self.command,
+        )"""
+    if old_gate in source:
+        source = once(source, old_gate, new_gate)
+    else:
+        # Idempotent / alternate formatting.
+        source = once_if_present(
+            source,
+            "def application_admin_authorized(self):\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+            "def application_admin_authorized(self):\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+        )
+
+    # Extend respond() to accept optional Set-Cookie headers.
+    # Staged V2.37 inherits source/app.py: respond(self,status,data,ctype=...).
+    if "def respond(self,status,data,ctype='application/json',headers=None):" not in source and \
+       "def respond(self, status, data, ctype='application/json', headers=None):" not in source:
+        source = once_if_present(
+            source,
+            "def respond(self,status,data,ctype='application/json'):\n        self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())",
+            "def respond(self,status,data,ctype='application/json',headers=None):\n        self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers();self.wfile.write(data.encode())",
+        )
+        source = once_if_present(
+            source,
+            "def respond(self, status, data, ctype='application/json'):\n        self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff'); self.end_headers(); self.wfile.write(data.encode())",
+            "def respond(self, status, data, ctype='application/json', headers=None):\n        self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff');\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers(); self.wfile.write(data.encode())",
+        )
+        # Legacy / alternate compact helpers seen in some fixtures.
+        source = once_if_present(
+            source,
+            "def respond(self, code, body='{}', content='application/json; charset=utf-8'):\n        body=body.encode(); self.send_response(code); self.send_header('Content-Type', content); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)",
+            "def respond(self, code, body='{}', content='application/json; charset=utf-8', headers=None):\n        body=body.encode(); self.send_response(code); self.send_header('Content-Type', content); self.send_header('Content-Length', str(len(body)));\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers(); self.wfile.write(body)",
+        )
+        source = once_if_present(
+            source,
+            "def respond(self,code,body='{}',content='application/json; charset=utf-8'):\n        body=body.encode();self.send_response(code);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)",
+            "def respond(self,code,body='{}',content='application/json; charset=utf-8',headers=None):\n        body=body.encode();self.send_response(code);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));\n        for item in (headers or []):\n            self.send_header(item[0],item[1])\n        self.end_headers();self.wfile.write(body)",
+        )
+
+    # Public auth session GET + login page.
+    source = once_if_present(
+        source,
+        "public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg') or self.path.split('?',1)[0]=='/'",
+        "if self.path.split('?',1)[0]=='/auth/session':\n"
+        "            try:\n"
+        "                require_auth_ready()\n"
+        "            except AuthConfigError as exc:\n"
+        "                return self.respond(503,json.dumps({'error':str(exc),'authenticated':False}))\n"
+        "            cookie=self.headers.get('Cookie')\n"
+        "            row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=None,require_csrf=False)\n"
+        "            if not row:\n"
+        "                return self.respond(401,json.dumps({'authenticated':False}))\n"
+        "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'csrf':row['csrf']}))\n"
+        "        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg','/auth/session') or self.path.split('?',1)[0]=='/'",
+    )
+
+    # Insert auth POSTs before the admin gate on do_POST (unique first gate).
+    source = once(
+        source,
+        "if not self.application_admin_authorized():\n            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')",
+        AUTH_ROUTE_POST
+        + "        if not self.application_admin_authorized():\n            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')",
+    )
+
+    # Re-embed JARVIS UI assets.
+    nodes = [
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "HTML" for t in n.targets)
+    ]
+    if len(nodes) == 1:
+        n = nodes[0]
+        lines = source.splitlines(keepends=True)
+        pwa = (
+            "HTML = "
+            + repr((ROOT / "ui" / "index.html").read_text(encoding="utf-8"))
+            + "\n"
+            "JARVIS_MANIFEST = "
+            + repr((ROOT / "ui" / "manifest.webmanifest").read_text(encoding="utf-8"))
+            + "\n"
+            "JARVIS_SW = "
+            + repr((ROOT / "ui" / "sw.js").read_text(encoding="utf-8"))
+            + "\n"
+            "JARVIS_ICON = "
+            + repr((ROOT / "ui" / "icon.svg").read_text(encoding="utf-8"))
+            + "\n"
+            "JARVIS_OFFLINE = "
+            + repr((ROOT / "ui" / "offline.html").read_text(encoding="utf-8"))
+            + "\n"
+        )
+        lines[n.lineno - 1 : n.end_lineno] = [pwa]
+        source = "".join(lines)
+
+    source = once_if_present(
+        source,
+        '"version":"2.37"',
+        '"version":"2.38"',
+    )
+    source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
+    source = once_if_present(source, '"version": "2.37"', '"version": "2.38"')
+    return source
+
+
+def patch_executor(source: str) -> str:
+    return once_if_present(source, '"version":"2.37"', '"version":"2.38"')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("agent")
+    parser.add_argument("executor")
+    parser.add_argument("output")
+    args = parser.parse_args(argv)
+    out = Path(args.output)
+    out.mkdir(mode=0o700)
+    agent = Path(args.agent).read_text(encoding="utf-8")
+    executor = Path(args.executor).read_text(encoding="utf-8")
+    (out / "app.py").write_text(patch_agent(agent), encoding="utf-8")
+    (out / "executor.py").write_text(patch_executor(executor), encoding="utf-8")
+    for name in ("app.py", "executor.py"):
+        (out / name).chmod(0o600)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "db4641685d22af8eedeb4a16de5f403f7eccbe93",
+  "commit": "9aeac5e3538c9b0642d7cb23d3f8139d65a9dd11",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-db4641685d22 db4641685d22af8eedeb4a16de5f403f7eccbe93 -m \"InfraOps AI RC 2.37 db4641685d22af8eedeb4a16de5f403f7eccbe93\""
+    "tag_instruction": "git tag -s rc-2.37-9aeac5e3538c 9aeac5e3538c9b0642d7cb23d3f8139d65a9dd11 -m \"InfraOps AI RC 2.37 9aeac5e3538c9b0642d7cb23d3f8139d65a9dd11\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -89,12 +89,17 @@
       "sha256": "8589afb6be5d58d59bcb60fbed7191e5f63a822a600bd1bbf48cbe121b477557",
       "bytes": 24305,
       "version": "2.37"
+    },
+    "upgrades/upgrade-infraops-v238.py": {
+      "sha256": "6fdfe070af2777a669c46c61e877fe9b16a60e9d25f4d32da8709fe523fca372",
+      "bytes": 15144,
+      "version": "2.38"
     }
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "0398d2980e8986a027e989bde1ffd610f5bf57355fe1c0094c1ee5481a8ec508",
-      "bytes": 2557
+      "sha256": "d3720de38e541885804e7e04c566f64825e5eae910a614efc87fd9d7e6c6ef9a",
+      "bytes": 2687
     },
     "deploy/install.sh": {
       "sha256": "a82726fda9f586db5e2c542b0e84ac7b8ad0a475b27f9ebf2b3f15bb5fc43691",
@@ -109,8 +114,8 @@
       "bytes": 1622
     },
     "deploy/agent.env.example": {
-      "sha256": "39e0a8760775f5f7b569aac78ba0ebc4acf313dac0ba806314cb0bfb99a38833",
-      "bytes": 2557
+      "sha256": "11b630cc5a8c84f8e83f5588eba376a15ce2e1f9bde3dc21e2509c7f0cf16388",
+      "bytes": 3364
     },
     "deploy/production.config.example.json": {
       "sha256": "ac97d38e2b6492b07052ca1cce0bba01aae43abad719cff748bb66e14ff736dd",
@@ -124,13 +129,17 @@
       "sha256": "14d3c83adb1b433094fbcc7adba9305768796ed5adef42a86a8e5959ed705c06",
       "bytes": 95300
     },
+    "scripts/runtime_dependencies.py": {
+      "sha256": "dc9d3310d901cc7074ffc421c98b8b014d967a5789f9e7920b09bb96ad5111c6",
+      "bytes": 10066
+    },
     "scripts/m610_deployment_readiness.py": {
       "sha256": "0989035f7f8e837627c783f7c2c6925d0081ef7f4f90b989c716fccf695ce880",
       "bytes": 20404
     },
     "scripts/production_preflight.py": {
-      "sha256": "2597265f7411a22763dd8517e8c1ed3e1dc7f4670309a10192397b0485e8daf8",
-      "bytes": 17921
+      "sha256": "1eb21c9935cb95d3cc225eb97ce110bb0e575e194a69a5fe660b75468ddde14f",
+      "bytes": 19249
     },
     "scripts/shadow_acceptance.py": {
       "sha256": "c7788c021647aa89d4d0b1ea5efeb53e0af3143c9b903d792928ba62818c0c7a",
@@ -141,22 +150,18 @@
       "bytes": 8125
     },
     "requirements-integrations.txt": {
-      "sha256": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
-      "bytes": 212
+      "sha256": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
+      "bytes": 229
     },
     "requirements-integrations.lock.txt": {
-      "sha256": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff",
-      "bytes": 276
-    },
-    "scripts/runtime_dependencies.py": {
-      "sha256": "dc9d3310d901cc7074ffc421c98b8b014d967a5789f9e7920b09bb96ad5111c6",
-      "bytes": 10066
+      "sha256": "6edd1366b12110c7d20013d5557b9102b9bf489d34ebde1b448a18ba62ab94bc",
+      "bytes": 322
     }
   },
-  "package_sha256": "e625cd0d1ce2f80023df3822d4d7eb4284e4ec8adcecc00b74d43ac9da68b0d8",
+  "package_sha256": "5b3025cc3ae63761edf5e9a875b85b5bb1f2be4e7fceabdf40370dfe8f25e9da",
   "dependencies": {
-    "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
-    "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"
+    "requirements_integrations": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
+    "requirements_integrations_lock": "6edd1366b12110c7d20013d5557b9102b9bf489d34ebde1b448a18ba62ab94bc"
   },
   "freeze": {
     "merge": false,
