@@ -83,7 +83,8 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.config_path.write_text(json.dumps({k: self.config[k] for k in DEPLOY.EXAMPLE}), encoding="utf-8")
         self.config_path.chmod(0o600)
 
-        self.quiescence = mock.patch.object(DEPLOY, "observe_quiescence").start()
+        self._quiescence_patcher = mock.patch.object(DEPLOY, "observe_quiescence")
+        self.quiescence = self._quiescence_patcher.start()
         self.addCleanup(mock.patch.stopall)
 
     def git(self, *args):
@@ -188,7 +189,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             "container_id": self.old_container,
             "status": "running",
             "pid": 4242,
-            "restart_policy": "no",
+            "restart_policy": "unless-stopped",
             "compose_service": "agent",
             "compose_project": "infraops-ai",
             "mounts": self._mounts(self.old_container),
@@ -205,6 +206,40 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertEqual(by_role["executor"]["kind"], "systemd")
         self.assertEqual(by_role["executor"]["unit"], "infraops-executor-v24.service")
 
+    def _policy_state(self, mounts):
+        """Exact production restart-policy state machine for behavioral install tests."""
+        # New container starts as temporary no until restore (covers recovery/recreate paths).
+        state = {self.old_container: "unless-stopped", self.new_container: "no"}
+        updates = []
+
+        def inspect(cid):
+            if cid not in state:
+                raise RuntimeError("unexpected container " + cid)
+            # Recreated/restored containers are running; quiesced enrolled id may be exited.
+            if cid == self.new_container:
+                status = "running"
+            elif state[cid] == "no":
+                status = "exited"
+            else:
+                status = "running"
+            pid = 0 if status == "exited" else (111 if cid == self.old_container else 222)
+            return {
+                "container_id": cid,
+                "status": status,
+                "pid": pid,
+                "restart_policy": state[cid],
+                "compose_service": "agent",
+                "compose_project": "infraops-ai",
+                "mounts": mounts,
+            }
+
+        def update(cid, policy, **_kw):
+            updates.append((cid, policy))
+            state[cid] = policy
+            return inspect(cid)
+
+        return state, updates, inspect, update
+
     def test_mixed_deploy_recreates_container_preserves_mounts_and_rebinds_identity(self):
         plan = self.plan()
         sources = {
@@ -212,35 +247,13 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             "executor_path": b"updated = True\n",
         }
         mounts = self._mounts(self.old_container)
-
-        def inspect(cid):
-            if cid == self.old_container:
-                return {
-                    "container_id": cid,
-                    "status": "running",
-                    "pid": 111,
-                    "restart_policy": "no",
-                    "compose_service": "agent",
-                    "compose_project": "infraops-ai",
-                    "mounts": mounts,
-                }
-            if cid == self.new_container:
-                return {
-                    "container_id": cid,
-                    "status": "running",
-                    "pid": 222,
-                    "restart_policy": "no",
-                    "compose_service": "agent",
-                    "compose_project": "infraops-ai",
-                    "mounts": mounts,
-                }
-            raise RuntimeError("unexpected container " + cid)
+        _state, updates, inspect, update = self._policy_state(mounts)
 
         with mock.patch.object(DEPLOY, "snapshot_docker_mounts", return_value={"agent": DEPLOY.docker_mount_fingerprint(mounts)}), mock.patch.object(
             DEPLOY, "resolve_compose_container", return_value=self.new_container
         ), mock.patch.object(DEPLOY, "_docker_inspect_identity", side_effect=inspect), mock.patch.object(
-            DEPLOY, "lifecycle"
-        ) as lifecycle, mock.patch.object(DEPLOY, "check_health") as health, mock.patch.object(
+            DEPLOY, "docker_update_restart_policy", side_effect=update
+        ), mock.patch.object(DEPLOY, "lifecycle") as lifecycle, mock.patch.object(DEPLOY, "check_health") as health, mock.patch.object(
             DEPLOY, "check_production_readiness"
         ) as ready:
             backup = DEPLOY.install(self.config, plan, sources, config_path=str(self.config_path))
@@ -250,6 +263,10 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             [c.args[1] for c in lifecycle.call_args_list],
             ["stop_commands", "start_commands"],
         )
+        # Temporary disable during quiescence; restore unless-stopped after start/rebind.
+        self.assertIn((self.old_container, "no"), updates)
+        self.assertIn((self.new_container, "unless-stopped"), updates)
+        self.assertEqual(_state[self.new_container], "unless-stopped")
         health.assert_called_once_with(self.config, plan["target"])
         ready.assert_called_once()
         self.assertEqual(self.config["process_identity"]["agent"]["container_id"], self.new_container)
@@ -265,6 +282,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         sources = {"agent_path": agent("2.37"), "executor_path": b"updated = True\n"}
         mounts = self._mounts(self.old_container)
         original = DEPLOY.installed_sources(self.config)
+        _state, updates, inspect, update = self._policy_state(mounts)
 
         def boom(*_a, **_k):
             raise RuntimeError("backup_failed")
@@ -273,18 +291,8 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             DEPLOY, "snapshot_docker_mounts", return_value={"agent": DEPLOY.docker_mount_fingerprint(mounts)}
         ), mock.patch.object(DEPLOY, "deployment_database_backup", side_effect=boom), mock.patch.object(
             DEPLOY, "resolve_compose_container", return_value=self.new_container
-        ), mock.patch.object(
-            DEPLOY,
-            "_docker_inspect_identity",
-            return_value={
-                "container_id": self.new_container,
-                "status": "running",
-                "pid": 333,
-                "restart_policy": "no",
-                "compose_service": "agent",
-                "compose_project": "infraops-ai",
-                "mounts": mounts,
-            },
+        ), mock.patch.object(DEPLOY, "_docker_inspect_identity", side_effect=inspect), mock.patch.object(
+            DEPLOY, "docker_update_restart_policy", side_effect=update
         ), mock.patch.object(DEPLOY, "lifecycle") as lifecycle, mock.patch.object(DEPLOY, "check_health") as health:
             with self.assertRaisesRegex(RuntimeError, "backup_failed|original sources restored"):
                 DEPLOY.install(self.config, plan, sources, config_path=str(self.config_path))
@@ -300,32 +308,28 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             ["stop_commands", "start_commands"],
         )
         health.assert_called_once_with(self.config, plan["current"])
+        self.assertIn((self.old_container, "no"), updates)
+        self.assertEqual(_state[self.new_container], "unless-stopped")
 
     def test_rollback_path_still_fail_closed_after_candidate_start(self):
         plan = self.plan()
         sources = {"agent_path": agent("2.37"), "executor_path": b"updated = True\n"}
         mounts = self._mounts(self.old_container)
+        _state, updates, inspect, update = self._policy_state(mounts)
         with mock.patch.object(
             DEPLOY, "snapshot_docker_mounts", return_value={"agent": DEPLOY.docker_mount_fingerprint(mounts)}
         ), mock.patch.object(DEPLOY, "resolve_compose_container", return_value=self.new_container), mock.patch.object(
-            DEPLOY,
-            "_docker_inspect_identity",
-            return_value={
-                "container_id": self.new_container,
-                "status": "running",
-                "pid": 222,
-                "restart_policy": "no",
-                "compose_service": "agent",
-                "compose_project": "infraops-ai",
-                "mounts": mounts,
-            },
-        ), mock.patch.object(DEPLOY, "lifecycle"), mock.patch.object(DEPLOY, "check_health"), mock.patch.object(
+            DEPLOY, "_docker_inspect_identity", side_effect=inspect
+        ), mock.patch.object(DEPLOY, "docker_update_restart_policy", side_effect=update), mock.patch.object(
+            DEPLOY, "lifecycle"
+        ), mock.patch.object(DEPLOY, "check_health"), mock.patch.object(
             DEPLOY, "check_production_readiness", side_effect=RuntimeError("Production readiness NO_GO")
         ):
             with self.assertRaisesRegex(RuntimeError, "database compatibility|rollback incomplete"):
                 DEPLOY.install(self.config, plan, sources, config_path=str(self.config_path))
         self.assertEqual(DEPLOY.installed_sources(self.config), sources)
         self.assertTrue(DEPLOY.pending_path(self.config).exists())
+        self.assertIn((self.old_container, "no"), updates)
 
     def test_github_gpg_merge_requires_ssh_parent_and_pinned_key(self):
         commit = "c" * 40
@@ -419,6 +423,99 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertIn("load_config(args.config)", auto_src)
         self.assertIn("resolve_production_config_path()", auto_src)
         self.assertIn("migrate_v233_deploy_config", (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8"))
+
+    def test_discover_requires_production_unless_stopped(self):
+        mounts = [{"Type": "bind", "Source": "/opt/infraops-ai", "Destination": "/opt/infraops-ai", "RW": True}]
+
+        def runner(argv, **_kw):
+            if argv[:3] == ["/usr/bin/docker", "inspect", "--type"]:
+                raw = (
+                    f"{self.old_container}|running|111|no|agent|infraops-ai|"
+                    + json.dumps(mounts)
+                )
+                return raw.encode()
+            raise AssertionError(argv)
+
+        with self.assertRaisesRegex(ValueError, "docker_restart_policy_must_be_unless_stopped"):
+            DEPLOY.discover_production_host_facts(run_cmd=runner)
+
+    def test_observe_quiescence_steady_state_and_stopped_policies(self):
+        self._quiescence_patcher.stop()
+        calls = {"policy": "unless-stopped", "status": "running", "pid": "111"}
+
+        def fake_run(argv, **_kw):
+            if argv[:2] == ["/usr/bin/docker", "inspect"]:
+                raw = f"{self.old_container}|{calls['status']}|{calls['pid']}|{calls['policy']}"
+                return raw.encode()
+            if argv[:2] == ["/usr/bin/systemctl", "show"]:
+                if calls["status"] == "exited":
+                    return (
+                        b"Id=infraops-executor-v24.service\nLoadState=loaded\n"
+                        b"ActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0\n"
+                    )
+                return (
+                    b"Id=infraops-executor-v24.service\nLoadState=loaded\n"
+                    b"ActiveState=active\nSubState=running\nMainPID=1\nControlPID=0\n"
+                )
+            raise AssertionError(argv)
+
+        with mock.patch.object(DEPLOY, "run", side_effect=fake_run):
+            DEPLOY.observe_quiescence(self.config, stopped=False)
+            calls["policy"] = "no"
+            with self.assertRaisesRegex(RuntimeError, "Docker restart policy unsafe"):
+                DEPLOY.observe_quiescence(self.config, stopped=False)
+            calls["status"] = "exited"
+            calls["pid"] = "0"
+            DEPLOY.observe_quiescence(self.config, stopped=True)
+            calls["policy"] = "unless-stopped"
+            with self.assertRaisesRegex(RuntimeError, "Docker restart policy unsafe"):
+                DEPLOY.observe_quiescence(self.config, stopped=True)
+
+    def test_disable_and_restore_restart_policy_helpers(self):
+        state = {self.old_container: "unless-stopped"}
+
+        def inspect(cid):
+            return {
+                "container_id": cid,
+                "status": "running",
+                "pid": 1,
+                "restart_policy": state[cid],
+                "compose_service": "agent",
+                "compose_project": "infraops-ai",
+                "mounts": [],
+            }
+
+        def update(cid, policy, **_kw):
+            state[cid] = policy
+            return inspect(cid)
+
+        with mock.patch.object(DEPLOY, "_docker_inspect_identity", side_effect=inspect), mock.patch.object(
+            DEPLOY, "docker_update_restart_policy", side_effect=update
+        ):
+            DEPLOY.disable_docker_restarts_for_quiescence(self.config)
+            self.assertEqual(state[self.old_container], "no")
+            DEPLOY.restore_docker_permanent_restart_policies(self.config)
+            self.assertEqual(state[self.old_container], "unless-stopped")
+
+    def test_actionable_process_identity_errors(self):
+        with self.assertRaisesRegex(ValueError, "Docker Compose agent \\+ infraops-executor-v24"):
+            DEPLOY.validate_process_identity({})
+        with self.assertRaisesRegex(ValueError, "exact 64-hex Docker Id"):
+            DEPLOY.validate_process_identity_entry(
+                "agent",
+                {"kind": "docker", "container_id": "short", "compose_service": "agent"},
+            )
+
+    def test_docs_and_constants_preserve_unless_stopped(self):
+        self.assertEqual(DEPLOY.DOCKER_PERMANENT_RESTART_POLICY, "unless-stopped")
+        self.assertEqual(DEPLOY.DOCKER_QUIESCENT_RESTART_POLICY, "no")
+        docs = (ROOT / "docs" / "lifecycle-quiescence.md").read_text(encoding="utf-8")
+        self.assertIn("unless-stopped", docs)
+        self.assertIn("docker update --restart=no", docs)
+        self.assertIn("NUC reboot", docs)
+        src = (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8")
+        self.assertIn("disable_docker_restarts_for_quiescence", src)
+        self.assertIn("restore_docker_permanent_restart_policies", src)
 
 
 if __name__ == "__main__":
