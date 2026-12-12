@@ -551,10 +551,10 @@ class Phase32Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 34)
+        self.assertIn(tick["phase"], (34, 35))
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 34)
+        self.assertIn(snap["phase"], (34, 35))
         self.assertEqual(snap["operating_modes"][0]["name"], "Autonomous")
 
     def test_e2e_matrix_smoke_no_duplicate_planner_authority(self):

@@ -591,7 +591,7 @@ def continuous_worker_adapter_tick(
             execution_result
             and (
                 execution_result.get("handoff") == "execute_supported_software_adapter"
-                or execution_result.get("phase") in (32, 33)
+                or execution_result.get("phase") in (32, 33, 34, 35)
                 or execution_result.get("start_only") is True
             )
         ),
@@ -599,7 +599,7 @@ def continuous_worker_adapter_tick(
             execution_result
             and (
                 execution_result.get("handoff") == "execute_supported_software_adapter"
-                or execution_result.get("phase") in (32, 33)
+                or execution_result.get("phase") in (32, 33, 34, 35)
             )
         ),
         "production_registries_empty": (
@@ -607,7 +607,7 @@ def continuous_worker_adapter_tick(
         ),
         "authority": "none",
         "automatic_write": False,
-        "phase": 34,
+        "phase": 35,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
     }
@@ -618,7 +618,7 @@ def phase29_adapter_snapshot() -> dict:
     base = adapter_priority_snapshot()
     from .operating_modes import CANONICAL_OPERATING_MODES
 
-    base["phase"] = 34
+    base["phase"] = 35
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
     base["worker_integrated"] = False  # True only when execution handoff exercised
     base["worker_integrated_requires_engine_handoff"] = True

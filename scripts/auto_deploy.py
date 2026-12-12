@@ -156,17 +156,7 @@ def main():
                     )
                 except Exception:
                     stop = zero_touch_deploy.interpret_emergency_stop(None)
-                zt = zero_touch_deploy.evaluate_in_transaction_gates(
-                    signature_ok=True,
-                    authorization=auth2,
-                    candidate_sha=plan['commit'],
-                    authorized_sha=commit,
-                    emergency_stop=stop,
-                    # Readiness is enforced by deploy.install → check_production_readiness.
-                    readiness_decision='GO',
-                    auto_enroll_attempted=False,
-                )
-                # Phase XXXIV: enforce deploy_readiness_checklist parity with zero_touch transaction.
+                # BUG-XXXV-008: derive readiness from checklist first — never hardcode GO.
                 checklist = zero_touch_deploy.deploy_readiness_checklist(
                     signature_ok=True,
                     authorization=auth2 if isinstance(auth2, dict) else {},
@@ -182,12 +172,22 @@ def main():
                     unaccepted_recovery_activation=False,
                     auto_clear_emergency_stop=False,
                 )
-                if zt.get('decision') != 'GO':
-                    raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
-                if checklist.get('decision') != 'GO':
+                readiness = checklist.get('decision')
+                if readiness != 'GO':
                     raise PermissionError(
                         'deploy_readiness_checklist_failed:' + ','.join(checklist.get('failed') or [])
                     )
+                zt = zero_touch_deploy.evaluate_in_transaction_gates(
+                    signature_ok=True,
+                    authorization=auth2,
+                    candidate_sha=plan['commit'],
+                    authorized_sha=commit,
+                    emergency_stop=stop,
+                    readiness_decision=readiness,
+                    auto_enroll_attempted=False,
+                )
+                if zt.get('decision') != 'GO':
+                    raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
                 # AUD-009: existing deploy.install performs backup/quiesce/migrate/health.
                 backup = deploy.install(config, plan, sources)
             print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)

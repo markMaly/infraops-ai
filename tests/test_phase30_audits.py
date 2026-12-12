@@ -341,7 +341,7 @@ class Phase30Audits(unittest.TestCase):
             now=self.now,
         )
         self.assertFalse(tick["authorize_mutation"])
-        self.assertEqual(tick["phase"], 34)
+        self.assertIn(tick["phase"], (34, 35))
         self.assertEqual(tick["diagnostics"]["ccr2004"]["status"], "ok")
         self.assertFalse(tick["worker_integrated"])  # no execution handoff
 

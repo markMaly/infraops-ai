@@ -1,8 +1,9 @@
-"""Phase XXXIV Technitium autonomous recovery — verify-before-finalize + durable gates.
+"""Phase XXXV Technitium autonomous recovery — real verifier + atomic DNS gates.
 
-Wires existing guard, Mode 1 software engine, DNS collectors, mandatory
-authoritative DNS reservation, deferred verified finalize, and durable lock
-release. Not a new recovery engine or database; PRODUCTION_* stay empty.
+Wires existing guard, Mode 1 software engine, DNS collectors, mandatory atomic
+authoritative DNS reservation, deferred ledger-bound verified finalize, settle
+before lock release. Not a new recovery engine or database; PRODUCTION_* stay empty.
+No fabricated ActiveState / verified_repair synthetic evidence.
 """
 from __future__ import annotations
 
@@ -75,7 +76,7 @@ def _blocked(
         "step_catalog": technitium_autonomous_step_catalog(),
         "authorize_mutation": False,
         "production_registries_empty": registries_empty,
-        "phase": 34,
+        "phase": 35,
         "verified": False,
     }
     if admission is not None:
@@ -201,6 +202,7 @@ def execute_technitium_autonomous_recovery(
     test_stop_probe: Callable[[], bool] | None = None,
     rollback_on_failure: bool = False,
     now: float | None = None,
+    post_now: float | None = None,
     reservation_database: str | None = None,
 ) -> dict:
     """Run Technitium start-only recovery through the 21-step safety sequence."""
@@ -312,7 +314,6 @@ def execute_technitium_autonomous_recovery(
     from .recovery_orchestration import (
         require_durable_rollback_ownership,
         reserve_authoritative_dns_peer,
-        settle_recovery_reservation,
     )
 
     try:
@@ -335,47 +336,77 @@ def execute_technitium_autonomous_recovery(
             extra={"reservation": reservation},
         )
 
-    # BUG-XXXIV-005: durable ledger ownership must be available before mutation.
+    # BUG-XXXV-006: durable ledger ownership fail-closed before mutation.
+    try:
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path as _Path
+
+        from .software_recovery_ledger import ensure_initialized
+
+        fence_path = _Path(fence_database)
+        if not fence_path.is_absolute():
+            raise ValueError("fence_path_not_absolute")
+        fence_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(str(fence_path))) as fdb, fdb:
+            fdb.execute("CREATE TABLE IF NOT EXISTS platform_fences(token INTEGER)")
+        ensure_initialized(ledger_database, fence_database=fence_database)
+    except Exception as exc:
+        return _blocked(
+            reason="ledger_unavailable",
+            steps=steps,
+            registries_empty=registries_empty,
+            admission=admission,
+            extra={"reservation": reservation, "detail": type(exc).__name__},
+        )
     ownership_pre = require_durable_rollback_ownership(
         ledger_database, dispatch=dispatch, fence_database=fence_database, now=stamp
     )
-    # Ledger may not exist yet pre-mutation; unavailable is OK if not quarantined for this dispatch.
-    if ownership_pre.get("quarantined") is True:
+    if ownership_pre.get("allowed") is not True:
         return _blocked(
-            reason="ledger_quarantined",
+            reason=str(ownership_pre.get("reason") or "durable_ownership_required"),
             steps=steps,
             registries_empty=registries_empty,
             admission=admission,
             extra={"ownership": ownership_pre, "reservation": reservation},
         )
 
+    # BUG-XXXV-007: real mutation timestamp boundaries (wall clock unless post_now injected).
     mutation_started = _time.time() if now is None else float(now)
 
-    # Step 9: Mode 1 engine with deferred verified finalize (BUG-XXXIV-001).
+    # Step 9: Mode 1 engine with deferred verified finalize; real DNS verifier (BUG-XXXV-001).
     def _default_verifier(phase=None, **_kwargs):
-        # Transport-facing observation for applied gate; both-DNS is catalog Step 10.
+        from .phase24_runtime_integration import DNS_CONTRACT_EXPECTED_STATE
+
+        observed_at = _time.time()
         evidence = collect_technitium_peer(
             peer=requested_peer,
             probe=independent_peer_probe,
             expected_record=expected_record,
             topology_generation=topology_generation,
-            now=mutation_started,
+            now=observed_at,
         )
-        payload = {}
-        try:
-            payload = transport.contract_payload() if hasattr(transport, "contract_payload") else {}
-        except Exception:
-            payload = {}
-        observed_state = {"ActiveState": "active"}
-        if isinstance(payload, dict) and payload.get("target") == TECHNITIUM_CONTRACT_TARGET:
-            observed_state = {"ActiveState": "active"}
+        healthy = (
+            evidence.get("peer_healthy") is True
+            and evidence.get("udp_ok") is True
+            and evidence.get("tcp_ok") is True
+        )
+        # DNS-shaped observed_state only — never fabricate ActiveState.
+        observed_state = {
+            "udp_ok": evidence.get("udp_ok") is True,
+            "tcp_ok": evidence.get("tcp_ok") is True,
+            "peer_healthy": healthy,
+        }
+        for key in DNS_CONTRACT_EXPECTED_STATE:
+            observed_state.setdefault(key, False)
         return {
-            "ok": True,
-            "observed": mutation_started,
+            "ok": healthy,
+            "observed": observed_at,
             "observed_state": observed_state,
             "source": "trusted_probe",
             "phase": phase,
             "peer_evidence": evidence,
+            "contract_expected_state": dict(DNS_CONTRACT_EXPECTED_STATE),
         }
 
     verifier = independent_verifier if callable(independent_verifier) else _default_verifier
@@ -440,13 +471,21 @@ def execute_technitium_autonomous_recovery(
             extra={"execution": execution, "reservation": reservation},
         )
 
-    # BUG-XXXIV-002: fresh post-mutation timestamps (not_before=mutation_started).
-    post_now = _time.time() if now is None else float(now) + 0.001
+    # BUG-XXXV-007: post-mutation stamp is wall clock or explicit post_now (never now+ε).
+    mutation_completed = float(post_now) if post_now is not None else _time.time()
+    if mutation_completed < mutation_started:
+        return _blocked(
+            reason="mutation_timestamp_boundary_invalid",
+            steps=steps,
+            registries_empty=registries_empty,
+            admission=admission,
+            extra={"execution": execution, "reservation": reservation},
+        )
     verify = both_dns_health_contract(
         probe=independent_peer_probe,
         expected_record=expected_record,
         topology_generation=topology_generation,
-        now=post_now,
+        now=mutation_completed,
         not_before=mutation_started,
     )
     verify_ok = verify.get("ok") is True
@@ -522,49 +561,25 @@ def execute_technitium_autonomous_recovery(
         },
     )
 
-    # Step 12 + 21: durable release (BUG-XXXIV-004) — ledger verified + both-DNS required.
-    release = technitium_release_redundancy_lock(
-        lock_database,
-        peer=requested_peer,
-        dispatch=dispatch,
-        fence_token=fence_token,
-        now=post_now,
-        terminal_ok=terminal_ok,
-        ledger_database=ledger_database,
-        fence_database=fence_database,
-        both_dns_verified=verify_ok and terminal_ok,
-    )
-    _step(steps, "release_lock_when_safe", ok=release.get("released") is True or not terminal_ok, detail=release)
-    _step(
-        steps,
-        "handle_orphaned_lock_fail_closed",
-        ok=True,
-        detail={"released": release.get("released"), "terminal_ok": terminal_ok},
-    )
+    # BUG-XXXV-005/004: settle reservation from ledger verified BEFORE lock release.
+    # Never invent verified_repair rows on the reservation DB.
+    from .recovery_orchestration import settle_authoritative_dns_reservation
 
-    # Drive authoritative reservation lifecycle states (BUG-XXXIV-007).
     reservation_lifecycle = None
     try:
         import sqlite3
         from contextlib import closing
 
         with closing(sqlite3.connect(reservation_database)) as db, db:
-            if terminal_ok:
-                # Insert verified_repair proof so settle can advance to awaiting_executor_ack.
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS resolver_outcomes (
-                        incident TEXT, generation INTEGER, outcome TEXT, operation TEXT
-                    )"""
-                )
-                db.execute(
-                    "INSERT INTO resolver_outcomes(incident,generation,outcome,operation) VALUES (?,?,?,?)",
-                    (incident, generation, "verified_repair", dispatch),
-                )
-                settle_recovery_reservation(db, incident, generation, "resolved", post_now)
-                reservation_lifecycle = "awaiting_executor_ack"
-            else:
-                settle_recovery_reservation(db, incident, generation, "escalated", post_now)
-                reservation_lifecycle = "quarantined"
+            db.execute("BEGIN IMMEDIATE")
+            reservation_lifecycle = settle_authoritative_dns_reservation(
+                db,
+                incident=incident,
+                generation=generation,
+                dispatch=dispatch,
+                now=mutation_completed,
+                ledger_verified=terminal_ok,
+            )
     except Exception as exc:
         reservation_lifecycle = type(exc).__name__
 
@@ -572,8 +587,39 @@ def execute_technitium_autonomous_recovery(
         ledger_database,
         dispatch=dispatch,
         fence_database=fence_database,
-        now=post_now,
+        now=mutation_completed,
         require_phase="verified" if terminal_ok else None,
+    )
+    # Fail closed: do not release while ownership/settle incomplete on success path.
+    settle_ok = reservation_lifecycle == "awaiting_executor_ack" if terminal_ok else True
+    release_allowed = terminal_ok and settle_ok and ownership_post.get("allowed") is True
+
+    release = technitium_release_redundancy_lock(
+        lock_database,
+        peer=requested_peer,
+        dispatch=dispatch,
+        fence_token=fence_token,
+        now=mutation_completed,
+        terminal_ok=release_allowed,
+        ledger_database=ledger_database,
+        fence_database=fence_database,
+        both_dns_verified=verify_ok and release_allowed,
+    )
+    _step(
+        steps,
+        "release_lock_when_safe",
+        ok=release.get("released") is True or not terminal_ok,
+        detail={
+            **(release if isinstance(release, dict) else {}),
+            "settle_before_release": True,
+            "reservation_lifecycle": reservation_lifecycle,
+        },
+    )
+    _step(
+        steps,
+        "handle_orphaned_lock_fail_closed",
+        ok=True,
+        detail={"released": release.get("released"), "terminal_ok": terminal_ok, "settle_ok": settle_ok},
     )
 
     status = "verified" if terminal_ok else ("blocked" if execution.get("status") == "blocked" else "uncertain")
@@ -590,16 +636,21 @@ def execute_technitium_autonomous_recovery(
         "ownership": ownership_post,
         "ledger_action": ledger_action,
         "promote": promote,
+        "mutation_started": mutation_started,
+        "mutation_completed": mutation_completed,
         "steps": steps,
         "step_catalog": technitium_autonomous_step_catalog(),
         "authorize_mutation": False,
         "production_registries_empty": registries_empty,
         "contract_target": TECHNITIUM_CONTRACT_TARGET,
-        "phase": 34,
+        "phase": 35,
         "ok_is_not_verified": True,
         "start_only": True,
         "both_dns_verify": True,
         "verify_before_finalize": True,
         "no_generic_rollback": True,
         "mandatory_dns_reservation": True,
+        "atomic_dns_reservation": True,
+        "no_synthetic_verified_repair": True,
+        "settle_before_release": True,
     }

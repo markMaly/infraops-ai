@@ -1581,9 +1581,20 @@ def promote_deferred_software_verified(
     after_state: dict | None,
     evidence: dict | None,
 ) -> dict:
-    """Promote applied → verified only after caller completed DNS verify-before-finalize."""
+    """Promote applied → verified only when ledger-bound both-DNS evidence is present."""
     if not DISPATCH.fullmatch(dispatch):
         return {"status": "blocked", "reason": "invalid_dispatch", "verified": False}
+    both = (evidence or {}).get("both_dns") if isinstance(evidence, dict) else None
+    if (
+        not isinstance(both, dict)
+        or both.get("contract") != "both_dns_health_v1"
+        or both.get("ok") is not True
+    ):
+        return {
+            "status": "blocked",
+            "reason": "both_dns_evidence_required",
+            "verified": False,
+        }
     latest = _ledger().latest_marker(ledger_database, dispatch, fence_database=fence_database)
     if not isinstance(latest, dict) or latest.get("phase") != "applied":
         return {
@@ -1594,6 +1605,29 @@ def promote_deferred_software_verified(
         }
     if _ledger().is_quarantined(ledger_database, dispatch, fence_database=fence_database):
         return {"status": "blocked", "reason": "ledger_quarantined", "verified": False}
+    try:
+        from .recovery_orchestration import require_durable_rollback_ownership
+
+        ownership = require_durable_rollback_ownership(
+            str(ledger_database),
+            dispatch=dispatch,
+            fence_database=str(fence_database),
+            require_phase="applied",
+        )
+        if ownership.get("allowed") is not True:
+            return {
+                "status": "blocked",
+                "reason": ownership.get("reason") or "durable_ownership_required",
+                "ownership": ownership,
+                "verified": False,
+            }
+    except Exception as exc:
+        return {
+            "status": "blocked",
+            "reason": "durable_ownership_required",
+            "detail": type(exc).__name__,
+            "verified": False,
+        }
     try:
         marker = _mark(
             ledger_database,
@@ -1618,6 +1652,7 @@ def promote_deferred_software_verified(
         "verified_marker": marker,
         "verify_before_finalize": True,
         "deferred_verified_finalize": False,
+        "ledger_bound_both_dns": True,
     }
 
 
