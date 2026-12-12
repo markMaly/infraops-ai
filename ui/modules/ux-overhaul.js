@@ -19,6 +19,8 @@ const DEVICE_CATALOG=[
 const SETTINGS_SECTIONS=[
  {id:'general',title:'General'},
  {id:'appearance',title:'Appearance'},
+ {id:'administrator',title:'Administrator account'},
+ {id:'authentication',title:'Authentication and security'},
  {id:'notifications',title:'Notifications'},
  {id:'network',title:'Network and devices'},
  {id:'ai_providers',title:'AI providers'},
@@ -27,8 +29,13 @@ const SETTINGS_SECTIONS=[
  {id:'integrations',title:'Integrations'},
  {id:'automatic',title:'Automatic resolving'},
  {id:'safety',title:'Safety'},
- {id:'deployment',title:'Deployment'},
- {id:'security',title:'Security'}
+ {id:'backup',title:'Backup and rollback'},
+ {id:'deployment',title:'Deployment'}
+];
+const NAV_GROUPS=[
+ {title:'Operations',items:[['home','Overview'],['infrastructure','Infrastructure'],['incidents','Incidents'],['automations','Automatic Resolving']]},
+ {title:'Intelligence',items:[['jarvis','JARVIS AI'],['knowledge','Knowledge Base'],['approvals','Automation History']]},
+ {title:'Management',items:[['integrations','Integrations'],['deployment','Deployment'],['settings','Settings']]}
 ];
 function fuzzyIncludes(hay,needle){
  const h=String(hay||'').toLowerCase(),n=String(needle||'').trim().toLowerCase();
@@ -353,7 +360,7 @@ automationPage=async function automationPage(root){
  }catch(e){root.append(el('p','Resolver automation state unavailable: '+e.message,'error'));}
  const snap=card('Scheduled jobs & active operations');
  snap.append(button('Load personal automation snapshot',async()=>{
-  const token=(applicationAdminToken||prompt('Integration administrator token'));if(!token)return;
+  
   try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation',undefined,token)));}
   catch(err){toast(err.message);}
  },'primary'));
@@ -361,7 +368,7 @@ automationPage=async function automationPage(root){
  root.append(snap);
  // preserve prior automation builder panel
  try{
-  const token=(applicationAdminToken||null);
+  const token=(null);
   if(token){
    const data=await request('/personal-automation',undefined,token);
    root.append(jsonDetails('Automation builder evidence',data));
@@ -419,9 +426,9 @@ async function deploymentPage(root){
  const go=button('Authorize & show install path',async()=>{
   if(!sha.value.trim()||sha.value.trim().length<7){toast('Enter the exact release SHA.');return;}
   if(!confirm('Confirm authorized deployment acknowledgement for SHA '+sha.value.trim()+'? This UI does not mutate production hosts.'))return;
-  const token=(applicationAdminToken||prompt('Integration administrator token'));
+  const token=null;
   if(!token){toast('Administrator authorization required.');return;}
-  applicationAdminToken=token;
+  
   try{await request('/resolver');}catch(e){toast('Authorization failed: '+e.message);return;}
   for(const row of list.children){row.dataset.state='done';row.lastChild.textContent='Acknowledged';}
   list.children[list.children.length-1].dataset.state='active';
@@ -477,10 +484,25 @@ resolverSettingsPage=async function resolverSettingsPage(root){
   if(id==='ai_providers'||id==='automatic'||id==='safety'){resolverSettings(pane);return;}
   if(id==='ai_budgets'){budget(pane);return;}
   if(id==='integrations'||id==='jira'){integrationsPage(pane);return;}
+  if(id==='backup'){pane.append(card('Backup and rollback','Use signed host install/rollback scripts. This console never bypasses release authorization.'),button('Open deployment',()=>navigate('deployment'),'primary'));return;}
   if(id==='deployment'){deploymentPage(pane);return;}
   if(id==='network'){pane.append(el('p','Network and device panels'));const row=el('div',undefined,'chip-row');for(const [t,p] of [['Infrastructure','infrastructure'],['Internet','internet'],['DNS','dns'],['Topology','infrastructure']])row.append(button(t,()=>navigate(p),'chip'));pane.append(row);topologySettings(pane);return;}
   if(id==='notifications'){pane.append(card('Notifications','Alert routing remains server-enrolled. Use Integrations for Jira/notification credentials.'),button('Integrations',()=>navigate('integrations'),'primary'));return;}
-  if(id==='security'){const c=card('Security');c.append(button(applicationAdminToken?'Lock administrator session':('Unlock administrator'),()=>{if(applicationAdminToken){applicationAdminToken='';toast('Administrator session cleared');}else unlockApplication();navigate('settings');}),el('p','Admin token stays in memory only. Service worker never caches authenticated API responses.','muted'));pane.append(c);return;}
+  if(id==='security'||id==='administrator'||id==='authentication'){const c=card('Administrator account');
+  c.append(el('p','Signed in as '+(typeof jarvisUser!=='undefined'&&jarvisUser?jarvisUser:'admin'),'muted'));
+  const form=el('form',undefined,'stack');
+  const cur=el('input');cur.type='password';cur.autocomplete='current-password';cur.required=true;
+  const neu=el('input');neu.type='password';neu.autocomplete='new-password';neu.required=true;neu.minLength=12;
+  const l1=el('label','Current password');l1.append(cur);
+  const l2=el('label','New password');l2.append(neu);
+  const save=el('button','Change password','primary');save.type='submit';form.append(l1,l2,save);
+  form.addEventListener('submit',async e=>{e.preventDefault();
+   try{await request('/auth/password',{current_password:cur.value,new_password:neu.value});toast('Password changed. Other sessions were revoked.');}
+   catch(ex){toast(ex.message);}
+  });
+  c.append(form,button('Sign out',async()=>{await fetch('/auth/logout',{method:'POST',credentials:'same-origin'});authReady=false;jarvisCsrf='';showLogin();},'danger'));
+  c.append(el('p','Machine integrations still use INFRAOPS_INTEGRATION_ADMIN_TOKEN. Browser sessions use HttpOnly cookies + CSRF.','muted'));
+  pane.append(c);return;}
  }
  for(const s of SETTINGS_SECTIONS){
   const b=button(s.title,()=>show(s.id));b.dataset.id=s.id;nav.append(b);

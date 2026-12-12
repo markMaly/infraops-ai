@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "latest": "2.37",
+  "latest": "2.38",
   "artifact_checksums": {
     "note": "Filled by scripts/release_artifacts.py for the release commit.",
     "upgrade_infraops_v237_py": "8589afb6be5d58d59bcb60fbed7191e5f63a822a600bd1bbf48cbe121b477557",
@@ -120,6 +120,13 @@
         "2.36"
       ],
       "script": "upgrades/upgrade-infraops-v237.py"
+    },
+    {
+      "version": "2.38",
+      "from": [
+        "2.37"
+      ],
+      "script": "upgrades/upgrade-infraops-v238.py"
     }
   ]
 }

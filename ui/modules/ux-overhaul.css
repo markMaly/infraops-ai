@@ -41,3 +41,37 @@
 .filter-bar input,.filter-bar select{max-width:220px}
 .stat-row{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
 .assist-banner{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--raised);margin-bottom:14px}
+
+/* —— JARVIS redesign tokens & shell —— */
+:root{
+  --sidebar-w:240px;--sidebar-collapsed:72px;--topbar-h:64px;
+  --radius-sm:8px;--radius-md:12px;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;
+  --font-display:"Segoe UI",ui-sans-serif,system-ui,sans-serif;
+}
+.shell{grid-template-columns:var(--sidebar-w) minmax(0,1fr)}
+.sidebar{width:var(--sidebar-w);padding-top:calc(12px + var(--safe-t))}
+.sidebar.collapsed{width:var(--sidebar-collapsed)}
+.topbar{min-height:var(--topbar-h);height:auto;gap:10px;align-items:center;padding:10px 16px}
+.breadcrumb{font-size:.85rem;color:var(--muted);white-space:nowrap}
+.health-chip{font-size:.75rem;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--raised)}
+.health-chip.ok{color:var(--good)}.health-chip.bad{color:var(--bad)}.health-chip.warn{color:var(--warn)}
+.profile-menu{position:relative}
+.profile-menu>summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:999px;padding:6px 12px;background:var(--raised)}
+.profile-menu>summary::-webkit-details-marker{display:none}
+.profile-panel{position:absolute;right:0;top:calc(100% + 8px);min-width:220px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-md);padding:12px;display:grid;gap:10px;z-index:40;box-shadow:var(--shadow)}
+.icon-btn{border:1px solid var(--line);background:var(--raised);border-radius:10px;padding:6px 10px}
+.login-gate{min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(1200px 600px at 20% -10%,color-mix(in oklab,var(--accent) 18%,transparent),transparent),var(--bg)}
+.login-card{width:min(420px,100%);display:grid;gap:14px;padding:28px;border:1px solid var(--line);border-radius:18px;background:color-mix(in oklab,var(--surface) 94%,transparent);box-shadow:var(--shadow)}
+.login-brand{display:flex;gap:12px;align-items:center;margin-bottom:6px}
+.login-brand strong{font-size:1.35rem;letter-spacing:.04em}
+.pwd-row{display:flex;gap:8px;align-items:center}
+.pwd-row input{flex:1}
+.nav-badge{margin-left:8px;min-width:1.25rem;height:1.25rem;border-radius:999px;background:var(--bad);color:#fff;font-size:.7rem;display:inline-grid;place-items:center;padding:0 5px}
+.page-head{margin-bottom:12px}
+.page-head .eyebrow{display:none} /* reduce duplicate brand noise under topbar */
+button.primary,button.danger,button{min-height:36px;padding:8px 14px;border-radius:10px}
+.metric{font-size:1.6rem}
+@media (max-width:900px){
+  .shell{grid-template-columns:1fr}
+  .breadcrumb{display:none}
+}

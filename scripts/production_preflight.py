@@ -65,11 +65,45 @@ def check_host() -> dict:
         return _err("host_check_failed", type(exc).__name__)
 
 
+def check_jarvis_admin_auth() -> dict:
+    """Fail closed when browser admin auth cannot be initialized."""
+    try:
+        from resolver.admin_browser_auth import admin_initialized, load_auth_config
+    except Exception as exc:  # pragma: no cover
+        return _err("jarvis_admin_auth_import_failed", str(exc)[:200])
+    try:
+        cfg = load_auth_config()
+    except Exception as exc:
+        return _err("jarvis_admin_auth_config_invalid", str(exc)[:200])
+    if admin_initialized(cfg):
+        return _pass({"username": cfg.username, "state": str(cfg.state_path)})
+    password_file = cfg.password_file
+    if password_file and Path(password_file).is_file():
+        return _pass(
+            {
+                "username": cfg.username,
+                "initialized": False,
+                "password_file_present": True,
+                "action": "python3 -B scripts/jarvis_admin_init.py --from-env-file",
+            }
+        )
+    return _err(
+        "jarvis_admin_not_initialized",
+        "Set JARVIS_ADMIN_PASSWORD_FILE and run scripts/jarvis_admin_init.py "
+        "(refuses overwrite on routine deploy)",
+    )
+
+
 def check_dependencies() -> dict:
     missing = []
-    for mod in ("cryptography", "paramiko", "dns"):
+    for mod in ("cryptography", "paramiko", "dns", "argon2"):
         try:
-            __import__(mod if mod != "dns" else "dns.resolver")
+            if mod == "dns":
+                __import__("dns.resolver")
+            elif mod == "argon2":
+                __import__("argon2")
+            else:
+                __import__(mod)
         except ImportError:
             missing.append(mod)
     lock = ROOT / "requirements-integrations.lock.txt"
@@ -332,6 +366,7 @@ def run_preflight(
     checks = {
         "host": check_host(),
         "dependencies": check_dependencies(),
+        "jarvis_admin_auth": check_jarvis_admin_auth(),
         "release_checksums": check_release_checksums(),
         "production_config": check_production_config(production_config),
         "authorization": check_authorization(authorization, candidate),

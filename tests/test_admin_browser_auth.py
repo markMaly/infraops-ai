@@ -1,0 +1,136 @@
+"""Unit tests for JARVIS browser administrator authentication."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from resolver import admin_browser_auth as auth
+
+
+class AdminBrowserAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="jarvis-auth-")
+        base = Path(self.tmp.name)
+        self.state = base / "admin.json"
+        self.sessions = base / "sessions.sqlite3"
+        self.password_file = base / "password"
+        self.password_file.write_text("CorrectHorseBatteryStaple!", encoding="utf-8")
+        self.env = {
+            "JARVIS_ADMIN_USERNAME": "admin",
+            "JARVIS_ADMIN_PASSWORD_FILE": str(self.password_file),
+            "JARVIS_ADMIN_STATE_FILE": str(self.state),
+            "JARVIS_ADMIN_SESSION_DB": str(self.sessions),
+            "JARVIS_SESSION_TTL_HOURS": "12",
+            "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
+            "JARVIS_LOGIN_MAX_ATTEMPTS": "3",
+            "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            "INFRAOPS_INTEGRATION_ADMIN_TOKEN": "x" * 32,
+        }
+        self.patch = mock.patch.dict(os.environ, self.env, clear=False)
+        self.patch.start()
+        auth._LOGIN_FAILURES.clear()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_init_from_password_file_and_login(self):
+        cfg = auth.load_auth_config()
+        self.assertFalse(auth.admin_initialized(cfg))
+        auth.initialize_from_password_file(config=cfg)
+        self.assertTrue(auth.admin_initialized(cfg))
+        # Routine re-init does not overwrite.
+        before = self.state.read_text(encoding="utf-8")
+        self.assertIsNone(auth.initialize_from_password_file(config=cfg))
+        self.assertEqual(before, self.state.read_text(encoding="utf-8"))
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!", remote="10.0.0.1")
+        self.assertIn("session_id", session)
+        self.assertIn("csrf", session)
+        row = auth.validate_session(session["session_id"], csrf=session["csrf"], require_csrf=True)
+        self.assertEqual(row["username"], "admin")
+
+    def test_invalid_password_and_rate_limit(self):
+        auth.initialize_from_password_file()
+        with self.assertRaises(auth.AuthDenied):
+            auth.authenticate_password("admin", "wrong-password!!", remote="1.2.3.4")
+        with self.assertRaises(auth.AuthDenied):
+            auth.authenticate_password("admin", "wrong-password!!", remote="1.2.3.4")
+        with self.assertRaises(auth.AuthDenied):
+            auth.authenticate_password("admin", "wrong-password!!", remote="1.2.3.4")
+        with self.assertRaisesRegex(auth.AuthDenied, "too many"):
+            auth.authenticate_password("admin", "CorrectHorseBatteryStaple!", remote="1.2.3.4")
+
+    def test_csrf_required_for_mutations(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        self.assertIsNone(
+            auth.validate_session(session["session_id"], csrf="bad", require_csrf=True)
+        )
+        self.assertIsNotNone(
+            auth.validate_session(session["session_id"], csrf=None, require_csrf=False)
+        )
+
+    def test_logout_revokes_session(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        auth.revoke_session(session["session_id"])
+        self.assertIsNone(auth.validate_session(session["session_id"], require_csrf=False))
+
+    def test_password_change_revokes_sessions(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        auth.change_password("admin", "CorrectHorseBatteryStaple!", "NewCorrectHorse!!")
+        self.assertIsNone(auth.validate_session(session["session_id"], require_csrf=False))
+        auth.authenticate_password("admin", "NewCorrectHorse!!")
+
+    def test_bearer_m2m_preserved(self):
+        self.assertTrue(
+            auth.bearer_admin_authorized([f"Bearer {'x'*32}"], host_valid=True)
+        )
+        self.assertFalse(
+            auth.bearer_admin_authorized([f"Bearer {'y'*32}"], host_valid=True)
+        )
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        self.assertTrue(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=f"{auth.COOKIE_NAME}={session['session_id']}; {auth.CSRF_COOKIE}={session['csrf']}",
+                csrf_header=session["csrf"],
+                method="POST",
+            )
+        )
+        self.assertTrue(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[f"Bearer {'x'*32}"],
+                cookie_header=None,
+                csrf_header=None,
+                method="POST",
+            )
+        )
+
+    def test_open_redirect_rejected(self):
+        self.assertEqual(auth.safe_next_path("https://evil.example/"), "/")
+        self.assertEqual(auth.safe_next_path("//evil"), "/")
+        self.assertEqual(auth.safe_next_path("/settings"), "/settings")
+        self.assertEqual(auth.safe_next_path("#incidents"), "#incidents")
+
+    def test_fail_closed_without_init(self):
+        self.password_file.unlink()
+        with self.assertRaises(auth.AuthConfigError):
+            auth.require_auth_ready()
+
+    def test_refuse_overwrite_without_force(self):
+        auth.initialize_from_password_file()
+        with self.assertRaises(auth.AuthDenied):
+            auth.initialize_admin_password("AnotherPassword!!", force=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
