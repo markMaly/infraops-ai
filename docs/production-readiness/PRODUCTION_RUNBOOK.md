@@ -31,10 +31,27 @@ python3 -B /opt/infraops-auto/scripts/release_authorization.py write \
   --scope software_install_only \
   --force
 
-# 2) Install (interactive DEPLOY <sha>)
+# 2) Install (signed exact-SHA auth; no TTY required)
 INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1 \
   bash /opt/infraops-auto/deploy/install.sh "$CANDIDATE"
 ```
+
+Optional extra confirmation (TTY only):
+
+```bash
+python3 -B /opt/infraops-auto/scripts/deploy.py \
+  --repo /opt/infraops-auto \
+  --config /root/infraops-deploy.json \
+  --ref "$CANDIDATE" \
+  --authorization /root/infraops-release-authorization.json \
+  --signers /etc/infraops-allowed-signers \
+  --production-config /root/infraops-production.config.json \
+  --discover \
+  --apply \
+  --require-interactive-confirm
+```
+
+Unattended auto path (systemd oneshot / timer): `deploy/systemd/infraops-auto-deploy.service` → `scripts/auto_deploy.py` → shared `deploy.apply_authorized_plan` (same gates/lock as manual).
 
 Diagnostics only (no mutations):
 
@@ -52,7 +69,7 @@ python3 -B /opt/infraops-auto/scripts/deploy.py \
 
 Last preflight report (history/API): `$state_path` sibling `last-preflight.json` under the deploy state directory.
 
-`scripts/deploy.py` writes a pending marker before mutating live sources; interrupted installs require manual reconciliation and never silently replay. Concurrent applies use `$state_path.lock`.
+`scripts/deploy.py` writes a pending marker before mutating live sources; interrupted installs require manual reconciliation and never silently replay. Concurrent applies use crash-safe `$state_path.lock` (`ApplyLock`); if the lock cannot be cleared cleanly, install fails closed for operator review.
 
 ### Rollback (application version)
 

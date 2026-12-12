@@ -19,8 +19,12 @@ if [[ ! "${CANDIDATE}" =~ ^[0-9a-f]{40}$ ]]; then
   exit 2
 fi
 
-# Single entrypoint: unified preflight + signed interactive apply + pending marker.
+# Single entrypoint: unified preflight + signed exact-SHA apply (unattended-capable).
 # deploy.py verifies release checksums, host/deps/config/auth/signers/m610, then mutates.
+EXTRA_ARGS=()
+if [[ "${INFRAOPS_REQUIRE_INTERACTIVE_CONFIRM:-0}" == "1" ]]; then
+  EXTRA_ARGS+=(--require-interactive-confirm)
+fi
 exec python3 -B "${ROOT}/scripts/deploy.py" \
   --repo "${ROOT}" \
   --config "${CONFIG}" \
@@ -29,4 +33,5 @@ exec python3 -B "${ROOT}/scripts/deploy.py" \
   --signers "${SIGNERS}" \
   --production-config "${PROD_CFG}" \
   --discover \
-  --apply
+  --apply \
+  "${EXTRA_ARGS[@]}"

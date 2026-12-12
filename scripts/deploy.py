@@ -868,6 +868,127 @@ def run_unified_preflight(
 	return report
 
 
+class ApplyLock:
+	"""Crash-safe exclusive apply lock (directory mkdir). Leaves pending marker alone."""
+
+	def __init__(self, config):
+		self.path = Path(config['state_path'] + '.lock')
+		self._held = False
+
+	def __enter__(self):
+		self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+		try:
+			self.path.mkdir(mode=0o700)
+		except FileExistsError as exc:
+			raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from exc
+		self._held = True
+		return self
+
+	def __exit__(self, exc_type, exc, tb):
+		if self._held:
+			try:
+				self.path.rmdir()
+			except OSError:
+				# Fail closed: leave lock for operator if unexpected contents appear.
+				pass
+			self._held = False
+		return False
+
+
+def apply_authorized_plan(
+	*,
+	repo,
+	config,
+	config_path,
+	plan,
+	authorization,
+	signers,
+	production_config=None,
+	discover=False,
+	require_interactive_confirm=False,
+):
+	"""Shared manual/auto install path after signed exact-SHA authorization.
+
+	Interactive SHA re-typing is redundant when release authorization already
+	binds the exact candidate; optional --require-interactive-confirm restores it.
+	"""
+	try:
+		import deployment_gates
+	except ImportError:
+		from scripts import deployment_gates
+	try:
+		import production_preflight as preflight
+	except ImportError:
+		from scripts import production_preflight as preflight
+	try:
+		import auto_deploy
+	except ImportError:
+		from scripts import auto_deploy
+	import release_authorization
+
+	if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
+		raise ValueError('Apply requires a 40-character Git SHA1 candidate')
+	if sys.platform != 'linux':
+		raise ValueError('Apply requires Linux/NUC host')
+
+	report = run_unified_preflight(
+		repo=repo,
+		config_path=config_path,
+		config=config,
+		candidate=plan['commit'],
+		authorization=authorization,
+		signers=signers,
+		production_config=production_config,
+		discover=discover,
+	)
+	print(json.dumps({'unified_preflight': {'decision': report.get('decision'), 'actionable': report.get('actionable')}}, indent=2))
+	preflight_token = preflight.admit_preflight_for_install(report)
+	signers_path = deployment_gates.verify_signers_file(signers)
+	auto_deploy.verify_signed_revision(repo, signers_path, plan['commit'])
+	auth = release_authorization.verify_candidate_authorized(authorization, plan['commit'])
+	gates = deployment_gates.evaluate_software_install_gates(
+		signature_ok=True,
+		authorization=auth,
+		preflight_decision=preflight_token,
+		readiness_decision=None,
+	)
+	if gates.get('decision') != 'PREFLIGHT_OK' or auth.get('authorized') is not True:
+		raise PermissionError('release_authorization_required:' + str(auth.get('reason') or gates.get('failed')))
+	if auth.get('scope') != 'software_install_only' or auth.get('physical_writes') is not False:
+		raise PermissionError('release_scope_not_software_install')
+	authorized_commit = auth.get('authorized_commit') or auth.get('candidate')
+	if authorized_commit != plan['commit']:
+		raise PermissionError('authorization_commit_mismatch')
+
+	# Signed exact-SHA auth is the confirmation. Optional interactive re-type only.
+	if require_interactive_confirm:
+		if not sys.stdin.isatty():
+			raise ValueError('Interactive confirm requested but no TTY')
+		if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:
+			raise ValueError('Not confirmed; no changes made')
+
+	with ApplyLock(config):
+		current = make_plan(repo, config, plan['commit'])
+		if current != plan:
+			raise ValueError('Deployment plan changed; preview again')
+		report2 = run_unified_preflight(
+			repo=repo,
+			config_path=config_path,
+			config=config,
+			candidate=plan['commit'],
+			authorization=authorization,
+			signers=signers,
+			production_config=production_config,
+			discover=False,
+		)
+		preflight.admit_preflight_for_install(report2)
+		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
+			sources = prepare(repo, config, plan, Path(temporary))
+			backup = install(config, plan, sources)
+	print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
+	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
+
+
 def main():
 	parser = argparse.ArgumentParser(
 		description=(
@@ -880,11 +1001,16 @@ def main():
 	parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
 	parser.add_argument('--config', type=Path)
 	parser.add_argument('--ref', default='HEAD', help='Committed local ref; use git fetch separately to update remote refs')
-	parser.add_argument('--apply', action='store_true', help='Prompt for the exact commit before tests, staging and deployment')
+	parser.add_argument('--apply', action='store_true', help='Apply signed exact-SHA authorized install (unattended-capable)')
 	parser.add_argument('--authorization', type=Path, help='Private release authorization bound to exact SHA (required for --apply)')
 	parser.add_argument('--signers', type=Path, help='SSH allowedSignersFile (required for --apply)')
 	parser.add_argument('--production-config', type=Path, help='Production operating config JSON (integrated preflight)')
 	parser.add_argument('--discover', action='store_true', help='Include NUC discovery reminder in unified preflight')
+	parser.add_argument(
+		'--require-interactive-confirm',
+		action='store_true',
+		help='Optional: require typing DEPLOY <sha> even when exact-SHA authorization exists',
+	)
 	parser.add_argument('--preflight-only', action='store_true', help='Run unified production preflight and exit (no mutations)')
 	parser.add_argument('--example-config', action='store_true')
 	args = parser.parse_args()
@@ -897,14 +1023,6 @@ def main():
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
 	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
-	try:
-		import deployment_gates
-	except ImportError:
-		from scripts import deployment_gates
-	try:
-		import production_preflight as preflight
-	except ImportError:
-		from scripts import production_preflight as preflight
 	if args.preflight_only:
 		candidate = plan['commit']
 		if not re.fullmatch(r'[0-9a-f]{40}', candidate):
@@ -930,69 +1048,17 @@ def main():
 		return
 	if args.authorization is None or args.signers is None:
 		parser.error('--apply requires --authorization and --signers')
-	if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
-		raise ValueError('Apply requires a 40-character Git SHA1 candidate')
-	# Fail closed for noninteractive apply before any preflight I/O or mutation.
-	if sys.platform != 'linux' or not sys.stdin.isatty():
-		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
-	# Abort-before-mutate: unified preflight must admit before locks or staging.
-	report = run_unified_preflight(
+	apply_authorized_plan(
 		repo=args.repo,
-		config_path=args.config,
 		config=config,
-		candidate=plan['commit'],
+		config_path=args.config,
+		plan=plan,
 		authorization=args.authorization,
 		signers=args.signers,
 		production_config=args.production_config,
 		discover=args.discover,
+		require_interactive_confirm=args.require_interactive_confirm,
 	)
-	print(json.dumps({'unified_preflight': {'decision': report.get('decision'), 'actionable': report.get('actionable')}}, indent=2))
-	preflight_token = preflight.admit_preflight_for_install(report)
-	signers = deployment_gates.verify_signers_file(args.signers)
-	try:
-		import auto_deploy
-	except ImportError:
-		from scripts import auto_deploy
-	auto_deploy.verify_signed_revision(args.repo, signers, plan['commit'])
-	import release_authorization
-	auth = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
-	gates = deployment_gates.evaluate_software_install_gates(
-		signature_ok=True,
-		authorization=auth,
-		preflight_decision=preflight_token,
-		readiness_decision=None,
-	)
-	if gates.get('decision') != 'PREFLIGHT_OK' or auth.get('authorized') is not True:
-		raise PermissionError('release_authorization_required:' + str(auth.get('reason') or gates.get('failed')))
-	if auth.get('scope') != 'software_install_only' or auth.get('physical_writes') is not False:
-		raise PermissionError('release_scope_not_software_install')
-	if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:
-		raise ValueError('Not confirmed; no changes made')
-	lock = Path(config['state_path'] + '.lock')
-	lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-	lock.mkdir(mode=0o700)
-	try:
-		current = make_plan(args.repo, config, plan['commit'])
-		if current != plan:
-			raise ValueError('Deployment plan changed; preview again')
-		# Re-admit after interactive confirm; never mutate on stale preflight.
-		report2 = run_unified_preflight(
-			repo=args.repo,
-			config_path=args.config,
-			config=config,
-			candidate=plan['commit'],
-			authorization=args.authorization,
-			signers=args.signers,
-			production_config=args.production_config,
-			discover=False,
-		)
-		preflight.admit_preflight_for_install(report2)
-		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
-			sources = prepare(args.repo, config, plan, Path(temporary))
-			backup = install(config, plan, sources)
-		print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
-	finally:
-		lock.rmdir()
 
 
 if __name__ == '__main__':

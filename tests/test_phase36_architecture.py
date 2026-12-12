@@ -287,8 +287,11 @@ class Phase36Architecture(unittest.TestCase):
         auto = Path(__file__).resolve().parents[1] / "scripts" / "auto_deploy.py"
         text = auto.read_text(encoding="utf-8")
         self.assertNotIn("preflight_decision='GO'", text)
-        self.assertIn("admit_preflight_for_install", text)
+        self.assertIn("apply_authorized_plan", text)
         self.assertNotIn("preflight_decision=deployment_gates.PREFLIGHT_PASSED", text)
+        deploy = Path(__file__).resolve().parents[1] / "scripts" / "deploy.py"
+        deploy_text = deploy.read_text(encoding="utf-8")
+        self.assertIn("admit_preflight_for_install", deploy_text)
         preflight = Path(__file__).resolve().parents[1] / "scripts" / "production_preflight.py"
         self.assertIn('return "PREFLIGHT_PASSED"', preflight.read_text(encoding="utf-8"))
 

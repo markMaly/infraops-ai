@@ -235,26 +235,74 @@ class DeploymentTests(unittest.TestCase):
 				DEPLOY.prepare(self.repo, self.config, self.plan(), self.base)
 			lifecycle.assert_not_called()
 
-	def test_noninteractive_apply_is_rejected(self):
+	def test_unattended_apply_uses_exact_sha_auth_without_tty(self):
+		"""Signed exact-SHA authorization replaces redundant interactive DEPLOY typing."""
 		argv = [
 			'deploy', '--repo', str(self.repo), '--config', 'unused', '--apply',
 			'--authorization', '/tmp/auth.json', '--signers', '/tmp/signers',
 		]
+		applied = mock.Mock(return_value={'commit': self.plan()['commit'], 'version': 'x', 'backup': 'b'})
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(
+			DEPLOY.sys, 'argv', argv
+		), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(
+			DEPLOY, 'apply_authorized_plan', applied
+		), mock.patch('sys.stdout', new_callable=io.StringIO):
+			DEPLOY.main()
+		applied.assert_called_once()
+		self.assertFalse(applied.call_args.kwargs.get('require_interactive_confirm'))
+
+	def test_require_interactive_confirm_needs_tty(self):
+		argv = [
+			'deploy', '--repo', str(self.repo), '--config', 'unused', '--apply',
+			'--authorization', '/tmp/auth.json', '--signers', '/tmp/signers',
+			'--require-interactive-confirm',
+		]
 		from scripts import deployment_gates as gates
 		from scripts import auto_deploy
 		from scripts import release_authorization as auth
+		from scripts import production_preflight as preflight
 		signers = Path('/tmp/signers')
-		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', argv), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO), mock.patch.object(gates, 'verify_signers_file', return_value=signers), mock.patch.object(auto_deploy, 'verify_signed_revision'), mock.patch.object(auth, 'verify_candidate_authorized', return_value={'authorized': True, 'scope': 'software_install_only', 'physical_writes': False}):
-			# Ensure bare imports inside deploy.main resolve to the patched modules.
-			sys_modules = {
+		plan = self.plan()
+		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(
+			DEPLOY.sys, 'argv', argv
+		), mock.patch.object(DEPLOY.sys.stdin, 'isatty', return_value=False), mock.patch.object(
+			DEPLOY, 'prepare'
+		) as prepare, mock.patch('sys.stdout', new_callable=io.StringIO), mock.patch.object(
+			gates, 'verify_signers_file', return_value=signers
+		), mock.patch.object(auto_deploy, 'verify_signed_revision'), mock.patch.object(
+			auth,
+			'verify_candidate_authorized',
+			return_value={
+				'authorized': True,
+				'scope': 'software_install_only',
+				'physical_writes': False,
+				'candidate': plan['commit'],
+			},
+		), mock.patch.object(
+			DEPLOY,
+			'run_unified_preflight',
+			return_value={'decision': 'GO', 'errors': [], 'actionable': []},
+		), mock.patch.object(
+			preflight, 'admit_preflight_for_install', return_value='PREFLIGHT_PASSED'
+		), mock.patch.dict(
+			'sys.modules',
+			{
 				'deployment_gates': gates,
 				'auto_deploy': auto_deploy,
 				'release_authorization': auth,
-			}
-			with mock.patch.dict('sys.modules', sys_modules):
-				with self.assertRaisesRegex(ValueError, 'interactive terminal'):
-					DEPLOY.main()
-			prepare.assert_not_called()
+				'production_preflight': preflight,
+			},
+		):
+			with self.assertRaisesRegex(ValueError, 'Interactive confirm requested'):
+				DEPLOY.main()
+		prepare.assert_not_called()
+
+	def test_apply_lock_released_after_failure(self):
+		lock = DEPLOY.ApplyLock(self.config)
+		with self.assertRaises(RuntimeError):
+			with lock:
+				raise RuntimeError('boom')
+		self.assertFalse(Path(self.config['state_path'] + '.lock').exists())
 
 	def test_apply_requires_authorization_and_signers(self):
 		with mock.patch.object(DEPLOY, 'load_config', return_value=self.config), mock.patch.object(DEPLOY.sys, 'argv', ['deploy', '--repo', str(self.repo), '--config', 'unused', '--apply']), mock.patch.object(DEPLOY, 'prepare') as prepare, mock.patch('sys.stdout', new_callable=io.StringIO):

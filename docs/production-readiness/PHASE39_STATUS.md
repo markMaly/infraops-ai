@@ -1,7 +1,7 @@
 # Phase XXXIX — Final release engineering & production activation
 
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3)  
-**Base CI-green SHA:** `fc7143d5b10f84dbc3ba98c80da2265cd00159c3`  
+**Prior CI-green base:** `e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8`  
 **Freeze:** no merge · no NUC · no physical · `PRODUCTION_*` empty
 
 ## Delivered
@@ -15,11 +15,14 @@
 | P0.5 Shadow acceptance | `scripts/shadow_acceptance.py` |
 | P0.6 Activation matrix | `deploy/adapter_activation_matrix.json` |
 | P0.7 Runbook + checklist | `PRODUCTION_RUNBOOK.md`, `DEPLOYMENT_CHECKLIST.md` |
-| Auto-deploy path | `auto_deploy.py` uses the same unified preflight (no hardcoded `PREFLIGHT_PASSED`) |
+| Closure P0 | Signed exact-SHA auth is confirmation (no default interactive re-type); optional `--require-interactive-confirm`; shared `apply_authorized_plan` for manual + `auto_deploy`; crash-safe `ApplyLock`; systemd unattended path |
 
-## Architecture correction
+## Architecture
 
-Standalone manual preflight is **not** an operator step. All gates fold into the deploy entrypoint (auth, artifacts, host/config/deps, abort-before-mutate, apply lock, pending-marker recovery, start/verify via `install()`).
+- **One entrypoint:** `deploy/install.sh` → `scripts/deploy.py --apply`
+- **Shared mutate path:** `apply_authorized_plan` (manual + auto)
+- **Confirmation:** release authorization binds exact candidate SHA; interactive typing is optional
+- **Locks:** `$state_path.lock` directory mutex; pending markers fail closed on interrupt
 
 ## Expected result
 

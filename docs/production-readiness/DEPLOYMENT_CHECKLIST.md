@@ -19,8 +19,8 @@
 
 - [ ] `INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1 bash deploy/install.sh "$CANDIDATE"`
 - [ ] Unified preflight inside `deploy.py` admits (`GO` / authorized `GO_SOFTWARE_ONLY`)
-- [ ] Typed `DEPLOY <full-sha>` when prompted
-- [ ] No pending marker left behind
+- [ ] Signed exact-SHA authorization matches candidate (interactive `DEPLOY <sha>` only if `--require-interactive-confirm`)
+- [ ] Apply lock released; no pending marker left behind
 - [ ] `last-preflight.json` recorded under deploy state dir
 - [ ] `production_readiness.py --scope production` PASS for expected commit
 

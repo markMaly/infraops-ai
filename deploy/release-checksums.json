@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "3b02e123ae1b6f610438048a7444a26e3efc42f8",
+  "commit": "e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-3b02e123ae1b 3b02e123ae1b6f610438048a7444a26e3efc42f8 -m \"InfraOps AI RC 2.37 3b02e123ae1b6f610438048a7444a26e3efc42f8\""
+    "tag_instruction": "git tag -s rc-2.37-e6cca2ffc8b4 e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8 -m \"InfraOps AI RC 2.37 e6cca2ffc8b43bcb16379877cd9f7a0e0e2c12f8\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -97,8 +97,8 @@
       "bytes": 2557
     },
     "deploy/install.sh": {
-      "sha256": "d7a4f1832bcf0f857e22f398674c8c3cc538b4c9d858457d38f9708e3896f569",
-      "bytes": 1163
+      "sha256": "1ab6a6c5c227e6874516d58d514dc61ca3e68d466aa5c97421edd2a07defecc2",
+      "bytes": 1318
     },
     "deploy/rollback.sh": {
       "sha256": "eebd327d83216ac34145dd5181991473d5528cee13f14908b0a2add7323b2f84",
@@ -121,8 +121,8 @@
       "bytes": 3264
     },
     "scripts/deploy.py": {
-      "sha256": "bec8f0be327000c21cc4bcf2e64a185b6e3b290a287859e510a6e40e4090e439",
-      "bytes": 44104
+      "sha256": "972b1c2c59cd6aa5e5eb9581eeceaad93d182613aa7f79b0a54d1363f7faf47d",
+      "bytes": 45690
     },
     "scripts/m610_deployment_readiness.py": {
       "sha256": "678ad5a0436b916e81acf4af445aaa2cf4a38e2298b784081870eb7b363ef45b",
@@ -149,7 +149,7 @@
       "bytes": 276
     }
   },
-  "package_sha256": "d404eda8921f55257fcb1b893c718659dc71c188c05e8391446204557ba9ba67",
+  "package_sha256": "f792699f67075774b9e7a67832eabc9d7329b735eda11a4356ca5ee01a56fe43",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"
@@ -159,6 +159,5 @@
     "nuc_deploy": false,
     "physical_writes": false,
     "production_registries_empty": true
-  },
-  "artifact_checksums_updated": true
+  }
 }

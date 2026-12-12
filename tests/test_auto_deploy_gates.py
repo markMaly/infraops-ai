@@ -45,12 +45,15 @@ class AutoDeployGateEnforcementTests(unittest.TestCase):
         )
         self.assertEqual(gate2["decision"], "NO_GO")
 
-    def test_auto_deploy_source_calls_evaluate_software_install_gates(self):
+    def test_auto_deploy_source_shares_apply_authorized_plan(self):
         source = (ROOT / "scripts" / "auto_deploy.py").read_text(encoding="utf-8")
-        self.assertIn("evaluate_software_install_gates", source)
+        self.assertIn("apply_authorized_plan", source)
         self.assertIn("verify_signers_file", source)
-        self.assertIn("candidate_revalidation_failed", source)
-        self.assertIn("software_install_gates_blocked", source)
+        self.assertIn("verify_candidate_authorized", source)
+        self.assertIn("deploy_readiness_checklist", source)
+        deploy_src = (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8")
+        self.assertIn("evaluate_software_install_gates", deploy_src)
+        self.assertIn("ApplyLock", deploy_src)
 
     def test_auto_deploy_gate_failure_skips_prepare(self):
         deploy_spec = importlib.util.spec_from_file_location(
@@ -147,7 +150,8 @@ class AutoDeployGateEnforcementTests(unittest.TestCase):
                         # preflight_failed:* or software_install_gates_blocked aborts.
                         msg = str(exc)
                         self.assertTrue(
-                            "software_install_gates_blocked" in msg
+                            "release_authorization_required" in msg
+                            or "software_install_gates_blocked" in msg
                             or "preflight_failed" in msg
                             or "preflight_not_admitted" in msg,
                             msg,

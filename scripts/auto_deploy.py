@@ -106,32 +106,6 @@ def main():
         # Re-validate signers identity through the unified gate helper.
         deployment_gates.verify_signers_file(Path(args.signers))
         auth = release_authorization.verify_candidate_authorized(args.authorization, commit)
-        try:
-            import production_preflight as preflight
-        except ImportError:
-            from scripts import production_preflight as preflight
-        # Unified abort-before-mutate preflight (same validators as deploy.py / install.sh).
-        prod_cfg = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
-        production_config = Path(prod_cfg) if prod_cfg else None
-        report = preflight.run_preflight(
-            repo=args.repo,
-            candidate=commit,
-            deploy_config=args.config,
-            production_config=production_config,
-            authorization=args.authorization,
-            signers=args.signers,
-            discover=False,
-        )
-        preflight.persist_preflight_report(config, report)
-        preflight_token = preflight.admit_preflight_for_install(report)
-        gate = deployment_gates.evaluate_software_install_gates(
-            signature_ok=True,
-            authorization=auth,
-            preflight_decision=preflight_token,
-            readiness_decision=None,
-        )
-        if gate.get('decision') != 'PREFLIGHT_OK':
-            raise PermissionError('software_install_gates_blocked:' + ','.join(gate.get('failed') or []))
         if auth.get('authorized') is not True:
             raise PermissionError('release_authorization_required:' + str(auth.get('reason')))
         if auth.get('scope') != 'software_install_only':
@@ -142,84 +116,65 @@ def main():
             import zero_touch_deploy
         except ImportError:
             from scripts import zero_touch_deploy
-        # AUD-009: no standalone manual preflight CLI; in-transaction gates after signed exact-SHA auth.
-        # All later Git reads must use the same constrained environment.
-        deploy.git=deploy.signed_git
-        apply_lock = Path(str(state_path) + '.lock')
-        apply_lock.mkdir(mode=0o700)
+        # Shared path with deploy.py: signed exact-SHA auth → apply_authorized_plan.
+        deploy.git = deploy.signed_git
+        plan = deploy.make_plan(args.repo, config, commit)
+        if not plan['pending']:
+            print('Already deployed; installed hashes verified', commit)
+            return
+        # AUD-005: strict stop tri-state before mutate — exception/unexpected ⇒ unknown ⇒ block.
         try:
-            plan = deploy.make_plan(args.repo, config, commit)
-            if not plan['pending']:
-                print('Already deployed; installed hashes verified', commit)
-                return
-            with tempfile.TemporaryDirectory(prefix='infraops-auto-deploy-') as directory:
-                sources = deploy.prepare(args.repo, config, plan, Path(directory))
-                # Re-check authorization + unified preflight before modifying services.
-                auth2 = release_authorization.verify_candidate_authorized(args.authorization, plan['commit'])
-                report2 = preflight.run_preflight(
-                    repo=args.repo,
-                    candidate=plan['commit'],
-                    deploy_config=args.config,
-                    production_config=production_config,
-                    authorization=args.authorization,
-                    signers=args.signers,
-                    discover=False,
-                )
-                preflight_token2 = preflight.admit_preflight_for_install(report2)
-                gate2 = deployment_gates.evaluate_software_install_gates(
-                    signature_ok=True,
-                    authorization=auth2,
-                    preflight_decision=preflight_token2,
-                    readiness_decision=None,
-                )
-                if gate2.get('decision') != 'PREFLIGHT_OK' or plan['commit'] != commit:
-                    raise PermissionError('candidate_revalidation_failed')
-                # AUD-005: strict stop tri-state — exception/unexpected ⇒ unknown ⇒ block.
-                try:
-                    from resolver.executor_guard import unified_executor_stop_active
-                    raw_stop = unified_executor_stop_active()
-                    stop = zero_touch_deploy.interpret_emergency_stop(
-                        raw_stop if raw_stop is True or raw_stop is False else None
-                    )
-                except Exception:
-                    stop = zero_touch_deploy.interpret_emergency_stop(None)
-                # BUG-XXXV-008: derive readiness from checklist first — never hardcode GO.
-                checklist = zero_touch_deploy.deploy_readiness_checklist(
-                    signature_ok=True,
-                    authorization=auth2 if isinstance(auth2, dict) else {},
-                    candidate_sha=plan['commit'],
-                    authorized_sha=commit,
-                    emergency_stop=stop,
-                    backup_configured=True,
-                    migrate_configured=True,
-                    health_configured=True,
-                    process_verify_configured=True,
-                    rollback_configured=True,
-                    quarantine_durable=True,
-                    unaccepted_recovery_activation=False,
-                    auto_clear_emergency_stop=False,
-                )
-                readiness = checklist.get('decision')
-                if readiness != 'GO':
-                    raise PermissionError(
-                        'deploy_readiness_checklist_failed:' + ','.join(checklist.get('failed') or [])
-                    )
-                zt = zero_touch_deploy.evaluate_in_transaction_gates(
-                    signature_ok=True,
-                    authorization=auth2,
-                    candidate_sha=plan['commit'],
-                    authorized_sha=commit,
-                    emergency_stop=stop,
-                    readiness_decision=readiness,
-                    auto_enroll_attempted=False,
-                )
-                if zt.get('decision') != 'GO':
-                    raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
-                # AUD-009: existing deploy.install performs backup/quiesce/migrate/health.
-                backup = deploy.install(config, plan, sources)
-            print('DEPLOYED', commit, 'version', plan['target'], 'backup', backup)
-        finally:
-            apply_lock.rmdir()
+            from resolver.executor_guard import unified_executor_stop_active
+            raw_stop = unified_executor_stop_active()
+            stop = zero_touch_deploy.interpret_emergency_stop(
+                raw_stop if raw_stop is True or raw_stop is False else None
+            )
+        except Exception:
+            stop = zero_touch_deploy.interpret_emergency_stop(None)
+        checklist = zero_touch_deploy.deploy_readiness_checklist(
+            signature_ok=True,
+            authorization=auth if isinstance(auth, dict) else {},
+            candidate_sha=plan['commit'],
+            authorized_sha=commit,
+            emergency_stop=stop,
+            backup_configured=True,
+            migrate_configured=True,
+            health_configured=True,
+            process_verify_configured=True,
+            rollback_configured=True,
+            quarantine_durable=True,
+            unaccepted_recovery_activation=False,
+            auto_clear_emergency_stop=False,
+        )
+        readiness = checklist.get('decision')
+        if readiness != 'GO':
+            raise PermissionError(
+                'deploy_readiness_checklist_failed:' + ','.join(checklist.get('failed') or [])
+            )
+        zt = zero_touch_deploy.evaluate_in_transaction_gates(
+            signature_ok=True,
+            authorization=auth,
+            candidate_sha=plan['commit'],
+            authorized_sha=commit,
+            emergency_stop=stop,
+            readiness_decision=readiness,
+            auto_enroll_attempted=False,
+        )
+        if zt.get('decision') != 'GO':
+            raise PermissionError('zero_touch_gates_blocked:' + ','.join(zt.get('failed') or []))
+        prod_cfg = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
+        production_config = Path(prod_cfg) if prod_cfg else None
+        deploy.apply_authorized_plan(
+            repo=args.repo,
+            config=config,
+            config_path=args.config,
+            plan=plan,
+            authorization=args.authorization,
+            signers=args.signers,
+            production_config=production_config,
+            discover=False,
+            require_interactive_confirm=False,
+        )
 
 
 if __name__ == '__main__':
