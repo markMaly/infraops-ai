@@ -20,6 +20,44 @@ from pathlib import Path
 
 from .executor_guard import trusted_agent_database, unified_executor_stop_active
 
+import threading
+from contextlib import contextmanager
+
+_EXECUTION_CLAIM_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _execution_claim_file_lock(path: Path):
+    """Exclusive lock around execution claim (flock on POSIX, thread lock otherwise)."""
+    lock_path = path.with_name(path.name + ".execution_claim.lock")
+    try:
+        lock_file = open(lock_path, "a+", encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError("lock_unavailable") from exc
+    thread_held = False
+    fcntl_mod = None
+    try:
+        try:
+            import fcntl as fcntl_mod
+        except ImportError:
+            fcntl_mod = None
+        if fcntl_mod is not None:
+            fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_EX)
+        else:
+            _EXECUTION_CLAIM_THREAD_LOCK.acquire()
+            thread_held = True
+        yield
+    finally:
+        if thread_held:
+            _EXECUTION_CLAIM_THREAD_LOCK.release()
+        elif fcntl_mod is not None:
+            try:
+                fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_UN)
+            except Exception:
+                pass
+        lock_file.close()
+
+
 SHA256 = re.compile(r"^[a-f0-9]{64}$")
 INCIDENT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 POLICY_VERSION = "recovery-execution-v1"
@@ -393,246 +431,235 @@ def claim_execution(
 
     # Process flock mirrors DNS reservation: SQLite IMMEDIATE alone is not enough
     # when multiple OS processes race schema/CAS on the same file.
-    import fcntl
-
-    lock_path = path.with_name(path.name + ".execution_claim.lock")
     try:
-        lock_file = open(lock_path, "a+", encoding="utf-8")
-    except OSError:
-        return {"status": "rejected", "reason": "lock_unavailable", "writes": 0}
-    try:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        except OSError:
-            return {"status": "rejected", "reason": "lock_unavailable", "writes": 0}
-        with closing(sqlite3.connect(path, timeout=5)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                prior = db.execute(
-                    "SELECT state,executor_id FROM recovery_execution_claims WHERE dispatch=?",
-                    (dispatch,),
-                ).fetchone()
-                if prior is not None:
-                    db.execute("ROLLBACK")
-                    return {
-                        "status": "rejected",
-                        "reason": "duplicate_dispatch",
-                        "prior_state": prior[0],
-                        "executor_id": prior[1],
-                        "writes": 0,
-                    }
-
-                current_gen = _current_generation(db, incident)
-                if current_gen is None:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "unknown_incident", "writes": 0}
-                if current_gen != generation:
-                    db.execute("ROLLBACK")
-                    return {
-                        "status": "rejected",
-                        "reason": "superseded_generation",
-                        "current_generation": current_gen,
-                        "writes": 0,
-                    }
-
-                row = db.execute(
-                    """SELECT target,incident,generation,state FROM recovery_reservations
-                       WHERE dispatch=?""",
-                    (dispatch,),
-                ).fetchone()
-                if row is None:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "missing_reservation", "writes": 0}
-                res_target, res_incident, res_generation, res_state = row
-                # Staging uses admitted; production ledger uses claimed after history fencing.
-                if res_state not in ("admitted", "claimed"):
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": f"not_admitted:{res_state}", "writes": 0}
-                if res_target != target or res_incident != incident or res_generation != generation:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "reservation_mismatch", "writes": 0}
-
-                # Fence must be active, exact, and the current max token for the target.
-                # Production may only have recovery_reservation_history; materialize platform_fences.
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_fences'"
-                ).fetchone() is None:
-                    db.execute(
-                        """CREATE TABLE platform_fences(
-                            token INTEGER PRIMARY KEY, dispatch TEXT NOT NULL, target TEXT NOT NULL,
-                            owner TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL,
-                            incident TEXT NOT NULL, generation INTEGER NOT NULL
-                        )"""
-                    )
-                if db.execute(
-                    """SELECT 1 FROM platform_fences
-                       WHERE dispatch=? AND target=? AND incident=? AND generation=? AND token=?""",
-                    (dispatch, target, incident, generation, fence_token),
-                ).fetchone() is None:
-                    hist = None
-                    if db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
-                    ).fetchone():
-                        hist = db.execute(
-                            """SELECT 1 FROM recovery_reservation_history
-                               WHERE seq=? AND dispatch=? AND target=? AND incident=? AND generation=?
-                                 AND state='claimed'""",
-                            (fence_token, dispatch, target, incident, generation),
+        with _execution_claim_file_lock(path):
+                with closing(sqlite3.connect(path, timeout=5)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        prior = db.execute(
+                            "SELECT state,executor_id FROM recovery_execution_claims WHERE dispatch=?",
+                            (dispatch,),
                         ).fetchone()
-                    if hist is None:
-                        db.execute("ROLLBACK")
-                        return {"status": "rejected", "reason": "stale_or_missing_fence", "writes": 0}
-                    db.execute(
-                        """INSERT INTO platform_fences
-                           (token,dispatch,target,owner,scope,state,incident,generation)
-                           VALUES (?,?,?,?,?,?,?,?)""",
-                        (
-                            fence_token,
-                            dispatch,
-                            target,
-                            "production-history",
-                            "single_target",
-                            "active",
-                            incident,
-                            generation,
-                        ),
-                    )
-                fence = db.execute(
-                    """SELECT token,owner,scope,state FROM platform_fences
-                       WHERE dispatch=? AND target=? AND incident=? AND generation=?
-                         AND token=? AND state='active'""",
-                    (dispatch, target, incident, generation, fence_token),
-                ).fetchone()
-                if fence is None:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "stale_or_missing_fence", "writes": 0}
-                token_v, owner, scope, fence_state = fence
-                if not isinstance(owner, str) or not isinstance(scope, str) or fence_state != "active":
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "invalid_fence_binding", "writes": 0}
-                max_token = db.execute(
-                    "SELECT MAX(token) FROM platform_fences WHERE target=?",
-                    (target,),
-                ).fetchone()[0]
-                if max_token != token_v:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "fence_not_current", "writes": 0}
+                        if prior is not None:
+                            db.execute("ROLLBACK")
+                            return {
+                                "status": "rejected",
+                                "reason": "duplicate_dispatch",
+                                "prior_state": prior[0],
+                                "executor_id": prior[1],
+                                "writes": 0,
+                            }
 
-                case = db.execute(
-                    "SELECT phase,grafana,attempts FROM resolver_cases WHERE id=? AND generation=?",
-                    (incident, generation),
-                ).fetchone()
-                if case is None:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "unknown_incident", "writes": 0}
-                phase, grafana, attempts = case
-                if phase not in ("dispatching", "awaiting_approval", "verifying"):
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": f"incident_phase:{phase}", "writes": 0}
-                if grafana not in ("firing", "pending"):
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "incident_not_firing", "writes": 0}
-                if type(attempts) is not int or attempts < 1:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "invalid_attempts", "writes": 0}
+                        current_gen = _current_generation(db, incident)
+                        if current_gen is None:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "unknown_incident", "writes": 0}
+                        if current_gen != generation:
+                            db.execute("ROLLBACK")
+                            return {
+                                "status": "rejected",
+                                "reason": "superseded_generation",
+                                "current_generation": current_gen,
+                                "writes": 0,
+                            }
 
-                conflict = db.execute(
-                    f"""SELECT dispatch,state FROM recovery_reservations
-                        WHERE target=? AND dispatch<>?
-                          AND state IN ({",".join("?" for _ in UNRESOLVED_RESERVATION_STATES)})
-                        LIMIT 1""",
-                    (target, dispatch, *sorted(UNRESOLVED_RESERVATION_STATES)),
-                ).fetchone()
-                if conflict is not None:
-                    db.execute("ROLLBACK")
-                    return {
-                        "status": "rejected",
-                        "reason": "conflicting_reservation",
-                        "other_dispatch": conflict[0],
-                        "other_state": conflict[1],
-                        "writes": 0,
-                    }
+                        row = db.execute(
+                            """SELECT target,incident,generation,state FROM recovery_reservations
+                               WHERE dispatch=?""",
+                            (dispatch,),
+                        ).fetchone()
+                        if row is None:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "missing_reservation", "writes": 0}
+                        res_target, res_incident, res_generation, res_state = row
+                        # Staging uses admitted; production ledger uses claimed after history fencing.
+                        if res_state not in ("admitted", "claimed"):
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": f"not_admitted:{res_state}", "writes": 0}
+                        if res_target != target or res_incident != incident or res_generation != generation:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "reservation_mismatch", "writes": 0}
 
-                changed = db.execute(
-                    """UPDATE recovery_reservations
-                       SET state='executing'
-                       WHERE dispatch=? AND state IN ('admitted','claimed')
-                         AND incident=? AND generation=? AND target=?""",
-                    (dispatch, incident, generation, target),
-                ).rowcount
-                if changed != 1:
-                    db.execute("ROLLBACK")
-                    return {"status": "rejected", "reason": "cas_lost", "writes": 0}
+                        # Fence must be active, exact, and the current max token for the target.
+                        # Production may only have recovery_reservation_history; materialize platform_fences.
+                        if db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_fences'"
+                        ).fetchone() is None:
+                            db.execute(
+                                """CREATE TABLE platform_fences(
+                                    token INTEGER PRIMARY KEY, dispatch TEXT NOT NULL, target TEXT NOT NULL,
+                                    owner TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL,
+                                    incident TEXT NOT NULL, generation INTEGER NOT NULL
+                                )"""
+                            )
+                        if db.execute(
+                            """SELECT 1 FROM platform_fences
+                               WHERE dispatch=? AND target=? AND incident=? AND generation=? AND token=?""",
+                            (dispatch, target, incident, generation, fence_token),
+                        ).fetchone() is None:
+                            hist = None
+                            if db.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+                            ).fetchone():
+                                hist = db.execute(
+                                    """SELECT 1 FROM recovery_reservation_history
+                                       WHERE seq=? AND dispatch=? AND target=? AND incident=? AND generation=?
+                                         AND state='claimed'""",
+                                    (fence_token, dispatch, target, incident, generation),
+                                ).fetchone()
+                            if hist is None:
+                                db.execute("ROLLBACK")
+                                return {"status": "rejected", "reason": "stale_or_missing_fence", "writes": 0}
+                            db.execute(
+                                """INSERT INTO platform_fences
+                                   (token,dispatch,target,owner,scope,state,incident,generation)
+                                   VALUES (?,?,?,?,?,?,?,?)""",
+                                (
+                                    fence_token,
+                                    dispatch,
+                                    target,
+                                    "production-history",
+                                    "single_target",
+                                    "active",
+                                    incident,
+                                    generation,
+                                ),
+                            )
+                        fence = db.execute(
+                            """SELECT token,owner,scope,state FROM platform_fences
+                               WHERE dispatch=? AND target=? AND incident=? AND generation=?
+                                 AND token=? AND state='active'""",
+                            (dispatch, target, incident, generation, fence_token),
+                        ).fetchone()
+                        if fence is None:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "stale_or_missing_fence", "writes": 0}
+                        token_v, owner, scope, fence_state = fence
+                        if not isinstance(owner, str) or not isinstance(scope, str) or fence_state != "active":
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "invalid_fence_binding", "writes": 0}
+                        max_token = db.execute(
+                            "SELECT MAX(token) FROM platform_fences WHERE target=?",
+                            (target,),
+                        ).fetchone()[0]
+                        if max_token != token_v:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "fence_not_current", "writes": 0}
 
-                db.execute(
-                    """INSERT INTO recovery_execution_claims
-                       (dispatch,incident,generation,target,fence_token,executor_id,operation,
-                        before_state,policy_version,state,observed)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        dispatch,
-                        incident,
-                        generation,
-                        target,
-                        fence_token,
-                        executor,
-                        operation,
-                        before_blob,
-                        policy_version,
-                        "executing",
-                        stamp,
-                    ),
-                )
-                db.execute(
-                    """INSERT INTO recovery_execution_journal(dispatch,state,observed,detail)
-                       VALUES (?,?,?,?)""",
-                    (
-                        dispatch,
-                        "executing",
-                        stamp,
-                        json.dumps({"executor_id": executor, "fence_token": fence_token}, sort_keys=True),
-                    ),
-                )
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
-                ).fetchone():
-                    db.execute(
-                        """INSERT INTO recovery_reservation_history
-                           (target,incident,generation,dispatch,state,observed)
-                           VALUES (?,?,?,?,?,?)""",
-                        (target, incident, generation, dispatch, "executing", stamp),
-                    )
-                db.execute(
-                    "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
-                    ("executing", incident, generation),
-                )
-                db.commit()
-            except Exception:
-                try:
-                    db.execute("ROLLBACK")
-                except Exception:
-                    pass
-                return {"status": "rejected", "reason": "claim_exception", "writes": 0}
+                        case = db.execute(
+                            "SELECT phase,grafana,attempts FROM resolver_cases WHERE id=? AND generation=?",
+                            (incident, generation),
+                        ).fetchone()
+                        if case is None:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "unknown_incident", "writes": 0}
+                        phase, grafana, attempts = case
+                        if phase not in ("dispatching", "awaiting_approval", "verifying"):
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": f"incident_phase:{phase}", "writes": 0}
+                        if grafana not in ("firing", "pending"):
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "incident_not_firing", "writes": 0}
+                        if type(attempts) is not int or attempts < 1:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "invalid_attempts", "writes": 0}
 
-        return {
-            "status": "claimed",
-            "dispatch": dispatch,
-            "incident": incident,
-            "generation": generation,
-            "target": target,
-            "fence_token": fence_token,
-            "executor_id": executor,
-            "operation": operation,
-            "policy_version": policy_version,
-            "observed": stamp,
-            "writes": 0,
-        }
-    finally:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-        lock_file.close()
+                        conflict = db.execute(
+                            f"""SELECT dispatch,state FROM recovery_reservations
+                                WHERE target=? AND dispatch<>?
+                                  AND state IN ({",".join("?" for _ in UNRESOLVED_RESERVATION_STATES)})
+                                LIMIT 1""",
+                            (target, dispatch, *sorted(UNRESOLVED_RESERVATION_STATES)),
+                        ).fetchone()
+                        if conflict is not None:
+                            db.execute("ROLLBACK")
+                            return {
+                                "status": "rejected",
+                                "reason": "conflicting_reservation",
+                                "other_dispatch": conflict[0],
+                                "other_state": conflict[1],
+                                "writes": 0,
+                            }
+
+                        changed = db.execute(
+                            """UPDATE recovery_reservations
+                               SET state='executing'
+                               WHERE dispatch=? AND state IN ('admitted','claimed')
+                                 AND incident=? AND generation=? AND target=?""",
+                            (dispatch, incident, generation, target),
+                        ).rowcount
+                        if changed != 1:
+                            db.execute("ROLLBACK")
+                            return {"status": "rejected", "reason": "cas_lost", "writes": 0}
+
+                        db.execute(
+                            """INSERT INTO recovery_execution_claims
+                               (dispatch,incident,generation,target,fence_token,executor_id,operation,
+                                before_state,policy_version,state,observed)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                            (
+                                dispatch,
+                                incident,
+                                generation,
+                                target,
+                                fence_token,
+                                executor,
+                                operation,
+                                before_blob,
+                                policy_version,
+                                "executing",
+                                stamp,
+                            ),
+                        )
+                        db.execute(
+                            """INSERT INTO recovery_execution_journal(dispatch,state,observed,detail)
+                               VALUES (?,?,?,?)""",
+                            (
+                                dispatch,
+                                "executing",
+                                stamp,
+                                json.dumps({"executor_id": executor, "fence_token": fence_token}, sort_keys=True),
+                            ),
+                        )
+                        if db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'"
+                        ).fetchone():
+                            db.execute(
+                                """INSERT INTO recovery_reservation_history
+                                   (target,incident,generation,dispatch,state,observed)
+                                   VALUES (?,?,?,?,?,?)""",
+                                (target, incident, generation, dispatch, "executing", stamp),
+                            )
+                        db.execute(
+                            "UPDATE resolver_cases SET phase=? WHERE id=? AND generation=?",
+                            ("executing", incident, generation),
+                        )
+                        db.commit()
+                    except Exception:
+                        try:
+                            db.execute("ROLLBACK")
+                        except Exception:
+                            pass
+                        return {"status": "rejected", "reason": "claim_exception", "writes": 0}
+
+                return {
+                    "status": "claimed",
+                    "dispatch": dispatch,
+                    "incident": incident,
+                    "generation": generation,
+                    "target": target,
+                    "fence_token": fence_token,
+                    "executor_id": executor,
+                    "operation": operation,
+                    "policy_version": policy_version,
+                    "observed": stamp,
+                    "writes": 0,
+                }
+    except RuntimeError as exc:
+        if str(exc) == "lock_unavailable":
+            return {"status": "rejected", "reason": "lock_unavailable", "writes": 0}
+        raise
+
 
 
 def mark_execution_verifying(
