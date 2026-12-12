@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.37",
-  "commit": "704cca26348b33270ff5172c7acb480d9e24b67c",
+  "commit": "3d1af0bf81e1b033b6acd4eac7e797c7eca83182",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.37-704cca26348b 704cca26348b33270ff5172c7acb480d9e24b67c -m \"InfraOps AI RC 2.37 704cca26348b33270ff5172c7acb480d9e24b67c\""
+    "tag_instruction": "git tag -s rc-2.37-3d1af0bf81e1 3d1af0bf81e1b033b6acd4eac7e797c7eca83182 -m \"InfraOps AI RC 2.37 3d1af0bf81e1b033b6acd4eac7e797c7eca83182\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -76,8 +76,8 @@
       "version": "2.34"
     },
     "upgrades/upgrade-infraops-v235.py": {
-      "sha256": "b696b8bc158e1aff81c6ad59853e70dfeaec5b10dc84acd7c291feab20bd3455",
-      "bytes": 83149,
+      "sha256": "4ef8558017765ebc388b05a5bb0ff7776890b00dd364c03b054f0e9e41352dad",
+      "bytes": 84988,
       "version": "2.35"
     },
     "upgrades/upgrade-infraops-v236.py": {
@@ -93,7 +93,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "885db9808a3aeaa7eae18ea792249e58c51d06581bea9fbdf4446c4d81adfb44",
+      "sha256": "f51e985f26648031db0de25b2fca03c1eb694e07a1f0de12cffa8255cfdb9aab",
       "bytes": 2557
     },
     "deploy/install.sh": {
@@ -149,7 +149,7 @@
       "bytes": 276
     }
   },
-  "package_sha256": "19d3bc5b49dcff4f69154cfc408587ba900ae0a08dc7be96bcd417953221f8bc",
+  "package_sha256": "ef7cf43f178cb4c1ff63b649ffbbd16d3118c4d6e0ea31848e16b00ccae09a89",
   "dependencies": {
     "requirements_integrations": "8eca6b9f1e0ee2ab24c75a8087e2d02b8fff1b9abd5c5ce733735cde7a3f70a2",
     "requirements_integrations_lock": "55e755020abb1dbe7370f6dee2f01349a90ae4fe3850a9407137a3d3a45e0eff"
