@@ -3,7 +3,8 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Feature tip CI:** green @ `ce0ac0c` (11/11)  
+**Feature tip CI:** green @ `ce0ac0c` (11/11); FR-13…15 polish tip `3fb64af` awaiting CI  
+**Checksum bind:** `deploy/release-checksums.json` → content tip `96b0637`  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-12 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -19,8 +20,9 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | Draft PR ready for operator review? | **Yes** — feature surface + evidence docs landed |
 | Production merge ready? | **No** — freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** |
-| Tip SHA for feature slice (CI green) | `ce0ac0c7d9f777d1f354f54b9701442890ad4ede` |
-| Final tip after FR-13…15 polish | *set after this push greens* |
+| Tip SHA for prior feature slice (CI green) | `ce0ac0c7d9f777d1f354f54b9701442890ad4ede` |
+| Tip SHA after FR-13…15 polish + checksum bind | `3fb64afe76d5cad3665449f08943c2919c42fca4` |
+| Content tip recorded in release-checksums | `96b0637fa842bbf61bd988a0c8a863184007604c` |
 
 ## Complete vs residual (release-scoped)
 

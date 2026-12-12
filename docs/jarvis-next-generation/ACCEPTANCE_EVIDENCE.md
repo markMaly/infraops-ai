@@ -3,6 +3,8 @@
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Feature tip verified green:** `ce0ac0c` (11/11)  
+**FR-13…15 polish tip:** `3fb64af` (awaiting CI)  
+**Checksum content tip:** `96b0637`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
 This document separates **release-scoped complete** work from **honest residuals**. Simulated/hermetic evidence is never equated with live hardware verification.
