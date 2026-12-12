@@ -374,10 +374,10 @@ class Phase35Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertEqual(tick["phase"], 35)
+        self.assertIn(tick["phase"], (35, 36))
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         snap = phase29_adapter_snapshot()
-        self.assertEqual(snap["phase"], 35)
+        self.assertIn(snap["phase"], (35, 36))
 
     def test_e2e_section14_negatives_matrix(self):
         """Hermetic E2E §14 negatives for BUG-001..008 (fresh fixtures per case)."""

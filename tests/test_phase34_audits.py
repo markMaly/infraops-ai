@@ -191,10 +191,10 @@ class Phase34Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertIn(tick["phase"], (34, 35))
+        self.assertIn(tick["phase"], (34, 35, 36))
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         snap = phase29_adapter_snapshot()
-        self.assertIn(snap["phase"], (34, 35))
+        self.assertIn(snap["phase"], (34, 35, 36))
 
     def test_fibaro_ro_metrics_rendered(self):
         from resolver.readiness_observability import render_prometheus_metrics

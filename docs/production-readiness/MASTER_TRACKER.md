@@ -9,10 +9,11 @@ Phase XVIII audited HEAD: `4c19850566b90b83a3682fa70e9b070530d1d1de`
 Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`  
 Phase XXIII start HEAD: `65d52c84fd75ec19e6174daa7d859832b692091d`  
 Phase XXIV audited HEAD: `9a198e4eec936b284f5662f8fd11a38296b4c511`  
-Updated: 2026-12-10 (Phase XXX real collectors + authoritative WAN/DNS + worker engine handoff; STOP for NUC/physical/registry)
+Updated: 2026-12-12 (Phase XXXVI architecture scaffolding + freeze/lifecycle/catalog gates; STOP for NUC/physical/registry)
 
 | Milestone | Task ID | Priority | Description | Implementation | Tests | Acceptance | Changed files | Commit SHA | CI | Dependencies | Blockers | Next action |
 |-----------|---------|----------|-------------|----------------|-------|------------|---------------|------------|----|--------------|----------|-------------|
+| GP1.0 | PR36-ARCH | P0 | Clean architecture façade, lifecycle, catalog, freeze CI | Implemented | Done | Pending tip CI | resolver/architecture + canonical facades + tests | pending | Pending | PR35 | physical/NUC | Resolver CI |
 | GP1.0 | PR30-CORE | P0 | Real collectors + WAN/DNS admission + engine handoff | Implemented | Done | Pending tip CI | production_adapter_runtime + guards + phase29 tick | pending | Pending | PR29 | physical/NUC | Resolver CI |
 | GP1.0 | PR24-RT | P0 | Phase XXIV integrate XXIII into runtime | Implemented | Done | Pending tip CI | phase24_runtime_integration + contracts + tests | pending | Pending | PR23 | physical/NUC | Resolver CI |
 | GP1.0 | PR23-CORE | P0 | Phase XXIII remaining software 1–11 | Implemented | Done | Tip `e4a7173` 15/15 | phase23_* + adapters + readiness/UI | `e4a7173` | PASS | — | physical/NUC | Keep |

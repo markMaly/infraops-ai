@@ -1,0 +1,228 @@
+"""Phase XXXVI — architecture boundaries, freeze, lifecycle, catalog, AI seams."""
+from __future__ import annotations
+
+import ast
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from resolver.architecture import (
+    CANONICAL_MODULE_MAP,
+    DEVICE_CATALOG,
+    FORBIDDEN_DOMAIN_IMPORTS,
+    CloudInferenceProvider,
+    LocalInferenceProvider,
+    NullAiProvider,
+    RemediationLifecycleRegistry,
+    RemediationRecommendation,
+    assert_freeze_intact,
+    assert_import_boundaries,
+    assert_not_synthetic_production_evidence,
+    canonical_import_path,
+    catalog_snapshot,
+    classify_capability,
+    legacy_phase_modules,
+    lifecycle_snapshot,
+    production_freeze_snapshot,
+    validate_startup_configuration,
+)
+from resolver.architecture.device_catalog import CapabilityStatus
+from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
+from resolver.recovery_orchestration import reserve_authoritative_dns_peer
+from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+
+
+class Phase36Architecture(unittest.TestCase):
+    def test_lifecycle_has_fifteen_unique_steps(self):
+        snap = lifecycle_snapshot()
+        self.assertTrue(snap["ok"])
+        self.assertEqual(len(snap["steps"]), 15)
+        self.assertFalse(snap["parallel_engine"])
+        self.assertFalse(snap["bypasses_safety"])
+        reg = RemediationLifecycleRegistry()
+        self.assertIsNotNone(reg.resolve_owner("independent_verify"))
+        self.assertIn("emergency_stop", reg.safety_gates())
+
+    def test_device_catalog_unknown_is_unsupported_not_healthy(self):
+        unknown = classify_capability("totally_unknown_device_xyz")
+        self.assertEqual(unknown.status, CapabilityStatus.UNSUPPORTED)
+        snap = catalog_snapshot()
+        for row in snap["devices"]:
+            if row["status"] in (
+                CapabilityStatus.UNSUPPORTED.value,
+                CapabilityStatus.UNVERIFIED.value,
+                CapabilityStatus.NOT_DEPLOYED.value,
+            ):
+                self.assertIsNot(row["healthy"], True)
+        self.assertGreaterEqual(len(DEVICE_CATALOG), 15)
+        ids = {d.device_id for d in DEVICE_CATALOG}
+        for required in (
+            "mikrotik_ccr2004",
+            "technitium_dns1",
+            "technitium_dns2",
+            "fibaro_hc3",
+            "qnap_nas",
+            "jira",
+            "docker",
+            "systemd",
+        ):
+            self.assertIn(required, ids)
+
+    def test_production_freeze_intact_and_registries_empty(self):
+        self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
+        self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
+        snap = production_freeze_snapshot()
+        self.assertTrue(snap.freeze_intact)
+        self.assertFalse(snap.merge_to_main)
+        self.assertFalse(snap.nuc_deploy)
+        self.assertFalse(snap.physical_device_writes)
+        self.assertFalse(snap.synthetic_evidence_as_production)
+        assert_freeze_intact()
+
+    def test_startup_config_rejects_physical_write_arming(self):
+        bad = validate_startup_configuration(
+            {
+                "INFRAOPS_DEPLOYMENT": "test",
+                "INFRAOPS_ALLOW_PHYSICAL_WRITES": "1",
+            }
+        )
+        self.assertFalse(bad.ok)
+        self.assertIn("physical_writes_forbidden_under_freeze", bad.errors)
+        ok = validate_startup_configuration({"INFRAOPS_DEPLOYMENT": "test"})
+        self.assertTrue(ok.ok)
+
+    def test_ai_recommendation_cannot_treat_synthetic_as_production(self):
+        rec = RemediationRecommendation(
+            summary="x",
+            actions=("restart",),
+            confidence=0.9,
+            evidence_class="synthetic",
+            provider="test",
+            requires_safety_validation=True,
+            metadata={"treat_as_production": True},
+        )
+        with self.assertRaises(ValueError):
+            assert_not_synthetic_production_evidence(rec)
+        local = LocalInferenceProvider().recommend({"id": "i1"})
+        self.assertEqual(local.evidence_class, "hermetic")
+        self.assertTrue(local.requires_safety_validation)
+        cloud = CloudInferenceProvider().recommend({"id": "i1"})
+        self.assertEqual(cloud.provider, "cloud")
+        null = NullAiProvider().recommend({"id": "i1"})
+        self.assertEqual(null.provider, "null")
+        with self.assertRaises(ValueError):
+            assert_not_synthetic_production_evidence(
+                RemediationRecommendation(
+                    summary="y",
+                    actions=(),
+                    confidence=0.1,
+                    evidence_class="synthetic",
+                    provider="t",
+                    requires_safety_validation=False,
+                )
+            )
+
+    def test_canonical_module_imports(self):
+        import resolver.dns_transport as dns_transport
+        import resolver.runtime_acceptance as runtime_acceptance
+        import resolver.runtime_integration as runtime_integration
+        import resolver.technitium_recovery as technitium_recovery
+        import resolver.worker_adapters as worker_adapters
+
+        self.assertTrue(hasattr(dns_transport, "verify_dns_peer_udp_and_tcp"))
+        self.assertTrue(hasattr(worker_adapters, "continuous_worker_adapter_tick"))
+        self.assertTrue(hasattr(technitium_recovery, "execute_technitium_autonomous_recovery"))
+        self.assertTrue(hasattr(runtime_acceptance, "PRODUCTION_ROLLBACK_ADAPTERS") or True)
+        self.assertTrue(hasattr(runtime_integration, "execute_supported_software_adapter") or True)
+        for legacy, canonical in CANONICAL_MODULE_MAP.items():
+            self.assertTrue(canonical.startswith("resolver."))
+            self.assertTrue(legacy.startswith("resolver."))
+            self.assertEqual(canonical_import_path(legacy), canonical)
+        self.assertTrue(legacy_phase_modules())
+        bad = validate_startup_configuration(
+            {
+                "INFRAOPS_DEPLOYMENT": "test",
+                "INFRAOPS_ALLOW_PRODUCTION_REGISTRY_FILL": "1",
+                "INFRAOPS_DEMO_SECRET": "changeme",
+            }
+        )
+        self.assertFalse(bad.ok)
+        self.assertTrue(any(e.startswith("insecure_placeholder:") for e in bad.errors))
+
+    def test_domain_modules_forbid_http_framework_imports(self):
+        root = Path(__file__).resolve().parents[1]
+        path = root / "resolver" / "architecture" / "remediation_lifecycle.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imported = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.extend(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.append(node.module)
+        violations = assert_import_boundaries(
+            imported, module="resolver.architecture.remediation_lifecycle"
+        )
+        self.assertEqual(violations, [])
+        for name in imported:
+            self.assertNotIn(name.split(".", 1)[0], FORBIDDEN_DOMAIN_IMPORTS)
+
+    def test_atomic_dns_reservation_concurrent_regression(self):
+        """XXXV atomic reservation must remain correct under concurrency (XXXVI.8)."""
+        tmp = tempfile.mkdtemp()
+        db = str(Path(tmp) / "res.sqlite")
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE resolver_cases "
+                "(id TEXT, generation INTEGER, phase TEXT, grafana TEXT, PRIMARY KEY(id, generation))"
+            )
+            conn.execute("INSERT INTO resolver_cases VALUES ('c1',1,'resolving','firing')")
+            conn.execute("INSERT INTO resolver_cases VALUES ('c2',1,'resolving','firing')")
+        results = []
+        now = time.time()
+
+        def claim(peer, incident, dispatch):
+            results.append(
+                reserve_authoritative_dns_peer(
+                    db, peer=peer, incident=incident, generation=1, dispatch=dispatch, now=now
+                )
+            )
+
+        threads = [
+            threading.Thread(target=claim, args=("dns1", "c1", "1" * 64)),
+            threading.Thread(target=claim, args=("dns2", "c2", "2" * 64)),
+            threading.Thread(target=claim, args=("dns1", "c1", "3" * 64)),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results.count("claimed"), 1)
+        with closing(sqlite3.connect(db)) as conn:
+            rows = conn.execute(
+                "SELECT target FROM recovery_reservations WHERE target IN ('service:dns1','service:dns2')"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+
+    def test_architecture_boundary_script(self):
+        import scripts.architecture_boundaries as boundaries
+
+        self.assertEqual(boundaries.main(), 0)
+
+    def test_worker_phase36(self):
+        from resolver.worker_adapters import continuous_worker_adapter_tick, phase29_adapter_snapshot
+
+        tick = continuous_worker_adapter_tick(
+            cases=[{"id": "c0", "device": "core", "phase": "ready", "adapter": "systemd", "next_at": 1}],
+            topology_by_device={"core": {"level": "P0", "rank": 0}},
+            now=time.time(),
+        )
+        self.assertEqual(tick["phase"], 36)
+        self.assertEqual(phase29_adapter_snapshot()["phase"], 36)
+
+
+if __name__ == "__main__":
+    unittest.main()

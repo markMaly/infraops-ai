@@ -1,4 +1,7 @@
-"""Phase XXXV Technitium autonomous recovery — real verifier + atomic DNS gates.
+"""Technitium autonomous recovery — real verifier + atomic DNS gates.
+
+Compatibility module retained for historical imports. New code should import
+``resolver.technitium_recovery`` (canonical name).
 
 Wires existing guard, Mode 1 software engine, DNS collectors, mandatory atomic
 authoritative DNS reservation, deferred ledger-bound verified finalize, settle
@@ -76,7 +79,7 @@ def _blocked(
         "step_catalog": technitium_autonomous_step_catalog(),
         "authorize_mutation": False,
         "production_registries_empty": registries_empty,
-        "phase": 35,
+        "phase": 36,
         "verified": False,
     }
     if admission is not None:
@@ -643,7 +646,7 @@ def execute_technitium_autonomous_recovery(
         "authorize_mutation": False,
         "production_registries_empty": registries_empty,
         "contract_target": TECHNITIUM_CONTRACT_TARGET,
-        "phase": 35,
+        "phase": 36,
         "ok_is_not_verified": True,
         "start_only": True,
         "both_dns_verify": True,

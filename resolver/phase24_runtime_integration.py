@@ -1,4 +1,7 @@
-"""Phase XXIV–XXVII production-facing recovery helpers (no synthetic authority).
+"""Production-facing recovery helpers (no synthetic authority).
+
+Compatibility module retained for historical imports and CI coverage gates.
+New code should import ``resolver.runtime_integration`` (canonical name).
 
 Uses existing enrollment, authoritative fencing, execution claims, software
 rollback contracts, Mode 1 registration, DNS transports, Jira sync hooks, and

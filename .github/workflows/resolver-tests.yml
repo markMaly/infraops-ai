@@ -31,6 +31,9 @@ jobs:
             echo "$tracked"
             exit 1
           fi
+      # Phase XXXVI: architecture boundaries + production freeze + lifecycle completeness.
+      - name: Architecture boundary enforcement
+        run: python3 scripts/architecture_boundaries.py
       - run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing
@@ -60,6 +63,10 @@ jobs:
           # Phase XXVII: topology priority + zero-touch deploy helpers.
           coverage report -m --fail-under=70 \
             --include='resolver/adapter_priority.py,scripts/zero_touch_deploy.py' \
+            | tee -a safety-critical-coverage.txt
+          # Phase XXXVI: architecture package (freeze/lifecycle/catalog/AI seams).
+          coverage report -m --fail-under=70 \
+            --include='resolver/architecture/*.py,scripts/architecture_boundaries.py' \
             | tee -a safety-critical-coverage.txt
       - if: always()
         name: Branch coverage report

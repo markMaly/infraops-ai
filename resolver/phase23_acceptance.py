@@ -1,4 +1,7 @@
-"""Phase XXIII software acceptance orchestration (hermetic, registries empty).
+"""Software acceptance orchestration (hermetic, registries empty).
+
+Compatibility module retained for historical imports and CI coverage gates.
+New code should import ``resolver.runtime_acceptance`` (canonical name).
 
 Implements remaining software surfaces without filling PRODUCTION_* or
 performing NUC/physical writes:

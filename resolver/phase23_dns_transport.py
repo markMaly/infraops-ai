@@ -1,4 +1,7 @@
-"""Phase XXIII: real UDP/TCP DNS peer verification for multi-step recovery.
+"""Real UDP/TCP DNS peer verification for multi-step recovery.
+
+Compatibility module retained for historical imports and CI coverage gates.
+New code should import ``resolver.dns_transport`` (canonical name).
 
 Spins an isolated DNS responder in-process and proves both UDP and TCP
 transports return the enrolled canary A record. Observation only — never

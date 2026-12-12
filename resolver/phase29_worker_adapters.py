@@ -1,8 +1,8 @@
 """Continuous-worker adapter surfaces — capability discovery + real collectors.
 
-Phase XXIX introduced this module; Phase XXX completes it by requiring real
-evidence for capability status and wiring existing collectors via
-``production_adapter_runtime``. Planner remains recommend-only.
+Compatibility module retained for historical imports and CI coverage gates.
+New code should import ``resolver.worker_adapters`` (canonical name).
+Planner remains recommend-only. PRODUCTION_* registries stay empty.
 """
 from __future__ import annotations
 
@@ -607,7 +607,7 @@ def continuous_worker_adapter_tick(
         ),
         "authority": "none",
         "automatic_write": False,
-        "phase": 35,
+        "phase": 36,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
     }
@@ -618,7 +618,7 @@ def phase29_adapter_snapshot() -> dict:
     base = adapter_priority_snapshot()
     from .operating_modes import CANONICAL_OPERATING_MODES
 
-    base["phase"] = 35
+    base["phase"] = 36
     base["worker_adapter_order"] = list(WORKER_ADAPTER_ORDER)
     base["worker_integrated"] = False  # True only when execution handoff exercised
     base["worker_integrated_requires_engine_handoff"] = True

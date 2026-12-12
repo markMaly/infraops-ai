@@ -397,7 +397,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
             "in_memory": False,
             "durable_ledger": True,
             "observed": stamp,
-            "phase": 35,
+            "phase": 36,
         }
     try:
         from .software_recovery_ledger import is_quarantined, latest_marker, open_existing_ledger
@@ -412,7 +412,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
                 "in_memory": False,
                 "durable_ledger": True,
                 "observed": stamp,
-                "phase": 35,
+                "phase": 36,
             }
         marker = latest_marker(ledger_database, dispatch, fence_database=fence_database)
         quarantined = is_quarantined(ledger_database, dispatch, fence_database=fence_database)
@@ -425,7 +425,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
             "in_memory": False,
             "durable_ledger": True,
             "observed": stamp,
-            "phase": 35,
+            "phase": 36,
         }
     except Exception as exc:
         return {
@@ -435,7 +435,7 @@ def durable_rollback_ownership_snapshot(ledger_database, *, dispatch, fence_data
             "in_memory": False,
             "durable_ledger": True,
             "observed": stamp,
-            "phase": 35,
+            "phase": 36,
         }
 
 
@@ -496,5 +496,5 @@ def reservation_lifecycle_snapshot(database, *, now=None):
         "in_memory": False,
         "durable_ledger": True,
         "observed": stamp,
-        "phase": 35,
+        "phase": 36,
     }

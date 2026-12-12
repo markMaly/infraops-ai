@@ -1137,8 +1137,28 @@ PHYSICAL_RECOVERY_CONTRACTS = {
     "qnap": {"operation":"plex_start","rpc":"full_auto_enrolled_maintenance","fencing":"host-helper-v1","rollback":False,"verification":"storage_and_independent_plex_health"},
 }
 
+
 def physical_recovery_capabilities():
     """Report compiled support, not device enrollment or authorization."""
-    return {kind:{**contract,"authority":"none","automatic_replay":False,
-                  "safe_multi_step_eligible":False,"requires_live_acceptance":True}
-            for kind,contract in PHYSICAL_RECOVERY_CONTRACTS.items()}
+    return {
+        kind: {
+            **contract,
+            "authority": "none",
+            "automatic_replay": False,
+            "safe_multi_step_eligible": False,
+            "requires_live_acceptance": True,
+        }
+        for kind, contract in PHYSICAL_RECOVERY_CONTRACTS.items()
+    }
+
+
+def extended_device_capability_snapshot():
+    """Phase XXXVI observational catalog overlay — never invents healthy unknowns."""
+    from .architecture.device_catalog import catalog_snapshot
+
+    return {
+        "contracts": physical_recovery_capabilities(),
+        "catalog": catalog_snapshot(),
+        "authority": "none",
+        "automatic_write": False,
+    }

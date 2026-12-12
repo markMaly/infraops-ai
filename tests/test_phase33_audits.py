@@ -291,7 +291,7 @@ class Phase33Audits(unittest.TestCase):
         snap = durable_rollback_ownership_snapshot(self.ledger_db, dispatch="a" * 64, fence_database=self.fence_db, now=self.now)
         self.assertFalse(snap["in_memory"])
         self.assertTrue(snap["durable_ledger"])
-        self.assertIn(snap["phase"], (34, 35))
+        self.assertIn(snap["phase"], (34, 35, 36))
 
     def test_real_transport_collector_contract(self):
         # Direct path (probe=None) requires canary; proves DNS1/2 transport surface.
@@ -314,12 +314,12 @@ class Phase33Audits(unittest.TestCase):
             topology_by_device={"core": {"level": "P0", "rank": 0}},
             now=self.now,
         )
-        self.assertIn(tick["phase"], (34, 35))
+        self.assertIn(tick["phase"], (34, 35, 36))
         self.assertEqual(tick["operating_mode"]["name"], "Autonomous")
         self.assertTrue(tick["jira_memory"]["hermetic_only"])
         self.assertFalse(tick["jira_memory"]["production_jira"])
         snap = phase29_adapter_snapshot()
-        self.assertIn(snap["phase"], (34, 35))
+        self.assertIn(snap["phase"], (34, 35, 36))
         self.assertEqual(operating_mode_name("mode3"), "Monitoring Only")
 
     def test_crash_mid_verify_reconcile_signal(self):
@@ -393,7 +393,7 @@ class Phase33Audits(unittest.TestCase):
     def test_e2e_matrix_catalog_and_flags(self):
         self.assertEqual(len(TECHNITIUM_AUTONOMOUS_STEPS), 21)
         out = self._exec(action="zone_wipe")
-        self.assertIn(out["phase"], (33, 34, 35))
+        self.assertIn(out["phase"], (33, 34, 35, 36))
         self.assertEqual(len(out["step_catalog"]), 21)
 
     def test_ui_mode_labels_present(self):
