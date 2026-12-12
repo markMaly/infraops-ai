@@ -2,7 +2,8 @@
 
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
-**Release PR:** draft (single PR; do not merge without operator authorization)  
+**Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
+**Tip CI:** green @ `f445fb0` (11/11)  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-12 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`
@@ -33,9 +34,9 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 |------|-------|--------|------------------|------------------|------------------|
 | FR-01 | Architecture & clean code | `in_progress` | `resolver/{domain,application,infrastructure,presentation,architecture}`, `scripts/architecture_boundaries.py`, `upgrades/migration_framework.py`, `resolver/domain/contracts/jarvis_api.py` | `test_migration_framework.py`, `test_jarvis_api_contracts.py` | Audit published; migration inventory; PHASE archive; typed API contracts at integration boundary |
 | FR-02 | Complete JARVIS UI redesign | `in_progress` | `ui/modules/ux-overhaul.js`, `ui/index.html` | Playwright E2E, `test_command_center_v238.py` | Strict-mode boot fixed; Overview answers five operational questions + incident timeline + build SHA |
-| FR-03 | Authentication & onboarding | `partial` | `resolver/admin_browser_auth.py`, `scripts/jarvis_admin_init.py` | `test_admin_browser_auth.py`, login UI contracts | Argon2id/session/CSRF/rate-limit present; guided integration setup polish remains |
-| FR-04 | Intelligent incident management | `partial` | incident/root_cause/Jira/learning modules | incident + staging acceptance | Extend correlation + human explanations; no parallel resolver |
-| FR-05 | Predictive monitoring | `partial` | `capacity_prediction.py`, WAN/DNS health | capacity / predictive tests | Telemetry-gated only; expand seasonal/UPS/Wi-Fi predictions |
+| FR-03 | Authentication & onboarding | `in_progress` | `admin_browser_auth.py`, guided Integrations wizard in `ux-overhaul.js` | auth tests + Playwright integrations | Session auth solid; interactive Connection wizard (choose→credentials→test→capabilities) |
+| FR-04 | Intelligent incident management | `in_progress` | `incident_explanations.py` + UI claim cards | `test_incident_explanations.py` | Human-readable Confirmed/Hypothesis/Unknown explanations; no parallel resolver |
+| FR-05 | Predictive monitoring | `in_progress` | `capacity_predictions.py` use case + contracts | `test_capacity_predictions_use_case.py` | Telemetry-gated forecasts; empty when disabled — never invented |
 | FR-06 | Dynamic infrastructure topology | `partial` | topology APIs, discovery, UI topology | topology + discovery tests | Bernolákovo/Malachov catalog; mark inferred links |
 | FR-07 | Autonomous network optimization | `partial` | WAN/adaptive routing, MikroTik adapters | WAN / network tests | Starlink preference + Teltonika failover; no unenrolled writes |
 | FR-08 | Infrastructure Digital Twin | `partial` | `desired_state.py`, simulation/change_impact | simulation tests | Observed vs desired; blast radius in UI |
@@ -69,6 +70,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-12 | Capability audit matrix imported; prioritize hybrid/assistant runtime wiring over new parallel modules. |
 | 2026-12-12 | `resolver_ai` calls Hybrid AI Engine via globals `hybrid_advisory_report` when injected (upgrade/tests); no `from resolver.` in runtime (artifact provenance). |
 | 2026-12-12 | Playwright Topology click scoped to `#main` to avoid nav vs tab strict-mode clash. |
+| 2026-12-12 | Tip CI green @ `f445fb0` (11/11). Continue FR-03…FR-15 on draft PR #19 only. |
 
 ## Commit plan (logical slices)
 

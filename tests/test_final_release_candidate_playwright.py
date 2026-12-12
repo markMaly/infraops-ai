@@ -157,7 +157,8 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         self._goto("integrations")
         expect(self.page.locator("#main")).to_contain_text("Connection wizard")
         expect(self.page.locator("#main")).to_contain_text("Integrations")
-        expect(self.page.locator("#main")).to_contain_text("Test Connection")
+        expect(self.page.locator("#main")).to_contain_text("Test connection")
+        expect(self.page.locator("#main")).to_contain_text("Guided integration setup")
         self._shot("desktop-integrations")
 
     def test_07_deployment_center_authorized_path(self):

@@ -98,6 +98,13 @@ class CommandCenterV238Tests(unittest.TestCase):
         self.assertIn("/capacity-predictions", MODULES_JS)
         self.assertIn("/hybrid-ai", MODULES_JS)
 
+    def test_guided_integration_wizard_and_incident_explanations(self):
+        self.assertIn("Guided integration setup", MODULES_JS)
+        self.assertIn("connectionStatusLabel", MODULES_JS)
+        self.assertIn("explainIncidentClaims", MODULES_JS)
+        self.assertIn("Why JARVIS decided this", MODULES_JS)
+        self.assertIn("Test connection", MODULES_JS)
+
 
 if __name__ == "__main__":
     unittest.main()

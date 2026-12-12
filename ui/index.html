@@ -134,6 +134,10 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 
 
 
+
+
+
+
 /* __UX_OVERHAUL_CSS__ */
 /* Production UI/UX overhaul — design tokens + reusable components */
 
@@ -290,6 +294,11 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
 .incident-timeline{margin:0;padding-left:1.2rem;display:grid;gap:10px}
 .incident-timeline li{padding-left:4px}
 .build-meta{font-family:var(--font-mono);font-size:.78rem;letter-spacing:.02em}
+.wizard-step.done{color:var(--status-healthy);border-color:color-mix(in oklab,var(--status-healthy) 55%,var(--line))}
+.wizard-body{display:grid;gap:12px;margin-top:8px}
+.wizard-caps{margin-top:8px}
+.claim-list{margin:8px 0 0;padding-left:1.1rem;display:grid;gap:6px}
+.claim-list li{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
 /* __UX_OVERHAUL_CSS_END__ */
 </style>
@@ -899,6 +908,10 @@ const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,inc
 
 
 
+
+
+
+
 /* __UX_OVERHAUL_JS__ */
 /* Production UI/UX overhaul — design system + workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
@@ -1474,10 +1487,17 @@ resolverIncidents=async function resolverIncidents(root){
    c.append(badge((item.event?.labels?.severity||item.severity||'unknown')+''),badge(p.replace(/_/g,' ')));
    c.append(phaseRail(p));
    c.append(el('p',item.resolver?.detail||item.summary||'No operator summary yet.','muted'));
-   if(item.root_cause_candidates?.length)c.append(el('p','Root cause candidates available','muted'),jsonDetails('Root cause',item.root_cause_candidates));
+   const explain=card('Why JARVIS decided this','Confirmed evidence vs hypothesis. Independent verification still required.');
+   const claims=explainIncidentClaims(item);
+   const ul=el('ul',undefined,'claim-list');
+   for(const claim of claims){
+    const li=el('li');li.append(statusBadge(claim.kind,claim.kind==='confirmed'?'healthy':(claim.kind==='hypothesis'?'warning':'unknown')),document.createTextNode(' '+claim.text));ul.append(li);
+   }
+   explain.append(ul);c.append(explain);
+   if(item.root_cause_candidates?.length)c.append(el('p','Root cause candidates (review only)','muted'),jsonDetails('Root cause evidence',item.root_cause_candidates));
    if(item.resolver){
-    c.append(el('p',`AI diagnosis / planning attempts: ${item.resolver.attempts} · Grafana: ${item.resolver.grafana}`));
-    c.append(jsonDetails('Evidence & journal',item.resolver_journal||[]));
+    c.append(el('p',`AI diagnosis / planning attempts: ${item.resolver.attempts??'—'} · Grafana: ${item.resolver.grafana||'not reported'}`));
+    if(item.resolver_journal?.length)c.append(jsonDetails('Evidence & journal',item.resolver_journal));
    }
    const blockers=item.blocker||item.blocked_reason||item.resolver?.blocked_reason;
    if(blockers)c.append(el('p','Blocked: '+blockers,'error'),el('p','Resolve the blocker, then retry from Automations or Approvals.','muted'));
@@ -1583,20 +1603,141 @@ automationPage=async function automationPage(root){
  snap.append(button('Pending approvals',()=>navigate('approvals')));
  root.append(snap);
 };
+function connectionStatusLabel(status){
+ const labels={
+  ok:'Connected',failed:'Authentication failed',not_enrolled:'Read-only / not enrolled',
+  not_configured:'Not configured',busy:'Busy',unverified:'Unverified',degraded:'Degraded',
+  remediation_ready:'Remediation ready',blocked:'Blocked'
+ };
+ return labels[status]|| (status?String(status):'Not configured');
+}
+function explainIncidentClaims(item){
+ const claims=[];
+ const alert=item?.event?.labels?.alertname||item?.summary||item?.id;
+ if(alert)claims.push({kind:'confirmed',text:'Observed alert: '+alert});
+ else claims.push({kind:'unknown',text:'Alert name unavailable.'});
+ if(item?.state)claims.push({kind:'confirmed',text:'Incident state: '+item.state});
+ const phase=item?.resolver?.phase; if(phase)claims.push({kind:'confirmed',text:'JARVIS phase: '+phase});
+ if(item?.resolver?.detail)claims.push({kind:'hypothesis',text:String(item.resolver.detail)});
+ const top=item?.root_cause_candidates?.[0];
+ if(top?.id)claims.push({kind:'hypothesis',text:`Leading root-cause candidate: ${top.id}${top.score!=null?' (score '+top.score+')':''} — verify independently.`});
+ const jira=item?.event?.labels?.jira||item?.jira?.key||item?.jira_key;
+ if(jira)claims.push({kind:'confirmed',text:'Linked Jira issue: '+jira});
+ if(item?.recurrence?.occurrences!=null)claims.push({kind:'confirmed',text:'Recurrence count: '+item.recurrence.occurrences+' observed episode(s).'});
+ return claims;
+}
 integrationsPage=async function integrationsPage(root){
  head(root,'Integrations','Guided credential workflows. Stored secrets are never returned to the browser.');
- const wizard=card('Connection wizard');
- wizard.append(
-  el('div',undefined,'wizard-steps'),
- );
- const steps=wizard.querySelector('.wizard-steps');
- for(const [i,label] of [['1','Choose integration'],['2','Enter credentials'],['3','Test connection'],['4','Capabilities']]){
-  const s=el('span',`${i}. ${label}`,'wizard-step');if(i==='1')s.classList.add('current');steps.append(s);
+ const wizard=card('Connection wizard','Guided integration setup. Administrator sessions only. Machine callers keep Bearer tokens — never paste them into this UI.');
+ const stepsHost=el('div',undefined,'wizard-steps');
+ const stepDefs=[['1','Choose integration'],['2','Enter credentials'],['3','Test connection'],['4','Capabilities']];
+ const stepNodes={};
+ for(const [i,label] of stepDefs){
+  const s=el('span',`${i}. ${label}`,'wizard-step');stepNodes[i]=s;stepsHost.append(s);
  }
+ function setStep(n){
+  for(const [i,node] of Object.entries(stepNodes)){
+   node.classList.toggle('current',i===String(n));
+   node.classList.toggle('done',Number(i)<n);
+  }
+ }
+ setStep(1);
+ const body=el('div',undefined,'wizard-body');
+ wizard.append(stepsHost,body);
  wizard.append(el('p','Statuses: Not configured · Connected · Degraded · Authentication failed · Read-only · Remediation ready · Blocked','muted'));
- wizard.append(el('p','Help for each field appears beside the form. Validate with Test Connection before relying on remediation.','muted'));
  root.append(wizard);
- await integrationSettings(root);
+ try{
+  const data=await request('/integrations');
+  const form=el('form',undefined,'stack');
+  const kind=el('select');kind.setAttribute('aria-label','Integration type');
+  const schemas=data.schemas||{};
+  for(const name of Object.keys(schemas))kind.append(new Option(name,name));
+  if(!kind.options.length){body.append(emptyState('No integration schemas enrolled on the server.'));return;}
+  const device=el('input');device.required=true;device.placeholder='Unique device name';device.setAttribute('aria-label','Device identity');
+  const endpoint=el('input');endpoint.required=true;endpoint.placeholder='https://device.example';endpoint.setAttribute('aria-label','Endpoint');
+  const fields=el('div',undefined,'stack');
+  const help=el('p','','muted');
+  let secrets={};
+  function rebuildFields(){
+   setStep(2);
+   fields.replaceChildren();secrets={};
+   const spec=schemas[kind.value]||{fields:[],help:''};
+   help.textContent=spec.help||'Enter credentials for this integration. Values are write-only.';
+   endpoint.placeholder=kind.value==='ssh'?'ssh://host:22':'https://host';
+   for(const name of (spec.fields||[])){
+    const input=el(name==='private_key'?'textarea':'input');
+    if(name!=='private_key')input.type=['username','email','project'].includes(name)?'text':'password';
+    input.autocomplete='off';input.required=true;input.setAttribute('aria-label',name);
+    secrets[name]=input;
+    const lab=el('label',name.replace(/_/g,' '));lab.append(input);fields.append(lab);
+   }
+  }
+  kind.addEventListener('change',rebuildFields);rebuildFields();
+  const save=el('button','Save profile','primary');save.type='submit';
+  const testBtn=el('button','Test connection');testBtn.type='button';
+  const statusLine=el('p','Connection not verified yet.','muted');
+  const caps=el('div',undefined,'wizard-caps');
+  form.append(
+   formField('Integration',kind),
+   formField('Device identity',device),
+   formField('Endpoint',endpoint),
+   fields,help,save,testBtn,statusLine,caps
+  );
+  form.addEventListener('submit',async e=>{
+   e.preventDefault();save.disabled=true;
+   try{
+    const credentials=Object.fromEntries(Object.entries(secrets).map(([k,v])=>[k,v.value]));
+    await request('/integrations',{action:'save',integration:kind.value,device:device.value,endpoint:endpoint.value,credentials});
+    for(const input of Object.values(secrets))input.value='';
+    toast('Integration saved. Run Test connection next.');
+    setStep(3);statusLine.textContent='Saved. Connection not verified.';
+   }catch(ex){toast(ex.message||'Unable to save integration.');}
+   finally{save.disabled=false;}
+  });
+  testBtn.addEventListener('click',async()=>{
+   if(!device.value){toast('Enter a device identity first.');return;}
+   testBtn.disabled=true;setStep(3);statusLine.textContent='Checking connection…';
+   try{
+    const result=await request('/integrations',{action:'test',integration:kind.value,device:device.value});
+    const label=connectionStatusLabel(result.status);
+    statusLine.replaceChildren(statusBadge(label,result.status==='ok'?'healthy':(result.status==='failed'?'failed':'warning')));
+    statusLine.append(document.createTextNode(Number.isFinite(result.checked_at)?' · '+new Date(result.checked_at*1000).toLocaleString():''));
+    setStep(4);
+    caps.replaceChildren(el('h3','Capabilities'),el('p',result.status==='ok'?'Connection evidence recorded. Remediation still requires enrollment and safety gates.':'Capabilities stay limited until connection succeeds.','muted'));
+   }catch(ex){
+    statusLine.replaceChildren(statusBadge('Connection check unavailable','unknown'));
+    caps.replaceChildren(emptyState('Connection test unavailable: '+(ex.message||ex)));
+   }finally{testBtn.disabled=false;}
+  });
+  body.append(form);
+  const profiles=card('Configured profiles','Secrets are never displayed after save.');
+  if(Array.isArray(data.profiles)&&data.profiles.length){
+   for(const p of data.profiles){
+    const line=el('div',undefined,'stack');
+    const st=p.connection?.status?connectionStatusLabel(p.connection.status):'Not configured';
+    line.append(el('p',`${p.integration} / ${p.device}`),statusBadge(st,p.connection?.status==='ok'?'healthy':'unknown'));
+    const retest=button('Test Connection',async()=>{
+     retest.disabled=true;
+     try{
+      const result=await request('/integrations',{action:'test',integration:p.integration,device:p.device});
+      toast(connectionStatusLabel(result.status));
+      await navigate('integrations');
+     }catch(ex){toast(ex.message||'Test failed');}
+     finally{retest.disabled=false;}
+    });
+    const remove=button('Delete profile',async()=>{
+     if(!confirm('Delete this credential profile?'))return;
+     try{await request('/integrations',{action:'delete',integration:p.integration,device:p.device});await navigate('integrations');}
+     catch(ex){toast(ex.message||'Unable to delete');}
+    },'danger');
+    line.append(retest,remove);profiles.append(line);
+   }
+  }else profiles.append(emptyState('No credential profiles configured yet.'));
+  root.append(profiles);
+  root.append(el('p','Browser sessions use HttpOnly cookies + CSRF. Machine integrations still use INFRAOPS_INTEGRATION_ADMIN_TOKEN — never store plaintext credentials in Git or frontend code.','muted'));
+ }catch(e){
+  body.replaceChildren(errorState('Integration settings unavailable: '+(e.message||e)));
+ }
 };
 async function deploymentPage(root){
  head(root,'Deployment Center','One authorized signed install path. Preflight stays inside deploy — no separate manual preflight.');
@@ -1875,6 +2016,10 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  const profile=document.getElementById('profile-button');
  if(profile&&jarvisUser)profile.textContent=jarvisUser;
 })();
+
+
+
+
 
 
 

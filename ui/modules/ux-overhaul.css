@@ -153,3 +153,8 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
 .incident-timeline{margin:0;padding-left:1.2rem;display:grid;gap:10px}
 .incident-timeline li{padding-left:4px}
 .build-meta{font-family:var(--font-mono);font-size:.78rem;letter-spacing:.02em}
+.wizard-step.done{color:var(--status-healthy);border-color:color-mix(in oklab,var(--status-healthy) 55%,var(--line))}
+.wizard-body{display:grid;gap:12px;margin-top:8px}
+.wizard-caps{margin-top:8px}
+.claim-list{margin:8px 0 0;padding-left:1.1rem;display:grid;gap:6px}
+.claim-list li{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
