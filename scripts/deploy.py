@@ -67,6 +67,10 @@ COMPOSE_SERVICE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
 COMPOSE_PROJECT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
 SYSTEMD_UNIT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service$')
 CONTAINER_ID_RE = re.compile(r'^[a-f0-9]{64}$')
+# Production NUC Compose agent uses unless-stopped so the container returns after reboot.
+# Deploy temporarily sets restart=no only while services are quiesced; restore afterwards.
+DOCKER_PERMANENT_RESTART_POLICY = 'unless-stopped'
+DOCKER_QUIESCENT_RESTART_POLICY = 'no'
 
 
 def run(argv, cwd=None, *, env=None, timeout=None):
@@ -177,41 +181,63 @@ def private_file(path):
 
 def validate_process_identity_entry(role, row):
 	if not isinstance(row, dict) or 'kind' not in row:
-		raise ValueError(f'process_identity.{role} invalid')
+		raise ValueError(
+			f'process_identity.{role} invalid: expected object with kind=systemd|docker, got {type(row).__name__}'
+		)
 	kind = row.get('kind')
 	if kind == 'systemd':
 		if set(row) != {'kind', 'unit'}:
-			raise ValueError(f'process_identity.{role} systemd fields invalid')
+			raise ValueError(
+				f'process_identity.{role} systemd fields invalid: allowed keys are kind,unit; got {sorted(row)}'
+			)
 		unit = row.get('unit')
 		if not isinstance(unit, str) or not SYSTEMD_UNIT_RE.fullmatch(unit) or 'REPLACE' in unit:
-			raise ValueError(f'Configure an actual process_identity.{role}.unit')
+			raise ValueError(
+				f'Configure process_identity.{role}.unit to an exact loaded systemd unit '
+				f'(production executor: infraops-executor-v24.service); got {unit!r}'
+			)
 		return row
 	if kind == 'docker':
 		allowed = {'kind', 'container_id', 'compose_service', 'compose_project'}
 		if not set(row) <= allowed or not {'kind', 'container_id', 'compose_service'} <= set(row):
-			raise ValueError(f'process_identity.{role} docker fields invalid')
+			raise ValueError(
+				f'process_identity.{role} docker fields invalid: require kind,container_id,compose_service '
+				f'(optional compose_project); got {sorted(row)}'
+			)
 		cid = row.get('container_id')
 		service = row.get('compose_service')
 		project = row.get('compose_project', 'infraops-ai')
 		if not isinstance(cid, str) or not CONTAINER_ID_RE.fullmatch(cid):
-			raise ValueError(f'process_identity.{role}.container_id must be exact 64-hex id')
+			raise ValueError(
+				f'process_identity.{role}.container_id must be the exact 64-hex Docker Id '
+				f'(not a mutable name); got {cid!r}'
+			)
 		if not isinstance(service, str) or not COMPOSE_SERVICE_RE.fullmatch(service) or 'REPLACE' in service:
-			raise ValueError(f'process_identity.{role}.compose_service invalid')
+			raise ValueError(
+				f'process_identity.{role}.compose_service invalid: production agent service is "agent"; got {service!r}'
+			)
 		if not isinstance(project, str) or not COMPOSE_PROJECT_RE.fullmatch(project) or 'REPLACE' in project:
-			raise ValueError(f'process_identity.{role}.compose_project invalid')
+			raise ValueError(
+				f'process_identity.{role}.compose_project invalid: production project is "infraops-ai"; got {project!r}'
+			)
 		return {
 			'kind': 'docker',
 			'container_id': cid,
 			'compose_service': service,
 			'compose_project': project,
 		}
-	raise ValueError('process_identity entries must be systemd units or docker compose services')
+	raise ValueError(
+		f'process_identity.{role}.kind unsupported: {kind!r}; use systemd (executor) or docker (Compose agent)'
+	)
 
 
 def validate_process_identity(config):
 	identity = config.get('process_identity')
 	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
-		raise ValueError('process_identity_agent_executor_required')
+		raise ValueError(
+			'process_identity_agent_executor_required: enroll both agent and executor '
+			'(production NUC: Docker Compose agent + infraops-executor-v24.service)'
+		)
 	normalized = {}
 	for role in ('agent', 'executor'):
 		normalized[role] = validate_process_identity_entry(role, identity[role])
@@ -239,10 +265,12 @@ def discover_production_host_facts(*, run_cmd=None):
 			).decode().strip()
 			parts = raw.split('|', 6)
 			if len(parts) != 7 or not CONTAINER_ID_RE.fullmatch(parts[0]):
-				raise ValueError('docker_inspect_invalid')
+				raise ValueError(
+					f'docker_inspect_invalid: container={name!r} expected Id|Status|Pid|RestartPolicy|service|project|mounts'
+				)
 			mounts = json.loads(parts[6])
 			if not isinstance(mounts, list):
-				raise ValueError('docker_mounts_invalid')
+				raise ValueError(f'docker_mounts_invalid: container={name!r} mounts JSON must be a list')
 			container = {
 				'container_id': parts[0],
 				'status': parts[1],
@@ -261,13 +289,27 @@ def discover_production_host_facts(*, run_cmd=None):
 			last_error = exc
 			continue
 	if container is None:
-		raise ValueError('docker_agent_container_unavailable:' + type(last_error).__name__ if last_error else 'missing')
-	if container['restart_policy'] != 'no':
-		raise ValueError('docker_restart_policy_must_be_no')
+		detail = type(last_error).__name__ if last_error else 'missing'
+		raise ValueError(
+			'docker_agent_container_unavailable: looked for infraops-ai-agent-1 then infraops-ai-agent; '
+			f'last_error={detail}. One-click deploy requires the Compose agent container on the NUC.'
+		)
+	if container['restart_policy'] != DOCKER_PERMANENT_RESTART_POLICY:
+		raise ValueError(
+			'docker_restart_policy_must_be_unless_stopped: '
+			f'observed={container["restart_policy"]!r} expected={DOCKER_PERMANENT_RESTART_POLICY!r} '
+			f'container={container["container_id"][:12]} name={container["name"]}. '
+			'Production Compose keeps unless-stopped so the agent starts after NUC reboot; '
+			'deploy temporarily sets restart=no only during quiescence and restores afterwards.'
+		)
 	if not COMPOSE_SERVICE_RE.fullmatch(container['compose_service']):
-		raise ValueError('compose_service_invalid')
+		raise ValueError(
+			f'compose_service_invalid: observed={container["compose_service"]!r}; production agent service is "agent"'
+		)
 	if not COMPOSE_PROJECT_RE.fullmatch(container['compose_project']):
-		raise ValueError('compose_project_invalid')
+		raise ValueError(
+			f'compose_project_invalid: observed={container["compose_project"]!r}; production project is "infraops-ai"'
+		)
 
 	agent_path = Path('/opt/infraops-ai/app.py')
 	database = Path('/opt/infraops-ai/data/history.db')
@@ -276,7 +318,10 @@ def discover_production_host_facts(*, run_cmd=None):
 	for path in (agent_path, database, executor_path, ledger):
 		info = path.lstat()
 		if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-			raise ValueError('host_artifact_invalid:' + str(path))
+			raise ValueError(
+				f'host_artifact_invalid: {path} must be a regular non-symlink file with one hard link '
+				'(NUC mixed layout under /opt/infraops-ai and /opt/infraops-executor)'
+			)
 
 	unit = 'infraops-executor-v24.service'
 	raw = runner(
@@ -285,7 +330,10 @@ def discover_production_host_facts(*, run_cmd=None):
 	).decode()
 	fields = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
 	if fields.get('Id') != unit or fields.get('LoadState') != 'loaded':
-		raise ValueError('executor_unit_unavailable')
+		raise ValueError(
+			f'executor_unit_unavailable: expected loaded unit {unit}; '
+			f'Id={fields.get("Id")!r} LoadState={fields.get("LoadState")!r}'
+		)
 
 	return {
 		'database_paths': [str(database)],
@@ -344,27 +392,37 @@ def load_config(path, *, host_facts=None, persist_migration=True, discover=True)
 	private_file(path)
 	config = json.loads(path.read_text(encoding='utf-8'))
 	if not isinstance(config, dict):
-		raise ValueError('Configuration must be a JSON object')
+		raise ValueError('Configuration must be a JSON object (see deploy/infraops-deploy.json.example)')
 	config, migrated = migrate_v233_deploy_config(config, host_facts=host_facts, discover=discover)
 	extra = set(config) - set(EXAMPLE)
 	missing = set(EXAMPLE) - set(config)
 	if extra or missing:
-		raise ValueError('Configuration fields must match --example-config')
+		raise ValueError(
+			'Configuration fields must match --example-config: '
+			f'missing={sorted(missing)} extra={sorted(extra)}'
+		)
 	for key in ('agent_path', 'executor_path', 'state_path', 'backup_root', 'command_cwd'):
 		value = config[key]
 		if not isinstance(value, str) or not Path(value).is_absolute() or 'REPLACE' in value:
-			raise ValueError(f'Configure an actual absolute {key}')
+			raise ValueError(
+				f'Configure an actual absolute {key} (NUC mixed layout uses '
+				f'/opt/infraops-ai and /opt/infraops-executor); got {value!r}'
+			)
 	for key in ('stop_commands', 'start_commands'):
 		rows = config[key]
 		if not isinstance(rows, list) or not rows:
-			raise ValueError(f'Configure {key}')
+			raise ValueError(f'Configure {key} as a nonempty list of argv arrays')
 		for row in rows:
 			if not isinstance(row, list) or not row or not all(isinstance(v, str) and v and 'REPLACE' not in v and '\x00' not in v for v in row):
 				raise ValueError(f'{key} must contain nonempty argv arrays, not shell strings')
 	parts = urllib.parse.urlsplit(config['health_url'])
 	if (parts.scheme != 'http' or parts.hostname not in ('127.0.0.1', 'localhost')
 			or parts.username is not None or parts.path != '/health' or parts.query or parts.fragment):
-		raise ValueError('health_url must be a loopback HTTP /health endpoint')
+		raise ValueError(
+			'health_url must be a loopback HTTP /health endpoint '
+			'(production: http://127.0.0.1:8090/health); '
+			f'got {config.get("health_url")!r}'
+		)
 	paths = [Path(config[k]).resolve() for k in ('agent_path', 'executor_path', 'state_path')]
 	if len(set(paths)) != 3:
 		raise ValueError('Agent, executor and state paths must differ')
@@ -790,16 +848,126 @@ def docker_mount_fingerprint(mounts):
 	return tuple(sorted(rows))
 
 
+def enrolled_docker_container_ids(config):
+	"""Exact Docker container IDs enrolled in process_identity (restart-policy owners).
+
+	Quiescence docker targets are verified separately by observe_quiescence; temporary
+	restart disable/restore follows process identity so systemd-only stacks are no-ops.
+	"""
+	ids = []
+	seen = set()
+	identity = config.get('process_identity') or {}
+	if not isinstance(identity, dict):
+		return ids
+	for role in ('agent', 'executor'):
+		row = identity.get(role)
+		if not isinstance(row, dict) or row.get('kind') != 'docker':
+			continue
+		cid = row.get('container_id')
+		if isinstance(cid, str) and CONTAINER_ID_RE.fullmatch(cid) and cid not in seen:
+			seen.add(cid)
+			ids.append(cid)
+	return ids
+
+
+def docker_update_restart_policy(container_id, policy, *, run_cmd=None, inspect=None):
+	"""Apply and verify a Docker HostConfig restart policy on one enrolled container."""
+	if not isinstance(container_id, str) or not CONTAINER_ID_RE.fullmatch(container_id):
+		raise ValueError(
+			f'docker_container_id_invalid: need exact 64-hex enrolled id; got {container_id!r}'
+		)
+	if policy not in (DOCKER_PERMANENT_RESTART_POLICY, DOCKER_QUIESCENT_RESTART_POLICY):
+		raise ValueError(
+			f'docker_restart_policy_unsupported: {policy!r}; '
+			f'allowed={DOCKER_PERMANENT_RESTART_POLICY!r}|{DOCKER_QUIESCENT_RESTART_POLICY!r}'
+		)
+	runner = run_cmd or run
+	inspect_fn = inspect or _docker_inspect_identity
+	try:
+		runner(
+			['/usr/bin/docker', 'update', f'--restart={policy}', '--', container_id],
+			timeout=30,
+		)
+	except subprocess.CalledProcessError as exc:
+		raise RuntimeError(
+			f'docker_update_restart_failed: container={container_id[:12]} policy={policy} '
+			f'exit={exc.returncode}'
+		) from None
+	observed = inspect_fn(container_id)
+	if observed['restart_policy'] != policy:
+		raise RuntimeError(
+			f'docker_restart_policy_not_applied: container={container_id[:12]} '
+			f'expected={policy!r} observed={observed["restart_policy"]!r}'
+		)
+	return observed
+
+
+def disable_docker_restarts_for_quiescence(config, *, run_cmd=None, inspect=None):
+	"""Temporarily set restart=no so stopped containers stay stopped during the deploy transaction."""
+	inspect_fn = inspect or _docker_inspect_identity
+	ids = enrolled_docker_container_ids(config)
+	if not ids:
+		return []
+	updated = []
+	for cid in ids:
+		observed = inspect_fn(cid)
+		if observed['restart_policy'] == DOCKER_QUIESCENT_RESTART_POLICY:
+			updated.append(cid)
+			continue
+		if observed['restart_policy'] != DOCKER_PERMANENT_RESTART_POLICY:
+			raise RuntimeError(
+				'docker_restart_policy_unexpected_before_quiescence: '
+				f'container={cid[:12]} observed={observed["restart_policy"]!r} '
+				f'expected={DOCKER_PERMANENT_RESTART_POLICY!r}'
+			)
+		docker_update_restart_policy(
+			cid, DOCKER_QUIESCENT_RESTART_POLICY, run_cmd=run_cmd, inspect=inspect_fn
+		)
+		updated.append(cid)
+	return updated
+
+
+def restore_docker_permanent_restart_policies(config, *, run_cmd=None, inspect=None):
+	"""Restore unless-stopped after successful deploy, rollback start, or safe recovery start."""
+	inspect_fn = inspect or _docker_inspect_identity
+	ids = enrolled_docker_container_ids(config)
+	restored = []
+	for cid in ids:
+		observed = inspect_fn(cid)
+		if observed['restart_policy'] == DOCKER_PERMANENT_RESTART_POLICY:
+			restored.append(cid)
+			continue
+		docker_update_restart_policy(
+			cid, DOCKER_PERMANENT_RESTART_POLICY, run_cmd=run_cmd, inspect=inspect_fn
+		)
+		restored.append(cid)
+	return restored
+
+
 def _docker_host_pid(row):
 	observed = _docker_inspect_identity(row['container_id'])
-	if observed['restart_policy'] != 'no':
-		raise RuntimeError('docker_restart_policy_unsafe')
+	if observed['restart_policy'] != DOCKER_PERMANENT_RESTART_POLICY:
+		raise RuntimeError(
+			'docker_restart_policy_unsafe: '
+			f'container={row["container_id"][:12]} observed={observed["restart_policy"]!r} '
+			f'expected={DOCKER_PERMANENT_RESTART_POLICY!r} '
+			'(steady-state / post-restore production policy; temporary no is only valid while quiesced)'
+		)
 	if observed['compose_service'] != row['compose_service']:
-		raise RuntimeError('docker_compose_service_mismatch')
+		raise RuntimeError(
+			f'docker_compose_service_mismatch: expected={row["compose_service"]!r} '
+			f'observed={observed["compose_service"]!r} container={row["container_id"][:12]}'
+		)
 	if observed['compose_project'] != row.get('compose_project', 'infraops-ai'):
-		raise RuntimeError('docker_compose_project_mismatch')
+		raise RuntimeError(
+			f'docker_compose_project_mismatch: expected={row.get("compose_project", "infraops-ai")!r} '
+			f'observed={observed["compose_project"]!r} container={row["container_id"][:12]}'
+		)
 	if observed['status'] != 'running' or observed['pid'] <= 0:
-		raise RuntimeError('docker_process_not_running')
+		raise RuntimeError(
+			f'docker_process_not_running: container={row["container_id"][:12]} '
+			f'status={observed["status"]!r} pid={observed["pid"]}'
+		)
 	return observed['pid'], observed
 
 
@@ -849,11 +1017,28 @@ def rebind_docker_identities(config, *, previous_mounts=None, require_recreate=T
 			raise RuntimeError('docker_container_not_recreated:' + role)
 		observed = _docker_inspect_identity(new_id)
 		if observed['compose_service'] != row['compose_service'] or observed['compose_project'] != row['compose_project']:
-			raise RuntimeError('docker_rebind_label_mismatch:' + role)
-		if observed['restart_policy'] != 'no':
-			raise RuntimeError('docker_rebind_restart_policy_unsafe:' + role)
+			raise RuntimeError(
+				f'docker_rebind_label_mismatch:{role}: '
+				f'expected service={row["compose_service"]!r} project={row["compose_project"]!r}; '
+				f'observed service={observed["compose_service"]!r} project={observed["compose_project"]!r}'
+			)
+		# Compose recreate usually reapplies unless-stopped; recovery of a quiesced
+		# container may still be restart=no — restore without manual compose edits.
+		if observed['restart_policy'] != DOCKER_PERMANENT_RESTART_POLICY:
+			docker_update_restart_policy(new_id, DOCKER_PERMANENT_RESTART_POLICY)
+			observed = _docker_inspect_identity(new_id)
+		if observed['restart_policy'] != DOCKER_PERMANENT_RESTART_POLICY:
+			raise RuntimeError(
+				f'docker_rebind_restart_policy_unsafe:{role}: '
+				f'container={new_id[:12]} observed={observed["restart_policy"]!r} '
+				f'expected={DOCKER_PERMANENT_RESTART_POLICY!r} '
+				'(Compose recreate / restore must leave unless-stopped for reboot auto-start)'
+			)
 		if observed['status'] != 'running' or observed['pid'] <= 0:
-			raise RuntimeError('docker_rebind_not_running:' + role)
+			raise RuntimeError(
+				f'docker_rebind_not_running:{role}: container={new_id[:12]} '
+				f'status={observed["status"]!r} pid={observed["pid"]}'
+			)
 		if previous_mounts is not None and role in previous_mounts:
 			if docker_mount_fingerprint(observed['mounts']) != previous_mounts[role]:
 				raise RuntimeError('docker_mounts_changed:' + role)
@@ -1021,24 +1206,49 @@ def validate_quiescence_targets(config):
 
 
 def observe_quiescence(config,stopped=False):
-	"""Check explicitly enrolled identities, not service names inferred from commands."""
+	"""Check explicitly enrolled identities, not service names inferred from commands.
+
+	Steady-state (stopped=False) requires permanent restart policy unless-stopped so the
+	agent returns after NUC reboot. While quiesced (stopped=True) the deploy transaction
+	must have temporarily set restart=no so Docker cannot race the stop.
+	"""
+	expected_policy = DOCKER_QUIESCENT_RESTART_POLICY if stopped else DOCKER_PERMANENT_RESTART_POLICY
 	for row in validate_quiescence_targets(config):
 		ident=row['id']
 		if row['kind']=='docker':
 			fmt='{{.Id}}|{{.State.Status}}|{{.State.Pid}}|{{.HostConfig.RestartPolicy.Name}}'
 			raw=run(['/usr/bin/docker','inspect','--type','container','--format',fmt,'--',ident],timeout=8).decode().strip()
 			parts=raw.split('|')
-			if len(parts)!=4 or parts[0]!=ident or parts[3]!='no':
-				raise RuntimeError('Docker identity or restart policy unsafe')
+			if len(parts)!=4 or parts[0]!=ident:
+				raise RuntimeError(
+					f'Docker identity unsafe: enrolled={ident[:12]} inspect={raw!r}'
+				)
+			if parts[3] != expected_policy:
+				raise RuntimeError(
+					f'Docker restart policy unsafe: container={ident[:12]} '
+					f'observed={parts[3]!r} expected={expected_policy!r} '
+					f'(stopped={stopped}; permanent={DOCKER_PERMANENT_RESTART_POLICY!r}, '
+					f'quiescent={DOCKER_QUIESCENT_RESTART_POLICY!r})'
+				)
 			if stopped and (parts[1]!='exited' or parts[2]!='0'):
-				raise RuntimeError('Docker quiescence not verified')
+				raise RuntimeError(
+					f'Docker quiescence not verified: container={ident[:12]} '
+					f'status={parts[1]!r} pid={parts[2]!r} (want exited/0)'
+				)
 		else:
 			raw=run(['/usr/bin/systemctl','show','--property=Id,LoadState,ActiveState,SubState,MainPID,ControlPID','--',ident],timeout=8).decode()
 			fields=dict(line.split('=',1) for line in raw.splitlines())
 			if fields.get('Id')!=ident or fields.get('LoadState')!='loaded':
-				raise RuntimeError('Systemd identity unavailable')
+				raise RuntimeError(
+					f'Systemd identity unavailable: unit={ident} '
+					f'Id={fields.get("Id")!r} LoadState={fields.get("LoadState")!r}'
+				)
 			if stopped and (fields.get('ActiveState')!='inactive' or fields.get('SubState')!='dead' or fields.get('MainPID','0')!='0' or fields.get('ControlPID','0')!='0'):
-				raise RuntimeError('Systemd quiescence not verified')
+				raise RuntimeError(
+					f'Systemd quiescence not verified: unit={ident} '
+					f'ActiveState={fields.get("ActiveState")!r} SubState={fields.get("SubState")!r} '
+					f'MainPID={fields.get("MainPID")!r} ControlPID={fields.get("ControlPID")!r}'
+				)
 
 
 def database_preflight(config):
@@ -1136,11 +1346,15 @@ def install(config, plan, sources, *, config_path=None):
 	stop_confirmed = False
 	candidate_start_attempted = False
 	docker_mounts = None
+	docker_restarts_disabled = False
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
 			# Capture bind mounts before stop/recreate so post-start identity can prove preservation.
 			docker_mounts = snapshot_docker_mounts(config)
+			# Temporarily disable Docker restart only for the quiescence window.
+			disable_docker_restarts_for_quiescence(config)
+			docker_restarts_disabled = True
 			lifecycle(config, 'stop_commands')
 			observe_quiescence(config,stopped=True)
 			stop_confirmed = True
@@ -1184,6 +1398,9 @@ def install(config, plan, sources, *, config_path=None):
 				require_recreate=bool(docker_mounts),
 				config_path=config_path,
 			)
+			# Compose recreate / start must leave unless-stopped for reboot auto-start.
+			restore_docker_permanent_restart_policies(config)
+			docker_restarts_disabled = False
 		check_health(config, plan['target'])
 		installed_hashes = {key: digest(value) for key, value in sources.items()}
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
@@ -1202,13 +1419,17 @@ def install(config, plan, sources, *, config_path=None):
 		if lifecycle_attempted and not stop_confirmed:
 			# A partially stopped stack is not a verified rollback. Keep the
 			# pending marker and require manual reconciliation before restart.
+			# Leave temporary restart=no in place so Docker cannot race recovery.
 			failures.append('initial stop incomplete; service quiescence unknown')
 		if touched:
 			try:
+				if not docker_restarts_disabled:
+					disable_docker_restarts_for_quiescence(config)
+					docker_restarts_disabled = True
 				lifecycle(config, 'stop_commands')
 				observe_quiescence(config,stopped=True)
 			except Exception as failure:
-				failures.append('stop: ' + type(failure).__name__)
+				failures.append('stop: ' + type(failure).__name__ + ':' + str(failure))
 			if candidate_start_attempted:
 				# No proven backwards-compatible DB migration or external ledger
 				# reconciliation exists. Preserve candidate sources and evidence;
@@ -1219,7 +1440,7 @@ def install(config, plan, sources, *, config_path=None):
 					try:
 						atomic_write(Path(config[key]), data, metadata[key])
 					except Exception as failure:
-						failures.append(key + ': ' + type(failure).__name__)
+						failures.append(key + ': ' + type(failure).__name__ + ':' + str(failure))
 		try:
 			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
@@ -1231,9 +1452,11 @@ def install(config, plan, sources, *, config_path=None):
 					require_recreate=False,
 					config_path=config_path,
 				)
+				restore_docker_permanent_restart_policies(config)
+				docker_restarts_disabled = False
 				check_health(config, plan['current'])
 		except Exception as failure:
-			failures.append('restart/health: ' + type(failure).__name__)
+			failures.append('restart/health: ' + type(failure).__name__ + ':' + str(failure))
 		try:
 			if previous_state is not None:
 				atomic_write(state_path, previous_state)
@@ -1241,13 +1464,18 @@ def install(config, plan, sources, *, config_path=None):
 				state_path.unlink()
 				sync_directory(state_path.parent)
 		except Exception as failure:
-			failures.append('state: ' + type(failure).__name__)
+			failures.append('state: ' + type(failure).__name__ + ':' + str(failure))
 		if not failures:
 			try:
 				clear_pending(config)
 			except Exception as failure:
-				failures.append('pending marker: ' + type(failure).__name__)
+				failures.append('pending marker: ' + type(failure).__name__ + ':' + str(failure))
 		detail = '; rollback incomplete: ' + '; '.join(failures) if failures else ('; original sources restored/restarted' if lifecycle_attempted else '; services untouched')
+		if docker_restarts_disabled and failures:
+			detail += (
+				f'; docker restart still {DOCKER_QUIESCENT_RESTART_POLICY!r} until safe recovery '
+				f'restores {DOCKER_PERMANENT_RESTART_POLICY!r}'
+			)
 		reason=type(error).__name__ if isinstance(error,subprocess.SubprocessError) else str(error)
 		raise RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}') from None
 	clear_pending(config)
