@@ -1088,7 +1088,7 @@ def _docker_host_pid(row):
 
 
 def resolve_compose_container(compose_project, compose_service):
-	"""Resolve the unique running container for an enrolled Compose service."""
+	"""Resolve the unique regular Compose container, excluding auxiliary/one-off jobs."""
 	if not COMPOSE_PROJECT_RE.fullmatch(compose_project) or not COMPOSE_SERVICE_RE.fullmatch(compose_service):
 		raise ValueError('compose_identity_invalid')
 	raw = run(
@@ -1096,6 +1096,7 @@ def resolve_compose_container(compose_project, compose_service):
 			'/usr/bin/docker', 'ps', '-aq',
 			'--filter', f'label=com.docker.compose.project={compose_project}',
 			'--filter', f'label=com.docker.compose.service={compose_service}',
+			'--filter', 'label=com.docker.compose.oneoff=False',
 		],
 		timeout=8,
 	).decode().strip()
