@@ -1,58 +1,73 @@
 {
   "database_paths": [
-    "/var/lib/infraops/history.db"
+    "/opt/infraops-ai/data/history.db"
   ],
   "executor_ledger_paths": [
-    "/var/lib/infraops-executor/audit/operations.jsonl"
+    "/opt/infraops-executor/audit/operations.jsonl"
   ],
   "quiescence_targets": [
     {
-      "kind": "systemd",
-      "id": "infraops-agent.service"
+      "kind": "docker",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "kind": "systemd",
-      "id": "infraops-executor.service"
+      "id": "infraops-executor-v24.service"
     }
   ],
-  "agent_path": "/opt/infraops/app.py",
-  "executor_path": "/opt/infraops/executor.py",
+  "agent_path": "/opt/infraops-ai/app.py",
+  "executor_path": "/opt/infraops-executor/executor.py",
   "state_path": "/var/lib/infraops-deploy/state.json",
   "backup_root": "/var/lib/infraops-deploy/backups",
-  "command_cwd": "/opt/infraops",
+  "command_cwd": "/opt/infraops-ai",
   "stop_commands": [
     [
-      "systemctl",
+      "/usr/bin/docker",
+      "compose",
+      "-f",
+      "compose.yaml",
+      "-f",
+      "compose.override.yaml",
       "stop",
-      "infraops-agent.service"
+      "agent"
     ],
     [
-      "systemctl",
+      "/usr/bin/systemctl",
       "stop",
-      "infraops-executor.service"
+      "infraops-executor-v24.service"
     ]
   ],
   "start_commands": [
     [
-      "systemctl",
+      "/usr/bin/systemctl",
       "start",
-      "infraops-executor.service"
+      "infraops-executor-v24.service"
     ],
     [
-      "systemctl",
-      "start",
-      "infraops-agent.service"
+      "/usr/bin/docker",
+      "compose",
+      "-f",
+      "compose.yaml",
+      "-f",
+      "compose.override.yaml",
+      "up",
+      "-d",
+      "--force-recreate",
+      "--no-deps",
+      "agent"
     ]
   ],
   "health_url": "http://127.0.0.1:8090/health",
   "process_identity": {
     "agent": {
-      "kind": "systemd",
-      "unit": "infraops-agent.service"
+      "kind": "docker",
+      "container_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "compose_service": "agent",
+      "compose_project": "infraops-ai"
     },
     "executor": {
       "kind": "systemd",
-      "unit": "infraops-executor.service"
+      "unit": "infraops-executor-v24.service"
     }
   }
 }

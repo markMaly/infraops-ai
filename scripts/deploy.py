@@ -25,27 +25,48 @@ import urllib.request
 
 
 EXAMPLE = {
-	# Fill from: python3 -B scripts/nuc_discovery.py  (read-only inventory)
-	'database_paths': ['/var/lib/infraops/history.db'],
-	'executor_ledger_paths': ['/var/lib/infraops-executor/audit/operations.jsonl'],
+	# Production NUC mixed layout (Docker Compose agent + systemd executor).
+	# Fill/verify with: python3 -B scripts/nuc_discovery.py
+	'database_paths': ['/opt/infraops-ai/data/history.db'],
+	'executor_ledger_paths': ['/opt/infraops-executor/audit/operations.jsonl'],
 	'quiescence_targets': [
-		{'kind': 'systemd', 'id': 'infraops-agent.service'},
-		{'kind': 'systemd', 'id': 'infraops-executor.service'},
+		{'kind': 'docker', 'id': 'a' * 64},
+		{'kind': 'systemd', 'id': 'infraops-executor-v24.service'},
 	],
-	'agent_path': '/opt/infraops/app.py',
-	'executor_path': '/opt/infraops/executor.py',
+	'agent_path': '/opt/infraops-ai/app.py',
+	'executor_path': '/opt/infraops-executor/executor.py',
 	'state_path': '/var/lib/infraops-deploy/state.json',
 	'backup_root': '/var/lib/infraops-deploy/backups',
-	'command_cwd': '/opt/infraops',
-	'stop_commands': [['systemctl', 'stop', 'infraops-agent.service'], ['systemctl', 'stop', 'infraops-executor.service']],
-	'start_commands': [['systemctl', 'start', 'infraops-executor.service'], ['systemctl', 'start', 'infraops-agent.service']],
+	'command_cwd': '/opt/infraops-ai',
+	'stop_commands': [
+		['/usr/bin/docker', 'compose', '-f', 'compose.yaml', '-f', 'compose.override.yaml', 'stop', 'agent'],
+		['/usr/bin/systemctl', 'stop', 'infraops-executor-v24.service'],
+	],
+	'start_commands': [
+		['/usr/bin/systemctl', 'start', 'infraops-executor-v24.service'],
+		# Recreate container without -v so mounts/credentials/networks/data are preserved.
+		['/usr/bin/docker', 'compose', '-f', 'compose.yaml', '-f', 'compose.override.yaml', 'up', '-d', '--force-recreate', '--no-deps', 'agent'],
+	],
 	'health_url': 'http://127.0.0.1:8090/health',
-	# PR12-AUD-005: map roles to enrolled systemd units for post-install process identity.
+	# Mixed process identity: Docker agent (exact container + compose service) + systemd executor.
 	'process_identity': {
-		'agent': {'kind': 'systemd', 'unit': 'infraops-agent.service'},
-		'executor': {'kind': 'systemd', 'unit': 'infraops-executor.service'},
+		'agent': {
+			'kind': 'docker',
+			'container_id': 'a' * 64,
+			'compose_service': 'agent',
+			'compose_project': 'infraops-ai',
+		},
+		'executor': {'kind': 'systemd', 'unit': 'infraops-executor-v24.service'},
 	},
 }
+
+# Keys that V2.33 deploy configs may omit; filled from verified host facts during load.
+V233_MIGRATE_KEYS = ('database_paths', 'executor_ledger_paths', 'quiescence_targets', 'process_identity')
+
+COMPOSE_SERVICE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
+COMPOSE_PROJECT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
+SYSTEMD_UNIT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service$')
+CONTAINER_ID_RE = re.compile(r'^[a-f0-9]{64}$')
 
 
 def run(argv, cwd=None, *, env=None, timeout=None):
@@ -154,10 +175,180 @@ def private_file(path):
 		raise ValueError(f'File must be private and deployment-user owned: {path}')
 
 
-def load_config(path):
+def validate_process_identity_entry(role, row):
+	if not isinstance(row, dict) or 'kind' not in row:
+		raise ValueError(f'process_identity.{role} invalid')
+	kind = row.get('kind')
+	if kind == 'systemd':
+		if set(row) != {'kind', 'unit'}:
+			raise ValueError(f'process_identity.{role} systemd fields invalid')
+		unit = row.get('unit')
+		if not isinstance(unit, str) or not SYSTEMD_UNIT_RE.fullmatch(unit) or 'REPLACE' in unit:
+			raise ValueError(f'Configure an actual process_identity.{role}.unit')
+		return row
+	if kind == 'docker':
+		allowed = {'kind', 'container_id', 'compose_service', 'compose_project'}
+		if not set(row) <= allowed or not {'kind', 'container_id', 'compose_service'} <= set(row):
+			raise ValueError(f'process_identity.{role} docker fields invalid')
+		cid = row.get('container_id')
+		service = row.get('compose_service')
+		project = row.get('compose_project', 'infraops-ai')
+		if not isinstance(cid, str) or not CONTAINER_ID_RE.fullmatch(cid):
+			raise ValueError(f'process_identity.{role}.container_id must be exact 64-hex id')
+		if not isinstance(service, str) or not COMPOSE_SERVICE_RE.fullmatch(service) or 'REPLACE' in service:
+			raise ValueError(f'process_identity.{role}.compose_service invalid')
+		if not isinstance(project, str) or not COMPOSE_PROJECT_RE.fullmatch(project) or 'REPLACE' in project:
+			raise ValueError(f'process_identity.{role}.compose_project invalid')
+		return {
+			'kind': 'docker',
+			'container_id': cid,
+			'compose_service': service,
+			'compose_project': project,
+		}
+	raise ValueError('process_identity entries must be systemd units or docker compose services')
+
+
+def validate_process_identity(config):
+	identity = config.get('process_identity')
+	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
+		raise ValueError('process_identity_agent_executor_required')
+	normalized = {}
+	for role in ('agent', 'executor'):
+		normalized[role] = validate_process_identity_entry(role, identity[role])
+	config['process_identity'] = normalized
+	return normalized
+
+
+def discover_production_host_facts(*, run_cmd=None):
+	"""Verified host facts for V2.33→V2.37 auto-migration. Fail closed on ambiguity."""
+	runner = run_cmd or (lambda argv, **kw: run(argv, timeout=kw.get('timeout', 8)))
+	# Prefer the Compose-managed production agent container name, then legacy alias.
+	container = None
+	last_error = None
+	for name in ('infraops-ai-agent-1', 'infraops-ai-agent'):
+		try:
+			fmt = (
+				'{{.Id}}|{{.State.Status}}|{{.State.Pid}}|{{.HostConfig.RestartPolicy.Name}}|'
+				'{{index .Config.Labels "com.docker.compose.service"}}|'
+				'{{index .Config.Labels "com.docker.compose.project"}}|'
+				'{{json .Mounts}}'
+			)
+			raw = runner(
+				['/usr/bin/docker', 'inspect', '--type', 'container', '--format', fmt, '--', name],
+				timeout=8,
+			).decode().strip()
+			parts = raw.split('|', 6)
+			if len(parts) != 7 or not CONTAINER_ID_RE.fullmatch(parts[0]):
+				raise ValueError('docker_inspect_invalid')
+			mounts = json.loads(parts[6])
+			if not isinstance(mounts, list):
+				raise ValueError('docker_mounts_invalid')
+			container = {
+				'container_id': parts[0],
+				'status': parts[1],
+				'pid': int(parts[2] or '0'),
+				'restart_policy': parts[3],
+				'compose_service': parts[4] or 'agent',
+				'compose_project': parts[5] or 'infraops-ai',
+				'mounts': [
+					{k: row[k] for k in ('Type', 'Source', 'Destination', 'RW') if k in row}
+					for row in mounts if isinstance(row, dict)
+				],
+				'name': name,
+			}
+			break
+		except Exception as exc:  # noqa: BLE001
+			last_error = exc
+			continue
+	if container is None:
+		raise ValueError('docker_agent_container_unavailable:' + type(last_error).__name__ if last_error else 'missing')
+	if container['restart_policy'] != 'no':
+		raise ValueError('docker_restart_policy_must_be_no')
+	if not COMPOSE_SERVICE_RE.fullmatch(container['compose_service']):
+		raise ValueError('compose_service_invalid')
+	if not COMPOSE_PROJECT_RE.fullmatch(container['compose_project']):
+		raise ValueError('compose_project_invalid')
+
+	agent_path = Path('/opt/infraops-ai/app.py')
+	database = Path('/opt/infraops-ai/data/history.db')
+	executor_path = Path('/opt/infraops-executor/executor.py')
+	ledger = Path('/opt/infraops-executor/audit/operations.jsonl')
+	for path in (agent_path, database, executor_path, ledger):
+		info = path.lstat()
+		if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+			raise ValueError('host_artifact_invalid:' + str(path))
+
+	unit = 'infraops-executor-v24.service'
+	raw = runner(
+		['/usr/bin/systemctl', 'show', '--property=Id,LoadState,ActiveState,MainPID', '--', unit],
+		timeout=8,
+	).decode()
+	fields = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+	if fields.get('Id') != unit or fields.get('LoadState') != 'loaded':
+		raise ValueError('executor_unit_unavailable')
+
+	return {
+		'database_paths': [str(database)],
+		'executor_ledger_paths': [str(ledger)],
+		'quiescence_targets': [
+			{'kind': 'docker', 'id': container['container_id']},
+			{'kind': 'systemd', 'id': unit},
+		],
+		'process_identity': {
+			'agent': {
+				'kind': 'docker',
+				'container_id': container['container_id'],
+				'compose_service': container['compose_service'],
+				'compose_project': container['compose_project'],
+			},
+			'executor': {'kind': 'systemd', 'unit': unit},
+		},
+		'agent_path': str(agent_path),
+		'executor_path': str(executor_path),
+		'command_cwd': '/opt/infraops-ai',
+		'docker_mounts': container['mounts'],
+		'executor_unit': unit,
+	}
+
+
+def migrate_v233_deploy_config(config, *, host_facts=None, discover=True):
+	"""Backwards-compatible fill of V2.33 configs missing V2.37 enrollment fields."""
+	if not isinstance(config, dict):
+		raise ValueError('deploy_config_not_object')
+	missing = [key for key in V233_MIGRATE_KEYS if key not in config]
+	if not missing:
+		return config, False
+	facts = host_facts
+	if facts is None:
+		if not discover:
+			raise ValueError('V2.33 config missing ' + ','.join(missing) + '; host discovery required')
+		facts = discover_production_host_facts()
+	for key in missing:
+		if key not in facts:
+			raise ValueError('host_facts_missing:' + key)
+		config[key] = facts[key]
+	# Prefer verified host artifact paths when legacy placeholders remain.
+	for key in ('agent_path', 'executor_path', 'command_cwd'):
+		value = config.get(key)
+		if key in facts and (
+			not isinstance(value, str)
+			or not value
+			or 'REPLACE' in value
+			or value.startswith('/opt/infraops/')  # pre-Docker layout
+		):
+			config[key] = facts[key]
+	return config, True
+
+
+def load_config(path, *, host_facts=None, persist_migration=True, discover=True):
 	private_file(path)
 	config = json.loads(path.read_text(encoding='utf-8'))
-	if set(config) != set(EXAMPLE):
+	if not isinstance(config, dict):
+		raise ValueError('Configuration must be a JSON object')
+	config, migrated = migrate_v233_deploy_config(config, host_facts=host_facts, discover=discover)
+	extra = set(config) - set(EXAMPLE)
+	missing = set(EXAMPLE) - set(config)
+	if extra or missing:
 		raise ValueError('Configuration fields must match --example-config')
 	for key in ('agent_path', 'executor_path', 'state_path', 'backup_root', 'command_cwd'):
 		value = config[key]
@@ -180,15 +371,10 @@ def load_config(path):
 	validate_database_paths(config)
 	validate_executor_ledgers(config)
 	validate_quiescence_targets(config)
-	identity = config.get('process_identity')
-	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
-		raise ValueError('process_identity must define agent and executor')
-	for role, row in identity.items():
-		if not isinstance(row, dict) or row.get('kind') != 'systemd':
-			raise ValueError('process_identity entries must be systemd units')
-		unit = row.get('unit')
-		if not isinstance(unit, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service', unit) or 'REPLACE' in unit:
-			raise ValueError(f'Configure an actual process_identity.{role}.unit')
+	validate_process_identity(config)
+	if migrated and persist_migration:
+		atomic_write(Path(path), json.dumps(config, indent=2).encode() + b'\n')
+		private_file(path)
 	return config
 
 
@@ -558,8 +744,156 @@ def _systemd_main_pid(unit):
 	return pid
 
 
+def _docker_inspect_identity(container_id):
+	"""Exact enrolled container: id, host PID, compose service/project, restart policy, mounts."""
+	if not isinstance(container_id, str) or not CONTAINER_ID_RE.fullmatch(container_id):
+		raise ValueError('docker_container_id_invalid')
+	fmt = (
+		'{{.Id}}|{{.State.Status}}|{{.State.Pid}}|{{.HostConfig.RestartPolicy.Name}}|'
+		'{{index .Config.Labels "com.docker.compose.service"}}|'
+		'{{index .Config.Labels "com.docker.compose.project"}}|'
+		'{{json .Mounts}}'
+	)
+	raw = run(
+		['/usr/bin/docker', 'inspect', '--type', 'container', '--format', fmt, '--', container_id],
+		timeout=8,
+	).decode().strip()
+	parts = raw.split('|', 6)
+	if len(parts) != 7 or parts[0] != container_id:
+		raise RuntimeError('docker_identity_mismatch')
+	mounts = json.loads(parts[6])
+	if not isinstance(mounts, list):
+		raise RuntimeError('docker_mounts_invalid')
+	return {
+		'container_id': parts[0],
+		'status': parts[1],
+		'pid': int(parts[2] or '0'),
+		'restart_policy': parts[3],
+		'compose_service': parts[4] or '',
+		'compose_project': parts[5] or '',
+		'mounts': [
+			{k: row[k] for k in ('Type', 'Source', 'Destination', 'RW') if k in row}
+			for row in mounts if isinstance(row, dict)
+		],
+	}
+
+
+def docker_mount_fingerprint(mounts):
+	rows = []
+	for row in mounts or []:
+		rows.append((
+			str(row.get('Type') or ''),
+			str(row.get('Source') or ''),
+			str(row.get('Destination') or ''),
+			bool(row.get('RW')),
+		))
+	return tuple(sorted(rows))
+
+
+def _docker_host_pid(row):
+	observed = _docker_inspect_identity(row['container_id'])
+	if observed['restart_policy'] != 'no':
+		raise RuntimeError('docker_restart_policy_unsafe')
+	if observed['compose_service'] != row['compose_service']:
+		raise RuntimeError('docker_compose_service_mismatch')
+	if observed['compose_project'] != row.get('compose_project', 'infraops-ai'):
+		raise RuntimeError('docker_compose_project_mismatch')
+	if observed['status'] != 'running' or observed['pid'] <= 0:
+		raise RuntimeError('docker_process_not_running')
+	return observed['pid'], observed
+
+
+def resolve_compose_container(compose_project, compose_service):
+	"""Resolve the unique running container for an enrolled Compose service."""
+	if not COMPOSE_PROJECT_RE.fullmatch(compose_project) or not COMPOSE_SERVICE_RE.fullmatch(compose_service):
+		raise ValueError('compose_identity_invalid')
+	raw = run(
+		[
+			'/usr/bin/docker', 'ps', '-aq',
+			'--filter', f'label=com.docker.compose.project={compose_project}',
+			'--filter', f'label=com.docker.compose.service={compose_service}',
+		],
+		timeout=8,
+	).decode().strip()
+	if not raw:
+		raise RuntimeError('compose_container_missing')
+	ids = []
+	for line in raw.splitlines():
+		token = line.strip()
+		if not token:
+			continue
+		# docker ps -aq may return short ids; resolve to exact 64-hex.
+		ident = run(
+			['/usr/bin/docker', 'inspect', '--type', 'container', '--format', '{{.Id}}', '--', token],
+			timeout=8,
+		).decode().strip()
+		if not CONTAINER_ID_RE.fullmatch(ident):
+			raise RuntimeError('compose_container_id_invalid')
+		ids.append(ident)
+	unique = sorted(set(ids))
+	if len(unique) != 1:
+		raise RuntimeError('compose_container_ambiguous')
+	return unique[0]
+
+
+def rebind_docker_identities(config, *, previous_mounts=None, require_recreate=True, config_path=None):
+	"""After compose recreate: re-enroll exact container ids and verify mounts/data preserved."""
+	identity = validate_process_identity(config)
+	changed = False
+	for role, row in identity.items():
+		if row.get('kind') != 'docker':
+			continue
+		old_id = row['container_id']
+		new_id = resolve_compose_container(row['compose_project'], row['compose_service'])
+		if require_recreate and new_id == old_id:
+			raise RuntimeError('docker_container_not_recreated:' + role)
+		observed = _docker_inspect_identity(new_id)
+		if observed['compose_service'] != row['compose_service'] or observed['compose_project'] != row['compose_project']:
+			raise RuntimeError('docker_rebind_label_mismatch:' + role)
+		if observed['restart_policy'] != 'no':
+			raise RuntimeError('docker_rebind_restart_policy_unsafe:' + role)
+		if observed['status'] != 'running' or observed['pid'] <= 0:
+			raise RuntimeError('docker_rebind_not_running:' + role)
+		if previous_mounts is not None and role in previous_mounts:
+			if docker_mount_fingerprint(observed['mounts']) != previous_mounts[role]:
+				raise RuntimeError('docker_mounts_changed:' + role)
+		row['container_id'] = new_id
+		changed = True
+		# Keep quiescence enrollment in lockstep with process identity.
+		targets = config.get('quiescence_targets') or []
+		replaced = False
+		for target in targets:
+			if target.get('kind') == 'docker' and target.get('id') == old_id:
+				target['id'] = new_id
+				replaced = True
+		if not replaced:
+			targets.append({'kind': 'docker', 'id': new_id})
+			config['quiescence_targets'] = targets
+	if changed:
+		validate_quiescence_targets(config)
+		validate_process_identity(config)
+		if config_path is not None:
+			payload = {key: config[key] for key in EXAMPLE}
+			atomic_write(Path(config_path), json.dumps(payload, indent=2).encode() + b'\n')
+			private_file(Path(config_path))
+	return config
+
+
+def snapshot_docker_mounts(config):
+	identity = validate_process_identity(config)
+	result = {}
+	for role, row in identity.items():
+		if row.get('kind') != 'docker':
+			continue
+		observed = _docker_inspect_identity(row['container_id'])
+		if observed['compose_service'] != row['compose_service']:
+			raise RuntimeError('docker_compose_service_mismatch')
+		result[role] = docker_mount_fingerprint(observed['mounts'])
+	return result
+
+
 def collect_process_specs(config, *, identity_reader=None):
-	"""PR12-AUD-005: build agent+executor process specs from live enrolled units."""
+	"""Build agent+executor process specs from enrolled systemd units and/or Docker Compose services."""
 	spec = importlib.util.spec_from_file_location(
 		'infraops_production_readiness',
 		Path(__file__).resolve().with_name('production_readiness.py'),
@@ -567,29 +901,35 @@ def collect_process_specs(config, *, identity_reader=None):
 	mod = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(mod)
 	reader = identity_reader or mod.read_process_identity
-	identity = config.get('process_identity')
-	if not isinstance(identity, dict) or set(identity) != {'agent', 'executor'}:
-		raise ValueError('process_identity_agent_executor_required')
+	identity = validate_process_identity(config)
 	rows = []
 	for role in ('agent', 'executor'):
 		row = identity[role]
-		if not isinstance(row, dict) or row.get('kind') != 'systemd':
-			raise ValueError('process_identity_systemd_required')
-		unit = row.get('unit')
-		if not isinstance(unit, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\.service', unit):
-			raise ValueError('process_identity_unit_invalid')
-		pid = _systemd_main_pid(unit)
-		observed = reader(pid)
 		artifact = config['agent_path' if role == 'agent' else 'executor_path']
-		# Exact cmdline must include the enrolled installed artifact path.
-		exact = observed.get('cmdline_exact')
+		if row.get('kind') == 'systemd':
+			pid = _systemd_main_pid(row['unit'])
+			meta = {'kind': 'systemd', 'unit': row['unit']}
+		elif row.get('kind') == 'docker':
+			pid, observed = _docker_host_pid(row)
+			meta = {
+				'kind': 'docker',
+				'container_id': row['container_id'],
+				'compose_service': row['compose_service'],
+				'compose_project': row['compose_project'],
+				'host_pid': pid,
+			}
+		else:
+			raise ValueError('process_identity_kind_unsupported')
+		observed_proc = reader(pid)
+		exact = observed_proc.get('cmdline_exact')
 		if not isinstance(exact, (bytes, bytearray)) or artifact.encode() not in exact:
 			raise RuntimeError('process_cmdline_missing_artifact:' + role)
 		rows.append({
 			'role': role,
 			'pid': pid,
-			'exe': observed.get('exe'),
+			'exe': observed_proc.get('exe'),
 			'cmdline_exact': bytes(exact),
+			**meta,
 		})
 	return rows
 
@@ -672,7 +1012,7 @@ def validate_quiescence_targets(config):
 		if not isinstance(row,dict) or set(row)!={'kind','id'} or not isinstance(row['id'],str):
 			raise ValueError('Invalid quiescence target')
 		kind,ident=row['kind'],row['id']
-		if not ((kind=='docker' and re.fullmatch(r'[a-f0-9]{64}',ident)) or (kind=='systemd' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,100}\\.(?:service|timer|socket|path)',ident))):
+		if not ((kind=='docker' and re.fullmatch(r'[a-f0-9]{64}',ident)) or (kind=='systemd' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,100}\.(?:service|timer|socket|path)',ident))):
 			raise ValueError('Invalid quiescence identity')
 		if (kind,ident) in seen:
 			raise ValueError('Duplicate quiescence target')
@@ -749,7 +1089,7 @@ def check_install_space(config, original, sources, previous_state, database_esti
 			raise OSError(f'Insufficient free space before deployment: {parent}')
 
 
-def install(config, plan, sources):
+def install(config, plan, sources, *, config_path=None):
 	require_no_pending(config)
 	original = installed_sources(config)
 	if {key: digest(value) for key, value in original.items()} != plan['hashes']:
@@ -795,9 +1135,12 @@ def install(config, plan, sources):
 	lifecycle_attempted = False
 	stop_confirmed = False
 	candidate_start_attempted = False
+	docker_mounts = None
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
+			# Capture bind mounts before stop/recreate so post-start identity can prove preservation.
+			docker_mounts = snapshot_docker_mounts(config)
 			lifecycle(config, 'stop_commands')
 			observe_quiescence(config,stopped=True)
 			stop_confirmed = True
@@ -834,6 +1177,13 @@ def install(config, plan, sources):
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			lifecycle(config, 'start_commands')
+			# Compose --force-recreate changes container IDs; re-enroll exact ids before readiness.
+			rebind_docker_identities(
+				config,
+				previous_mounts=docker_mounts,
+				require_recreate=bool(docker_mounts),
+				config_path=config_path,
+			)
 		check_health(config, plan['target'])
 		installed_hashes = {key: digest(value) for key, value in sources.items()}
 		state = {'schema': 1, 'commit': plan['commit'], 'version': plan['target'], 'time': time.time(),
@@ -1041,7 +1391,7 @@ def apply_authorized_plan(
 		preflight.admit_preflight_for_install(report2)
 		with tempfile.TemporaryDirectory(prefix='infraops-deploy-') as temporary:
 			sources = prepare(repo, config, plan, Path(temporary))
-			backup = install(config, plan, sources)
+			backup = install(config, plan, sources, config_path=config_path)
 	print('DEPLOYED', plan['commit'], 'version', plan['target'], 'backup', backup)
 	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
 

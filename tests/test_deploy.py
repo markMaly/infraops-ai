@@ -47,6 +47,10 @@ class DeploymentTests(unittest.TestCase):
 		ledger.chmod(0o600)
 		self.config['executor_ledger_paths']=[str(ledger)]
 		self.config['quiescence_targets']=[{'kind':'docker','id':'a'*64}]
+		self.config['process_identity'] = {
+			'agent': {'kind': 'systemd', 'unit': 'infraops-agent.service'},
+			'executor': {'kind': 'systemd', 'unit': 'infraops-executor.service'},
+		}
 		patcher=mock.patch.object(DEPLOY,'observe_quiescence')
 		self.quiescence=patcher.start()
 		self.addCleanup(patcher.stop)

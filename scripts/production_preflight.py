@@ -136,12 +136,32 @@ def check_production_config(path: Path | None) -> dict:
             if isinstance(value, str) and value.startswith("MISSING"):
                 missing.append(f"{key}.{field}")
     ai_block = cfg.get("ai")
+    cloud_only_consumed = False
     if ai_block is not None:
         try:
             from resolver.architecture.ai_providers import validate_ai_config_block
         except ImportError as exc:
             return _err("ai_validation_unavailable", type(exc).__name__)
-        ai_errors = validate_ai_config_block(ai_block)
+        # Consume cloud_only Hybrid AI install profile when present (no local GPU).
+        profile = ai_block.get("cloud_only_install")
+        if isinstance(profile, dict):
+            if profile.get("mode") != "cloud_only":
+                return _err("cloud_only_install_mode_required", str(profile.get("mode")))
+            if profile.get("local_provider") not in ("null", None):
+                return _err("cloud_only_install_local_provider_must_be_null")
+            if profile.get("cloud_provider") not in ("openai", "openai_compat"):
+                return _err("cloud_only_install_cloud_provider_required")
+            if profile.get("requires_local_endpoint") is True:
+                return _err("cloud_only_install_must_not_require_local_endpoint")
+            # Effective install posture for validation when top-level mode omitted.
+            effective = dict(ai_block)
+            effective.setdefault("mode", "cloud_only")
+            effective.setdefault("local_provider", "null")
+            effective.setdefault("cloud_provider", profile.get("cloud_provider") or "openai")
+            ai_errors = validate_ai_config_block(effective)
+            cloud_only_consumed = True
+        else:
+            ai_errors = validate_ai_config_block(ai_block)
         if ai_errors:
             return _err("ai_config_invalid", ",".join(ai_errors[:8]))
     return _pass(
@@ -149,6 +169,7 @@ def check_production_config(path: Path | None) -> dict:
             "operating_mode": mode,
             "missing_placeholders": missing,
             "ai_configured": isinstance(ai_block, dict),
+            "cloud_only_install_consumed": cloud_only_consumed,
             "note": "MISSING_* placeholders are expected until operator fills EnvironmentFile",
         }
     )

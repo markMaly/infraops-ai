@@ -107,6 +107,10 @@ class V237DeployRollbackAcceptanceTests(unittest.TestCase):
         ledger.chmod(0o600)
         self.config["executor_ledger_paths"] = [str(ledger)]
         self.config["quiescence_targets"] = [{"kind": "docker", "id": "a" * 64}]
+        self.config["process_identity"] = {
+            "agent": {"kind": "systemd", "unit": "infraops-agent.service"},
+            "executor": {"kind": "systemd", "unit": "infraops-executor.service"},
+        }
         self.config["command_cwd"] = str(self.base)
         self.config["stop_commands"] = [["true", "stop"]]
         self.config["start_commands"] = [["true", "start"]]
