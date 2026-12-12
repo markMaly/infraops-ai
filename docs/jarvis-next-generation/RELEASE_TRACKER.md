@@ -38,11 +38,11 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-04 | Intelligent incident management | `in_progress` | `incident_explanations.py` + UI claim cards | `test_incident_explanations.py` | Human-readable Confirmed/Hypothesis/Unknown explanations; no parallel resolver |
 | FR-05 | Predictive monitoring | `in_progress` | `capacity_predictions.py` use case + contracts | `test_capacity_predictions_use_case.py` | Telemetry-gated forecasts; empty when disabled — never invented |
 | FR-06 | Dynamic infrastructure topology | `in_progress` | topology UI + discovery | topology + discovery tests | Inferred/single-sided links labeled in canvas + drawer; never as physical fact |
-| FR-07 | Autonomous network optimization | `partial` | WAN/adaptive routing, MikroTik adapters | WAN / network tests | Starlink preference + Teltonika failover; no unenrolled writes |
+| FR-07 | Autonomous network optimization | `in_progress` | `wan_policy_brief.py` + existing WAN modules | `test_wan_policy_brief.py` | Starlink preferred / Teltonika failover briefing; never overwrites Multi-WAN V10 |
 | FR-08 | Infrastructure Digital Twin | `in_progress` | `digital_twin_brief.py`, topology twin card | `test_digital_twin_brief.py` | Observed vs desired briefing; blast radius claims; UI twin card on Topology tab |
 | FR-09 | Continuous learning | `partial` | `continuous_learning.py`, knowledge store | learning / replay tests | Verified outcomes only; version knowledge base |
 | FR-10 | Smart Home Intelligence | `partial` | Fibaro/Hue/… adapters, assistant never-list | smart-home health tests | Capability discovery; sensitive ops require explicit policy |
-| FR-11 | Self-healing control plane | `partial` | watchdog, heartbeats, backup/restore | platform health tests | Prevent restart loops; offline mode |
+| FR-11 | Self-healing control plane | `in_progress` | `control_plane_brief.py` + watchdog/ready | `test_control_plane_brief.py` | Worker/ready/stop briefing; restart-loop prevention flagged |
 | FR-12 | Personal AI assistant | `in_progress` | `infrastructure_assistant.py`, `jarvis_ai_bridge.py` | `test_infrastructure_assistant_v238.py`, `test_jarvis_ai_bridge.py` | Bridge exposes grounded Confirmed/Hypothesis/Unknown answers to runtime |
 | FR-13 | Hybrid AI | `in_progress` | `hybrid_ai_engine.py`, `jarvis_ai_bridge.py`, `runtime.resolver_ai` | `test_hybrid_ai_engine_v238.py`, `test_jarvis_ai_bridge.py` | `resolver_ai` prefers Hybrid Engine when available; legacy fallback preserved |
 | FR-14 | Release engineering | `in_progress` | `deploy/`, `scripts/release_artifacts.py`, preflight | phase39 release tests | Align pyproject + production.config example to 2.38; checksums on tip |
