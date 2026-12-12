@@ -31,6 +31,12 @@ class Phase39ReleaseArtifactsTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("dnspython==") for line in lines))
         self.assertFalse(any(">=" in line or "~=" in line for line in lines))
 
+    def test_staging_dockerfile_copies_lockfile(self):
+        """Staging image must COPY the lockfile and install pinned deps from it."""
+        dockerfile = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
+        self.assertIn("requirements-integrations.lock.txt", dockerfile)
+        self.assertIn("pip install --no-cache-dir -r /app/requirements-integrations.lock.txt", dockerfile)
+
 
 class Phase39ShadowAcceptanceTests(unittest.TestCase):
     def test_shadow_forces_no_mutations(self):
