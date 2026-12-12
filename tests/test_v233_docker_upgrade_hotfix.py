@@ -199,15 +199,22 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertIn("quiescence_targets", persisted)
 
     def test_collect_process_specs_mixed_docker_and_systemd(self):
+        import hashlib
+        import importlib.machinery
+
         agent_path = self.config["agent_path"]
         executor_path = self.config["executor_path"]
+        agent_digest = hashlib.sha256(Path(agent_path).read_bytes()).hexdigest()
+        inside = "/app/" + Path(agent_path).name
+        namespace_artifact = Path("/proc/4242/root") / inside.lstrip("/")
 
         def reader(pid):
             if pid == 4242:
+                # Docker enrolled agent must expose the in-namespace script path.
                 return {
                     "pid": pid,
                     "exe": "/usr/bin/python3",
-                    "cmdline_exact": f"/usr/bin/python3\x00{agent_path}".encode(),
+                    "cmdline_exact": b"/usr/bin/python3\x00" + inside.encode(),
                 }
             return {
                 "pid": pid,
@@ -224,15 +231,45 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             "compose_project": "infraops-ai",
             "mounts": self._mounts(self.old_container),
         }
+        real_is_file = Path.is_file
+        real_is_symlink = Path.is_symlink
+
+        def fake_is_file(self):
+            if self == namespace_artifact:
+                return True
+            return real_is_file(self)
+
+        def fake_is_symlink(self):
+            if self == namespace_artifact:
+                return False
+            return real_is_symlink(self)
+
+        def fake_sha256(path):
+            if Path(path) in (namespace_artifact, Path(agent_path)):
+                return agent_digest
+            raise AssertionError(f"unexpected sha256 path {path}")
+
+        loader = importlib.machinery.SourceFileLoader
+        real_exec = loader.exec_module
+
+        def patched_exec(self, module):
+            real_exec(self, module)
+            if str(getattr(self, "path", "")).endswith("production_readiness.py"):
+                module.file_sha256 = fake_sha256
+
         with mock.patch.object(DEPLOY, "_docker_inspect_identity", return_value=docker_obs), mock.patch.object(
             DEPLOY, "_systemd_main_pid", return_value=5252
-        ):
+        ), mock.patch.object(Path, "is_file", fake_is_file), mock.patch.object(
+            Path, "is_symlink", fake_is_symlink
+        ), mock.patch.object(loader, "exec_module", patched_exec):
             rows = DEPLOY.collect_process_specs(self.config, identity_reader=reader)
         by_role = {row["role"]: row for row in rows}
         self.assertEqual(by_role["agent"]["kind"], "docker")
         self.assertEqual(by_role["agent"]["container_id"], self.old_container)
         self.assertEqual(by_role["agent"]["compose_service"], "agent")
         self.assertEqual(by_role["agent"]["host_pid"], 4242)
+        self.assertEqual(by_role["agent"]["namespace_artifact_path"], str(namespace_artifact))
+        self.assertEqual(by_role["agent"]["namespace_artifact_sha256"], agent_digest)
         self.assertEqual(by_role["executor"]["kind"], "systemd")
         self.assertEqual(by_role["executor"]["unit"], "infraops-executor-v24.service")
 
