@@ -8,6 +8,116 @@ def once(source, old, new):
     if source.count(old)!=1:
         raise ValueError("Missing or ambiguous upgrade anchor: "+old[:80])
     return source.replace(old,new,1)
+def resolve_decide_anchor(source):
+    """Prefer compact decide signature; accept spaced-arg production variants."""
+    primary = "def decide(ident,action,source='manual'):"
+    if source.count(primary) == 1:
+        return primary
+    alt = "def decide(ident, action, source='manual'):"
+    if source.count(alt) == 1:
+        return alt
+    raise ValueError("Missing or ambiguous decide() upgrade anchor")
+def _is_entries_load(node):
+    """Match ``e = entries[ident]`` / ``e = entries.get(ident)`` regardless of whitespace."""
+    if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+        return False
+    target = node.targets[0]
+    if not isinstance(target, ast.Name) or target.id != "e":
+        return False
+    value = node.value
+    if isinstance(value, ast.Subscript):
+        return (
+            isinstance(value.value, ast.Name)
+            and value.value.id == "entries"
+            and isinstance(value.slice, ast.Name)
+            and value.slice.id == "ident"
+        )
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
+        return (
+            isinstance(value.func.value, ast.Name)
+            and value.func.value.id == "entries"
+            and value.func.attr == "get"
+            and value.args
+            and isinstance(value.args[0], ast.Name)
+            and value.args[0].id == "ident"
+        )
+    return False
+def _collect_entries_loads(stmts):
+    found = []
+    for node in stmts:
+        if _is_entries_load(node):
+            found.append(node)
+            continue
+        for attr in ("body", "orelse", "finalbody"):
+            child = getattr(node, attr, None)
+            if isinstance(child, list):
+                found.extend(_collect_entries_loads(child))
+        if isinstance(node, ast.Try):
+            for handler in node.handlers:
+                found.extend(_collect_entries_loads(handler.body))
+    return found
+def inject_decide_production_fence(source):
+    """Structurally inject quarantine + strict fencing after decide()'s entries load.
+
+    Production V2.34 executors may use tabs, compact assignment, or ``entries.get``;
+    textual ``once('e = entries[ident]')`` fails on those hosts. Never skip a
+    mandatory fence: partial markers fail closed; complete markers are idempotent.
+    """
+    tree = ast.parse(source)
+    decides = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "decide"]
+    if len(decides) != 1:
+        raise ValueError("Missing or ambiguous decide() for production fence injection")
+    decide = decides[0]
+    body = ast.unparse(decide)
+    has_quarantine = "executor_multi_quarantine_active()" in body
+    has_fence = "Strict fencing requires a bound device adapter" in body
+    if has_quarantine and has_fence:
+        return source
+    if has_quarantine or has_fence:
+        raise ValueError(
+            "Partial production fence already present in decide(); refusing silent skip"
+        )
+    loads = _collect_entries_loads(decide.body)
+    if not loads:
+        raise ValueError(
+            "Missing decide() entries load (e = entries[ident]/entries.get) for production fence"
+        )
+    if len(loads) > 1:
+        raise ValueError("Ambiguous decide() entries load for production fence")
+    load = loads[0]
+    lines = source.splitlines(keepends=True)
+    load_line = lines[load.lineno - 1]
+    indent = load_line[: len(load_line) - len(load_line.lstrip())]
+    block = (
+        f"{indent}if action != 'reject' and executor_multi_quarantine_active():\n"
+        f"{indent}    return {{'status':'blocked','error':'Multi-step write quarantine active'}}\n"
+        f"{indent}if production_fence_required() and action != 'reject' and "
+        f"(action != 'approve' or e.get('kind') != 'bound_service_restart'):\n"
+        f"{indent}    return {{'status':'blocked','error':'Strict fencing requires a bound device adapter'}}\n"
+    )
+    end = getattr(load, "end_lineno", None) or load.lineno
+    lines.insert(end, block)
+    result = "".join(lines)
+    compile(result, "executor.py", "exec")
+    return result
+def ensure_decide_stop_gate(source, anchor):
+    """Ensure decide() begins with executor_stop_active gate (idempotent)."""
+    tree = ast.parse(source)
+    decides = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "decide"]
+    if len(decides) != 1:
+        raise ValueError("Missing or ambiguous decide() for stop gate")
+    decide = decides[0]
+    body = decide.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]
+    if body and isinstance(body[0], ast.If) and "executor_stop_active()" in ast.unparse(body[0]):
+        return source
+    gate = (
+        "    if executor_stop_active():\n"
+        "        return {'status':'blocked','error':'Executor emergency stop active'}\n"
+    )
+    # Insert immediately after the def line (anchor may be followed by existing body).
+    return once(source, anchor, anchor + "\n" + gate.rstrip("\n"))
 def flatten_module(block):
     """Drop package-relative imports for flattened agent/executor globals.
 
@@ -218,8 +328,9 @@ def patch_executor(source):
     # Keep the original local guard available, but make all executor callers use both gates.
     guard=guard.replace('def executor_stop_active():','def executor_local_stop_active():').replace('return executor_stop_active() or unified_agent_stop_active()','return executor_local_stop_active() or unified_agent_stop_active()')
     guard+='\nexecutor_stop_active=unified_executor_stop_active\n'
-    anchor="def decide(ident,action,source='manual'):"
-    source=once(source,anchor,guard+"\n"+anchor+"\n    if executor_stop_active():\n        return {'status':'blocked','error':'Executor emergency stop active'}")
+    anchor=resolve_decide_anchor(source)
+    source=once(source,anchor,guard+"\n"+anchor)
+    source=ensure_decide_stop_gate(source, anchor)
     projection=(ROOT/'resolver/routeros_topology_read.py').read_text(encoding='utf-8')
     source=once(source,anchor,projection+"\n"+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_topology_read':\n        return routeros_topology_dispatch(q)\n    if op == 'ssh_read':")
@@ -247,7 +358,7 @@ def patch_executor(source):
     source=once(source,anchor,route_read+'\n'+anchor)
     source=once(source,"    if op == 'ssh_read':","    if op == 'routeros_wan_route_read':\n        return routeros_wan_route_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"            result['service'] = enrolled_service_state(config)","            result['unit'] = enrolled_unit(config)\n            result['service'] = enrolled_service_state(config)")
-    source=once(source,"        e = entries[ident]","        e = entries[ident]\n        if action != 'reject' and executor_multi_quarantine_active():\n            return {'status':'blocked','error':'Multi-step write quarantine active'}\n        if production_fence_required() and action != 'reject' and (action != 'approve' or e.get('kind') != 'bound_service_restart'):\n            return {'status':'blocked','error':'Strict fencing requires a bound device adapter'}")
+    source=inject_decide_production_fence(source)
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_audit':\n        return production_multi_repair_audit(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair':\n        return production_multi_repair_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_reconcile':\n        return production_multi_reconcile_dispatch(q)\n    if op == 'ssh_read':")
@@ -261,13 +372,15 @@ def patch_executor(source):
     if len(dispatchers)!=1 or not dispatchers[0].body:
         raise ValueError('Missing or ambiguous executor dispatch function')
     node=dispatchers[0]
-    lines=source.splitlines(keepends=True)
+    # Idempotent: skip when admission gates already lead the dispatcher.
     first=node.body[0]
     if isinstance(first,ast.Expr) and isinstance(first.value,ast.Constant) and isinstance(first.value.value,str):
         first=node.body[1]
-    indent=' '*first.col_offset
-    lines.insert(first.lineno-1,indent+"if not isinstance(q,dict) or not executor_rpc_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'RPC admission policy denied operation'}\n"+indent+"if not executor_rpc_stop_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'Executor emergency stop active or unavailable'}\n")
-    source=''.join(lines)
+    if not (isinstance(first,ast.If) and 'executor_rpc_admitted' in ast.unparse(first)):
+        lines=source.splitlines(keepends=True)
+        indent=' '*first.col_offset
+        lines.insert(first.lineno-1,indent+"if not isinstance(q,dict) or not executor_rpc_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'RPC admission policy denied operation'}\n"+indent+"if not executor_rpc_stop_admitted(q.get('_ui')):\n"+indent+"    return {'status':'blocked','error':'Executor emergency stop active or unavailable'}\n")
+        source=''.join(lines)
     compile(source,'executor.py','exec')
     return source
 

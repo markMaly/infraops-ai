@@ -111,6 +111,24 @@ def insert_before(source, anchor, block):
     return source.replace(anchor, block + anchor, 1)
 
 
+def resolve_decide_anchor(source):
+    primary = "def decide(ident,action,source='manual'):"
+    if source.count(primary) == 1:
+        return primary
+    alt = "def decide(ident, action, source='manual'):"
+    if source.count(alt) == 1:
+        return alt
+    raise ValueError('Expected one installed decide() anchor')
+
+
+def resolve_ssh_read_anchor(source):
+    """Prefer the dispatch ssh_read branch; fail closed when missing/ambiguous."""
+    primary = "    if op == 'ssh_read':"
+    if source.count(primary) == 1:
+        return primary
+    raise ValueError('Expected one installed ssh_read dispatch anchor')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('agent', type=Path)
@@ -123,9 +141,12 @@ def main():
         raise ValueError('Expected installed V2.33 without Cloudflare diagnostics')
     agent = agent.replace('"version":"2.33"', '"version":"2.34"', 1)
     agent = insert_before(agent, 'def api(items,', AGENT)
-    executor = insert_before(executor, "def decide(ident,action,source='manual'):", EXECUTOR)
-    executor = insert_before(executor, "    if op == 'ssh_read':",
-                             "    if op == 'cloudflare_diagnostics':\n        return cloudflare_diagnostics(q)\n")
+    executor = insert_before(executor, resolve_decide_anchor(executor), EXECUTOR)
+    executor = insert_before(
+        executor,
+        resolve_ssh_read_anchor(executor),
+        "    if op == 'cloudflare_diagnostics':\n        return cloudflare_diagnostics(q)\n",
+    )
     for name, source in [('app.py', agent), ('executor.py', executor)]:
         compile(source, name, 'exec')
     args.output.mkdir(mode=0o700)
