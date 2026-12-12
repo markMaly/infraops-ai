@@ -15,8 +15,9 @@ class Phase39ReleaseArtifactsTests(unittest.TestCase):
 
         payload = build_release_checksums(repo=ROOT, commit="a" * 40)
         self.assertEqual(payload["schema"], 1)
-        self.assertEqual(payload["release_version"], "2.37")
+        self.assertEqual(payload["release_version"], "2.38")
         self.assertIn("upgrades/upgrade-infraops-v237.py", payload["upgrades"])
+        self.assertIn("upgrades/upgrade-infraops-v238.py", payload["upgrades"])
         self.assertEqual(len(payload["package_sha256"]), 64)
         self.assertEqual(verify_against_disk(payload, repo=ROOT), [])
 

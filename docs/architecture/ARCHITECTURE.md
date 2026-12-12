@@ -44,3 +44,5 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 ## AI seams
 
 `architecture/ai_providers.py` defines local/cloud/null providers. Recommendations always require deterministic safety validation. Synthetic evidence cannot be treated as production.
+
+V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
