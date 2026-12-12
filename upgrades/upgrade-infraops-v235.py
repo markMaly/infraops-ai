@@ -29,27 +29,28 @@ def select_authoritative_decide(tree):
 
     Python keeps the last binding. Production V2.33/V2.34 executors embed several
     historical ``decide(ident, action)`` bodies plus one final
-    ``decide(ident, action, source='manual')``. Prefer the last decide that
-    accepts ``source``; otherwise the last decide. Never the first match.
+    ``decide(ident, action, source='manual')``. Always select the last binding;
+    a historical alias may still be called by the authoritative function.
     """
     decides = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "decide"]
     if not decides:
         raise ValueError("Missing decide() function")
-    with_source = [n for n in decides if _decide_has_source_param(n)]
-    if len(with_source) == 1:
-        return with_source[0], decides
-    if len(with_source) > 1:
-        # Multiple source-aware decide defs: last wins at runtime.
-        return with_source[-1], decides
     return decides[-1], decides
 def select_authoritative_dispatch(tree):
-    """Last top-level dispatch() wins (historical redefinitions are preserved above)."""
-    dispatchers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "dispatch"]
-    if not dispatchers:
+    """Resolve the installed RPC dispatcher (production ui_control or fixture dispatch).
+
+    Reject two distinct entry points rather than silently guarding the wrong one.
+    """
+    dispatchers = [
+        n for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name in ("dispatch", "ui_control")
+    ]
+    latest = {n.name: n for n in dispatchers}
+    if len(latest) != 1:
         raise ValueError("Missing or ambiguous executor dispatch function")
-    return dispatchers[-1], dispatchers
+    return next(iter(latest.values())), dispatchers
 def _is_entries_load(node):
-    """Match ``e = entries[ident]`` / ``e = entries.get(ident)`` regardless of whitespace."""
+    """Match supported entry loads, including installed JSON-backed load(ident)."""
     if not isinstance(node, ast.Assign) or len(node.targets) != 1:
         return False
     target = node.targets[0]
@@ -62,6 +63,14 @@ def _is_entries_load(node):
             and value.value.id == "entries"
             and isinstance(value.slice, ast.Name)
             and value.slice.id == "ident"
+        )
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        return (
+            value.func.id == "load"
+            and len(value.args) == 1
+            and not value.keywords
+            and isinstance(value.args[0], ast.Name)
+            and value.args[0].id == "ident"
         )
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
         return (
@@ -76,6 +85,9 @@ def _is_entries_load(node):
 def _collect_entries_loads(stmts):
     found = []
     for node in stmts:
+        # A nested definition does not load an entry in the enclosing decision.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
         if _is_entries_load(node):
             found.append(node)
             continue
@@ -90,7 +102,8 @@ def _collect_entries_loads(stmts):
 def inject_decide_production_fence(source):
     """Structurally inject quarantine + strict fencing after authoritative decide()'s entries load.
 
-    Production V2.34 executors may use tabs, compact assignment, or ``entries.get``,
+    Production V2.34 executors may use compact assignment, ``entries.get``,
+    or the installed JSON-backed ``load(ident)`` under POLICY_LOCK,
     and may embed multiple historical decide() defs. Never patch the first match.
     Never skip a mandatory fence: partial markers fail closed; complete markers
     on the authoritative decide are idempotent.
@@ -118,7 +131,7 @@ def inject_decide_production_fence(source):
     loads = _collect_entries_loads(decide.body)
     if not loads:
         raise ValueError(
-            "Missing authoritative decide() entries load (e = entries[ident|/get]) for production fence"
+            "Missing authoritative decide() entries load (e = load(ident), entries[ident] or entries.get(ident)) for production fence"
         )
     if len(loads) > 1:
         raise ValueError("Ambiguous authoritative decide() entries load for production fence")
@@ -402,7 +415,7 @@ def patch_executor(source):
     source=once(source,"    if op == 'ssh_read':","    if op == 'multi_repair_readiness':\n        return production_multi_readiness(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'forward_recovery_step':\n        return production_forward_step_dispatch(q)\n    if op == 'ssh_read':")
     source=once(source,"    if op == 'ssh_read':","    if op == 'forward_recovery_readiness':\n        return production_forward_readiness(q)\n    if op == 'ssh_read':")
-    # Wrap the authoritative RPC dispatcher (last dispatch()), not historical copies.
+    # Wrap the authoritative RPC dispatcher (installed ui_control or fixture dispatch).
     tree=ast.parse(source)
     node, _all_dispatch = select_authoritative_dispatch(tree)
     if not node.body:
