@@ -932,6 +932,9 @@ def main():
 		parser.error('--apply requires --authorization and --signers')
 	if not re.fullmatch(r'[0-9a-f]{40}', plan['commit']):
 		raise ValueError('Apply requires a 40-character Git SHA1 candidate')
+	# Fail closed for noninteractive apply before any preflight I/O or mutation.
+	if sys.platform != 'linux' or not sys.stdin.isatty():
+		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
 	# Abort-before-mutate: unified preflight must admit before locks or staging.
 	report = run_unified_preflight(
 		repo=args.repo,
@@ -963,8 +966,6 @@ def main():
 		raise PermissionError('release_authorization_required:' + str(auth.get('reason') or gates.get('failed')))
 	if auth.get('scope') != 'software_install_only' or auth.get('physical_writes') is not False:
 		raise PermissionError('release_scope_not_software_install')
-	if sys.platform != 'linux' or not sys.stdin.isatty():
-		raise ValueError('Apply requires an interactive terminal on the Ubuntu/NUC host')
 	if input('Review/trust this Git code. Type DEPLOY ' + plan['commit'] + ': ') != 'DEPLOY ' + plan['commit']:
 		raise ValueError('Not confirmed; no changes made')
 	lock = Path(config['state_path'] + '.lock')

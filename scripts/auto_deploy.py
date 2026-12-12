@@ -111,11 +111,13 @@ def main():
         except ImportError:
             from scripts import production_preflight as preflight
         # Unified abort-before-mutate preflight (same validators as deploy.py / install.sh).
+        prod_cfg = os.environ.get('INFRAOPS_PRODUCTION_CONFIG')
+        production_config = Path(prod_cfg) if prod_cfg else None
         report = preflight.run_preflight(
             repo=args.repo,
             candidate=commit,
             deploy_config=args.config,
-            production_config=Path(os.environ.get('INFRAOPS_PRODUCTION_CONFIG', '/root/infraops-production.config.json')),
+            production_config=production_config,
             authorization=args.authorization,
             signers=args.signers,
             discover=False,
@@ -158,7 +160,7 @@ def main():
                     repo=args.repo,
                     candidate=plan['commit'],
                     deploy_config=args.config,
-                    production_config=Path(os.environ.get('INFRAOPS_PRODUCTION_CONFIG', '/root/infraops-production.config.json')),
+                    production_config=production_config,
                     authorization=args.authorization,
                     signers=args.signers,
                     discover=False,

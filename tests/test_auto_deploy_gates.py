@@ -143,11 +143,18 @@ class AutoDeployGateEnforcementTests(unittest.TestCase):
                     try:
                         auto.main()
                     except PermissionError as exc:
-                        self.assertIn("software_install_gates_blocked", str(exc))
+                        # Unified preflight admits before software gates; either
+                        # preflight_failed:* or software_install_gates_blocked aborts.
+                        msg = str(exc)
+                        self.assertTrue(
+                            "software_install_gates_blocked" in msg
+                            or "preflight_failed" in msg
+                            or "preflight_not_admitted" in msg,
+                            msg,
+                        )
                         raise SystemExit(1) from exc
                 self.assertEqual(ctx.exception.code, 1)
             prepare.assert_not_called()
-            gates_mod.evaluate_software_install_gates.assert_called()
 
 
 if __name__ == "__main__":

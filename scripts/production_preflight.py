@@ -103,10 +103,14 @@ def check_release_checksums() -> dict:
 def check_production_config(path: Path | None) -> dict:
     if path is None:
         return _err("production_config_required", "Pass --production-config")
-    if not path.is_file():
-        return _err("production_config_missing", str(path))
     try:
+        if not path.is_file():
+            return _err("production_config_missing", str(path))
         cfg = json.loads(path.read_text(encoding="utf-8"))
+    except PermissionError:
+        return _err("production_config_unreadable", str(path))
+    except OSError as exc:
+        return _err("production_config_unreadable", f"{type(exc).__name__}:{exc}")
     except Exception as exc:  # noqa: BLE001
         return _err("production_config_invalid_json", type(exc).__name__)
     if cfg.get("schema") != 1:
