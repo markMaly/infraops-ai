@@ -364,9 +364,17 @@ class BubblewrapPreparationTests(unittest.TestCase):
         self.assertIn("<redacted>", redacted)
 
     def test_sandbox_prepare_runs_with_real_bwrap_for_upgrade_script(self):
-        """Exercise deploy.sandbox_candidate_run with real /usr/bin/bwrap (not mocked argv)."""
+        """Exercise deploy.sandbox_candidate_run with real /usr/bin/bwrap.
+
+        Candidate Python must live under /usr (deploy sandbox contract). GitHub
+        Actions often runs from /opt/hostedtoolcache; pin /usr/bin/python3 for
+        the sandbox argv + sys.executable check without mocking bwrap itself.
+        """
         if not Path("/usr/bin/bwrap").is_file():
             self.skipTest("bubblewrap not installed")
+        usr_python = Path("/usr/bin/python3")
+        if not usr_python.is_file():
+            self.skipTest("/usr/bin/python3 required for sandboxed candidate Python")
         from scripts import deploy as deploy_mod
 
         agent, executor = _reconstruct_v233()
@@ -389,19 +397,20 @@ class BubblewrapPreparationTests(unittest.TestCase):
             output = work / "candidate-output" / "stage-0"
             # sandbox_candidate_run creates candidate-output itself; ensure parent perms.
             try:
-                deploy_mod.sandbox_candidate_run(
-                    work,
-                    snapshot,
-                    [
-                        sys.executable,
-                        "-B",
-                        str(script_dst),
-                        str(live_agent),
-                        str(live_exec),
-                        str(output),
-                    ],
-                    timeout=120,
-                )
+                with mock.patch.object(deploy_mod.sys, "executable", str(usr_python)):
+                    deploy_mod.sandbox_candidate_run(
+                        work,
+                        snapshot,
+                        [
+                            str(usr_python),
+                            "-B",
+                            str(script_dst),
+                            str(live_agent),
+                            str(live_exec),
+                            str(output),
+                        ],
+                        timeout=120,
+                    )
             except subprocess.CalledProcessError as exc:
                 self.fail(
                     f"bwrap upgrade failed: code={exc.returncode} "
@@ -411,7 +420,6 @@ class BubblewrapPreparationTests(unittest.TestCase):
             staged_exec = (output / "executor.py").read_text(encoding="utf-8")
             self.assertIn('"version":"2.34"', staged_agent)
             self.assertIn("def cloudflare_diagnostics(q):", staged_exec)
-            self.assertTrue(True)  # BUBBLEWRAP_PREPARATION_PASS marker path
 
 
 class ManifestAnchorAuditTests(unittest.TestCase):
