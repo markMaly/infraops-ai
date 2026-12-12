@@ -911,7 +911,7 @@ def main():
 	gates = deployment_gates.evaluate_software_install_gates(
 		signature_ok=True,
 		authorization=auth,
-		preflight_decision='GO',
+		preflight_decision=deployment_gates.PREFLIGHT_PASSED,
 		readiness_decision=None,
 	)
 	if gates.get('decision') != 'PREFLIGHT_OK' or auth.get('authorized') is not True:

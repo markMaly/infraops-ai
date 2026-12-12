@@ -1,4 +1,10 @@
-"""Local, isolated DNS recovery reservation. Never grants production authority.
+"""Legacy single-slot DNS recovery reservation. Never grants production authority.
+
+Canonical Technitium / dual-peer reservation lives in
+``recovery_orchestration.reserve_authoritative_dns_peer`` (BEGIN IMMEDIATE + flock).
+This module retains the classic ``dns_recovery_reservation`` slot table for the
+legacy ``dns_service_recovery_candidate`` path only — do not use it for new
+autonomous Technitium recovery.
 
 All participants must use the same trusted database. No expiry or automatic
 release after ambiguous execution. Not a distributed or host-local fence.
@@ -11,6 +17,7 @@ from .dns_failure_detection import classify
 
 
 def reserve(database, role, dispatch, enrollment, plain, encrypted, services, *, now):
+    """Legacy single-slot claim. Prefer ``reserve_authoritative_dns_peer`` for Technitium."""
     if role not in ("dns1","dns2") or not isinstance(dispatch,str) or not re.fullmatch(r"[a-f0-9]{64}",dispatch):
         return False
     if type(now) not in (int,float) or not math.isfinite(now):

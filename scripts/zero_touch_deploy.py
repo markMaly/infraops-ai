@@ -234,7 +234,7 @@ def run_zero_touch_deploy_transaction(
     shared = deployment_gates.evaluate_software_install_gates(
         signature_ok=signature_ok,
         authorization=authorization,
-        preflight_decision="GO",
+        preflight_decision=deployment_gates.PREFLIGHT_PASSED,
         readiness_decision=readiness,
     )
     # Phase XXXIII: enforce deploy_readiness_checklist inside the transaction (fail closed).

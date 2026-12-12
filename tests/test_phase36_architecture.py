@@ -247,6 +247,42 @@ class Phase36Architecture(unittest.TestCase):
         self.assertTrue(boot["ok"])
         self.assertFalse(boot["authorize_mutation"])
 
+    def test_production_rejects_unfenced_write_escape_hatch(self):
+        import os
+        from unittest.mock import patch
+
+        from resolver.executor_guard import executor_rpc_admitted
+
+        with patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_REQUIRE_DEVICE_FENCING": "0",
+                "INFRAOPS_ALLOW_UNFENCED_WRITES": "1",
+                "INFRAOPS_DEPLOYMENT": "production",
+            },
+            clear=False,
+        ), patch("resolver.executor_guard.executor_multi_quarantine_active", return_value=False):
+            self.assertFalse(executor_rpc_admitted("full_auto_docker_start"))
+
+    def test_deploy_preflight_uses_preflight_passed_token(self):
+        from scripts.deployment_gates import PREFLIGHT_PASSED, evaluate_software_install_gates
+
+        gate = evaluate_software_install_gates(
+            signature_ok=True,
+            authorization={
+                "authorized": True,
+                "scope": "software_install_only",
+                "physical_writes": False,
+            },
+            preflight_decision=PREFLIGHT_PASSED,
+            readiness_decision=None,
+        )
+        self.assertEqual(gate["decision"], "PREFLIGHT_OK")
+        auto = Path(__file__).resolve().parents[1] / "scripts" / "auto_deploy.py"
+        text = auto.read_text(encoding="utf-8")
+        self.assertNotIn("preflight_decision='GO'", text)
+        self.assertIn("PREFLIGHT_PASSED", text)
+
 
 if __name__ == "__main__":
     unittest.main()

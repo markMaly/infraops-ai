@@ -338,6 +338,16 @@ EXECUTOR_LEGACY_WRITE_RPC = frozenset((
     "full_auto_enrolled_maintenance","multi_repair","forward_recovery_step",
 ))
 
+def _deployment_is_production():
+    """True when INFRAOPS_DEPLOYMENT or INFRAOPS_ENV marks production/prod."""
+    import os
+    markers = frozenset(("production", "prod"))
+    return any(
+        (os.environ.get(name) or "").strip().lower() in markers
+        for name in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV")
+    )
+
+
 def executor_rpc_admitted(op):
     if not isinstance(op,str):
         return False
@@ -351,7 +361,10 @@ def executor_rpc_admitted(op):
     if os.environ.get("INFRAOPS_REQUIRE_DEVICE_FENCING")=="1":
         return op in EXECUTOR_RESTRICTED_WRITE_RPC
     # Unfenced lab/compat mode must explicitly allow physical writes.
+    # Production deployments never honor INFRAOPS_ALLOW_UNFENCED_WRITES (fail closed).
     if op in EXECUTOR_LEGACY_WRITE_RPC or op.startswith("propose_") or op.startswith("full_auto_"):
+        if _deployment_is_production():
+            return False
         return os.environ.get("INFRAOPS_ALLOW_UNFENCED_WRITES")=="1"
     return True
 

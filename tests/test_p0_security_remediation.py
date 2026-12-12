@@ -24,13 +24,44 @@ class RpcAdmissionTests(unittest.TestCase):
                 self.assertIn("full_auto_docker_start", EXECUTOR_RESTRICTED_WRITE_RPC)
 
     def test_fencing_off_does_not_fail_open_writes(self):
-        with patch.dict(os.environ, {"INFRAOPS_REQUIRE_DEVICE_FENCING": "0", "INFRAOPS_ALLOW_UNFENCED_WRITES": "0"}, clear=False):
+        with patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_REQUIRE_DEVICE_FENCING": "0",
+                "INFRAOPS_ALLOW_UNFENCED_WRITES": "0",
+                "INFRAOPS_DEPLOYMENT": "test",
+            },
+            clear=False,
+        ):
             with patch("resolver.executor_guard.executor_multi_quarantine_active", return_value=False):
                 self.assertFalse(executor_rpc_admitted("incident_runbook"))
                 self.assertFalse(executor_rpc_admitted("full_auto_docker_start"))
-        with patch.dict(os.environ, {"INFRAOPS_REQUIRE_DEVICE_FENCING": "0", "INFRAOPS_ALLOW_UNFENCED_WRITES": "1"}, clear=False):
+        with patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_REQUIRE_DEVICE_FENCING": "0",
+                "INFRAOPS_ALLOW_UNFENCED_WRITES": "1",
+                "INFRAOPS_DEPLOYMENT": "test",
+            },
+            clear=False,
+        ):
             with patch("resolver.executor_guard.executor_multi_quarantine_active", return_value=False):
                 self.assertTrue(executor_rpc_admitted("incident_runbook"))
+
+    def test_production_ignores_allow_unfenced_writes(self):
+        with patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_REQUIRE_DEVICE_FENCING": "0",
+                "INFRAOPS_ALLOW_UNFENCED_WRITES": "1",
+                "INFRAOPS_DEPLOYMENT": "production",
+            },
+            clear=False,
+        ):
+            with patch("resolver.executor_guard.executor_multi_quarantine_active", return_value=False):
+                self.assertFalse(executor_rpc_admitted("incident_runbook"))
+                self.assertFalse(executor_rpc_admitted("full_auto_docker_start"))
+                self.assertFalse(executor_rpc_admitted("propose_routeros_command"))
 
 
 class MarkRecoveryDispatchTests(unittest.TestCase):

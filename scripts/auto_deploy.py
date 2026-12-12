@@ -110,7 +110,7 @@ def main():
         gate = deployment_gates.evaluate_software_install_gates(
             signature_ok=True,
             authorization=auth,
-            preflight_decision='GO',
+            preflight_decision=deployment_gates.PREFLIGHT_PASSED,
             readiness_decision=None,
         )
         if gate.get('decision') != 'PREFLIGHT_OK':
@@ -142,7 +142,7 @@ def main():
                 gate2 = deployment_gates.evaluate_software_install_gates(
                     signature_ok=True,
                     authorization=auth2,
-                    preflight_decision='GO',
+                    preflight_decision=deployment_gates.PREFLIGHT_PASSED,
                     readiness_decision=None,
                 )
                 if gate2.get('decision') != 'PREFLIGHT_OK' or plan['commit'] != commit:

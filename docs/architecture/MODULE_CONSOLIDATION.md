@@ -31,8 +31,17 @@ CI `architecture_boundaries.py` fails if these basenames reappear or are importe
 
 Historical `docs/production-readiness/PHASE*_STATUS.md` and Git history. Hermetic test fixture hostnames may still contain historical labels (not production modules).
 
+## DNS reservation consolidation
+
+| Path | Role |
+|------|------|
+| `recovery_orchestration.reserve_authoritative_dns_peer` | **Canonical** Technitium / dual-peer path (IMMEDIATE + flock) |
+| `infrastructure/persistence/recovery_gateway.py` | Application-facing gateway over the canonical API |
+| `dns_peer_protection.reserve` | **Legacy** single-slot table for `dns_service_recovery_candidate` only |
+
 ## Deferred splits (tech debt)
 
 - `resolver/runtime.py` (~3.5k LOC)
 - `resolver/software_rollback_contracts.py` (~2.6k LOC)
 - Deeper vendor adapter package splits under `infrastructure/adapters/*`
+- Lazy-import remaining recovery hot-path cycles (`continuous_adapters` ↔ collectors)

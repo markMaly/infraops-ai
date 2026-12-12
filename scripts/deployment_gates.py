@@ -17,6 +17,10 @@ REQUIRED_SOFTWARE_GATES = (
     "production_readiness",
 )
 
+# Distinct from readiness/install GO — callers must not pass readiness_decision='GO' here.
+PREFLIGHT_PASSED = "PREFLIGHT_PASSED"
+_PREFLIGHT_PASS_TOKENS = frozenset({PREFLIGHT_PASSED, "GO"})  # "GO" retained for older tests only
+
 
 def evaluate_software_install_gates(
     *,
@@ -30,7 +34,7 @@ def evaluate_software_install_gates(
         "trusted_signature": {"status": "PASS" if signature_ok is True else "FAIL"},
         "release_authorization": {"status": "FAIL"},
         "deployment_preflight": {
-            "status": "PASS" if preflight_decision == "GO" else "FAIL",
+            "status": "PASS" if preflight_decision in _PREFLIGHT_PASS_TOKENS else "FAIL",
             "decision": preflight_decision,
         },
         "production_readiness": {
