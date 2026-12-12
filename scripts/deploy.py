@@ -631,6 +631,17 @@ def reconcile_interrupted_deploy(config):
 		raise RuntimeError(
 			f'Interrupted deployment requires manual reconciliation: live sources drifted from pre-mutate hashes ({marker})'
 		)
+	# Temporary restart=no may have been applied after the pending marker was written.
+	# Restore unless-stopped before clearing the marker so reboot auto-start returns and
+	# the next deploy's steady-state observe_quiescence check can pass.
+	try:
+		restored = restore_docker_permanent_restart_policies(config)
+	except Exception as exc:  # noqa: BLE001
+		raise RuntimeError(
+			'Interrupted deployment requires manual reconciliation: '
+			f'failed to restore Docker restart policy {DOCKER_PERMANENT_RESTART_POLICY!r} '
+			f'before clearing pending ({marker}): {type(exc).__name__}:{exc}'
+		) from None
 	clear_pending(config)
 	if lock.is_dir():
 		if any(lock.iterdir()):
@@ -643,6 +654,7 @@ def reconcile_interrupted_deploy(config):
 		'lock': False,
 		'commit': payload.get('commit'),
 		'backup': payload.get('backup'),
+		'docker_restart_policies_restored': list(restored),
 	}
 
 
@@ -854,24 +866,29 @@ def docker_mount_fingerprint(mounts):
 
 
 def enrolled_docker_container_ids(config):
-	"""Exact Docker container IDs enrolled in process_identity (restart-policy owners).
+	"""Exact Docker container IDs that own restart-policy transitions.
 
-	Quiescence docker targets are verified separately by observe_quiescence; temporary
-	restart disable/restore follows process identity so systemd-only stacks are no-ops.
+	Includes process_identity docker roles and every docker quiescence_target so
+	observe_quiescence (steady-state unless-stopped / stopped temporary no) stays
+	consistent with disable/restore. Dedupes identical IDs.
 	"""
 	ids = []
 	seen = set()
-	identity = config.get('process_identity') or {}
-	if not isinstance(identity, dict):
-		return ids
-	for role in ('agent', 'executor'):
-		row = identity.get(role)
-		if not isinstance(row, dict) or row.get('kind') != 'docker':
-			continue
-		cid = row.get('container_id')
+
+	def add(cid):
 		if isinstance(cid, str) and CONTAINER_ID_RE.fullmatch(cid) and cid not in seen:
 			seen.add(cid)
 			ids.append(cid)
+
+	identity = config.get('process_identity') or {}
+	if isinstance(identity, dict):
+		for role in ('agent', 'executor'):
+			row = identity.get(role)
+			if isinstance(row, dict) and row.get('kind') == 'docker':
+				add(row.get('container_id'))
+	for row in config.get('quiescence_targets') or []:
+		if isinstance(row, dict) and row.get('kind') == 'docker':
+			add(row.get('id'))
 	return ids
 
 
