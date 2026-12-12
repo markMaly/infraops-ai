@@ -1,5 +1,104 @@
-/* Production UI/UX overhaul — overrides + new workspaces (loaded after core). */
+/* Production UI/UX overhaul — design system + workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
+const AI_ACTION_STATES=['recommendation','planned','approved','executed','verified','failed','rolled_back'];
+function statusBadge(label,kind){
+ const map={ok:'healthy',healthy:'healthy',connected:'connected',resolved:'resolved',critical:'critical',failed:'failed',disconnected:'disconnected',warn:'warning',warning:'warning',degraded:'degraded',running:'running',processing:'processing',unknown:'unknown',unavailable:'unavailable'};
+ const cls=map[String(kind||label||'unknown').toLowerCase()]||'unknown';
+ const b=el('span',String(label||'Unknown'),'ds-status '+cls);
+ b.setAttribute('role','status');
+ return b;
+}
+function iconButton(label,action,cls=''){
+ const b=button(label,action,'ds-icon-btn icon-btn '+(cls||''));
+ b.setAttribute('aria-label',label);
+ return b;
+}
+function metricCard(title,value,{hint,tone,action,actionLabel}={}){
+ const c=card(title);c.classList.add('ds-metric-card');
+ const unavailable=value===null||value===undefined||value==='Unavailable'||value==='—';
+ const m=el('div',unavailable?'Unavailable':String(value),'metric'+(unavailable?' unavailable':'')+(tone&&!unavailable?' '+tone:''));
+ c.append(m);
+ if(hint)c.append(el('small',hint,'muted'));
+ if(action)c.append(button(actionLabel||'Open',action,'primary'));
+ return c;
+}
+function pageHeader(root,title,description,{refresh=true}={}){
+ const n=el('header',undefined,'page-head'),copy=el('div');
+ copy.append(el('h1',title));
+ if(description)copy.append(el('p',description,'muted'));
+ n.append(copy);
+ if(refresh)n.append(button('Refresh',()=>navigate(view),'ds-btn sm'));
+ root.append(n);
+ return n;
+}
+function emptyState(text){const n=el('div',undefined,'ds-empty');n.append(el('p',text||'Nothing to show yet.'));return n;}
+function errorState(text){const n=el('div',undefined,'ds-error');n.append(el('p',text||'Something went wrong.'));return n;}
+function skeletonBlock(rows=3){const n=el('div',undefined,'ds-skeleton');for(let i=0;i<rows;i++)n.append(el('div',undefined,'ds-skeleton-row'));return n;}
+function formField(labelText,control){const wrap=el('div',undefined,'ds-field');const lab=el('label',labelText);lab.append(control);wrap.append(lab);return wrap;}
+function dataTable(columns,rows){
+ const wrap=el('div',undefined,'ds-table-wrap');
+ const table=el('table',undefined,'ds-table');
+ const thead=el('thead'),trh=el('tr');
+ for(const col of columns)trh.append(el('th',col.label||col.key));
+ thead.append(trh);table.append(thead);
+ const tbody=el('tbody');
+ for(const row of rows){
+  const tr=el('tr');
+  for(const col of columns){
+   const td=el('td');
+   const val=typeof col.render==='function'?col.render(row):row[col.key];
+   if(val instanceof Node)td.append(val);else td.textContent=val==null?'—':String(val);
+   tr.append(td);
+  }
+  tbody.append(tr);
+ }
+ table.append(tbody);wrap.append(table);return wrap;
+}
+function openDrawer(title,bodyNodes){
+ let host=document.getElementById('ds-drawer');
+ if(!host){host=el('div');host.id='ds-drawer';host.className='ds-drawer';host.hidden=true;document.body.append(host);}
+ host.replaceChildren();
+ const panel=el('aside',undefined,'ds-drawer-panel');
+ panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');
+ const headRow=el('div',undefined,'row between');
+ headRow.append(el('h2',title),button('Close',()=>{host.hidden=true;},'ds-btn sm'));
+ panel.append(headRow);
+ for(const n of (bodyNodes||[]))panel.append(n);
+ host.append(panel);host.hidden=false;
+ host.onclick=e=>{if(e.target===host)host.hidden=true;};
+ return host;
+}
+function openModal(title,bodyNodes,{confirmLabel,onConfirm,danger}={}){
+ let dlg=document.getElementById('ds-modal');
+ if(!dlg){dlg=document.createElement('dialog');dlg.id='ds-modal';dlg.className='ds-modal';document.body.append(dlg);}
+ dlg.replaceChildren();
+ const headRow=el('div',undefined,'row between');
+ headRow.append(el('h2',title),button('Close',()=>dlg.close(),'ds-btn sm'));
+ dlg.append(headRow);
+ for(const n of (bodyNodes||[]))dlg.append(n);
+ if(onConfirm){
+  const actions=el('div',undefined,'row');
+  actions.append(button('Cancel',()=>dlg.close(),'ds-btn sm'));
+  actions.append(button(confirmLabel||'Confirm',async()=>{await onConfirm();dlg.close();},danger?'danger primary':'primary'));
+  dlg.append(actions);
+ }
+ if(typeof dlg.showModal==='function')dlg.showModal();else dlg.setAttribute('open','');
+ return dlg;
+}
+function tip(node,text){
+ if(!node||!text)return node;
+ node.setAttribute('title',text);
+ node.setAttribute('aria-description',text);
+ node.classList.add('ds-tip');
+ return node;
+}
+function metricOrUnavailable(available,value){
+ return available?value:'Unavailable';
+}
+function honestCount(rows,predicate){
+ if(!Array.isArray(rows))return null;
+ return rows.filter(predicate).length;
+}
 const DEVICE_CATALOG=[
  {id:'ccr2004',name:'MikroTik CCR2004',category:'Router',location:'Core',network:'LAN/WAN',healthKey:'wan',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
  {id:'crs310',name:'MikroTik CRS310',category:'Switch',location:'Core',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
@@ -139,69 +238,141 @@ navigate=async function navigate(name,query){
  return _navigate(name);
 };
 homePage=async function homePage(root){
- const results=await Promise.allSettled(['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready'].map((p,i)=>{
+ pageHeader(root,'Overview','Infrastructure operations dashboard — unavailable sources stay unavailable.');
+ const results=await Promise.allSettled(['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology'].map(p=>{
   if(p==='/ready')return fetchReadyMetrics();
-  if(p==='/wan-health'||p==='/resolver')return request(p).catch(()=>null);
-  return request(p);
+  return request(p).catch(err=>{throw err;});
  }));
  const values=results.map(x=>x.status==='fulfilled'?x.value:null);
- const open=values[2]?values[2].filter(x=>!['resolved','test'].includes(x.state)):[];
- const pending=values[1]?values[1].filter(x=>x.status==='pending'):[];
+ const incidentsOk=Array.isArray(values[2]);
+ const opsOk=Array.isArray(values[1]);
+ const openCount=honestCount(values[2],x=>!['resolved','test'].includes(x.state));
+ const pendingCount=honestCount(values[1],x=>x.status==='pending');
+ const critCount=honestCount(values[2],x=>!['resolved','test'].includes(x.state)&&/(critical|fatal|p1)/i.test(String(x.event?.labels?.severity||x.severity||'')));
  const resolver=values[4];
  const ready=values[6];
+ const topology=values[7];
  const hero=el('header',undefined,'hero');
  hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',values[0]?.status==='ok'?t('operational'):'Application status unavailable.','lede'));
- if(open.length||pending.length||resolver?.settings?.emergency_stop){
-  hero.append(el('p',`${open.length} incidents · ${pending.length} pending · ${resolver?.settings?.emergency_stop?'Emergency Stop ON':'resolving '+(resolver?.settings?.auto_mode||'unknown')}`,'attention-line'));
- }
+ const attention=[];
+ if(openCount!==null)attention.push(openCount+' incidents');else attention.push('incidents unavailable');
+ if(pendingCount!==null)attention.push(pendingCount+' pending');else attention.push('approvals unavailable');
+ if(resolver?.settings?.emergency_stop===true)attention.push('Emergency Stop ON');
+ else if(resolver?.settings?.auto_mode)attention.push('mode '+resolver.settings.auto_mode);
+ else if(resolver==null)attention.push('resolver unavailable');
+ hero.append(el('p',attention.join(' · '),'attention-line'));
  root.append(hero);
- const widgets=prefs.widgets?.length?prefs.widgets:defaults.widgets;
  const grid=el('div',undefined,'widget-grid');
- const put=(key,node)=>{if(widgets.includes(key)||['ai','wan','dns','deploy','repairs'].includes(key))grid.append(node);};
- if(widgets.includes('status')){const c=card('Infrastructure health');c.append(el('div',values[0]?.status==='ok'?'Operational':'Unavailable','metric '+(values[0]?.status==='ok'?'success':'error')),el('small','Agent reachability — device detail lives under Infrastructure'));grid.append(c);}
- if(widgets.includes('incidents')){const c=card('Active incidents');c.append(el('div',values[2]?String(open.length):'Unavailable','metric'),button('Open incidents',()=>navigate('incidents'),'primary'));grid.append(c);}
- {const c=card('Critical alerts');const crit=open.filter(x=>(x.event?.labels?.severity||x.severity||'').toString().toLowerCase().match(/critical|fatal|p1/));c.append(el('div',String(crit.length),'metric'),el('small','Severity-critical open incidents only'));grid.append(c);}
- {const c=card('Automatic resolving');const mode=resolver?.settings?.auto_mode;const stop=resolver?.settings?.emergency_stop;c.append(el('div',stop?'STOPPED':(mode||'Unknown'),'metric '+(stop?'error':'')),button('Automations',()=>navigate('automations')));grid.append(c);}
- {const c=card('AI providers');const mode=resolver?.settings?.ai_mode||'unknown';c.append(el('div',mode,'metric'),button('JARVIS control',()=>navigate('jarvis',{tab:'control'})));grid.append(c);}
- {const c=card('WAN health');const wan=values[5];c.append(el('div',wan?'Evidence loaded':'Unavailable','metric'),button('Open WAN',()=>navigate('internet')));grid.append(c);}
- {const c=card('DNS redundancy');c.append(el('div','Check DNS1/DNS2','metric'),button('Open DNS',()=>navigate('dns')));grid.append(c);}
- if(widgets.includes('approvals')){const c=card('Pending actions');c.append(el('div',values[1]?String(pending.length):'Unavailable','metric'),button('Approvals',()=>navigate('approvals'),'primary'));grid.append(c);}
- if(widgets.includes('budget')){const c=card('AI usage');c.append(el('div',values[3]?'$'+Number(values[3].monthly).toFixed(2):'Unavailable','metric'),button('Budgets',()=>navigate('budget')));grid.append(c);}
- {const c=card('Deployment status');const ver=ready?.agent_version||ready?.version||values[0]?.version||'Unknown';c.append(el('div',String(ver),'metric'),button('Deployment Center',()=>navigate('deployment')));grid.append(c);}
- {const c=card('Recent repairs');c.append(el('div','Knowledge','metric'),button('History',()=>navigate('knowledge')));grid.append(c);}
+ grid.append(metricCard('Infrastructure health',values[0]?.status==='ok'?'Operational':'Unavailable',{hint:'Agent reachability',tone:values[0]?.status==='ok'?'success':'error',action:()=>navigate('infrastructure'),actionLabel:'Infrastructure'}));
+ grid.append(metricCard('Active incidents',metricOrUnavailable(incidentsOk,openCount),{action:()=>navigate('incidents'),actionLabel:'Open incidents'}));
+ grid.append(metricCard('Critical incidents',metricOrUnavailable(incidentsOk,critCount),{hint:'Severity critical / fatal / P1 only'}));
+ {
+  const stop=resolver?.settings?.emergency_stop;
+  const mode=resolver?.settings?.auto_mode;
+  const label=resolver==null?'Unavailable':(stop===true?'STOPPED':(mode||'State not reported'));
+  grid.append(metricCard('Automatic resolving',label,{tone:stop?'error':'',action:()=>navigate('automations'),actionLabel:'Automations'}));
+ }
+ grid.append(metricCard('AI providers',resolver?.settings?.ai_mode||(resolver==null?'Unavailable':'not reported'),{action:()=>navigate('jarvis',{tab:'control'}),actionLabel:'JARVIS control'}));
+ grid.append(metricCard('Pending approvals',metricOrUnavailable(opsOk,pendingCount),{action:()=>navigate('approvals'),actionLabel:'Approvals'}));
+ grid.append(metricCard('WAN connectivity',values[5]?(Array.isArray(values[5])||values[5].probes?'Evidence loaded':'Evidence loaded'):'Unavailable',{action:()=>navigate('internet'),actionLabel:'WAN'}));
+ {
+  const ver=ready?.agent_version||ready?.version||values[0]?.version;
+  grid.append(metricCard('Deployment / agent',ver||'Unavailable',{hint:ready?.unified_stop_active?'Unified stop active':'Agent health from /ready + /health',action:()=>navigate('deployment'),actionLabel:'Deployment'}));
+ }
+ {
+  const topoLabel=topology==null?'Undiscovered':((topology.nodes||[]).length+' nodes · '+(topology.edges||[]).length+' links');
+  grid.append(metricCard('Infrastructure topology',topoLabel,{hint:topology==null?'Backend topology unavailable — not fabricated':'Observed + enrolled evidence only',action:()=>navigate('infrastructure',{view:'topology'}),actionLabel:'Topology'}));
+ }
+ if(values[3])grid.append(metricCard('AI usage','$'+Number(values[3].monthly).toFixed(2),{action:()=>navigate('budget'),actionLabel:'Budgets'}));
+ else grid.append(metricCard('AI usage','Unavailable',{action:()=>navigate('budget'),actionLabel:'Budgets'}));
  root.append(grid);
- if(widgets.includes('quick')){
-  const q=card('Quick actions','One-click starts a read-only diagnostic draft. Nothing executes until you send.');
-  const row=el('div',undefined,'chip-row');
-  for(const id of (prefs.quick||defaults.quick)){if(!ACTIONS[id])continue;row.append(button(ACTIONS[id].title,()=>openGuide(id),'chip'));}
-  row.append(button('Ask JARVIS',()=>navigate('jarvis'),'chip primary'));
-  row.append(button('Emergency Stop',()=>navigate('automations'),'chip danger'));
-  q.append(row);root.append(q);
- }
- const customize=card('Overview layout','Choose which widgets stay on the landing page.');
+ const q=card('Quick actions','Diagnostics draft only — nothing executes until you send.');
  const row=el('div',undefined,'chip-row');
- for(const key of ['status','incidents','approvals','budget','quick']){
-  const on=(prefs.widgets||defaults.widgets).includes(key);
-  row.append(button((on?'✓ ':'')+key,()=>{
-   const set=new Set(prefs.widgets||defaults.widgets);
-   if(set.has(key))set.delete(key);else set.add(key);
-   prefs.widgets=[...set];savePrefs();navigate('home');
-  },'chip'+(on?' primary':'')));
- }
- customize.append(row,el('p','Detailed metrics stay in Grafana. This overview stays actionable.','muted'));
- root.append(customize);
- const failed=results.map((r,i)=>r.status==='rejected'?['Application','Operations','Incidents','Budget','Resolver','WAN','Ready'][i]+': '+(r.reason?.message||r.reason):null).filter(Boolean);
- if(failed.length)root.append(jsonDetails('Some live sources are unavailable',failed));
+ row.append(button('Ask JARVIS',()=>navigate('jarvis'),'chip primary'));
+ row.append(button('Emergency Stop',()=>navigate('automations'),'chip danger'));
+ row.append(button('Incidents',()=>navigate('incidents'),'chip'));
+ q.append(row);root.append(q);
+ const failed=results.map((r,i)=>r.status==='rejected'?['Application','Operations','Incidents','Budget','Resolver','WAN','Ready','Topology'][i]+': '+(r.reason?.message||r.reason):null).filter(Boolean);
+ if(failed.length)root.append(errorState('Partial backend failure'),jsonDetails('Unavailable sources',failed));
  updateStatusStrip();
 };
+function renderTopologyCanvas(graph,host){
+ host.replaceChildren();
+ const nodes=[...(graph?.nodes||[])];
+ const edges=[...(graph?.edges||[]),...(graph?.dependencies||[])];
+ if(!nodes.length&&!edges.length){
+  host.append(emptyState('Topology undiscovered. No observed identities or enrolled links from the backend.'));
+  return;
+ }
+ const toolbar=el('div',undefined,'topology-toolbar');
+ const search=el('input');search.type='search';search.placeholder='Search nodes…';
+ const zoomIn=button('Zoom +',()=>{svg.dataset.zoom=String(Math.min(2.4,Number(svg.dataset.zoom||1)+0.2));applyZoom();},'ds-btn sm');
+ const zoomOut=button('Zoom −',()=>{svg.dataset.zoom=String(Math.max(0.6,Number(svg.dataset.zoom||1)-0.2));applyZoom();},'ds-btn sm');
+ toolbar.append(search,zoomOut,zoomIn,statusBadge(graph.dependency_status||'observed','unknown'));
+ host.append(toolbar);
+ const canvas=el('div',undefined,'topology-canvas');
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('role','img');svg.setAttribute('aria-label','Infrastructure topology');
+ svg.dataset.zoom='1';
+ function applyZoom(){const z=Number(svg.dataset.zoom||1);svg.style.transform=`scale(${z})`;svg.style.transformOrigin='0 0';}
+ function draw(term=''){
+  const visible=nodes.filter(n=>fuzzyIncludes(String(n),term)).slice(0,80);
+  const set=new Set(visible);
+  const w=Math.max(640,visible.length?Math.ceil(visible.length/4)*200:640);
+  const h=Math.max(280,Math.ceil(Math.max(visible.length,1)/4)*90);
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  svg.replaceChildren();
+  const pos=new Map(visible.map((n,i)=>[n,{x:100+(i%4)*180,y:50+Math.floor(i/4)*85}]));
+  for(const e of edges){
+   if(!set.has(e.source)||!set.has(e.target))continue;
+   const a=pos.get(e.source),b=pos.get(e.target);
+   const line=document.createElementNS(ns,'line');
+   line.setAttribute('x1',a.x);line.setAttribute('y1',a.y);line.setAttribute('x2',b.x);line.setAttribute('y2',b.y);
+   line.setAttribute('stroke',e.kind==='enrolled_dependency'?'#4ea1ff':(e.confidence==='reciprocal'?'#3ecf8e':'#8b98a8'));
+   line.setAttribute('stroke-width','2');
+   if(e.kind==='enrolled_dependency'||e.confidence==='single_sided')line.setAttribute('stroke-dasharray','6 4');
+   svg.append(line);
+  }
+  for(const n of visible){
+   const p=pos.get(n),g=document.createElementNS(ns,'g');
+   g.style.cursor='pointer';
+   const box=document.createElementNS(ns,'rect');
+   box.setAttribute('x',p.x-78);box.setAttribute('y',p.y-22);box.setAttribute('width','156');box.setAttribute('height','44');box.setAttribute('rx','8');
+   box.setAttribute('fill','#1b2635');box.setAttribute('stroke','#94a3b8');
+   const label=document.createElementNS(ns,'text');
+   label.setAttribute('x',p.x);label.setAttribute('y',p.y+4);label.setAttribute('text-anchor','middle');label.setAttribute('fill','#e5edf7');label.setAttribute('font-size','11');
+   label.textContent=String(n).length>22?String(n).slice(0,20)+'…':String(n);
+   g.append(box,label);
+   g.addEventListener('click',()=>openDrawer(String(n),[el('p','Observed identity from backend topology.','muted'),jsonDetails('Links',edges.filter(e=>e.source===n||e.target===n)),statusBadge('Observed','running')]));
+   svg.append(g);
+  }
+  canvas.replaceChildren(svg);
+  if(nodes.length>80)canvas.append(el('p','Showing first 80 identities; filter to inspect others.','muted'));
+ }
+ search.oninput=()=>draw(search.value);draw('');
+ host.append(canvas,el('p','Solid green: reciprocal · dashed blue: enrolled dependency · gray: mapping. Connections are never invented.','muted'));
+}
 infrastructurePage=async function infrastructurePage(root){
- head(root,'Infrastructure','Unified device inventory. Unavailable evidence stays unavailable.');
+ pageHeader(root,'Infrastructure','Inventory + discovered topology. Missing evidence stays unknown.');
+ const tabs=el('div',undefined,'ds-tabs tab-row');
+ const panes={inventory:el('div'),topology:el('div')};
+ let tab=navQuery.view==='topology'?'topology':'inventory';
+ function show(next){
+  tab=next;navQuery.view=next;
+  for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
+  panes.inventory.hidden=tab!=='inventory';
+  panes.topology.hidden=tab!=='topology';
+ }
+ const bInv=button('Inventory',()=>show('inventory'));bInv.dataset.tab='inventory';
+ const bTop=button('Topology',()=>show('topology'));bTop.dataset.tab='topology';
+ tabs.append(bInv,bTop);root.append(tabs,panes.inventory,panes.topology);
  const filterBar=el('div',undefined,'filter-bar');
  const q=el('input');q.type='search';q.placeholder='Filter devices…';q.value=navQuery.q||'';
  const group=el('select');
  for(const [v,t] of [['category','Category'],['location','Location'],['network','Network'],['health','Health'],['integration','Integration'],['remediation','Remediation']])group.append(new Option(t,v));
  group.value=navQuery.group||'category';
- filterBar.append(q,group);root.append(filterBar);
+ filterBar.append(q,group);panes.inventory.append(filterBar);
  const focus=navQuery.device;
  const grid=el('div',undefined,'device-grid');
  function draw(){
@@ -220,24 +391,41 @@ infrastructurePage=async function infrastructurePage(root){
     const c=el('button',undefined,'card device-card');
     c.type='button';
     if(focus===d.id)c.style.borderColor='var(--accent)';
-    c.append(el('div',d.name,'metric'),el('small',`${d.category} · ${d.location} · ${d.network}`),badge(d.remediation==='enrolled'?'Remediation eligible':'Observe only'));
+    c.append(el('div',d.name,'metric'),el('small',`${d.category} · ${d.location} · ${d.network}`),statusBadge(d.remediation==='enrolled'?'Remediation eligible':'Observe only',d.remediation==='enrolled'?'healthy':'unknown'));
     c.addEventListener('click',()=>showDeviceDetail(root,d));
     wrap.append(c);
    }
    section.append(wrap);grid.append(section);
   }
-  if(!grid.children.length)empty(grid,'No devices match this filter.');
+  if(!grid.children.length)grid.append(emptyState('No devices match this filter.'));
  }
  q.addEventListener('input',draw);group.addEventListener('change',draw);draw();
- root.append(grid);
- const tools=card('Live evidence panels');
- const row=el('div',undefined,'chip-row');
- for(const [label,page] of [['Topology','settings'],['WAN','internet'],['DNS','dns'],['Wi-Fi','settings'],['Smart Home','settings'],['Platform','plathealth']]){
-  row.append(button(label,()=>navigate(page),'chip'));
+ panes.inventory.append(grid);
+ const topoHost=el('div');panes.topology.append(topoHost);
+ topoHost.append(skeletonBlock(4));
+ try{
+  const graph=await request('/topology');
+  renderTopologyCanvas(graph,topoHost);
+  const wifi=card('Wi-Fi associations');
+  const clients=(graph.wifi_clients||graph.wlan_clients||[]);
+  if(!clients.length)wifi.append(el('p','No Wi-Fi client associations reported by the backend.','muted'));
+  else{
+   wifi.append(dataTable(
+    [{key:'ap',label:'Access point'},{key:'client',label:'Client'},{key:'rssi',label:'RSSI',render:r=>{
+     if(!Number.isFinite(r.rssi))return statusBadge('Unknown','unknown');
+     const bar=el('span',`${r.rssi} dBm`,'');
+     const fill=el('span',undefined,'rssi-bar');fill.style.width=Math.max(8,Math.min(100,100+r.rssi))+'px';
+     const wrap=el('span');wrap.append(fill,' ',bar);return wrap;
+    }}],
+    clients
+   ));
+  }
+  panes.topology.append(wifi);
+ }catch(e){
+  topoHost.replaceChildren(errorState('Topology unavailable: '+(e.message||e)),emptyState('Undiscovered — connections are not fabricated.'));
  }
- tools.append(row);root.append(tools);
  if(focus){const d=DEVICE_CATALOG.find(x=>x.id===focus);if(d)showDeviceDetail(root,d);}
- else await topologySettings(root);
+ show(tab);
 };
 function showDeviceDetail(root,d){
  let panel=root.querySelector('[data-device-detail]');
@@ -309,21 +497,20 @@ resolverIncidents=async function resolverIncidents(root){
  await draw();
 }
 async function jarvisControlPage(root){
- const wrap=el('div');
- head(wrap,'JARVIS AI Control Center','Hybrid AI routing, budgets, models and assistant — authorized APIs only.');
- const tabs=el('div',undefined,'tab-row');
- const panes={assistant:el('div'),control:el('div')};
- let tab=navQuery.tab==='control'?'control':'assistant';
+ pageHeader(root,'JARVIS AI','Assistant workspace and AI control — action lifecycle stays honest.');
+ const wrap=el('div',undefined,'jarvis-workspace');
+ const tabs=el('div',undefined,'ds-tabs tab-row');
+ const panes={assistant:el('div'),control:el('div'),lifecycle:el('div')};
+ let tab=['control','lifecycle'].includes(navQuery.tab)?navQuery.tab:'assistant';
  function show(next){
   tab=next;navQuery.tab=next;
   for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
-  panes.assistant.hidden=tab!=='assistant';
-  panes.control.hidden=tab!=='control';
+  for(const [k,p] of Object.entries(panes))p.hidden=k!==tab;
  }
- const bAssist=button('Assistant',()=>show('assistant'));bAssist.dataset.tab='assistant';
- const bControl=button('AI control',()=>show('control'));bControl.dataset.tab='control';
- tabs.append(bAssist,bControl);
- wrap.append(tabs,panes.assistant,panes.control);
+ for(const [id,label] of [['assistant','Assistant'],['control','AI control'],['lifecycle','Action states']]){
+  const b=button(label,()=>show(id));b.dataset.tab=id;tabs.append(b);
+ }
+ wrap.append(tabs,panes.assistant,panes.control,panes.lifecycle);
  root.append(wrap);
  await chat(panes.assistant);
  const banner=el('div',undefined,'assist-banner');
@@ -335,29 +522,60 @@ async function jarvisControlPage(root){
  const spend=card('Budgets & cloud spend');
  spend.append(button('Open AI budgets',()=>navigate('budget'),'primary'),button('Knowledge memory',()=>navigate('knowledge')));
  panes.control.append(spend);
+ const life=card('AI action lifecycle','States are labels for operator review — they are not invented completion claims.');
+ const row=el('div',undefined,'chip-row');
+ for(const state of AI_ACTION_STATES)row.append(statusBadge(state.replace(/_/g,' '),state==='failed'?'failed':(state==='verified'?'resolved':'running')));
+ life.append(row,el('p','recommendation → planned → approved → executed → verified | failed → rolled_back','muted'));
+ panes.lifecycle.append(life);
+ try{
+  const data=await request('/resolver');
+  const active=card('Current control plane');
+  active.append(
+   statusBadge('AI mode: '+(data.settings?.ai_mode||'not reported'),data.settings?.ai_mode?'running':'unknown'),
+   statusBadge('Auto: '+(data.settings?.auto_mode||'not reported'),data.settings?.auto_mode||'unknown'),
+   statusBadge(data.settings?.emergency_stop?'Emergency Stop ON':'Emergency Stop off',data.settings?.emergency_stop?'failed':'healthy')
+  );
+  panes.lifecycle.append(active);
+  if(Array.isArray(data.runbooks)&&data.runbooks.length){
+   panes.lifecycle.append(dataTable(
+    [{key:'id',label:'Runbook'},{key:'execution_status',label:'Status',render:r=>statusBadge(r.execution_status||'unknown',r.execution_status)},{key:'rollback',label:'Rollback',render:r=>r.rollback_tested?'tested':'not tested'}],
+    data.runbooks
+   ));
+  }else panes.lifecycle.append(emptyState('No runbook execution records from the backend.'));
+ }catch(e){panes.lifecycle.append(errorState('Resolver state unavailable: '+(e.message||e)));}
  show(tab);
 }
 aiPage=async function aiPage(root){await jarvisControlPage(root);};
 automationPage=async function automationPage(root){
- head(root,'Automations','Automatic resolving, safety restrictions and emergency stop.');
- const stopCard=card('Emergency stop','Immediately accessible for authorized operators. Blocks new resolver dispatches; does not cancel already dispatched work.');
- const stopBtn=button('Open Emergency Stop controls',async()=>{
-  await resolverSettings(stopCard);
- },'danger');
- stopCard.append(stopBtn);root.append(stopCard);
+ pageHeader(root,'Automations','Automatic resolving controls. Labels match backend mode; Emergency Stop is explicit.');
+ const stopCard=card('Emergency Stop','Blocks new resolver dispatches for authorized operators. Does not cancel already dispatched work or invent a cleared state.');
  try{
   const data=await request('/resolver');
-  const mode=card('Automatic resolving');
+  const on=data.settings?.emergency_stop===true;
+  const unknown=data.settings?.emergency_stop===undefined||data.settings?.emergency_stop===null;
+  stopCard.append(statusBadge(unknown?'State not reported':(on?'ON — new dispatches blocked':'OFF — dispatches follow mode'),unknown?'unknown':(on?'failed':'healthy')));
+  stopCard.append(el('p',unknown?'Backend did not report emergency_stop. Do not assume cleared.':(on?'New automatic resolving is halted until an authorized operator clears the stop.':'Emergency Stop is clear; mode policy below still applies.'),unknown?'muted':(on?'error':'muted')));
+  stopCard.append(button(on?'Open controls to clear stop':'Open Emergency Stop controls',async()=>{
+   await resolverSettings(stopCard);
+  },on?'danger primary':'danger'));
+  root.append(stopCard);
+  const mode=card('Automatic resolving mode');
   const labels={safe:'Autonomous — mutation-enabled with verified rollback',full:'Automatic — mutation-enabled without automatic rollback',observe:'Monitoring Only — observation / diagnostics'};
-  mode.append(el('div',labels[data.settings?.auto_mode]||data.settings?.auto_mode||'Unknown','metric'));
-  mode.append(el('p','AI mode: '+(data.settings?.ai_mode||'unknown')));
-  mode.append(el('p','Emergency Stop: '+(data.settings?.emergency_stop?'ON':'off'),data.settings?.emergency_stop?'error':'success'));
-  mode.append(button('Change modes',()=>navigate('jarvis',{tab:'control'}),'primary'));
+  const modeKey=data.settings?.auto_mode;
+  mode.append(el('div',labels[modeKey]||(modeKey?String(modeKey):'Mode not reported'),'metric'));
+  mode.append(statusBadge('AI mode: '+(data.settings?.ai_mode||'not reported'),data.settings?.ai_mode?'running':'unknown'));
+  mode.append(button('Change modes in JARVIS control',()=>navigate('jarvis',{tab:'control'}),'primary'));
   root.append(mode);
   const rb=card('Rollback & approved adapters');
-  for(const item of data.runbooks||[])rb.append(el('p',`${item.id} · ${item.execution_status} · rollback ${item.rollback_tested?'tested':'not tested'}`,'muted'));
+  if(Array.isArray(data.runbooks)&&data.runbooks.length){
+   for(const item of data.runbooks)rb.append(el('p',`${item.id} · ${item.execution_status||'unknown'} · rollback ${item.rollback_tested?'tested':'not tested'}`,'muted'));
+  }else rb.append(emptyState('No adapter/runbook inventory returned.'));
   root.append(rb);
- }catch(e){root.append(el('p','Resolver automation state unavailable: '+e.message,'error'));}
+ }catch(e){
+  stopCard.append(errorState('Resolver automation state unavailable: '+(e.message||e)));
+  stopCard.append(emptyState('Emergency Stop and mode labels cannot be shown without backend evidence.'));
+  root.append(stopCard);
+ }
  const snap=card('Scheduled jobs & active operations');
  snap.append(button('Load personal automation snapshot',async()=>{
   try{snap.append(jsonDetails('Automation snapshot',await request('/personal-automation')));}
@@ -454,15 +672,17 @@ morePage=async function morePage(root){
  root.append(el('h2','Advanced'),adv);
 }
 resolverSettingsPage=async function resolverSettingsPage(root){
- head(root,'Settings','Organized preferences, safety and deployment. Use search to jump.');
- const search=el('input');search.type='search';search.placeholder='Search settings…';
- const nav=el('div',undefined,'settings-nav');
- const body=el('div');
+ pageHeader(root,'Settings','Secondary categories for preferences, safety, and deployment.');
+ const layout=el('div',undefined,'settings-layout');
+ const search=el('input');search.type='search';search.placeholder='Search settings…';search.setAttribute('aria-label','Search settings');
+ const nav=el('nav',undefined,'settings-nav');nav.setAttribute('aria-label','Settings categories');
+ const body=el('div',undefined,'settings-body');
  let current='general';
  const unsaved=el('span','','unsaved-dot');unsaved.hidden=true;
  const note=el('p','Track changes before saving server-side settings. Personal prefs save in this browser only.','muted');
  note.append(unsaved);
- root.append(search,nav,note,body);
+ const side=el('div',undefined,'settings-side');side.append(search,nav,note);
+ layout.append(side,body);root.append(layout);
  function show(id){
   current=id;
   for(const b of nav.querySelectorAll('button'))b.setAttribute('aria-current',String(b.dataset.id===id));
@@ -474,16 +694,15 @@ resolverSettingsPage=async function resolverSettingsPage(root){
   if(id==='integrations'||id==='jira'){integrationsPage(pane);return;}
   if(id==='backup'){pane.append(card('Backup and rollback','Use signed host install/rollback scripts. This console never bypasses release authorization.'),button('Open deployment',()=>navigate('deployment'),'primary'));return;}
   if(id==='deployment'){deploymentPage(pane);return;}
-  if(id==='network'){pane.append(el('p','Network and device panels'));const row=el('div',undefined,'chip-row');for(const [t,p] of [['Infrastructure','infrastructure'],['Internet','internet'],['DNS','dns'],['Topology','infrastructure']])row.append(button(t,()=>navigate(p),'chip'));pane.append(row);topologySettings(pane);return;}
+  if(id==='network'){pane.append(el('p','Network and device panels','muted'));const row=el('div',undefined,'chip-row');for(const [t,p,q] of [['Infrastructure','infrastructure',{}],['Internet','internet',{}],['DNS','dns',{}],['Topology','infrastructure',{view:'topology'}]])row.append(button(t,()=>navigate(p,q),'chip'));pane.append(row);return;}
   if(id==='notifications'){pane.append(card('Notifications','Alert routing remains server-enrolled. Use Integrations for Jira/notification credentials.'),button('Integrations',()=>navigate('integrations'),'primary'));return;}
   if(id==='security'||id==='administrator'||id==='authentication'){const c=card('Administrator account');
   c.append(el('p','Signed in as '+(typeof jarvisUser!=='undefined'&&jarvisUser?jarvisUser:'admin'),'muted'));
   const form=el('form',undefined,'stack');
   const cur=el('input');cur.type='password';cur.autocomplete='current-password';cur.required=true;
   const neu=el('input');neu.type='password';neu.autocomplete='new-password';neu.required=true;neu.minLength=12;
-  const l1=el('label','Current password');l1.append(cur);
-  const l2=el('label','New password');l2.append(neu);
-  const save=el('button','Change password','primary');save.type='submit';form.append(l1,l2,save);
+  form.append(formField('Current password',cur),formField('New password',neu));
+  const save=el('button','Change password','primary');save.type='submit';form.append(save);
   form.addEventListener('submit',async e=>{e.preventDefault();
    try{await request('/auth/password',{current_password:cur.value,new_password:neu.value});toast('Password changed. Other sessions were revoked.');}
    catch(ex){toast(ex.message);}
@@ -493,7 +712,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
   pane.append(c);return;}
  }
  for(const s of SETTINGS_SECTIONS){
-  const b=button(s.title,()=>show(s.id));b.dataset.id=s.id;nav.append(b);
+  const b=button(s.title,()=>show(s.id),'ds-btn');b.dataset.id=s.id;nav.append(b);
  }
  search.addEventListener('input',()=>{
   const term=search.value.trim().toLowerCase();
@@ -502,7 +721,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
    b.hidden=!!(term&&s&&!fuzzyIncludes(s.title+' '+s.id,term));
   }
  });
- show('general');
+ show(navQuery.section||'general');
 };
 Object.assign(PAGES,{
  home:'Overview',overview:'Overview',infrastructure:'Infrastructure',jarvis:'JARVIS AI',incidents:'Incidents',

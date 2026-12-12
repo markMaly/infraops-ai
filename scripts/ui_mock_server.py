@@ -114,7 +114,16 @@ FIXTURES = {
     "/approvals": [],
     "/knowledge": [],
     "/policy": {"chat_auto": False, "incident_auto": False},
-    "/topology": {"nodes": [], "edges": []},
+    "/topology": {
+        "nodes": ["ccr2004", "crs310", "starlink", "technitium"],
+        "edges": [
+            {"source": "ccr2004", "target": "crs310", "confidence": "reciprocal", "kind": "neighbor"},
+            {"source": "ccr2004", "target": "starlink", "confidence": "single_sided", "kind": "mapping"},
+            {"source": "ccr2004", "target": "technitium", "kind": "enrolled_dependency"},
+        ],
+        "dependency_status": "observed",
+        "wifi_clients": [],
+    },
     "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
     "/ai-quality": {"score": 0.9},
     "/model-registry": {"models": []},
