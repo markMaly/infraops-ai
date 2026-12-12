@@ -1257,6 +1257,7 @@ def collect_process_specs(config, *, identity_reader=None):
 			'pid': pid,
 			'exe': observed_proc.get('exe'),
 			'cmdline_exact': bytes(exact),
+			'uid': observed_proc.get('uid'),
 			**meta,
 		})
 	return rows
@@ -1670,6 +1671,16 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 		failures.append(f'ready_fetch:{type(exc).__name__}')
 		ready = None
 	if isinstance(ready, dict):
+		# Host /run/secrets/openai need not exist for a Docker agent. Prove the
+		# enrolled process sees its own mounted nonempty secret without reading it.
+		agent_identity = validate_process_identity(config)['agent']
+		if agent_identity['kind'] == 'docker':
+			pid, _ = _docker_host_pid(agent_identity)
+			secret = Path('/proc') / str(pid) / 'root/run/secrets/openai'
+			if ready.get('openai_secret_present') is True and secret.is_file() and secret.stat().st_size > 0:
+				failures = [f for f in failures if f != 'openai_secret_missing']
+				if ready.get('ai_mode') == 'cloud_only':
+					report.setdefault('acceptance', {})['CLOUD_ONLY_AI_READY'] = True
 		safety = ready.get('safety') if isinstance(ready.get('safety'), dict) else {}
 		effective = ready.get('effective_runtime') if isinstance(ready.get('effective_runtime'), dict) else {}
 		if ready.get('shadow_mode_enforced') is not True and safety.get('SHADOW_MODE_ENFORCED') is not True:
@@ -1701,8 +1712,10 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 				live_env = _docker_container_env(row['container_id'])
 				if live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
 					role_env_failures.append(f'{role}_operating_mode_not_bound')
-				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
-					role_env_failures.append(f'{role}_physical_writes_armed')
+				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') != '0':
+					role_env_failures.append(f'{role}_physical_write_block_not_bound')
+				if live_env.get('INFRAOPS_AGENT_STOP_DATABASE') != '/data/history.db':
+					role_env_failures.append(f'{role}_database_path_not_bound')
 			elif row.get('kind') == 'systemd':
 				pid = _systemd_main_pid(row['unit'])
 				raw_env = (Path('/proc') / str(pid) / 'environ').read_bytes()
@@ -1883,6 +1896,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			if prepared_agent is not None:
+				if config_path is not None:
+					atomic_write(Path(config_path), json.dumps({key: config[key] for key in EXAMPLE}, indent=2).encode()+b'\n')
 				runtime_dependencies.start_prepared_agent(config, prepared_agent, run=run)
 			else:
 				lifecycle(config, 'start_commands')
