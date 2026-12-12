@@ -1,7 +1,7 @@
 # Phase XXXV status — real verifier + atomic DNS reservation
 
 **Audited start HEAD:** `897b3d541402b43c62cc34a28acebed28c8adc3f`  
-**Software tip:** _(pending push)_  
+**Software tip:** `744a5024dde77f67eda787e60e40be53ebebae55`  
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3 only)  
 **Release:** V2.37  
 **Updated:** 2026-12-12 08:50 CET (Europe/Bratislava)  
