@@ -682,13 +682,10 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		allowed=set()
 	else:
 		allowed={'local','cloud'}
-	# Prefer Hybrid AI Engine when available (advisory only). Fall back to legacy loop.
+	# Prefer Hybrid AI Engine when the flattened upgrade (or test harness) injected
+	# hybrid_advisory_report into globals. Never import resolver.* here — generated
+	# artifacts must stay package-free (PR12-AUD-012).
 	hybrid_bridge=globals().get('hybrid_advisory_report')
-	if hybrid_bridge is None:
-		try:
-			from resolver.application.use_cases.jarvis_ai_bridge import hybrid_advisory_report as hybrid_bridge
-		except ImportError:
-			hybrid_bridge=None
 	if callable(hybrid_bridge) and mode!='offline' and allowed:
 		try:
 			labels_for_hybrid=json.loads(case.get('event','{}')).get('labels',{}) if isinstance(case.get('event'),str) else {}

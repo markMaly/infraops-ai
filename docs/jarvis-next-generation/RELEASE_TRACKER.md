@@ -67,7 +67,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-12 | UI boot: under `'use strict'`, new Command Center page handlers must be function declarations (not undeclared assignments). |
 | 2026-12-12 | No NUC / physical writes. Staging grafana secret remains local placeholder (`staging-local-only-change-me`). |
 | 2026-12-12 | Capability audit matrix imported; prioritize hybrid/assistant runtime wiring over new parallel modules. |
-| 2026-12-12 | `resolver_ai` calls Hybrid AI Engine via `jarvis_ai_bridge` first; failures fall back to legacy backend loop. |
+| 2026-12-12 | `resolver_ai` calls Hybrid AI Engine via globals `hybrid_advisory_report` when injected (upgrade/tests); no `from resolver.` in runtime (artifact provenance). |
+| 2026-12-12 | Playwright Topology click scoped to `#main` to avoid nav vs tab strict-mode clash. |
 
 ## Commit plan (logical slices)
 

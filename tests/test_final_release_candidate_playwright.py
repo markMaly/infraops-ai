@@ -119,7 +119,8 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_05b_infrastructure_topology_tab(self):
         self._goto("infrastructure")
-        self.page.get_by_role("button", name="Topology").click()
+        # Prefer the in-page Topology tab; nav also has a Topology button.
+        self.page.locator("#main").get_by_role("button", name="Topology").click()
         self.page.wait_for_timeout(500)
         body = self.page.locator("#main").inner_text().lower()
         self.assertTrue(
