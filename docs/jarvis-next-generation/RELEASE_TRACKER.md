@@ -3,7 +3,7 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** green @ `af0f8d2` (11/11); next tip pending this push  
+**Tip CI:** green @ `ce0ac0c` (11/11)  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-12 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`
@@ -46,7 +46,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-12 | Personal AI assistant | `in_progress` | `daily_briefing.py`, assistant UI tab | `test_daily_briefing.py`, bridge tests | Daily briefing composes incidents/WAN/control-plane; JARVIS tab shows overnight brief |
 | FR-13 | Hybrid AI | `in_progress` | `hybrid_ai_engine.py`, `jarvis_ai_bridge.py`, `runtime.resolver_ai` | `test_hybrid_ai_engine_v238.py`, `test_jarvis_ai_bridge.py` | `resolver_ai` prefers Hybrid Engine when available; legacy fallback preserved |
 | FR-14 | Release engineering | `in_progress` | `deploy/`, `scripts/release_artifacts.py`, preflight | phase39 release tests | pyproject `2.38.0`; tip checksums after green CI |
-| FR-15 | Quality & acceptance | `in_progress` | `tests/`, Playwright, architecture CI | tip CI must be green on final commit | New FR-09/10/12 unit coverage; await tip CI after push |
+| FR-15 | Quality & acceptance | `in_progress` | `tests/`, Playwright, architecture CI | tip CI green @ `ce0ac0c` (11/11) | New FR-09/10/12 unit coverage landed; keep green on further slices |
 
 ## Definition of Done (release)
 
@@ -74,6 +74,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-12 | Tip CI green @ `af0f8d2` (11/11). Continue FR-09 learning versioning, FR-10 capability discovery, live catalog (FR-02/06), FR-12 briefing. |
 | 2026-12-12 | Knowledge versions store verified outcomes only; unverified suggestions cannot become runbooks. |
 | 2026-12-12 | Infrastructure inventory overlays live discovery before static DEVICE_CATALOG fallback. |
+| 2026-12-12 | Tip CI green @ `ce0ac0c` (11/11) after FR-09/10/live-catalog/FR-12 slice. |
 
 ## Commit plan (logical slices)
 
