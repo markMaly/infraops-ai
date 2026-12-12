@@ -259,6 +259,48 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertEqual(Path(self.config["agent_path"]).read_bytes(), sources["agent_path"])
         self.assertFalse(DEPLOY.pending_path(self.config).exists())
 
+    def test_recovery_restart_rebinds_docker_identity_before_pending_clear(self):
+        """Codex P2: failure after stop but before candidate start must rebind on recovery."""
+        plan = self.plan()
+        sources = {"agent_path": agent("2.37"), "executor_path": b"updated = True\n"}
+        mounts = self._mounts(self.old_container)
+        original = DEPLOY.installed_sources(self.config)
+
+        def boom(*_a, **_k):
+            raise RuntimeError("backup_failed")
+
+        with mock.patch.object(
+            DEPLOY, "snapshot_docker_mounts", return_value={"agent": DEPLOY.docker_mount_fingerprint(mounts)}
+        ), mock.patch.object(DEPLOY, "deployment_database_backup", side_effect=boom), mock.patch.object(
+            DEPLOY, "resolve_compose_container", return_value=self.new_container
+        ), mock.patch.object(
+            DEPLOY,
+            "_docker_inspect_identity",
+            return_value={
+                "container_id": self.new_container,
+                "status": "running",
+                "pid": 333,
+                "restart_policy": "no",
+                "compose_service": "agent",
+                "compose_project": "infraops-ai",
+                "mounts": mounts,
+            },
+        ), mock.patch.object(DEPLOY, "lifecycle") as lifecycle, mock.patch.object(DEPLOY, "check_health") as health:
+            with self.assertRaisesRegex(RuntimeError, "backup_failed|original sources restored"):
+                DEPLOY.install(self.config, plan, sources, config_path=str(self.config_path))
+
+        self.assertEqual(DEPLOY.installed_sources(self.config), original)
+        self.assertFalse(DEPLOY.pending_path(self.config).exists())
+        self.assertEqual(self.config["process_identity"]["agent"]["container_id"], self.new_container)
+        self.assertEqual(self.config["quiescence_targets"][0]["id"], self.new_container)
+        persisted = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["process_identity"]["agent"]["container_id"], self.new_container)
+        self.assertEqual(
+            [c.args[1] for c in lifecycle.call_args_list],
+            ["stop_commands", "start_commands"],
+        )
+        health.assert_called_once_with(self.config, plan["current"])
+
     def test_rollback_path_still_fail_closed_after_candidate_start(self):
         plan = self.plan()
         sources = {"agent_path": agent("2.37"), "executor_path": b"updated = True\n"}

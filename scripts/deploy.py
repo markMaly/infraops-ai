@@ -1223,6 +1223,14 @@ def install(config, plan, sources, *, config_path=None):
 		try:
 			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
+				# Recovery start_commands may force-recreate Compose services; rebind
+				# enrolled container IDs before declaring original stack restored.
+				rebind_docker_identities(
+					config,
+					previous_mounts=docker_mounts,
+					require_recreate=False,
+					config_path=config_path,
+				)
 				check_health(config, plan['current'])
 		except Exception as failure:
 			failures.append('restart/health: ' + type(failure).__name__)
