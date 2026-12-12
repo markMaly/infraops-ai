@@ -125,6 +125,69 @@ const DEVICE_CATALOG=[
  {id:'prometheus',name:'Prometheus',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['prometheus'],remediation:'observe'},
  {id:'loki',name:'Loki',category:'Observability',location:'Services',network:'LAN',healthKey:'platform',ops:['overview'],integrations:['loki'],remediation:'observe'}
 ];
+/* Static DEVICE_CATALOG is fallback only — prefer live /intelligent-discovery + /topology. */
+const DISCOVERY_TARGET_TO_DEVICE={
+ mikrotik_ccr:'ccr2004',mikrotik_crs:'crs310',zyxel_ap:'zyxel',starlink:'starlink',teltonika:'teltonika',
+ qnap:'qnap',technitium:'technitium',fibaro:'fibaro',raspberry_pi:'rpi',docker:'docker',ubuntu:'nuc',
+ grafana:'grafana',prometheus:'prometheus',loki:'loki',cloudflare_tunnel:'cloudflare',plex:'plex',
+ hdhomerun:'hdhomerun',hue:'hue',nanoleaf:'nanoleaf',netatmo:'netatmo',tapo:'tapo',samsung_tv:'samsung_tv',nuki:'nuki'
+};
+const SMART_HOME_CAPABILITY_HINTS={
+ fibaro:['device_health','scene_observe','battery'],hue:['light_observe','sensor_observe','battery'],
+ nanoleaf:['panel_observe'],tapo:['plug_observe','camera_observe'],netatmo:['heating_observe','camera_observe'],
+ nuki:['lock_observe','battery'],samsung_tv:['power_observe'],hdhomerun:['tuner_observe'],
+ homebridge:['bridge_observe','accessory_observe']
+};
+function cloneDeviceCatalog(){return DEVICE_CATALOG.map(d=>({...d,integrations:[...d.integrations],ops:[...d.ops],source:'static'}));}
+function mergeLiveDeviceCatalog(discovery,topology){
+ const base=cloneDeviceCatalog();
+ const byId=Object.fromEntries(base.map(d=>[d.id,d]));
+ const assets=discovery?.inventory?.assets||discovery?.assets||discovery?.devices||[];
+ let liveHits=0;
+ if(Array.isArray(assets)){
+  for(const asset of assets){
+   if(!asset||typeof asset!=='object')continue;
+   const mapped=DISCOVERY_TARGET_TO_DEVICE[asset.target_id]||(byId[asset.target_id]?asset.target_id:null);
+   const id=mapped||(typeof asset.identity_key==='string'?asset.identity_key.replace(/[^A-Za-z0-9_.-]/g,'').slice(0,48):null);
+   if(!id)continue;
+   liveHits++;
+   const existing=byId[id];
+   const link=asset.link_type==='wireless'?'WLAN':asset.link_type==='internet'?'Internet':asset.link_type==='local'?'LAN':(existing?.network||'LAN');
+   const row={
+    ...(existing||{id,name:asset.hostname||asset.target_id||id,category:asset.device_class||'Discovered',location:'Live',network:link,healthKey:'topology',ops:['overview'],integrations:[asset.target_id||'discovery'],remediation:'observe'}),
+    source:'live',
+    liveStatus:asset.status||'observed',
+    liveHostname:asset.hostname||null,
+    liveMac:asset.mac||null,
+    liveConfidence:asset.confidence,
+    liveBasis:asset.basis||null,
+    liveClass:asset.device_class||null
+   };
+   if(asset.hostname)row.name=existing?`${existing.name} (${asset.hostname})`:String(asset.hostname);
+   if(asset.status==='enrolled')row.remediation='enrolled';
+   byId[id]=row;
+  }
+ }
+ const topoNodes=topology?.nodes;
+ if(Array.isArray(topoNodes)){
+  for(const node of topoNodes){
+   const id=typeof node==='string'?node:(node&&node.id);
+   if(typeof id!=='string'||!id)continue;
+   if(byId[id]){byId[id]={...byId[id],source:byId[id].source==='live'?'live':'topology',inTopology:true};continue;}
+   byId[id]={id,name:id,category:'Topology',location:'Observed',network:'LAN',healthKey:'topology',ops:['network'],integrations:['topology'],remediation:'observe',source:'topology',inTopology:true};
+  }
+ }
+ const devices=Object.values(byId);
+ const mode=liveHits>0?'live':(Array.isArray(topoNodes)&&topoNodes.length?'topology':'static_fallback');
+ return {devices,mode,liveHits,topoNodes:Array.isArray(topoNodes)?topoNodes.length:0,discoveryStatus:discovery?.inventory?.status||discovery?.status||null};
+}
+async function loadLiveDeviceCatalog(){
+ let discovery=null,topology=null,errors=[];
+ try{discovery=await request('/intelligent-discovery');}catch(e){errors.push('discovery:'+(e.message||e));}
+ try{topology=await request('/topology');}catch(e){errors.push('topology:'+(e.message||e));}
+ const merged=mergeLiveDeviceCatalog(discovery,topology);
+ return {...merged,discovery,topology,errors};
+}
 const SETTINGS_SECTIONS=[
  {id:'general',title:'General'},
  {id:'appearance',title:'Appearance'},
@@ -462,7 +525,7 @@ function renderTopologyCanvas(graph,host){
  host.append(canvas,el('p','Solid green: reciprocal (observed) · dashed blue: enrolled dependency · dashed gray: inferred/mapping. Inferred links are always labeled — never invented as physical fact.','muted'));
 }
 infrastructurePage=async function infrastructurePage(root){
- pageHeader(root,'Infrastructure','Inventory + discovered topology. Missing evidence stays unknown.');
+ pageHeader(root,'Infrastructure','Live discovery preferred; static catalog is fallback only. Missing evidence stays unknown.');
  const tabs=el('div',undefined,'ds-tabs tab-row');
  const panes={inventory:el('div'),topology:el('div')};
  let tab=navQuery.view==='topology'?'topology':'inventory';
@@ -475,21 +538,34 @@ infrastructurePage=async function infrastructurePage(root){
  const bInv=button('Inventory',()=>show('inventory'));bInv.dataset.tab='inventory';
  const bTop=button('Topology',()=>show('topology'));bTop.dataset.tab='topology';
  tabs.append(bInv,bTop);root.append(tabs,panes.inventory,panes.topology);
+ const sourceCard=card('Inventory source');
+ sourceCard.append(skeletonBlock(1));
+ panes.inventory.append(sourceCard);
  const filterBar=el('div',undefined,'filter-bar');
  const q=el('input');q.type='search';q.placeholder='Filter devices…';q.value=navQuery.q||'';
  const group=el('select');
- for(const [v,t] of [['category','Category'],['location','Location'],['network','Network'],['health','Health'],['integration','Integration'],['remediation','Remediation']])group.append(new Option(t,v));
+ for(const [v,t] of [['category','Category'],['location','Location'],['network','Network'],['health','Health'],['integration','Integration'],['remediation','Remediation'],['source','Evidence source']])group.append(new Option(t,v));
  group.value=navQuery.group||'category';
  filterBar.append(q,group);panes.inventory.append(filterBar);
  const focus=navQuery.device;
  const grid=el('div',undefined,'device-grid');
+ panes.inventory.append(grid);
+ const live=await loadLiveDeviceCatalog();
+ const catalog=live.devices;
+ const sourceTone=live.mode==='live'?'healthy':live.mode==='topology'?'warning':'unknown';
+ sourceCard.replaceChildren(
+  statusBadge(live.mode==='live'?'Live discovery':live.mode==='topology'?'Topology evidence':'Static catalog fallback',sourceTone),
+  el('p',`Live assets: ${live.liveHits} · Topology nodes: ${live.topoNodes} · Catalog rows: ${catalog.length}`,'muted')
+ );
+ if(live.errors.length)sourceCard.append(el('p','Partial load: '+live.errors.join('; '),'muted'));
+ if(live.mode==='static_fallback')sourceCard.append(el('p','Discovery inventory empty or unavailable — showing static fallback without fabricating live presence.','muted'));
  function draw(){
   grid.replaceChildren();
   const term=q.value.trim().toLowerCase();
   const buckets={};
-  for(const d of DEVICE_CATALOG){
-   if(term&&!fuzzyIncludes(`${d.name} ${d.category} ${d.location} ${d.network} ${d.integrations.join(' ')}`,term))continue;
-   const key=group.value==='integration'?d.integrations[0]:group.value==='health'?d.healthKey:group.value==='remediation'?d.remediation:d[group.value]||'Other';
+  for(const d of catalog){
+   if(term&&!fuzzyIncludes(`${d.name} ${d.category} ${d.location} ${d.network} ${(d.integrations||[]).join(' ')} ${d.liveHostname||''} ${d.liveMac||''}`,term))continue;
+   const key=group.value==='integration'?(d.integrations||[])[0]:group.value==='health'?d.healthKey:group.value==='remediation'?d.remediation:group.value==='source'?(d.source||'static'):d[group.value]||'Other';
    (buckets[key]=buckets[key]||[]).push(d);
   }
   for(const [bucket,devices] of Object.entries(buckets)){
@@ -499,7 +575,13 @@ infrastructurePage=async function infrastructurePage(root){
     const c=el('button',undefined,'card device-card');
     c.type='button';
     if(focus===d.id)c.style.borderColor='var(--accent)';
-    c.append(el('div',d.name,'metric'),el('small',`${d.category} · ${d.location} · ${d.network}`),statusBadge(d.remediation==='enrolled'?'Remediation eligible':'Observe only',d.remediation==='enrolled'?'healthy':'unknown'));
+    const evidence=d.source==='live'?'Live':d.source==='topology'?'In topology':'Catalog';
+    c.append(
+     el('div',d.name,'metric'),
+     el('small',`${d.category} · ${d.location} · ${d.network}`),
+     statusBadge(d.remediation==='enrolled'?'Remediation eligible':'Observe only',d.remediation==='enrolled'?'healthy':'unknown'),
+     statusBadge(evidence,d.source==='live'?'healthy':d.source==='topology'?'warning':'unknown')
+    );
     c.addEventListener('click',()=>showDeviceDetail(root,d));
     wrap.append(c);
    }
@@ -508,11 +590,10 @@ infrastructurePage=async function infrastructurePage(root){
   if(!grid.children.length)grid.append(emptyState('No devices match this filter.'));
  }
  q.addEventListener('input',draw);group.addEventListener('change',draw);draw();
- panes.inventory.append(grid);
  const topoHost=el('div');panes.topology.append(topoHost);
  topoHost.append(skeletonBlock(4));
  try{
-  const graph=await request('/topology');
+  const graph=live.topology||await request('/topology');
   renderTopologyCanvas(graph,topoHost);
   const twin=card('Digital twin','Observed inventory vs desired state. Simulations stay advisory.');
   const inferredLinks=(graph.edges||[]).filter(e=>e.inferred===true||e.confidence==='single_sided'||e.kind==='mapping').length;
@@ -538,7 +619,7 @@ infrastructurePage=async function infrastructurePage(root){
  }catch(e){
   topoHost.replaceChildren(errorState('Topology unavailable: '+(e.message||e)),emptyState('Undiscovered — connections are not fabricated.'));
  }
- if(focus){const d=DEVICE_CATALOG.find(x=>x.id===focus);if(d)showDeviceDetail(root,d);}
+ if(focus){const d=catalog.find(x=>x.id===focus);if(d)showDeviceDetail(root,d);}
  show(tab);
 };
 function showDeviceDetail(root,d){
@@ -549,9 +630,20 @@ function showDeviceDetail(root,d){
  panel.append(
   el('p',`Status: live evidence via ${d.healthKey} panels · Connection: ${d.network} · Location: ${d.location}`),
   badge('Category '+d.category),
-  el('p','Availability history, metrics and Grafana deep-links load from enrolled adapters when authorized.','muted'),
-  el('h3','Supported operations')
+  statusBadge(d.source==='live'?'Live discovery':d.source==='topology'?'Topology evidence':'Static catalog',d.source==='live'?'healthy':'unknown')
  );
+ if(d.liveHostname||d.liveMac||d.liveClass){
+  panel.append(el('p',[d.liveHostname&&('Host '+d.liveHostname),d.liveMac&&('MAC '+d.liveMac),d.liveClass&&('Class '+d.liveClass)].filter(Boolean).join(' · '),'muted'));
+ }
+ const caps=SMART_HOME_CAPABILITY_HINTS[(d.integrations||[])[0]]||SMART_HOME_CAPABILITY_HINTS[d.id];
+ if(caps){
+  panel.append(el('h3','Observed capabilities'));
+  const row=el('div',undefined,'chip-row');
+  for(const c of caps)row.append(statusBadge(c.replace(/_/g,' '),'running'));
+  row.append(statusBadge('writes unsupported','warning'));
+  panel.append(row,el('p','Locks, heating, cameras and security require explicit policy — never auto-actuated.','muted'));
+ }
+ panel.append(el('p','Availability history, metrics and Grafana deep-links load from enrolled adapters when authorized.','muted'),el('h3','Supported operations'));
  const ops=el('div',undefined,'chip-row');
  for(const id of d.ops){if(ACTIONS[id])ops.append(button(ACTIONS[id].title,()=>openGuide(id),'chip'));}
  ops.append(button('Open incidents',()=>navigate('incidents'),'chip'));
@@ -633,6 +725,34 @@ async function jarvisControlPage(root){
  }
  wrap.append(tabs,panes.assistant,panes.control,panes.lifecycle);
  root.append(wrap);
+ const briefCardEl=card('Daily infrastructure briefing','Evidence-bound Confirmed / Hypothesis / Unknown only.');
+ briefCardEl.append(skeletonBlock(2));
+ panes.assistant.append(briefCardEl);
+ try{
+  const [incidents,wan,ready,resolver]=await Promise.all([
+   request('/incidents').catch(()=>null),
+   request('/wan-health').catch(()=>null),
+   request('/ready').catch(()=>null),
+   request('/resolver').catch(()=>null)
+  ]);
+  const lines=[];
+  if(Array.isArray(incidents))lines.push(`Incidents reported: ${incidents.length}`);
+  else lines.push('Incidents: unavailable');
+  const probes=wan?.probes;
+  if(Array.isArray(probes))lines.push(`WAN probes observed: ${probes.length}`);
+  else lines.push('WAN: unavailable');
+  if(ready)lines.push(`Control plane ready: ${ready.ready===true?'yes':ready.ready===false?'no':'not reported'} · version ${ready.agent_version||ready.version||'unknown'}`);
+  else lines.push('Control plane: unavailable');
+  if(resolver?.settings?.emergency_stop===true)lines.push('Emergency Stop is ON.');
+  briefCardEl.replaceChildren(
+   el('p','What happened overnight?','metric'),
+   el('p',lines.join(' · ')),
+   el('p','Claims stay grounded in enrolled surfaces — missing evidence is not fabricated.','muted'),
+   statusBadge('authority none','unknown')
+  );
+ }catch(e){
+  briefCardEl.replaceChildren(errorState('Briefing unavailable: '+(e.message||e)),emptyState('Daily briefing waits for enrolled evidence.'));
+ }
  await chat(panes.assistant);
  const banner=el('div',undefined,'assist-banner');
  banner.append(el('p','Assistant answers use enrolled diagnostics and safety policy. Direct arbitrary command execution is never offered.'));
@@ -983,19 +1103,29 @@ async function monitoringCommandPage(root){
  root.append(el('p','Live metric values stay unavailable until backend evidence loads — zeros are not invented.','muted'));
 }
 async function smarthomeCommandPage(root){
- pageHeader(root,'Smart Home','Fibaro, Hue, Nanoleaf, Netatmo, Tapo, Nuki, Samsung TV — observe only.');
+ pageHeader(root,'Smart Home','Capability discovery is observe-only. Unsupported writes are never attempted.');
  const warn=card('Authorization gate','Locks, heating, cameras and security never auto-act without explicit authorization.');
- warn.append(statusBadge('read-only','warning'));
+ warn.append(statusBadge('read-only','warning'),statusBadge('Homebridge optional','unknown'));
  root.append(warn);
- const devices=DEVICE_CATALOG.filter(d=>d.category==='Smart Home'||d.category==='Media');
+ const live=await loadLiveDeviceCatalog();
+ const devices=live.devices.filter(d=>d.category==='Smart Home'||d.category==='Media'||SMART_HOME_CAPABILITY_HINTS[d.id]||SMART_HOME_CAPABILITY_HINTS[(d.integrations||[])[0]]);
+ root.append(statusBadge(live.mode==='live'?'Live discovery overlay':'Catalog + topology fallback',live.mode==='live'?'healthy':'warning'));
  const grid=el('div',undefined,'widget-grid');
  for(const d of devices){
-  const c=card(d.name,d.location+' · '+d.network);
+  const c=card(d.name,(d.location||'Home')+' · '+(d.network||'LAN'));
+  c.append(statusBadge(d.source==='live'?'live':'catalog',d.source==='live'?'healthy':'unknown'));
   c.append(statusBadge(d.remediation==='enrolled'?'enrolled':'observe',d.remediation==='enrolled'?'healthy':'unknown'));
+  const caps=SMART_HOME_CAPABILITY_HINTS[d.id]||SMART_HOME_CAPABILITY_HINTS[(d.integrations||[])[0]]||[];
+  if(caps.length)c.append(el('small',caps.map(x=>x.replace(/_/g,' ')).join(' · '),'muted'));
+  c.append(el('p','Writes: unsupported','muted'));
   c.append(button('Device page',()=>navigate('infrastructure',{device:d.id}),'primary'));
   grid.append(c);
  }
+ if(!devices.length)grid.append(emptyState('No smart-home evidence yet — integrations stay unknown until observed.'));
  root.append(grid);
+ const optional=card('Homebridge','Optional bridge surface. Not enrolled by default; writes stay blocked.');
+ optional.append(statusBadge('optional / observe','unknown'),el('p','Capability matrix includes Homebridge when observed; actuation remains policy-gated.','muted'));
+ root.append(optional);
 }
 async function networkCommandPage(root){
  pageHeader(root,'Network','WAN, DNS, Wi-Fi and MikroTik evidence surfaces.');

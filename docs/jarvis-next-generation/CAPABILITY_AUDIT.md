@@ -20,7 +20,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 | **Upgrade sprawl** | `upgrades/` has **18** scripts + `upgrade-infraops-cloudflare-read.py` (~4.3k LOC). Pattern: string-patch / `flatten_module` into staged `source/app.py`. Chain v222→v238; tests per version but **no shared upgrade library** — high duplication of flatten/patch helpers. |
 | **Presentation hotspots** | Clean `resolver/presentation/api/` is thin (`health.py` only). Real UI/API logic lives in **`ui/index.html` (~1829 LOC)**, **`ui/modules/ux-overhaul.js` (~874, largely duplicated into index)**, **`source/app.py` (~1621)** plus upgrade-injected routes. Settings page in index composes dozens of domain fetches (WAN, Fibaro, capacity, compliance…). |
 | **Bytecode** | CI rejects tracked `*.pyc` / `__pycache__` (`.github/workflows/resolver-tests.yml`). Local `__pycache__` dirs exist untracked (expected). |
-| **Version drift** | `deploy/manifest.json` latest **2.38**; `scripts/release_artifacts.py` **2.38**; `pyproject.toml` still **2.37.0**; `production.config.example.json` **2.37**. |
+| **Version drift** | `deploy/manifest.json` / `scripts/release_artifacts.py` / `pyproject.toml` aligned to **2.38** on this branch (verify tip before release). |
 | **Layered arch vs monolith** | Phase XXXVI packages exist under `resolver/{domain,application,infrastructure,presentation,architecture,bootstrap}` but **~295 flat modules** remain under `resolver/*.py` (classified as `legacy` in boundary rules with temporary exceptions). |
 
 ---
@@ -44,7 +44,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 | | |
 |--|--|
 | **Primary modules** | `ui/index.html`, `ui/modules/ux-overhaul.{js,css}`, `ui/manifest.webmanifest`, `ui/sw.js`, `scripts/build_ui.py`; Command Center nav (Overview, Incidents, Infrastructure, Topology, Jarvis, …); guided diagnostic `ACTIONS` + `#guide` dialog (= “dashboard questions”) |
-| **Missing / placeholder** | Realtime/WebSocket not first-class; `ui/v233_extensions.py` has **TODO** (`populate preventive_diagnostics`); `ui/v233_smart_ui.py` parallel shell; static `DEVICE_CATALOG` in JS (not live discovery); mock servers for screenshots (`scripts/ui_mock_server.py`) |
+| **Missing / placeholder** | Realtime/WebSocket not first-class; `ui/v233_extensions.py` has **TODO** (`populate preventive_diagnostics`); `ui/v233_smart_ui.py` parallel shell; **live** `/intelligent-discovery` + `/topology` overlay now preferred in `ux-overhaul.js` (static `DEVICE_CATALOG` fallback only); mock servers for screenshots (`scripts/ui_mock_server.py`) |
 | **Key tests** | `tests/test_production_ui_ux.py`, `test_ui_viewport_matrix.py`, `test_ui_transport_contract.py`, `test_jarvis_login_ui_contract.py`, `test_command_center_v238.py`, `test_final_release_candidate_playwright.py` |
 | **Duplication risk** | **High** — `DEVICE_CATALOG`, Command Center section map, and large page renderers duplicated between `index.html` and `ux-overhaul.js` |
 | **Maturity** | `partial` → `solid` for shell/auth UX; Command Center content still overlays static catalogs |
@@ -92,7 +92,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 | | |
 |--|--|
 | **Primary modules** | `site_architecture.py`, `malachov_integration.py`, `cross_site_connectivity.py`, `cross_site_dr.py`, `topology_{graph,inventory,memory,changes}.py`, `intelligent_discovery.py`, `device_classification.py`, `architecture/device_catalog.py`, `remote_site_agent.py` |
-| **Missing / placeholder** | Discovery is **observation-fed** (unavailable → explicit unavailable; no live SNMP/ARP collectors per family wired end-to-end); UI topology uses **static** `DEVICE_CATALOG` (Starlink/Teltonika/Fibaro/Hue…) not site graph; Hue/Nanoleaf/Tapo/Nuki mostly catalog/classifier names |
+| **Missing / placeholder** | Discovery is **observation-fed** (unavailable → explicit unavailable; no live SNMP/ARP collectors per family wired end-to-end); UI inventory now **merges live discovery/topology** over static catalog fallback; Hue/Nanoleaf/Tapo/Nuki still mostly classifier + capability-matrix depth (not full live adapters) |
 | **Key tests** | `test_topology_*.py`, `test_intelligent_discovery_v238.py`, `test_routeros_topology_read.py`, `test_m16_multisite.py`, cross-site DR tests |
 | **Duplication risk** | **High** — backend site/topology modules vs UI static catalog vs `DEVICE_CATALOG` Python vs discovery `TARGET_FAMILIES` |
 | **Maturity** | Backend site identity: `solid`; live dynamic map: `scaffold`/`partial` |
@@ -127,11 +127,11 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 
 | | |
 |--|--|
-| **Primary modules** | `continuous_learning.py` (feedback quarantine/route; **automatic_retraining=False**), `learning_quality.py`, `runbook_learning.py`, `training_pipeline.py` (small), `training_privacy.py`, `training_manifest_validator.py`, `incident_retrieval.py`, `knowledge_bridge.py`, `infrastructure_knowledge.py`, `ai_quality.py` |
+| **Primary modules** | `continuous_learning.py` (feedback quarantine/route; **automatic_retraining=False**), `application/use_cases/knowledge_versioning.py` (versioned KB), `learning_quality.py`, `runbook_learning.py`, `training_pipeline.py` (small), `training_privacy.py`, `training_manifest_validator.py`, `incident_retrieval.py`, `knowledge_bridge.py`, `infrastructure_knowledge.py`, `ai_quality.py` |
 | **Missing / placeholder** | No online model training authority; export requires human curation; retrieval is vocab/SQLite not vector RAG |
-| **Key tests** | `test_continuous_learning.py`, `test_learning_quality.py`, `test_runbook_learning.py`, `test_runtime_learning.py`, `test_training_*.py`, `test_incident_retrieval.py` |
+| **Key tests** | `test_knowledge_versioning.py`, `test_continuous_learning.py`, `test_learning_quality.py`, `test_runbook_learning.py`, `test_runtime_learning.py`, `test_training_*.py`, `test_incident_retrieval.py` |
 | **Duplication risk** | **Medium** — knowledge_bridge / infrastructure_knowledge / runbook_learning / incident_retrieval |
-| **Maturity** | Feedback restriction: `solid`; “continuous learning” as ML loop: **stub/constrained** (`automatic_retraining=False`) |
+| **Maturity** | Feedback restriction: `solid`; versioned KB: `partial`; ML loop: **stub/constrained** (`automatic_retraining=False`) |
 
 ---
 
@@ -139,11 +139,11 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 
 | | |
 |--|--|
-| **Primary modules** | `fibaro_health.py`, `fibaro_recovery.py`, `fibaro_restart_helper.py`, `fibaro_twin.py`, `smarthome_{dashboard,battery,integration_health,dependency_recovery}.py`, `netatmo_heating.py`, `hdhomerun_tv.py`; discovery families include hue/nanoleaf/tapo/nuki; `smart_home_actuation_blocked` |
-| **Missing / placeholder** | **Hue/Nanoleaf/Tapo/Nuki: catalog + health kind names — no dedicated live adapters** comparable to Fibaro; actuators forced disabled / RO; Homebridge `NOT_DEPLOYED` in catalog |
-| **Key tests** | `test_fibaro_*.py`, `test_m13_m14_network_smarthome.py`, discovery v238 asserts family list |
+| **Primary modules** | `fibaro_health.py`, `fibaro_recovery.py`, `fibaro_restart_helper.py`, `fibaro_twin.py`, `smarthome_{dashboard,battery,integration_health,dependency_recovery}.py`, `netatmo_heating.py`, `hdhomerun_tv.py`; `application/use_cases/smart_home_capabilities.py`; discovery families include hue/nanoleaf/tapo/nuki; `smart_home_actuation_blocked` |
+| **Missing / placeholder** | **Hue/Nanoleaf/Tapo/Nuki: capability matrix + health kind names — no dedicated live adapters** comparable to Fibaro; actuators forced disabled / RO; Homebridge optional (not in discovery catalog by default) |
+| **Key tests** | `test_smart_home_capabilities.py`, `test_fibaro_*.py`, `test_m13_m14_network_smarthome.py`, discovery v238 asserts family list |
 | **Duplication risk** | **Medium** — UI Smart Home section vs smarthome_* modules vs discovery families |
-| **Maturity** | Fibaro: `partial`–`solid` RO; Hue et al.: **scaffold/stub** |
+| **Maturity** | Fibaro: `partial`–`solid` RO; capability matrix: `partial`; Hue et al. adapters: **scaffold/stub** |
 
 ---
 
@@ -163,8 +163,8 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 
 | | |
 |--|--|
-| **Primary modules** | `infrastructure_assistant.py` (`ground_answer`, confirmed/hypothesis/unknown claims); `nl_investigation.py`; upgrade route `/infrastructure-assistant`; related UX: Jarvis chat in `ui/index.html`; also `personal_dashboard.py`, `personalized_awareness.py`, `personal_automation.py`, `voice_interface.py` |
-| **Missing / placeholder** | Assistant not wired into live `resolver_ai` chat path (parallel API); claims from injected inventory/incidents/telemetry; voice/personal_* are separate personalization tracks |
+| **Primary modules** | `infrastructure_assistant.py` (`ground_answer`, confirmed/hypothesis/unknown claims); `application/use_cases/daily_briefing.py`; `nl_investigation.py`; upgrade route `/infrastructure-assistant`; related UX: Jarvis chat + overnight brief in `ux-overhaul.js`; also `personal_dashboard.py`, `personalized_awareness.py`, `personal_automation.py`, `voice_interface.py` |
+| **Missing / placeholder** | Assistant partially bridged via `jarvis_ai_bridge` / hybrid globals; claims from injected inventory/incidents/telemetry; voice/personal_* are separate personalization tracks |
 | **Key tests** | `test_infrastructure_assistant_v238.py`, `test_m17_personalized.py` |
 | **Duplication risk** | **High** — Jarvis chat (`source/app.py` / runtime AI) vs `ground_answer` assistant vs nl_investigation workflows |
 | **Maturity** | `scaffold`–`partial` (engine present; product wiring incomplete) |

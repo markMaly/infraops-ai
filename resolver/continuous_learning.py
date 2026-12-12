@@ -77,4 +77,16 @@ def feedback_training_rows(database):
     return [{"schema_version":5,"record_type":"ai_operator_feedback","backend":b,"stage":s,"verdict":v,"episode_outcome":o,"requires_human_curation":True,"causal_attribution":False} for b,s,v,o in rows if b in ("local","cloud") and s in ("analysis","resolution","verification") and v in ("helpful","incorrect","unsafe","inconclusive")]
 
 def feedback_audit(database,models,now=None):
-    return {"assessments":[feedback_model_assessment(database,b,m,s,now) for b,m in models.items() if isinstance(m,str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",m) for s in ("analysis","resolution","verification")],"automatic_retraining":False,"authority":"none"}
+    return {
+        "assessments": [
+            feedback_model_assessment(database, b, m, s, now)
+            for b, m in models.items()
+            if isinstance(m, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", m)
+            for s in ("analysis", "resolution", "verification")
+        ],
+        "automatic_retraining": False,
+        "unverified_ai_suggestions_executable": False,
+        "versioned_knowledge_base": True,
+        "requires_human_curation": True,
+        "authority": "none",
+    }

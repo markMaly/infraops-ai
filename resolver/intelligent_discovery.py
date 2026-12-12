@@ -355,4 +355,6 @@ def smart_home_actuation_blocked(target_id: str | None) -> bool:
         "tapo",
         "fibaro",
         "samsung_tv",
+        "homebridge",
+        "hdhomerun",
     }
