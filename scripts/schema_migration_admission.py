@@ -171,7 +171,13 @@ def enroll_v237_ledgers_on_copy(database: Path) -> dict:
 
 
 def enroll_v237_ledgers(database: Path) -> dict:
-	"""Create missing V2.37 ledgers. Safe to call on a verified migration copy or live install."""
+	"""Create missing V2.37 ledgers. Safe to call on a verified migration copy or live install.
+
+	Both CREATE TABLE statements run inside one explicit transaction: SQLite DDL does
+	not open an implicit deferred transaction, so without BEGIN a crash or failure
+	after the first ledger would leave a partial schema that admission rejects as
+	partial_v237_ledger_corrupt and cannot safely retry.
+	"""
 	database = Path(database)
 	with closing(sqlite3.connect(database, timeout=5)) as db, db:
 		names = _table_names(db)
@@ -182,6 +188,8 @@ def enroll_v237_ledgers(database: Path) -> dict:
 		if not missing:
 			return {"created": [], "already_present": list(present)}
 		created = []
+		# Explicit BEGIN: Python sqlite3 does not wrap DDL in a deferred transaction.
+		db.execute("BEGIN")
 		if "recovery_execution_claims" not in names:
 			db.execute(
 				"""CREATE TABLE recovery_execution_claims(
