@@ -1,0 +1,99 @@
+"""Hybrid AI provider abstraction + safety invariants."""
+from __future__ import annotations
+
+import os
+import unittest
+from unittest import mock
+
+from resolver.architecture import (
+    DEFAULT_AI_ADVISORY_DEADLINE_SECONDS,
+    WOL_IDLE_SLA_SECONDS,
+    DeterministicAiProvider,
+    NullAiProvider,
+    OllamaLocalProvider,
+    OpenAICloudProvider,
+    OpenAICompatLocalProvider,
+    VllmLocalProvider,
+    ai_advisory_deadline_seconds,
+    assert_not_synthetic_production_evidence,
+    build_cloud_provider,
+    build_local_provider,
+    provider_allows_transport,
+    provider_matrix,
+    validate_ai_config_block,
+    wrap_transport,
+)
+
+
+class HybridAiProviderTests(unittest.TestCase):
+    def test_provider_matrix_lists_required_kinds(self):
+        matrix = provider_matrix()
+        self.assertEqual(matrix["schema"], 1)
+        for kind in ("openai_compat", "ollama", "vllm", "null", "deterministic"):
+            self.assertIn(kind, matrix["local_providers"])
+        self.assertIn("openai", matrix["cloud_providers"])
+        self.assertEqual(matrix["wol_idle_sla_seconds"], 1800)
+        self.assertEqual(matrix["ai_advisory_deadline_seconds_default"], 1800)
+        self.assertEqual(matrix["incident_memory_rag"], "concept_vocabulary_sqlite")
+
+    def test_build_local_and_cloud_providers(self):
+        self.assertIsInstance(build_local_provider("openai_compat"), OpenAICompatLocalProvider)
+        self.assertIsInstance(build_local_provider("ollama"), OllamaLocalProvider)
+        self.assertIsInstance(build_local_provider("vllm"), VllmLocalProvider)
+        self.assertIsInstance(build_local_provider("null"), NullAiProvider)
+        self.assertIsInstance(build_local_provider("deterministic"), DeterministicAiProvider)
+        self.assertIsInstance(build_cloud_provider("openai"), OpenAICloudProvider)
+        self.assertFalse(provider_allows_transport("null"))
+        self.assertTrue(provider_allows_transport("ollama"))
+        with self.assertRaises(ValueError):
+            build_local_provider("anthropic")
+
+    def test_wrap_transport_rejects_null(self):
+        with self.assertRaises(ValueError):
+            wrap_transport("local", "null", lambda: "x")
+        wrapped = wrap_transport("local", "ollama", lambda: "ok-report-text")
+        self.assertEqual(wrapped.invoke(), "ok-report-text")
+        self.assertEqual(wrapped.transport_kind, "openai_compat_chat_completions")
+
+    def test_recommendations_always_require_safety(self):
+        for builder in (
+            lambda: build_local_provider("ollama"),
+            lambda: build_cloud_provider("openai"),
+            lambda: build_local_provider("deterministic"),
+        ):
+            rec = builder().recommend({"id": "i1"})
+            self.assertTrue(rec.requires_safety_validation)
+            assert_not_synthetic_production_evidence(rec)
+
+    def test_advisory_deadline_and_config_validation(self):
+        self.assertEqual(ai_advisory_deadline_seconds(None), DEFAULT_AI_ADVISORY_DEADLINE_SECONDS)
+        self.assertEqual(WOL_IDLE_SLA_SECONDS, 1800)
+        with mock.patch.dict(os.environ, {"INFRAOPS_AI_ADVISORY_DEADLINE_SECONDS": "900"}, clear=False):
+            self.assertEqual(ai_advisory_deadline_seconds(None), 900)
+        self.assertEqual(
+            ai_advisory_deadline_seconds({"ai": {"advisory_deadline_seconds": 1200}}),
+            1200,
+        )
+        self.assertEqual(validate_ai_config_block(None), [])
+        self.assertEqual(
+            validate_ai_config_block(
+                {
+                    "mode": "hybrid",
+                    "local_provider": "vllm",
+                    "cloud_provider": "openai",
+                    "advisory_deadline_seconds": 1800,
+                    "wol_idle_seconds": 1800,
+                    "recommendations_authorize_mutation": False,
+                }
+            ),
+            [],
+        )
+        errors = validate_ai_config_block(
+            {"mode": "bogus", "recommendations_authorize_mutation": True}
+        )
+        self.assertTrue(any("ai_mode_invalid" in e for e in errors))
+        self.assertIn("ai_must_not_authorize_mutation", errors)
+
+
+if __name__ == "__main__":
+    unittest.main()

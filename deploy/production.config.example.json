@@ -123,6 +123,24 @@
     }
   },
   "missing_credentials_policy": "Leave MISSING_* placeholders; populate only via private EnvironmentFile owned by root. Never commit secrets.",
+  "ai": {
+    "mode": "local_first",
+    "local_provider": "openai_compat",
+    "cloud_provider": "openai",
+    "local_url_env": "INFRAOPS_LOCAL_AI_URL",
+    "local_model_env": "INFRAOPS_LOCAL_AI_MODEL",
+    "openai_key_secret_path": "/run/secrets/openai",
+    "openai_model_env": "OPENAI_MODEL",
+    "advisory_deadline_seconds": 1800,
+    "wol_idle_seconds": 1800,
+    "wol_enabled_env": "INFRAOPS_AI_POWER_ENABLED",
+    "backend_health_env": "INFRAOPS_AI_BACKEND_HEALTH_ENABLED",
+    "training_export_key_path": "/etc/infraops/training-export.key",
+    "incident_memory_rag": "concept_vocabulary_sqlite",
+    "recommendations_authorize_mutation": false,
+    "grafana_dashboard": "monitoring/grafana/hybrid-ai.json",
+    "note": "Provider profiles: openai_compat|ollama|vllm (local OpenAI-compat transport), openai (cloud Responses), null|deterministic (no LLM). 30m is WoL idle + advisory assist SLA; mutation deadline_seconds stays >=3600."
+  },
   "deploy": {
     "config_path": "/root/infraops-deploy.json",
     "authorization_path": "/root/infraops-release-authorization.json",

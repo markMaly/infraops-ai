@@ -77,6 +77,12 @@ class Phase39PreflightTests(unittest.TestCase):
         ok = check_production_config(ROOT / "deploy" / "production.config.example.json")
         self.assertEqual(ok["status"], "PASS")
         self.assertIn("missing_placeholders", ok)
+        self.assertTrue(ok.get("ai_configured"))
+        cfg = json.loads(
+            (ROOT / "deploy" / "production.config.example.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(cfg["ai"]["advisory_deadline_seconds"], 1800)
+        self.assertFalse(cfg["ai"]["recommendations_authorize_mutation"])
 
     def test_adapter_activation_matrix_present(self):
         matrix = json.loads(

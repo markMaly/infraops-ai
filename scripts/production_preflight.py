@@ -135,10 +135,20 @@ def check_production_config(path: Path | None) -> dict:
         for field, value in row.items():
             if isinstance(value, str) and value.startswith("MISSING"):
                 missing.append(f"{key}.{field}")
+    ai_block = cfg.get("ai")
+    if ai_block is not None:
+        try:
+            from resolver.architecture.ai_providers import validate_ai_config_block
+        except ImportError as exc:
+            return _err("ai_validation_unavailable", type(exc).__name__)
+        ai_errors = validate_ai_config_block(ai_block)
+        if ai_errors:
+            return _err("ai_config_invalid", ",".join(ai_errors[:8]))
     return _pass(
         {
             "operating_mode": mode,
             "missing_placeholders": missing,
+            "ai_configured": isinstance(ai_block, dict),
             "note": "MISSING_* placeholders are expected until operator fills EnvironmentFile",
         }
     )
