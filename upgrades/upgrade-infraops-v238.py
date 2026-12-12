@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Stage V2.38: JARVIS browser session authentication + UI shell refresh.
+"""Stage V2.38: JARVIS auth shell + Intelligent Infrastructure first wave.
 
+Auth / UI (PR #17 baseline):
 - Embeds admin_browser_auth and wires session OR Bearer authorization.
 - Adds /auth/login|/logout|/session|/password routes.
 - Re-embeds ui/index.html (login page, no Unlock API token UX).
 - Preserves INFRAOPS_INTEGRATION_ADMIN_TOKEN for machine-to-machine callers.
+
+Intelligent Infrastructure (F1/F2/F10/F11):
+- Embeds hybrid_ai_engine, intelligent_discovery, infrastructure_assistant.
+- Adds /hybrid-ai, /intelligent-discovery, /infrastructure-assistant routes.
+- Ensures V2.38 SQLite schema (cache/usage/discovery inventory) — read-only defaults.
+- Cloud-only without GPU remains supported; no physical writes; no NUC connect.
 """
 from __future__ import annotations
 
@@ -58,19 +65,6 @@ def _load(name):
         raise FileNotFoundError(name)
     return flatten_module(path.read_text(encoding="utf-8"))
 
-
-AUTH_ROUTE_GET = '''
-        if self.path.split('?',1)[0]=='/auth/session':
-            try:
-                require_auth_ready()
-            except AuthConfigError as exc:
-                return self.respond(503,json.dumps({'error':str(exc),'authenticated':False}))
-            cookie=self.headers.get('Cookie')
-            row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=None,require_csrf=False)
-            if not row:
-                return self.respond(401,json.dumps({'authenticated':False}))
-            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'csrf':row['csrf']}))
-'''
 
 AUTH_ROUTE_POST = '''
         if self.path=='/auth/login':
@@ -135,13 +129,108 @@ AUTH_ROUTE_POST = '''
                 return self.respond(400,json.dumps({'error':'password change failed'}))
 '''
 
+V238_INTELLIGENT_GET = '''
+        if self.path.split('?',1)[0]=='/hybrid-ai':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                ensure_hybrid_ai_schema(DB)
+                return self.respond(200,json.dumps(hybrid_ai_engine_snapshot(mode=(resolver_settings().get('ai_mode') if 'resolver_settings' in globals() else None),database=DB),default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'hybrid_ai_unavailable','authority':'none'}))
+        if self.path.split('?',1)[0]=='/intelligent-discovery':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                ensure_discovery_schema(DB)
+                catalog=discovery_catalog()
+                inventory=list_discovery_inventory(DB)
+                return self.respond(200,json.dumps({'catalog':catalog,'inventory':inventory,'read_only':True,'authority':'none'},default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'discovery_unavailable','authority':'none','read_only':True}))
+        if self.path.split('?',1)[0]=='/infrastructure-assistant':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                return self.respond(200,json.dumps(assistant_capabilities(),default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'assistant_unavailable','authority':'none'}))
+'''
+
+V238_INTELLIGENT_POST = '''
+        if self.path=='/intelligent-discovery':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                ensure_discovery_schema(DB)
+                observations=body.get('observations') if isinstance(body,dict) else None
+                enrollment=body.get('enrollment') if isinstance(body,dict) else None
+                # Read-only discovery — observations must be supplied; never invent.
+                result=discover_from_observations(observations,enrollment=enrollment)
+                if result.get('status')!='unavailable':
+                    persist_discovery_inventory(DB,result)
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError as exc:
+                return self.respond(400,json.dumps({'error':str(exc),'authority':'none'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'discovery_unavailable','authority':'none'}))
+        if self.path=='/infrastructure-assistant':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                if not isinstance(body,dict) or not isinstance(body.get('question'),str):
+                    return self.respond(400,json.dumps({'error':'question_required'}))
+                answer=ground_answer(
+                    body.get('question'),
+                    inventory=body.get('inventory'),
+                    incidents=body.get('incidents'),
+                    telemetry=body.get('telemetry'),
+                    evidence_packs=body.get('evidence_packs'),
+                    nl_enrollment=body.get('nl_enrollment'),
+                    hybrid_report=body.get('hybrid_report'),
+                )
+                return self.respond(200,json.dumps(answer,default=str))
+            except ValueError as exc:
+                return self.respond(400,json.dumps({'error':str(exc),'authority':'none'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'assistant_unavailable','authority':'none'}))
+'''
+
+
+def _intelligent_infrastructure_modules() -> str:
+    """Flatten F1/F2/F11 modules (and thin deps) for staged agent embedding."""
+    parts = []
+    for name in (
+        "architecture/ai_providers",
+        "adaptive_routing",
+        "chat_extensions",
+        "incident_retrieval",
+        "device_classification",
+        "nl_investigation",
+        "hybrid_ai_engine",
+        "intelligent_discovery",
+        "infrastructure_assistant",
+    ):
+        parts.append(_load(name))
+    parts.append(
+        "def migrate_v238_intelligent_infrastructure(database):\n"
+        "    hybrid=ensure_hybrid_ai_schema(database)\n"
+        "    discovery=ensure_discovery_schema(database)\n"
+        "    return {'hybrid_ai':hybrid,'discovery':discovery,'version':'2.38','authority':'none'}\n"
+    )
+    return "\n".join(parts)
+
 
 def patch_agent(source: str) -> str:
     # Embed auth module before Handler class.
     auth_block = _load("admin_browser_auth")
+    infra_block = _intelligent_infrastructure_modules()
     if "def application_admin_authorized(" in source and "COOKIE_NAME" not in source:
         start = source.index("class Handler(")
-        source = source[:start] + "\n" + auth_block + "\n" + source[start:]
+        source = source[:start] + "\n" + auth_block + "\n" + infra_block + "\n" + source[start:]
+    elif "def ensure_hybrid_ai_schema(" not in source and "class Handler(" in source:
+        start = source.index("class Handler(")
+        source = source[:start] + "\n" + infra_block + "\n" + source[start:]
 
     # Replace Bearer-only gate with session OR Bearer.
     old_gate = """    def application_admin_authorized(self):
@@ -217,6 +306,27 @@ def patch_agent(source: str) -> str:
         AUTH_ROUTE_POST
         + "        if not self.application_admin_authorized():\n            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')",
     )
+
+    # F1/F2/F11 API routes (admin-authorized; discovery/assistant remain non-mutating by default).
+    if "/hybrid-ai" not in source:
+        source = once_if_present(
+            source,
+            "if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))",
+            V238_INTELLIGENT_GET
+            + "        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))",
+        )
+        source = once_if_present(
+            source,
+            "if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))",
+            V238_INTELLIGENT_POST
+            + "            if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))",
+        )
+        # Expand POST allow-list when present.
+        source = once_if_present(
+            source,
+            "'/knowledge','/resolver'",
+            "'/knowledge','/resolver','/intelligent-discovery','/infrastructure-assistant'",
+        )
 
     # Re-embed JARVIS UI assets.
     nodes = [

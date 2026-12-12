@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_VERSION = "2.37"
+RELEASE_VERSION = "2.38"
 CHECKSUM_PATH = ROOT / "deploy" / "release-checksums.json"
 MANIFEST_PATH = ROOT / "deploy" / "manifest.json"
 
