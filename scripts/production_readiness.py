@@ -380,6 +380,27 @@ def verify_running_process_identity(
             if digest != expected_artifact_sha256:
                 raise ValueError("artifact_digest_mismatch")
             artifact_ok = digest == expected_artifact_sha256
+        if spec.get("kind") == "docker":
+            namespace_path = spec.get("namespace_artifact_path")
+            expected_namespace_hash = spec.get("namespace_artifact_sha256")
+            if role not in ("agent", "executor"):
+                raise ValueError("namespace_role_invalid")
+            script = "app.py" if role == "agent" else "executor.py"
+            if namespace_path != f"/proc/{pid}/root/app/{script}":
+                raise ValueError("namespace_artifact_path_invalid")
+            if not isinstance(expected_namespace_hash, str) or not HEX64.fullmatch(expected_namespace_hash):
+                raise ValueError("namespace_artifact_hash_required")
+            argv = bytes(expected_cmdline).split(b"\x00")
+            if len(argv) != 2 or argv[1] not in (script.encode(), ("/app/" + script).encode()):
+                raise ValueError("namespace_artifact_not_on_cmdline")
+            if argv[1] == script.encode() and os.readlink(f"/proc/{pid}/cwd") != "/app":
+                raise ValueError("namespace_workdir_mismatch")
+            path = verify_trusted_artifact_path(Path(namespace_path))
+            if file_sha256(path) != expected_namespace_hash:
+                raise ValueError("namespace_artifact_digest_mismatch")
+            if identity_reader(pid).get("cmdline_exact") != found_cmd:
+                raise ValueError("namespace_process_changed")
+            artifact_ok = True
         deploy_generation = spec.get("deploy_generation")
         if expected_deploy_generation is not None:
             if not isinstance(expected_deploy_generation, str) or not expected_deploy_generation:
