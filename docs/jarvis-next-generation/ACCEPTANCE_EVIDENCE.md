@@ -2,9 +2,9 @@
 
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Tip verified green:** `662ab1a` (11/11)  
-**Prior feature tip green:** `e7edaeb` / `11d1a03` (11/11)  
-**Checksum content tip:** `662ab1a`  
+**Tip verified green:** `7a3a813` (11/11)  
+**Prior feature tip green:** `662ab1a` / `e7edaeb` (11/11)  
+**Checksum content tip:** `7a3a813`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
 This document separates **release-scoped complete** work from **honest residuals**. Simulated/hermetic evidence is never equated with live hardware verification.
@@ -39,7 +39,7 @@ This document separates **release-scoped complete** work from **honest residuals
 | Flat `resolver/*.py` monolith + upgrade string-surgery | Twins: `incident_labels`, `multi_event_sequence`, `resolver_settings_merge`; more remains | Medium |
 | `ui/index.html` vs `ux-overhaul.js` duplication | Mitigated by `scripts/build_ui.py`; legacy surfaces remain | Medium drift |
 | Incident correlator unification beyond façade | Lifecycle step 4 → façade; heuristic episode index + other correlators remain | Medium |
-| Hue/Nanoleaf/Tapo/Nuki live NUC adapters | Hue enrollment-gated `hue_health` hermetic; Nanoleaf/Tapo/Nuki stubs; no NUC | Medium |
+| Hue/Nanoleaf/Tapo/Nuki live NUC adapters | Enrollment-gated hermetic observe (`hue_health` + `smarthome_http_observe`); no NUC | Medium |
 | SNMP/ARP live fleet collectors | Discovery catalog marks `not_configured` (FR-06 honesty) | Medium |
 | `AiInferenceProvider.recommend` hermetic stubs | Real inference stays in `resolver_ai` transports | Low (documented) |
 | Vector RAG / online retraining | Intentionally off | N/A (policy) |
@@ -65,3 +65,4 @@ This document separates **release-scoped complete** work from **honest residuals
 | Tip CI (search rebind / chrome) | Green @ `11d1a03` (11/11) |
 | Tip CI (R6 observe stub collectors) | Green @ `e7edaeb` (11/11); checksum bind `540aba2` |
 | Tip CI (UX acceptance + Playwright nav) | Green @ `662ab1a` (11/11); UI acceptance PASS |
+| Tip CI (Hue observe + FR-06 honesty) | Green @ `7a3a813` (11/11) |

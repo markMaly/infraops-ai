@@ -54,6 +54,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": (),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
     },
     "tapo": {
         "family": "Tapo",
@@ -63,6 +64,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": ("cameras",),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
     },
     "netatmo": {
         "family": "Netatmo",
@@ -90,6 +92,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": ("locks", "access_control"),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
     },
     "hdhomerun": {
         "family": "HDHomeRun",

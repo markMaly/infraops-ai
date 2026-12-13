@@ -112,18 +112,22 @@ class SmartHomeCapabilitiesTests(unittest.TestCase):
 
     def test_r6_device_catalog_observe_stub_rows(self):
         ids = {d.device_id for d in DEVICE_CATALOG}
-        for required in ("nanoleaf", "tapo", "nuki"):
+        # Enrollment-gated HTTP observe probes; live NUC/bridge still residual.
+        for required, probe in (
+            ("philips_hue", "hue_health"),
+            ("nanoleaf", "smarthome_http_observe"),
+            ("tapo", "smarthome_http_observe"),
+            ("nuki", "smarthome_http_observe"),
+        ):
             self.assertIn(required, ids)
             row = classify_capability(required)
             self.assertEqual(row.status, CapabilityStatus.UNVERIFIED)
-            self.assertIsNone(row.health_probe)
-            self.assertIn("observe_stub", row.notes)
-        # Hue has enrollment-gated hue_health probe; live bridge/NUC still residual.
-        self.assertIn("philips_hue", ids)
-        hue = classify_capability("philips_hue")
-        self.assertEqual(hue.status, CapabilityStatus.UNVERIFIED)
-        self.assertEqual(hue.health_probe, "hue_health")
-        self.assertIn("enrollment-gated", hue.notes)
+            self.assertEqual(row.health_probe, probe)
+            self.assertIn("enrollment-gated", row.notes)
+        for family in ("nanoleaf", "tapo", "nuki"):
+            meta = next(r for r in smart_home_capability_matrix()["integrations"] if r["id"] == family)
+            self.assertEqual(meta.get("live_http_adapter"), "enrollment_gated")
+            self.assertFalse(meta["live_adapter"])
 
 
 if __name__ == "__main__":

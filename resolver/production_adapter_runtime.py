@@ -708,6 +708,32 @@ def collect_hue(
     }
 
 
+def collect_smarthome_http_family(
+    adapter_id: str,
+    *,
+    enrollment: list | None = None,
+    reader: Callable | None = None,
+    now: float | None = None,
+) -> dict:
+    """Nanoleaf / Tapo / Nuki enrollment-gated observe."""
+    stamp = time.time() if now is None else float(now)
+    family = adapter_id
+    if not enrollment:
+        return {
+            **collect_smart_home_observe_stub(family, now=stamp),
+            "collector": "smarthome_http_observe",
+        }
+    from .smarthome_http_observe import smarthome_http_observe
+
+    out = smarthome_http_observe(family, enrollment, reader=reader)
+    return {
+        **out,
+        "adapter_id": family,
+        "collector": "smarthome_http_observe",
+        "observed": stamp,
+    }
+
+
 def collect_malachov(*, database: str | None = None, now: float | None = None) -> dict:
     stamp = time.time() if now is None else float(now)
     if not database:
@@ -806,6 +832,13 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         return collect_fibaro(database=ctx.get("database"), now=now)
     if adapter_id in ("hue", "philips_hue"):
         return collect_hue(
+            enrollment=ctx.get("enrollment"),
+            reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
+            now=now,
+        )
+    if adapter_id in ("nanoleaf", "tapo", "nuki"):
+        return collect_smarthome_http_family(
+            adapter_id,
             enrollment=ctx.get("enrollment"),
             reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
             now=now,
