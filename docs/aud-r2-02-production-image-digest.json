@@ -2,13 +2,13 @@
   "audit": "AUD-R3-04",
   "prior_audit": "AUD-R2-02",
   "timezone_note": "Europe/Bratislava",
-  "generated_at_utc": "2026-12-13T15:57:50Z",
-  "tip_sha": "44e33695d18168830098ca632c1a1ce9cdec1772",
-  "source_sha": "44e33695d18168830098ca632c1a1ce9cdec1772",
+  "generated_at_utc": "2026-12-13T15:59:05Z",
+  "tip_sha": "94d566741c6433bcad9bfe4e4baef0657b46ce94",
+  "source_sha": "94d566741c6433bcad9bfe4e4baef0657b46ce94",
   "image": {
-    "id": "sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454",
-    "tag": "infraops-ai-agent:aud-r3-04-44e3369",
-    "digest": "sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454",
+    "id": "sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d",
+    "tag": "infraops-ai-agent:aud-r3-04-94d5667",
+    "digest": "sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d",
     "config_user": "10001:10001",
     "size_bytes": 37188379,
     "created": "2026-12-13T15:54:07.692152517Z",
@@ -90,13 +90,13 @@
     "critical_high_count": 0,
     "critical_high_os_count": 0,
     "critical_high_library_count": 0,
-    "vuln_json": "/tmp/sec15-final-evidence/trivy-production-image-vuln.json",
-    "vuln_table": "/tmp/sec15-final-evidence/trivy-production-image-vuln.txt"
+    "vuln_json": "/tmp/sec15-final-evidence2/trivy-production-image-vuln.json",
+    "vuln_table": "/tmp/sec15-final-evidence2/trivy-production-image-vuln.txt"
   },
   "sbom": {
     "path": "docs/aud-r2-02-production-image-sbom.json",
     "ci_copy": "security-evidence/sbom-production-image.json",
-    "sha256": "7284a87223d7975912f60a672bcf18cd3ae9b08f39ec7bfb20ef5e732c24546b",
+    "sha256": "6c42480a5448eb23acc6df68d20e901d938e050ec3ff962f3834fa019b442f93",
     "format": "CycloneDX (trivy image --format cyclonedx)",
     "component_count": 45
   },

@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:d42bec30-e2a4-4bc5-b14a-d2f2d1bd0d11",
+  "serialNumber": "urn:uuid:3b2bad1b-5aba-4cdf-a2f9-37febee2751a",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-13T15:57:49+00:00",
+    "timestamp": "2026-12-13T15:59:04+00:00",
     "tools": {
       "components": [
         {
@@ -20,10 +20,10 @@
       ]
     },
     "component": {
-      "bom-ref": "pkg:oci/infraops-ai-agent@sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
+      "bom-ref": "pkg:oci/infraops-ai-agent@sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
       "type": "container",
-      "name": "sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454",
-      "purl": "pkg:oci/infraops-ai-agent@sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
+      "name": "sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d",
+      "purl": "pkg:oci/infraops-ai-agent@sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
       "properties": [
         {
           "name": "aquasecurity:trivy:DiffID",
@@ -83,7 +83,7 @@
         },
         {
           "name": "aquasecurity:trivy:ImageID",
-          "value": "sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454"
+          "value": "sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d"
         },
         {
           "name": "aquasecurity:trivy:Labels:dev.chainguard.image.title",
@@ -115,15 +115,15 @@
         },
         {
           "name": "aquasecurity:trivy:Reference",
-          "value": "infraops-ai-agent:aud-r3-04-44e3369"
+          "value": "infraops-ai-agent:aud-r3-04-94d5667"
         },
         {
           "name": "aquasecurity:trivy:RepoDigest",
-          "value": "infraops-ai-agent@sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454"
+          "value": "infraops-ai-agent@sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d"
         },
         {
           "name": "aquasecurity:trivy:RepoTag",
-          "value": "infraops-ai-agent:aud-r3-04-44e3369"
+          "value": "infraops-ai-agent:aud-r3-04-94d5667"
         },
         {
           "name": "aquasecurity:trivy:SchemaVersion",
@@ -138,7 +138,7 @@
   },
   "components": [
     {
-      "bom-ref": "391ff659-9d35-4411-b95f-1da0da2b5a97",
+      "bom-ref": "6f76d0a3-d5bc-414d-82a5-facbd646b094",
       "type": "operating-system",
       "name": "wolfi",
       "version": "20230201",
@@ -2267,7 +2267,7 @@
   ],
   "dependencies": [
     {
-      "ref": "391ff659-9d35-4411-b95f-1da0da2b5a97",
+      "ref": "6f76d0a3-d5bc-414d-82a5-facbd646b094",
       "dependsOn": [
         "pkg:apk/wolfi/python-3.15@3.15.3_git20261211-r0?arch=x86_64&distro=20230201"
       ]
@@ -2493,9 +2493,9 @@
       ]
     },
     {
-      "ref": "pkg:oci/infraops-ai-agent@sha256:7d7d03b569a400733cfe03ae6da7cfd905dd3a10fa5a2c285664f272e59d9454?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
+      "ref": "pkg:oci/infraops-ai-agent@sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
       "dependsOn": [
-        "391ff659-9d35-4411-b95f-1da0da2b5a97",
+        "6f76d0a3-d5bc-414d-82a5-facbd646b094",
         "pkg:pypi/argon2-cffi-bindings@25.1.0",
         "pkg:pypi/argon2-cffi@25.1.0",
         "pkg:pypi/bcrypt@5.1.0",
