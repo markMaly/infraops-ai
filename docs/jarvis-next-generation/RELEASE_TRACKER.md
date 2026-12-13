@@ -13,7 +13,7 @@
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **UX-19:** Grafana Incident Intelligence `partial` — Incident Center + honesty (`counts_trusted`) + `POST /grafana-webhook` + generated-runtime E2E (ingest PASS; verified recovery not proven); shared `ux19_ji_shared_v1`  
 **UX-FIX:** 01…20 PIC shell + gallery matrix landed; **RC-05 REOPENED** (operator visual)  
-**JI Engine:** JI-01…15 façades/panels + `/wan-policy-brief`; package + generated-runtime acceptance; **no parallel modules/authorities**; **no soak claimed**  
+**JI Engine:** AUD-R6-07 — JI-01…15 are **HTTP façades + advisory panels, none functional vs original DoD**. **Do not claim** operational learning, ML predictions, RCA brain, cascade protection of execution, continuous verify, or personalized recs. `features_extended` may list IDs when panels unavailable. Honesty residual (docs-only): GET `/cascade-protection` no-target can return `ok:true`/`allowed:true` with `execution_authorization:false` (not consumed by executor/UI). **No soak. Not shipped.**  
 **Architecture debt:** dead twins removed; hybrid/Grafana busy_timeout; single-budget guards — see store debt audit  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -78,7 +78,7 @@ This is the **single in-repository release tracker** consolidating FR-01…FR-15
 12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
 13. Chrome/nav races — **mitigated** (R8)  
 14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; **UX-FIX-05** Grafana unavailable ≠ healthy zeros (`counts_trusted`); **UX-FIX-09** topology/briefing contract notes for PIC gallery; evidence in store `internal/ux19-*`; operator visual RC-05 still open; no NUC  
-15. **JI Intelligence Engine (JI-01…15)** — `partial`: façades extended (JI-02…13 panels on JI-01/12/14/15; JI-06 `/wan-policy-brief`); package + generated-V2.38 acceptance suites; no parallel modules; tip CI pending; no merge/NUC/soak; parallel with UX-FIX-11…20 (backend only — no UI fight)  
+15. **JI Intelligence Engine (JI-01…15)** — **NOT original-DoD** (AUD-R6-07): façades + advisory panels only; **0 functional**. Do not claim learning/ML/RCA/cascade-protect/continuous-verify/personalized recs. Honesty residual: GET `/cascade-protection` no-target `allowed:true` (not executor/UI). No merge/NUC/soak.  
 
 ## Status legend
 

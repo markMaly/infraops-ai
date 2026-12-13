@@ -170,18 +170,29 @@ For every finding row: **Severity · Affected · Root cause · Status · Fix com
 
 ---
 
-## 7. JARVIS Intelligence Engine (JI)
+## 7. JARVIS Intelligence Engine (JI) — AUD-R6-07
 
-| ID | Sev | Affected | Root cause | Status | Fix commit | Test evidence |
-|----|-----|----------|------------|--------|------------|---------------|
-| JI-01…15 façades | Med | intelligence surfaces | Parallel module risk | **Landed (façades/panels)** | `be788fe`/`9501ff9`/`959e53f` ⊂ | `test_ji_*` 19/19 hermetic |
-| JI-06 WAN brief | Med | `GET /wan-policy-brief` | Multi-WAN advisory surface | **Landed** | JI-06 on existing engine | JI acceptance scenarios |
-| JI-AI authority | High (safety) | hybrid/assistant briefs | AI must not execute | **Invariant held** | advisory `authority=none` | Phase0 SEC-AI-01; hybrid budget single ledger |
-| JI soft-degrade | Low | flat embed without engines | Missing embed → soft-degrade | **Residual** | intentional honesty | Phase0 ARCH-04 / AI matrix |
+**Do not claim shipped original Intelligence Engine.** Store audit `@ 6247a75`: `/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/pr19-aud-r6-07-intelligence-engine.md`.
 
-**Cross-ref:** store `internal/ji-02-13-extension-acceptance.md` · Phase0 AI/JI gap matrix · AUD-RC debt guards (JI ≠ UX-19).
+| Question | Answer |
+|----------|--------|
+| Original JI-01…15 DoD met? | **No** — **0 functional** vs original capability |
+| What exists on PR #19? | HTTP **façades** (JI-01, 06, 12, 14, 15) + **advisory panels** (JI-02…05, 07…11, 13) |
+| `features_extended` | May list IDs when panels `unavailable` / never invoked |
+| Execution | `authority: none` · `execution_authorization: false` — **not** a mutation path |
+| Production | **NO-GO** (unchanged) |
 
-**Phase 0:** analysis-only — **no** PR #19 feature expansion for V2.39+.
+**Do not claim:** operational learning · ML predictions · RCA brain · cascade **protection of execution** · continuous verify · personalized recs.
+
+| ID | Sev | Affected | Root cause | Status | Evidence |
+|----|-----|----------|------------|--------|----------|
+| JI-01…15 vs original DoD | P0 (honesty) | Intelligence Engine | Façades/panels ≠ original loops | **NOT functional** | R6-07 matrix @ `6247a75` |
+| GET `/cascade-protection` | Med (honesty residual) | JI-15 GET no target | `ok:true` `allowed:true` `recovery_recommendation: proceed_with_independent_verification` while `execution_authorization:false` | **Docs-only residual** — **not** consumed by executor/UI; **not** execute-path | R6-07; mock GET is fail-closed |
+| JI-AI authority | High (safety) | hybrid/cascade | AI must not execute | **Invariant held** | `execution_authorization: false` |
+| Prior “façades landed” language | — | consolidators | Attachment ≠ acceptance | **Read as HTTP/panel only** | this fold |
+
+**Cross-ref:** R6-07 report · Phase0 gap matrix · AUD-RC debt (JI ≠ UX-19). **Do not duplicate R6-01/02.**  
+**Phase 0:** analysis-only — **no** PR #19 feature expansion. Honesty GET fail-closed **not pushed** (software lane owns code).
 
 ---
 
@@ -330,7 +341,8 @@ Always publish FAIL JSON (`status`, tip/checkout SHAs, expected/actual image+age
 | **AUD-R5-04** | Fold published on PR #19 (R5 identity superseded by RC-06) |
 | **AUD-RC-06** | Exact rebind **DONE** @ `6247a75` — `sha256:b9433d94…` / `9e06ad0c…` |
 | **AUD-R6-01/02** | **Remediated** — do not duplicate |
-| **AUD-R6-04** | Tracker/analysis identity sync (this fold); tip CI **not** 22/22 |
+| **AUD-R6-04** | Tracker/analysis identity sync; tip CI **not** 22/22 |
+| **AUD-R6-07** | Intelligence Engine **not** original-DoD; façades/panels only — **not shipped capabilities** |
 
 ---
 
