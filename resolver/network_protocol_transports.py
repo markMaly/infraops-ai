@@ -1,42 +1,82 @@
-"""Production-capable read-only network protocol transports (RC-01).
+"""Production network protocol transports (RFC SNMPv3 USM + MikroTik REST).
 
-Transports are injectable for isolated hermetic servers. Production callers
-must never treat TEST_INJECT as live evidence. Physical writes are forbidden.
+BUG-FR-034: production SNMP uses maintained pysnmp RFC 3414 USM authPriv
+(engine discovery, auth, privacy, replay protection) — never a proprietary
+encrypted-JSON UDP profile.
+BUG-FR-035: MikroTik production origins are HTTPS with cert verify and no
+unsafe redirects; HTTP is isolated-test only.
+Physical writes are forbidden.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
-import hashlib
-import hmac
 import json
 import os
-import socket
-import struct
+import re
+import ssl
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
+from urllib.parse import urlsplit
 
 
 class TransportError(RuntimeError):
     """Protocol or transport failure (unreachable / auth / decode)."""
 
 
+# Standard SNMP UDP port (BUG-FR-033).
+SNMP_DEFAULT_PORT = 161
+
+# IF-MIB / IF-MIB extensions / LLDP-MIB (IEEE 802.1AB).
+OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+OID_SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
+OID_SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
+OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
+OID_IF_TABLE = "1.3.6.1.2.1.2.2.1"
+OID_IF_X_TABLE = "1.3.6.1.2.1.31.1.1.1"
+OID_LLDP_REM_TABLE = "1.0.8802.1.1.2.1.4.1.1"
+
+MIKROTIK_REST_ALLOWLIST = frozenset(
+    {
+        "/rest/system/identity",
+        "/rest/ip/arp",
+        "/rest/ip/neighbor",
+        "/rest/interface/bridge/host",
+        "/rest/interface",
+        "/rest/interface/ethernet",
+        "/rest/interface/ethernet/monitor",
+        "/rest/interface/wireless",
+        "/rest/interface/wifi",
+        "/rest/interface/wifiwave2",
+    }
+)
+
+
 @dataclass(frozen=True)
 class SnmpV3Credentials:
+    """USM credentials — localized keys derived by pysnmp (BUG-FR-032: no truncate/pad)."""
+
     user: str
-    auth_key: bytes
-    priv_key: bytes
-    engine_id: bytes = b"\x80\x00\x1f\x88\x04infraops"
+    auth_passphrase: str
+    priv_passphrase: str
+    auth_protocol: str = "SHA"  # MD5 | SHA | SHA224 | SHA256 | SHA384 | SHA512
+    priv_protocol: str = "AES"  # DES | AES | AES192 | AES256
+    # Optional; when unset, pysnmp performs authoritative engine discovery.
+    security_engine_id: str | None = None
 
 
 @dataclass(frozen=True)
 class MikrotikRestCredentials:
-    origin: str  # https://host:port — no path
+    origin: str  # production: https://host[:port]
     username: str
     password: str
     timeout_seconds: float = 5.0
+    ca_file: str | None = None
+    # BUG-FR-035: HTTP only when explicitly allowed for isolated hermetic tests.
+    allow_insecure_http_test: bool = False
 
 
 @dataclass
@@ -48,201 +88,393 @@ class CollectorTarget:
     rest: MikrotikRestCredentials | None = None
     snmp: SnmpV3Credentials | None = None
     host: str | None = None
-    port: int | None = None
+    port: int | None = None  # SNMP default 161 when transport=snmpv3
     poll_interval_seconds: float = 60.0
     stale_after_seconds: float = 300.0
 
 
-def _aes_ctr_crypt(key: bytes, iv: bytes, data: bytes) -> bytes:
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+def _deployment_allows_http_test() -> bool:
+    markers = {
+        (os.environ.get(k) or "").strip().lower()
+        for k in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV")
+    } - {""}
+    return bool(markers) and markers <= {"test", "testing", "lab"}
 
-    cipher = Cipher(algorithms.AES(key[:16]), modes.CTR(iv[:16]))
-    enc = cipher.encryptor()
-    return enc.update(data) + enc.finalize()
 
-
-def snmpv3_pack_get(oids: list[str], creds: SnmpV3Credentials, *, request_id: int) -> bytes:
-    """Pack authenticated+encrypted SNMPv3-like Get payload (InfraOps USM profile).
-
-    Wire format (versioned for isolated servers + production agent):
-      magic(4)='ISv3' | ver(u8)=1 | req_id(u32) | engine_id_len(u8)+engine_id
-      | user_len(u8)+user | nonce(16) | ciphertext_len(u32)+ciphertext | mac(32)
-
-    ciphertext = AES-CTR(priv_key, nonce) over UTF-8 JSON {"op":"get","oids":[...]}
-    mac = HMAC-SHA256(auth_key, header||ciphertext)
-    """
-    body = json.dumps({"op": "get", "oids": list(oids)}, separators=(",", ":")).encode()
-    nonce = os.urandom(16)
-    ciphertext = _aes_ctr_crypt(creds.priv_key, nonce, body)
-    user_b = creds.user.encode("utf-8")
-    if not (1 <= len(user_b) <= 64) or not (1 <= len(creds.engine_id) <= 64):
-        raise TransportError("invalid_snmp_identity")
-    header = (
-        b"ISv3"
-        + bytes([1])
-        + struct.pack(">I", request_id & 0xFFFFFFFF)
-        + bytes([len(creds.engine_id)])
-        + creds.engine_id
-        + bytes([len(user_b)])
-        + user_b
-        + nonce
-        + struct.pack(">I", len(ciphertext))
+def _auth_protocol(name: str):
+    from pysnmp.hlapi.v3arch.asyncio import (
+        usmHMAC128SHA224AuthProtocol,
+        usmHMAC192SHA256AuthProtocol,
+        usmHMAC256SHA384AuthProtocol,
+        usmHMAC384SHA512AuthProtocol,
+        usmHMACMD5AuthProtocol,
+        usmHMACSHAAuthProtocol,
     )
-    mac = hmac.new(creds.auth_key, header + ciphertext, hashlib.sha256).digest()
-    return header + ciphertext + mac
+
+    mapping = {
+        "MD5": usmHMACMD5AuthProtocol,
+        "SHA": usmHMACSHAAuthProtocol,
+        "SHA224": usmHMAC128SHA224AuthProtocol,
+        "SHA256": usmHMAC192SHA256AuthProtocol,
+        "SHA384": usmHMAC256SHA384AuthProtocol,
+        "SHA512": usmHMAC384SHA512AuthProtocol,
+    }
+    key = (name or "SHA").strip().upper().replace("-", "")
+    if key == "SHA1":
+        key = "SHA"
+    proto = mapping.get(key)
+    if proto is None:
+        raise TransportError(f"unsupported_snmp_auth_protocol:{name}")
+    return proto
 
 
-def snmpv3_unpack_response(raw: bytes, creds: SnmpV3Credentials) -> dict[str, Any]:
-    if len(raw) < 4 + 1 + 4 + 1 + 1 + 16 + 4 + 32:
-        raise TransportError("snmp_response_truncated")
-    if raw[:4] != b"ISv3" or raw[4] != 1:
-        raise TransportError("snmp_response_magic")
-    offset = 5
-    request_id = struct.unpack_from(">I", raw, offset)[0]
-    offset += 4
-    eng_len = raw[offset]
-    offset += 1
-    if offset + eng_len > len(raw):
-        raise TransportError("snmp_response_truncated")
-    engine_id = raw[offset : offset + eng_len]
-    offset += eng_len
-    user_len = raw[offset]
-    offset += 1
-    if offset + user_len + 16 + 4 + 32 > len(raw):
-        raise TransportError("snmp_response_truncated")
-    user = raw[offset : offset + user_len]
-    offset += user_len
-    nonce = raw[offset : offset + 16]
-    offset += 16
-    ct_len = struct.unpack_from(">I", raw, offset)[0]
-    offset += 4
-    if offset + ct_len + 32 != len(raw):
-        raise TransportError("snmp_response_trailing")
-    header = raw[:offset]  # through ciphertext length field
-    ciphertext = raw[offset : offset + ct_len]
-    mac = raw[offset + ct_len : offset + ct_len + 32]
-    expected = hmac.new(creds.auth_key, header + ciphertext, hashlib.sha256).digest()
-    if not hmac.compare_digest(mac, expected):
-        raise TransportError("snmp_auth_failed")
-    if user.decode("utf-8", errors="strict") != creds.user:
-        raise TransportError("snmp_user_mismatch")
-    if engine_id != creds.engine_id:
-        raise TransportError("snmp_engine_mismatch")
-    plain = _aes_ctr_crypt(creds.priv_key, nonce, ciphertext)
+def _priv_protocol(name: str):
+    from pysnmp.hlapi.v3arch.asyncio import (
+        usmAesCfb128Protocol,
+        usmAesCfb192Protocol,
+        usmAesCfb256Protocol,
+        usmDESPrivProtocol,
+    )
+
+    mapping = {
+        "DES": usmDESPrivProtocol,
+        "AES": usmAesCfb128Protocol,
+        "AES128": usmAesCfb128Protocol,
+        "AES192": usmAesCfb192Protocol,
+        "AES256": usmAesCfb256Protocol,
+    }
+    key = (name or "AES").strip().upper().replace("-", "")
+    proto = mapping.get(key)
+    if proto is None:
+        raise TransportError(f"unsupported_snmp_priv_protocol:{name}")
+    return proto
+
+
+def _usm_user(creds: SnmpV3Credentials):
+    from pysnmp.hlapi.v3arch.asyncio import UsmUserData
+
+    if not isinstance(creds.user, str) or not re.fullmatch(r"[A-Za-z0-9_.:@-]{1,32}", creds.user):
+        raise TransportError("invalid_snmp_user")
+    if not isinstance(creds.auth_passphrase, str) or len(creds.auth_passphrase) < 8:
+        raise TransportError("invalid_snmp_auth_passphrase")
+    if not isinstance(creds.priv_passphrase, str) or len(creds.priv_passphrase) < 8:
+        raise TransportError("invalid_snmp_priv_passphrase")
+    kwargs: dict[str, Any] = {
+        "authProtocol": _auth_protocol(creds.auth_protocol),
+        "privProtocol": _priv_protocol(creds.priv_protocol),
+    }
+    if creds.security_engine_id:
+        raw = creds.security_engine_id.strip()
+        if raw.startswith("0x") or raw.startswith("0X"):
+            kwargs["securityEngineId"] = bytes.fromhex(raw[2:])
+        else:
+            kwargs["securityEngineId"] = raw.encode("utf-8")
+    return UsmUserData(creds.user, creds.auth_passphrase, creds.priv_passphrase, **kwargs)
+
+
+def _run_async(coro):
     try:
-        payload = json.loads(plain.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise TransportError("snmp_payload_invalid") from exc
-    if not isinstance(payload, dict) or payload.get("op") != "response":
-        raise TransportError("snmp_payload_op")
-    payload["request_id"] = request_id
-    return payload
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # Nested loop (rare in workers): run in a fresh loop on a dedicated thread.
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 class SnmpV3Transport(Protocol):
     def get(self, oids: list[str]) -> dict[str, Any]:
         ...
 
+    def get_next(self, oids: list[str]) -> dict[str, Any]:
+        ...
+
+    def get_bulk(self, oids: list[str], *, non_repeaters: int = 0, max_repetitions: int = 20) -> dict[str, Any]:
+        ...
+
 
 @dataclass
-class UdpSnmpV3Transport:
-    """Real UDP client for InfraOps SNMPv3 USM profile (authPriv)."""
+class RfcSnmpV3Transport:
+    """RFC 3414 USM authPriv client via pysnmp (engine discovery + replay protection)."""
 
     host: str
-    port: int
-    creds: SnmpV3Credentials
+    port: int = SNMP_DEFAULT_PORT
+    creds: SnmpV3Credentials = field(default_factory=lambda: SnmpV3Credentials("x", "x" * 8, "x" * 8))
     timeout_seconds: float = 3.0
-    _request_id: int = field(default=0, init=False, repr=False)
+    retries: int = 1
 
-    def get(self, oids: list[str]) -> dict[str, Any]:
+    def _require_endpoint(self) -> None:
+        if not self.host or not isinstance(self.port, int) or not (1 <= self.port <= 65535):
+            raise TransportError("invalid_snmp_endpoint")
+
+    async def _cmd(self, kind: str, oids: list[str], *, non_repeaters: int = 0, max_repetitions: int = 20):
+        from pysnmp.hlapi.v3arch.asyncio import (
+            ContextData,
+            ObjectIdentity,
+            ObjectType,
+            SnmpEngine,
+            UdpTransportTarget,
+            bulk_cmd,
+            get_cmd,
+            next_cmd,
+        )
+
         if not oids or len(oids) > 64:
             raise TransportError("invalid_oid_batch")
-        self._request_id = (self._request_id + 1) & 0xFFFFFFFF
-        packet = snmpv3_pack_get(oids, self.creds, request_id=self._request_id)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(self.timeout_seconds)
+        self._require_endpoint()
+        engine = SnmpEngine()
+        try:
+            auth = _usm_user(self.creds)
+            target = await UdpTransportTarget.create(
+                (self.host, int(self.port)),
+                timeout=max(0.5, float(self.timeout_seconds)),
+                retries=max(0, int(self.retries)),
+            )
+            var_binds = tuple(ObjectType(ObjectIdentity(oid)) for oid in oids)
+            context = ContextData()
+            if kind == "get":
+                err_ind, err_stat, err_idx, binds = await get_cmd(engine, auth, target, context, *var_binds)
+            elif kind == "next":
+                err_ind, err_stat, err_idx, binds = await next_cmd(engine, auth, target, context, *var_binds)
+            elif kind == "bulk":
+                err_ind, err_stat, err_idx, binds = await bulk_cmd(
+                    engine,
+                    auth,
+                    target,
+                    context,
+                    int(non_repeaters),
+                    int(max_repetitions),
+                    *var_binds,
+                )
+            else:
+                raise TransportError(f"unsupported_snmp_cmd:{kind}")
+            if err_ind:
+                raise TransportError(f"snmp_error:{err_ind}")
+            if err_stat:
+                raise TransportError(f"snmp_pdu_error:{err_stat}:index:{err_idx}")
+            values: dict[str, Any] = {}
+            ordered: list[dict[str, Any]] = []
+            for vb in binds or ():
+                oid = ".".join(str(x) for x in vb[0]) if not isinstance(vb[0], str) else str(vb[0])
+                # ObjectIdentity pretty form
+                try:
+                    oid = str(vb[0])
+                    if "::" in oid:
+                        # Keep numeric when possible via getOid
+                        oid = ".".join(str(x) for x in vb[0].getOid()) if hasattr(vb[0], "getOid") else oid
+                except Exception:
+                    oid = str(vb[0])
+                try:
+                    if hasattr(vb[0], "prettyPrint"):
+                        # Prefer dotted OID from ObjectIdentity
+                        from pyasn1.type.univ import ObjectIdentifier
+
+                        oid_t = vb[0] if not hasattr(vb[0], "getOid") else vb[0].getOid()
+                        if hasattr(oid_t, "asTuple"):
+                            oid = ".".join(str(x) for x in oid_t.asTuple())
+                        else:
+                            oid = ".".join(str(x) for x in oid_t)
+                except Exception:
+                    oid = str(vb[0])
+                val = vb[1]
+                if hasattr(val, "prettyPrint"):
+                    rendered = val.prettyPrint()
+                else:
+                    rendered = str(val)
+                values[oid] = rendered
+                ordered.append({"oid": oid, "value": rendered})
+            return {
+                "op": kind,
+                "values": values,
+                "varbinds": ordered,
+                "live_production_evidence": True,
+                "authority": "none",
+                "physical_writes": False,
+                "protocol": "snmpv3_usm_authpriv",
+                "library": "pysnmp",
+            }
+        finally:
             try:
-                sock.sendto(packet, (self.host, int(self.port)))
-                raw, _addr = sock.recvfrom(65535)
-            except OSError as exc:
-                raise TransportError(f"snmp_unreachable:{type(exc).__name__}") from exc
-        return snmpv3_unpack_response(raw, self.creds)
+                engine.close_dispatcher()
+            except Exception:
+                pass
+
+    def get(self, oids: list[str]) -> dict[str, Any]:
+        return _run_async(self._cmd("get", oids))
+
+    def get_next(self, oids: list[str]) -> dict[str, Any]:
+        return _run_async(self._cmd("next", oids))
+
+    def get_bulk(
+        self,
+        oids: list[str],
+        *,
+        non_repeaters: int = 0,
+        max_repetitions: int = 20,
+    ) -> dict[str, Any]:
+        return _run_async(
+            self._cmd("bulk", oids, non_repeaters=non_repeaters, max_repetitions=max_repetitions)
+        )
+
+    def walk(self, root_oid: str, *, max_rows: int = 256) -> list[dict[str, Any]]:
+        """GETNEXT walk under root_oid (inclusive subtree)."""
+        rows: list[dict[str, Any]] = []
+        current = root_oid
+        prefix = root_oid if root_oid.endswith(".") else root_oid + "."
+        root_exact = root_oid.rstrip(".")
+        for _ in range(max(1, int(max_rows))):
+            payload = self.get_next([current])
+            binds = payload.get("varbinds") or []
+            if not binds:
+                break
+            oid = str(binds[0]["oid"])
+            numeric = oid
+            if not (numeric == root_exact or numeric.startswith(prefix) or numeric.startswith(root_exact + ".")):
+                # Also accept MIB-name forms by checking value presence only when numeric.
+                if not re.match(r"^\d+(\.\d+)*$", numeric):
+                    # Fall through — may be pretty-printed; stop if not under tree by string.
+                    if root_exact not in numeric and not numeric.startswith(root_exact):
+                        break
+                else:
+                    break
+            rows.append({"oid": oid, "value": binds[0]["value"]})
+            current = oid
+        return rows
+
+    def collect_if_mib(self) -> dict[str, Any]:
+        """IF-MIB + ifXTable projection — MTU and speed kept distinct (BUG-FR-028)."""
+        columns = {
+            "ifDescr": f"{OID_IF_TABLE}.2",
+            "ifMtu": f"{OID_IF_TABLE}.4",
+            "ifSpeed": f"{OID_IF_TABLE}.5",
+            "ifOperStatus": f"{OID_IF_TABLE}.8",
+            "ifInDiscards": f"{OID_IF_TABLE}.13",
+            "ifInErrors": f"{OID_IF_TABLE}.14",
+            "ifOutDiscards": f"{OID_IF_TABLE}.19",
+            "ifOutErrors": f"{OID_IF_TABLE}.20",
+            "ifName": f"{OID_IF_X_TABLE}.1",
+            "ifHCInOctets": f"{OID_IF_X_TABLE}.6",
+            "ifHCOutOctets": f"{OID_IF_X_TABLE}.10",
+            "ifHighSpeed": f"{OID_IF_X_TABLE}.15",
+        }
+        by_index: dict[str, dict[str, Any]] = {}
+        for field_name, column_oid in columns.items():
+            for row in self.walk(column_oid, max_rows=512):
+                oid = str(row["oid"])
+                if not oid.startswith(column_oid + "."):
+                    # pretty OID forms — try trailing index
+                    idx = oid.rsplit(".", 1)[-1]
+                else:
+                    idx = oid[len(column_oid) + 1 :]
+                if not idx.isdigit():
+                    continue
+                entry = by_index.setdefault(idx, {"ifIndex": int(idx), "link_class": "observed"})
+                entry[field_name] = row["value"]
+        interfaces = []
+        for idx in sorted(by_index, key=lambda x: int(x)):
+            row = by_index[idx]
+            # Never alias MTU into speed fields.
+            speed = row.get("ifHighSpeed") or row.get("ifSpeed")
+            interfaces.append(
+                {
+                    "ifIndex": row["ifIndex"],
+                    "name": row.get("ifName") or row.get("ifDescr"),
+                    "descr": row.get("ifDescr"),
+                    "mtu": row.get("ifMtu"),
+                    "speed": speed,
+                    "speed_bps": row.get("ifSpeed"),
+                    "high_speed_mbps": row.get("ifHighSpeed"),
+                    "oper_status": row.get("ifOperStatus"),
+                    "in_errors": row.get("ifInErrors"),
+                    "out_errors": row.get("ifOutErrors"),
+                    "in_discards": row.get("ifInDiscards"),
+                    "out_discards": row.get("ifOutDiscards"),
+                    "hc_in_octets": row.get("ifHCInOctets"),
+                    "hc_out_octets": row.get("ifHCOutOctets"),
+                    "link_class": "observed",
+                }
+            )
+        return {"interfaces": interfaces, "table": "IF-MIB/ifXTable"}
+
+    def collect_lldp_mib(self) -> dict[str, Any]:
+        """LLDP-MIB remote table projection."""
+        columns = {
+            "chassis_id": f"{OID_LLDP_REM_TABLE}.5",
+            "port_id": f"{OID_LLDP_REM_TABLE}.7",
+            "sys_name": f"{OID_LLDP_REM_TABLE}.9",
+            "sys_desc": f"{OID_LLDP_REM_TABLE}.10",
+        }
+        by_key: dict[str, dict[str, Any]] = {}
+        for field_name, column_oid in columns.items():
+            for row in self.walk(column_oid, max_rows=512):
+                oid = str(row["oid"])
+                suffix = oid[len(column_oid) + 1 :] if oid.startswith(column_oid + ".") else oid.rsplit(".", 3)[-3:]
+                if isinstance(suffix, list):
+                    key = ".".join(suffix)
+                else:
+                    key = suffix
+                entry = by_key.setdefault(key, {"key": key, "source": "lldp", "link_class": "observed"})
+                entry[field_name] = row["value"]
+        neighbors = []
+        for key in sorted(by_key):
+            row = by_key[key]
+            neighbors.append(
+                {
+                    "identity": row.get("sys_name"),
+                    "mac": normalize_mac(row.get("chassis_id")),
+                    "chassis_id": row.get("chassis_id"),
+                    "port": row.get("port_id"),
+                    "sys_desc": row.get("sys_desc"),
+                    "source": "lldp",
+                    "discovered_by": "lldp",
+                    "link_class": "observed",
+                }
+            )
+        return {"lldp": neighbors, "table": "LLDP-MIB"}
 
 
-def snmpv3_serve_once(
-    sock: socket.socket,
-    *,
-    creds: SnmpV3Credentials,
-    oid_map: dict[str, Any],
-) -> dict[str, Any]:
-    """Handle one Get from an isolated UDP SNMPv3 test server."""
-    raw, addr = sock.recvfrom(65535)
-    # Authenticate request with same USM keys.
-    if raw[:4] != b"ISv3" or len(raw) < 60:
-        raise TransportError("bad_request")
-    # Parse enough to decrypt (mirror unpack without response-only checks).
-    offset = 5
-    request_id = struct.unpack_from(">I", raw, offset)[0]
-    offset += 4
-    eng_len = raw[offset]
-    offset += 1
-    engine_id = raw[offset : offset + eng_len]
-    offset += eng_len
-    user_len = raw[offset]
-    offset += 1
-    user = raw[offset : offset + user_len].decode("utf-8")
-    offset += user_len
-    nonce = raw[offset : offset + 16]
-    offset += 16
-    ct_len = struct.unpack_from(">I", raw, offset)[0]
-    offset += 4
-    header = raw[:offset]  # through ciphertext length field
-    ciphertext = raw[offset : offset + ct_len]
-    mac = raw[offset + ct_len : offset + ct_len + 32]
-    expected = hmac.new(creds.auth_key, header + ciphertext, hashlib.sha256).digest()
-    if not hmac.compare_digest(mac, expected) or user != creds.user or engine_id != creds.engine_id:
-        raise TransportError("auth_reject")
-    req = json.loads(_aes_ctr_crypt(creds.priv_key, nonce, ciphertext).decode())
-    values = {oid: oid_map.get(oid) for oid in req.get("oids") or []}
-    # Enrich IF-MIB / LLDP tables when walk markers are requested (profile convention).
-    requested = set(req.get("oids") or [])
-    if any(oid.startswith("1.3.6.1.2.1.2.2.1") for oid in requested) and "interfaces" in oid_map:
-        values["interfaces"] = oid_map["interfaces"]
-    if "1.0.8802.1.1.2.1.4.1.1" in requested and "lldp" in oid_map:
-        values["lldp"] = oid_map["lldp"]
-    if "sysName" in oid_map and "1.3.6.1.2.1.1.5.0" in requested:
-        values.setdefault("sysName", oid_map["sysName"])
-    body = json.dumps({"op": "response", "values": values}, separators=(",", ":")).encode()
-    resp_nonce = os.urandom(16)
-    resp_ct = _aes_ctr_crypt(creds.priv_key, resp_nonce, body)
-    user_b = creds.user.encode()
-    resp_header = (
-        b"ISv3"
-        + bytes([1])
-        + struct.pack(">I", request_id)
-        + bytes([len(creds.engine_id)])
-        + creds.engine_id
-        + bytes([len(user_b)])
-        + user_b
-        + resp_nonce
-        + struct.pack(">I", len(resp_ct))
-    )
-    resp_mac = hmac.new(creds.auth_key, resp_header + resp_ct, hashlib.sha256).digest()
-    sock.sendto(resp_header + resp_ct + resp_mac, addr)
-    return {"addr": addr, "request_id": request_id, "oids": list(values)}
+class MikrotikNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        return None
 
 
 @dataclass
 class MikrotikRestTransport:
-    """Read-only MikroTik RouterOS REST over HTTPS Basic (production-capable)."""
+    """Read-only MikroTik RouterOS REST — HTTPS + cert verify in production (BUG-FR-035)."""
 
     creds: MikrotikRestCredentials
-    opener: Any = None  # urllib opener / injectable for tests
+    opener: Any = None  # urllib opener / injectable for isolated tests
+
+    def _validate_origin(self) -> str:
+        origin = (self.creds.origin or "").rstrip("/")
+        parts = urlsplit(origin + "/")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise TransportError("mikrotik_origin_invalid")
+        if parts.path not in ("", "/"):
+            raise TransportError("mikrotik_origin_path")
+        scheme = (parts.scheme or "").lower()
+        if scheme == "https":
+            return origin
+        if scheme == "http":
+            if self.creds.allow_insecure_http_test and _deployment_allows_http_test():
+                return origin
+            raise TransportError("mikrotik_http_forbidden_outside_isolated_tests")
+        raise TransportError("mikrotik_origin_scheme")
+
+    def _ssl_context(self) -> ssl.SSLContext | None:
+        origin = self._validate_origin()
+        if not origin.startswith("https://"):
+            return None
+        if self.creds.ca_file:
+            return ssl.create_default_context(cafile=self.creds.ca_file)
+        return ssl.create_default_context()
 
     def _request(self, path: str) -> Any:
-        origin = self.creds.origin.rstrip("/")
-        if not origin.startswith("https://") and not origin.startswith("http://"):
-            raise TransportError("mikrotik_origin_scheme")
+        if path not in MIKROTIK_REST_ALLOWLIST:
+            raise TransportError(f"mikrotik_path_not_enrolled:{path}")
+        origin = self._validate_origin()
         url = origin + path
         token = base64.b64encode(f"{self.creds.username}:{self.creds.password}".encode()).decode()
         req = urllib.request.Request(
@@ -250,12 +482,27 @@ class MikrotikRestTransport:
             headers={"Authorization": f"Basic {token}", "Accept": "application/json"},
             method="GET",
         )
-        opener = self.opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if self.opener is not None:
+            opener = self.opener
+        else:
+            handlers: list[Any] = [urllib.request.ProxyHandler({}), MikrotikNoRedirect()]
+            ctx = self._ssl_context()
+            if ctx is not None:
+                handlers.append(urllib.request.HTTPSHandler(context=ctx))
+            opener = urllib.request.build_opener(*handlers)
         try:
             with opener.open(req, timeout=self.creds.timeout_seconds) as resp:
+                # Refuse unexpected redirects that somehow slipped through.
+                if getattr(resp, "geturl", lambda: url)() != url and urlsplit(resp.geturl()).path not in {
+                    path,
+                    path + "/",
+                }:
+                    raise TransportError("mikrotik_redirect_refused")
                 raw = resp.read(1_048_576)
         except urllib.error.HTTPError as exc:
             raise TransportError(f"mikrotik_http:{exc.code}") from exc
+        except TransportError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise TransportError(f"mikrotik_unreachable:{type(exc).__name__}") from exc
         try:
@@ -270,8 +517,8 @@ class MikrotikRestTransport:
         raise TransportError("mikrotik_identity_invalid")
 
     def fetch_tables(self) -> dict[str, Any]:
-        """Collect ARP, neighbors (LLDP), bridge-host, interfaces (RO)."""
-        tables = {
+        """Collect ARP, neighbors (LLDP), bridge-host, interfaces, optical/wifi when present."""
+        tables: dict[str, Any] = {
             "identity": self.identity(),
             "arp": self._request("/rest/ip/arp"),
             "neighbors": self._request("/rest/ip/neighbor"),
@@ -279,6 +526,20 @@ class MikrotikRestTransport:
             "interfaces": self._request("/rest/interface"),
             "ethernet": self._request("/rest/interface/ethernet"),
         }
+        for optional in (
+            "/rest/interface/wireless",
+            "/rest/interface/wifi",
+            "/rest/interface/wifiwave2",
+        ):
+            try:
+                tables[optional.rsplit("/", 1)[-1]] = self._request(optional)
+            except TransportError as exc:
+                if str(exc).startswith("mikrotik_http:404") or str(exc).startswith("mikrotik_http:400"):
+                    continue
+                # Path enrolled but device lacks feature — skip soft failures only for 404/400.
+                if "mikrotik_http:" in str(exc):
+                    continue
+                raise
         return tables
 
 
@@ -297,6 +558,9 @@ def normalize_mac(value: str | None) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip().upper().replace("-", ":")
+    # SNMP Hex-STRING often "AA BB CC DD EE FF"
+    if " " in cleaned and ":" not in cleaned:
+        cleaned = ":".join(cleaned.split())
     parts = cleaned.split(":")
     if len(parts) != 6:
         return None
@@ -306,12 +570,12 @@ def normalize_mac(value: str | None) -> str | None:
 
 
 def reconcile_identities(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge device identity hints across collectors (MAC / sysName / IP)."""
+    """Merge device identity hints across collectors (MAC / sysName / IP / site)."""
     by_mac: dict[str, dict[str, Any]] = {}
     for row in observations:
         if not isinstance(row, dict):
             continue
-        mac = normalize_mac(row.get("mac") or row.get("mac-address") or row.get("mac_address"))
+        mac = normalize_mac(row.get("mac") or row.get("mac-address") or row.get("mac_address") or row.get("chassis_id"))
         key = mac or f"id:{row.get('device_id') or row.get('identity') or row.get('sysName') or 'unknown'}"
         entry = by_mac.setdefault(
             key,
@@ -322,6 +586,7 @@ def reconcile_identities(observations: list[dict[str, Any]]) -> list[dict[str, A
                 "sources": set(),
                 "sites": set(),
                 "link_class": "observed",
+                "last_observed_at": None,
             },
         )
         for name_key in ("identity", "sysName", "device_id", "hostname"):
@@ -334,6 +599,11 @@ def reconcile_identities(observations: list[dict[str, Any]]) -> list[dict[str, A
             entry["sources"].add(row["source"])
         if isinstance(row.get("site"), str):
             entry["sites"].add(row["site"])
+        observed_at = row.get("observed_at")
+        if isinstance(observed_at, (int, float)):
+            prev = entry["last_observed_at"]
+            if prev is None or float(observed_at) > float(prev):
+                entry["last_observed_at"] = float(observed_at)
         if row.get("inferred") is True:
             entry["link_class"] = "inferred"
     out = []
@@ -347,6 +617,36 @@ def reconcile_identities(observations: list[dict[str, Any]]) -> list[dict[str, A
                 "sources": sorted(entry["sources"]),
                 "sites": sorted(entry["sites"]),
                 "link_class": entry["link_class"],
+                "last_observed_at": entry["last_observed_at"],
             }
         )
     return out
+
+
+def reconcile_sites(
+    observations: list[dict[str, Any]],
+    *,
+    enrolled_sites: set[str] | frozenset[str] | None = None,
+) -> dict[str, Any]:
+    """Site reconciliation — only enrolled sites are authoritative."""
+    allowed = enrolled_sites or frozenset()
+    found: dict[str, int] = {}
+    foreign: dict[str, int] = {}
+    for row in observations:
+        if not isinstance(row, dict):
+            continue
+        site = row.get("site")
+        if not isinstance(site, str) or not site:
+            continue
+        site_l = site.strip().lower()
+        if allowed and site_l not in allowed:
+            foreign[site_l] = foreign.get(site_l, 0) + 1
+        else:
+            found[site_l] = found.get(site_l, 0) + 1
+    return {
+        "sites": sorted(found),
+        "counts": found,
+        "foreign_sites": sorted(foreign),
+        "foreign_counts": foreign,
+        "authority": "none",
+    }

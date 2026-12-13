@@ -142,6 +142,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Protocol audit P0/P1 — BUG-FR-034 replace proprietary encrypted-JSON UDP with pysnmp RFC SNMPv3 USM authPriv + Net-SNMP interop; BUG-FR-029/030 inject never live; BUG-FR-035 MikroTik HTTPS+cert+no redirects+path allowlist; BUG-FR-028/031/032/033 MTU≠speed, passphrase keys, port 161, numeric isolation. **Not prod-ready** while tip CI + RC-05 UI + NUC unverified; **no merge/NUC**.
 - 2026-12-13: RC-01…04 landed @ `1a6f28a` — real SNMPv3/MikroTik/Zyxel collectors, production TEST_INJECT reject, lifecycle fail-gates, checksum bind to content tip; RC-05 UI gallery remains sibling `bc-eadd5282`; **no merge/NUC**; never deploy main V2.38.
 - 2026-12-13: Operator priority: complete corrected V2.38 via draft #19 with full gates; **never deploy current main V2.38**; no quality reduction for schedule; no merge/NUC without explicit approval. Critical debt: v238 embed worker helpers + auth route hardening + Argon2 verify bound + rollback checksum gate + migration digests in release artifacts + PRODUCTION_RC_CHECKLIST.
 - 2026-12-13: Audit round 2 (A/B/D): BUG-FR-021…027 fixed + regression suite; SNMP/ARP collectors + healing/recovery verification + twin simulation wiring; correlator owner unification; production artifact suite evidence (1 local skip for missing `/run/secrets` fixture — CI job executes it). UI gallery (C) owned by sibling. **no merge/NUC**.

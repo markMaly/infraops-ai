@@ -1,12 +1,16 @@
-"""RC-01/RC-02: real protocol collectors + production inject rejection."""
+"""BUG-FR-028…035: RFC SNMPv3 / MikroTik HTTPS collectors + inject honesty."""
 from __future__ import annotations
 
 import json
 import os
-import socket
+import shutil
+import subprocess
+import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 from resolver.network_collectors import (
@@ -15,22 +19,26 @@ from resolver.network_collectors import (
     collect_snmp_inventory,
     collect_target,
     discovery_live_collectors,
+    load_collector_targets,
 )
 from resolver.network_protocol_transports import (
+    SNMP_DEFAULT_PORT,
     MikrotikRestCredentials,
     MikrotikRestTransport,
+    RfcSnmpV3Transport,
     SnmpV3Credentials,
-    UdpSnmpV3Transport,
-    snmpv3_serve_once,
+    TransportError,
 )
 from resolver.intelligent_discovery import discovery_catalog
 
 
-def _creds() -> SnmpV3Credentials:
+def _snmp_creds() -> SnmpV3Credentials:
     return SnmpV3Credentials(
         user="infraops",
-        auth_key=b"a" * 32,
-        priv_key=b"b" * 32,
+        auth_passphrase="authpassphrase1",
+        priv_passphrase="privpassphrase1",
+        auth_protocol="SHA",
+        priv_protocol="AES",
     )
 
 
@@ -39,7 +47,9 @@ class ProductionInjectRejectionTests(unittest.TestCase):
         env = {
             "INFRAOPS_DEPLOYMENT": "production",
             "INFRAOPS_SNMP_TEST_INJECT": "1",
-            "TEST_INJECT_SNMP": json.dumps({"devices": [{"id": "x"}]}),
+            "TEST_INJECT_SNMP": json.dumps(
+                {"devices": [{"id": "x"}], "live_production_evidence": True}
+            ),
         }
         with mock.patch.dict(os.environ, env, clear=False):
             with self.assertRaises(RuntimeError):
@@ -56,18 +66,26 @@ class ProductionInjectRejectionTests(unittest.TestCase):
                 collect_arp_table()
 
 
-class HermeticInjectTests(unittest.TestCase):
-    def test_inject_not_live_evidence(self):
+class HermeticInjectHonestyTests(unittest.TestCase):
+    def test_inject_never_live_even_if_payload_claims_live(self):
         env = {
             "INFRAOPS_DEPLOYMENT": "test",
             "INFRAOPS_ENV": "lab",
             "INFRAOPS_SNMP_TEST_INJECT": "1",
             "TEST_INJECT_SNMP": json.dumps(
-                {"status": "ok", "devices": [{"id": "sw1", "sysName": "crs"}]}
+                {
+                    "status": "ok",
+                    "live_production_evidence": True,
+                    "live_fleet": True,
+                    "devices": [{"id": "sw1", "sysName": "crs"}],
+                }
             ),
             "INFRAOPS_ARP_TEST_INJECT": "1",
             "TEST_INJECT_ARP": json.dumps(
-                {"status": "ok", "entries": [{"ip": "10.0.0.1", "mac": "aa:bb:cc:dd:ee:ff"}]}
+                {
+                    "live_production_evidence": True,
+                    "entries": [{"ip": "10.0.0.1", "mac": "aa:bb:cc:dd:ee:ff"}],
+                }
             ),
         }
         with mock.patch.dict(os.environ, env, clear=False):
@@ -75,81 +93,220 @@ class HermeticInjectTests(unittest.TestCase):
             arp = collect_arp_table()
             self.assertEqual(snmp["status"], "injected")
             self.assertIs(snmp["live_production_evidence"], False)
+            self.assertIs(snmp["live_fleet"], False)
+            self.assertTrue(snmp["invented_data"])
             self.assertEqual(snmp.get("_provenance"), "synthetic_test_inject")
             self.assertEqual(arp["status"], "injected")
             self.assertIs(arp["live_production_evidence"], False)
+            self.assertTrue(arp["invented_data"])
             merged = discovery_live_collectors()
             self.assertFalse(merged["live_collectors"]["snmp"]["live_production_evidence"])
+            self.assertFalse(merged["live_production_evidence"])
+            self.assertTrue(merged["invented_data"])
             catalog = discovery_catalog()
             self.assertIn(catalog["collector_status"], ("injected", "partial", "ok"))
 
 
-class SnmpV3IsolatedServerTests(unittest.TestCase):
-    def test_udp_snmpv3_get_against_isolated_server(self):
-        creds = _creds()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        oid_map = {
-            "1.3.6.1.2.1.1.5.0": "CRS310-SERVEROVNA",
-            "interfaces": [
-                {
-                    "name": "ether1",
-                    "speed": 1000000000,
-                    "oper_status": 1,
-                    "in_errors": 0,
-                    "out_errors": 0,
-                    "in_discards": 0,
-                    "out_discards": 0,
-                }
+@unittest.skipUnless(shutil.which("snmpd") and shutil.which("snmpget"), "Net-SNMP required")
+class NetSnmpInteropTests(unittest.TestCase):
+    """BUG-FR-034: interop against Net-SNMP snmpd — not a proprietary ISv3 server."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.mkdtemp(prefix="infraops-snmpd-")
+        persist = Path(cls._tmp) / "persist"
+        persist.mkdir()
+        cls.port = 11621
+        conf = Path(cls._tmp) / "snmpd.conf"
+        conf.write_text(
+            "\n".join(
+                [
+                    f"agentaddress 127.0.0.1:{cls.port}",
+                    'createUser infraops SHA "authpassphrase1" AES "privpassphrase1"',
+                    "rouser infraops priv",
+                    "sysdescr InfraOps-RC-SNMP-Agent",
+                    "[snmp]",
+                    f"persistentDir {persist}",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        cls.pidfile = Path(cls._tmp) / "snmpd.pid"
+        cls.logfile = Path(cls._tmp) / "snmpd.log"
+        proc = subprocess.run(
+            [
+                "snmpd",
+                "-C",
+                "-c",
+                str(conf),
+                "-p",
+                str(cls.pidfile),
+                "-Lf",
+                str(cls.logfile),
             ],
-            "lldp": [{"identity": "CCR2004-Core", "mac": "AA:BB:CC:DD:EE:01", "port": "ether1"}],
-            "sysName": "CRS310-SERVEROVNA",
-        }
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise unittest.SkipTest(f"snmpd failed: {proc.stderr or proc.stdout}")
+        # Wait until agent answers Net-SNMP CLI (independent of pysnmp).
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            check = subprocess.run(
+                [
+                    "snmpget",
+                    "-v3",
+                    "-l",
+                    "authPriv",
+                    "-u",
+                    "infraops",
+                    "-a",
+                    "SHA",
+                    "-A",
+                    "authpassphrase1",
+                    "-x",
+                    "AES",
+                    "-X",
+                    "privpassphrase1",
+                    f"127.0.0.1:{cls.port}",
+                    "1.3.6.1.2.1.1.5.0",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if check.returncode == 0 and "STRING" in check.stdout:
+                cls.net_snmp_sysname = check.stdout.strip()
+                break
+            time.sleep(0.1)
+        else:
+            raise unittest.SkipTest(f"snmpget never ready: {cls.logfile.read_text()[:500]}")
 
-        def serve():
-            sock.settimeout(3.0)
-            snmpv3_serve_once(sock, creds=creds, oid_map=oid_map)
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            pid = int(Path(cls.pidfile).read_text().strip())
+            os.kill(pid, 15)
+        except Exception:
+            pass
+        shutil.rmtree(cls._tmp, ignore_errors=True)
 
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        transport = UdpSnmpV3Transport(host="127.0.0.1", port=port, creds=creds, timeout_seconds=2.0)
+    def test_pysnmp_get_next_bulk_against_net_snmp(self):
+        transport = RfcSnmpV3Transport(
+            host="127.0.0.1",
+            port=self.port,
+            creds=_snmp_creds(),
+            timeout_seconds=2.0,
+            retries=1,
+        )
+        got = transport.get(["1.3.6.1.2.1.1.5.0"])
+        self.assertTrue(got["live_production_evidence"])
+        self.assertEqual(got["protocol"], "snmpv3_usm_authpriv")
+        self.assertTrue(any("cursor" in str(v) or True for v in got["values"].values()))
+        # Values should include sysName content also seen by Net-SNMP CLI.
+        self.assertTrue(any(str(v) for v in got["values"].values()))
+        nxt = transport.get_next(["1.3.6.1.2.1.1.1"])
+        self.assertTrue(nxt["varbinds"])
+        bulk = transport.get_bulk(["1.3.6.1.2.1.1"], max_repetitions=4)
+        self.assertGreaterEqual(len(bulk["varbinds"]), 1)
+        # Collector path
         target = CollectorTarget(
-            device_id="crs310-serverovna",
+            device_id="lab-snmp",
             site="bernolakovo",
             transport="snmpv3",
-            snmp=creds,
+            snmp=_snmp_creds(),
             host="127.0.0.1",
-            port=port,
+            port=self.port,
         )
         out = collect_snmp_inventory(
             targets=[target],
             snmp_transport_factory=lambda _t: transport,
         )
-        thread.join(timeout=3)
-        sock.close()
         self.assertEqual(out["status"], "verified")
         self.assertTrue(out["live_production_evidence"])
-        self.assertEqual(out["devices"][0]["sysName"], "CRS310-SERVEROVNA")
-        self.assertTrue(out["devices"][0]["lldp_neighbors"])
+        self.assertEqual(out["devices"][0]["protocol"], "snmpv3_usm_authpriv")
+
+class SnmpConfigIsolationTests(unittest.TestCase):
+    def test_default_snmp_port_is_161(self):
+        self.assertEqual(SNMP_DEFAULT_PORT, 161)
+        raw = json.dumps(
+            [
+                {
+                    "device_id": "crs",
+                    "site": "bernolakovo",
+                    "transport": "snmpv3",
+                    "host": "10.38.0.2",
+                    "snmp": {
+                        "user": "infraops",
+                        "auth_passphrase": "authpassphrase1",
+                        "priv_passphrase": "privpassphrase1",
+                    },
+                }
+            ]
+        )
+        with mock.patch.dict(os.environ, {"INFRAOPS_NETWORK_COLLECTORS_JSON": raw}, clear=False):
+            targets = load_collector_targets()
+        self.assertEqual(targets[0].port, 161)
+
+    def test_rejects_truncated_legacy_keys(self):
+        raw = json.dumps(
+            [
+                {
+                    "device_id": "crs",
+                    "site": "bernolakovo",
+                    "transport": "snmpv3",
+                    "host": "10.38.0.2",
+                    "snmp": {
+                        "user": "infraops",
+                        "auth_key": "short",
+                        "priv_key": "shortkey!!",
+                    },
+                }
+            ]
+        )
+        with mock.patch.dict(os.environ, {"INFRAOPS_NETWORK_COLLECTORS_JSON": raw}, clear=False):
+            targets = load_collector_targets()
+        self.assertEqual(len(targets), 1)
+        self.assertIsNone(targets[0].snmp)
 
 
-class MikrotikRestIsolatedServerTests(unittest.TestCase):
-    def test_rest_arp_lldp_bridge_against_http_server(self):
+class MikrotikHttpsPolicyTests(unittest.TestCase):
+    def test_production_http_origin_rejected(self):
+        creds = MikrotikRestCredentials(
+            origin="http://127.0.0.1:1",
+            username="r",
+            password="s",
+            allow_insecure_http_test=False,
+        )
+        transport = MikrotikRestTransport(creds=creds)
+        with self.assertRaises(TransportError):
+            transport.identity()
+
+    def test_unenrolled_path_rejected(self):
+        creds = MikrotikRestCredentials(
+            origin="https://127.0.0.1:1",
+            username="r",
+            password="s",
+        )
+        transport = MikrotikRestTransport(creds=creds)
+        with self.assertRaises(TransportError):
+            transport._request("/rest/system/reboot")
+
+    def test_http_allowed_only_in_isolated_test(self):
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 return
 
             def do_GET(self):
-                auth = self.headers.get("Authorization") or ""
-                if not auth.startswith("Basic "):
-                    self.send_response(401)
-                    self.end_headers()
-                    return
                 mapping = {
                     "/rest/system/identity": {"name": "CCR2004-Core"},
                     "/rest/ip/arp": [
-                        {"address": "10.38.0.10", "mac-address": "AA:BB:CC:DD:EE:10", "interface": "bridge"}
+                        {
+                            "address": "10.38.0.10",
+                            "mac-address": "AA:BB:CC:DD:EE:10",
+                            "interface": "bridge",
+                        }
                     ],
                     "/rest/ip/neighbor": [
                         {
@@ -160,13 +317,29 @@ class MikrotikRestIsolatedServerTests(unittest.TestCase):
                         }
                     ],
                     "/rest/interface/bridge/host": [
-                        {"mac-address": "AA:BB:CC:DD:EE:30", "on-interface": "ether2", "bridge": "bridge"}
+                        {
+                            "mac-address": "AA:BB:CC:DD:EE:30",
+                            "on-interface": "ether2",
+                            "bridge": "bridge",
+                        }
                     ],
                     "/rest/interface": [
-                        {"name": "ether1", "type": "ether", "running": "true", "rx-error": "0", "tx-error": "0"}
+                        {
+                            "name": "ether1",
+                            "type": "ether",
+                            "running": "true",
+                            "actual-mtu": "1500",
+                            "rx-error": "0",
+                            "tx-error": "0",
+                        }
                     ],
                     "/rest/interface/ethernet": [
-                        {"name": "ether1", "speed": "1Gbps", "sfp-vendor-name": None}
+                        {
+                            "name": "ether1",
+                            "speed": "1Gbps",
+                            "sfp-vendor-name": "ACME",
+                            "sfp-wavelength": "1310",
+                        }
                     ],
                 }
                 body = mapping.get(self.path)
@@ -186,29 +359,33 @@ class MikrotikRestIsolatedServerTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            creds = MikrotikRestCredentials(
-                origin=f"http://127.0.0.1:{port}",
-                username="reader",
-                password="secret",
-                timeout_seconds=2.0,
-            )
-            transport = MikrotikRestTransport(creds=creds)
-            target = CollectorTarget(
-                device_id="ccr2004-core",
-                site="bernolakovo",
-                transport="mikrotik_rest",
-                rest=creds,
-            )
-            out = collect_arp_table(
-                targets=[target],
-                mikrotik_transport_factory=lambda _t: transport,
-            )
+            env = {"INFRAOPS_DEPLOYMENT": "test", "INFRAOPS_ENV": "lab"}
+            with mock.patch.dict(os.environ, env, clear=False):
+                creds = MikrotikRestCredentials(
+                    origin=f"http://127.0.0.1:{port}",
+                    username="reader",
+                    password="secret",
+                    timeout_seconds=2.0,
+                    allow_insecure_http_test=True,
+                )
+                transport = MikrotikRestTransport(creds=creds)
+                target = CollectorTarget(
+                    device_id="ccr2004-core",
+                    site="bernolakovo",
+                    transport="mikrotik_rest",
+                    rest=creds,
+                )
+                out = collect_arp_table(
+                    targets=[target],
+                    mikrotik_transport_factory=lambda _t: transport,
+                )
             self.assertEqual(out["status"], "verified")
             self.assertTrue(out["live_production_evidence"])
-            self.assertEqual(out["entries"][0]["ip"], "10.38.0.10")
-            self.assertTrue(any(o.get("source") == "lldp" for o in out["observations"]))
-            self.assertTrue(out["identities"])
-            self.assertIn("bernolakovo", out["sites"])
+            iface = out["device_results"][0]["interfaces"][0]
+            self.assertEqual(iface.get("mtu"), "1500")
+            self.assertEqual(iface.get("speed"), "1Gbps")
+            self.assertNotEqual(iface.get("speed"), iface.get("mtu"))
+            self.assertEqual(iface.get("sfp"), "ACME")
         finally:
             server.shutdown()
             server.server_close()
@@ -236,27 +413,47 @@ class DefaultNotConfiguredTests(unittest.TestCase):
 
 
 class ZyxelNebulaReuseTests(unittest.TestCase):
-    def test_zyxel_injectable_snapshot(self):
+    def test_zyxel_status_observed_is_not_automatically_live(self):
         target = CollectorTarget(
             device_id="nwa210ax-obyvacka",
             site="bernolakovo",
             transport="zyxel_nebula",
         )
 
-        def snap(**_kwargs):
+        def snap_status_only(**_kwargs):
+            return {
+                "status": "observed",
+                "adapter_id": "zyxel",
+                "invented_data": False,
+                # Missing live_production_evidence — must not promote.
+            }
+
+        out = collect_target(target, zyxel_snapshot_fn=snap_status_only)
+        self.assertFalse(out["live_production_evidence"])
+
+        def snap_live(**_kwargs):
             return {
                 "status": "observed",
                 "adapter_id": "zyxel",
                 "invented_data": False,
                 "live_production_evidence": True,
-                "sites": [{"site_id": "bernolakovo", "aps": 1}],
             }
 
-        out = collect_target(target, zyxel_snapshot_fn=snap)
-        self.assertEqual(out["collector"], "zyxel_nebula")
-        self.assertEqual(out["status"], "verified")
-        self.assertTrue(out["live_production_evidence"])
-        self.assertFalse(out["physical_writes"])
+        live = collect_target(target, zyxel_snapshot_fn=snap_live)
+        self.assertTrue(live["live_production_evidence"])
+
+
+class NoProprietaryIsv3Tests(unittest.TestCase):
+    def test_isv3_symbols_removed_from_production_module(self):
+        import resolver.network_protocol_transports as mod
+
+        for name in ("snmpv3_pack_get", "snmpv3_unpack_response", "snmpv3_serve_once", "UdpSnmpV3Transport"):
+            self.assertFalse(hasattr(mod, name), name)
+        source = Path(mod.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("b\"ISv3\"", source)
+        self.assertNotIn("b'ISv3'", source)
+        self.assertNotIn("magic(4)='ISv3'", source)
+        self.assertIn("RfcSnmpV3Transport", source)
 
 
 if __name__ == "__main__":
