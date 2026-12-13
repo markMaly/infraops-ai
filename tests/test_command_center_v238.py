@@ -104,6 +104,8 @@ class CommandCenterV238Tests(unittest.TestCase):
             "Capacity forecasts",
             "JI /daily-briefing",
             "UX-19 /homepage-incident-brief",
+            "counts_trusted",
+            "nuly ≠ healthy all-clear",
         ):
             self.assertIn(needle, MODULES_JS)
 

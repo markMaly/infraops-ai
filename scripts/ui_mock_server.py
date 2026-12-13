@@ -252,14 +252,22 @@ FIXTURES = {
     "/homepage-incident-brief": {
         "banner": {"tone": "critical", "headline_sk": "Kritický incident aktívny", "detail_sk": "1 kritických · Agent reachable; infrastructure unhealthy."},
         "briefing": {"headline_sk": "Aktívne incidenty v Incident Center.", "detail_sk": "WANLatencyHigh · Grafana firing. Remediácia oddelená.", "evidence": "active_incidents"},
-        "summary": {"active": 1, "in_resolution": 1, "resolved_today": 0},
+        "summary": {
+            "active": 1, "in_resolution": 1, "resolved_today": 0, "counts_trusted": True,
+            "labels_sk": {"active": "Aktívne", "in_resolution": "V riešení", "resolved_today": "Vyriešené dnes"},
+        },
         "grafana_health": {"status": "ok", "note_sk": "Grafana platform health ≠ infrastructure health.", "infra_implication": "unknown_not_healthy"},
+        "alert_visibility": {"status": "ok", "counts_trusted": True, "zero_alerts_means_healthy": False},
+        "grafana_unavailable_means_healthy": False,
         "authority": "none",
         "invented_data": False,
     },
     "/incident-center": {
         "ok": True,
-        "summary": {"active": 1, "in_resolution": 1, "resolved_today": 0, "labels_sk": {"active": "Aktívne", "in_resolution": "V riešení", "resolved_today": "Vyriešené dnes"}},
+        "summary": {
+            "active": 1, "in_resolution": 1, "resolved_today": 0, "counts_trusted": True,
+            "labels_sk": {"active": "Aktívne", "in_resolution": "V riešení", "resolved_today": "Vyriešené dnes"},
+        },
         "active_incidents": [{
             "id": "inc-1", "title": "WANLatencyHigh", "severity": "critical", "alert_state": "firing",
             "remediation_state": "in_resolution", "site": "Bernolákovo",
@@ -268,6 +276,8 @@ FIXTURES = {
             "independently_verified": False
         }],
         "recently_resolved": [],
+        "alert_visibility": {"status": "ok", "counts_trusted": True, "zero_alerts_means_healthy": False},
+        "grafana_unavailable_means_healthy": False,
         "invented_data": False,
         "authority": "none",
     },
