@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** green @ `e01527a` (11/11) — FR-08/11 honesty + R1 `episode_recurrence` + tracker readiness  
-**Prior verified tip:** green @ `647c0fc` (11/11)  
-**Checksum bind:** `deploy/release-checksums.json` → content tip `e01527a`  
+**Tip CI:** green @ `689edc4` (12/12) — awaiting re-verify after RC-01…04 tip `1a6f28a`  
+**Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
+**Checksum bind:** `deploy/release-checksums.json` → content tip `1a6f28a` (bind commit follows)  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
@@ -20,14 +20,14 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** — tip CI green @ `e01527a`; BUG-FR + R1–R8 + UX acceptance + smart-home observe + FR-08/11 honesty on branch |
-| Production merge ready? | **No** — keep draft; freeze; blocked residuals remain; operator authorization required |
+| Draft PR ready for operator review? | **Yes** — tip CI green @ `689edc4`; RC-01…04 collectors/lifecycle on `1a6f28a` (CI pending); RC-05 UI sibling |
+| Production merge ready? | **No** — keep draft; freeze; 72h soak + NUC + operator approval remain |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Verified green tip (11/11) | `e01527a947e540819e2387193ef0ee06ba3a8625` |
+| Verified green tip (12/12) | `689edc4a7ca6b48573e043e7dd8ef2b9680636e6` |
 | Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
-| Content tip recorded in release-checksums | `e01527a` (see latest bind commit on branch) |
-| Finite software FR residuals left? | **No** — remaining items are NUC/voice/policy-blocked or deferred architecture debt (not draft-blocking) |
+| Content tip recorded in release-checksums | `1a6f28a` (RC-01…04 content; bind commit follows) |
+| Finite software FR residuals left? | **RC program open** — RC-05 UI sibling; RC-08/09 host soak/NUC; checksum re-verify after tip CI |
 
 ## Complete vs residual (release-scoped)
 
@@ -142,6 +142,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: RC-01…04 landed @ `1a6f28a` — real SNMPv3/MikroTik/Zyxel collectors, production TEST_INJECT reject, lifecycle fail-gates, checksum bind to content tip; RC-05 UI gallery remains sibling `bc-eadd5282`; **no merge/NUC**; never deploy main V2.38.
 - 2026-12-13: Operator priority: complete corrected V2.38 via draft #19 with full gates; **never deploy current main V2.38**; no quality reduction for schedule; no merge/NUC without explicit approval. Critical debt: v238 embed worker helpers + auth route hardening + Argon2 verify bound + rollback checksum gate + migration digests in release artifacts + PRODUCTION_RC_CHECKLIST.
 - 2026-12-13: Audit round 2 (A/B/D): BUG-FR-021…027 fixed + regression suite; SNMP/ARP collectors + healing/recovery verification + twin simulation wiring; correlator owner unification; production artifact suite evidence (1 local skip for missing `/run/secrets` fixture — CI job executes it). UI gallery (C) owned by sibling. **no merge/NUC**.
 - 2026-12-13: Tip CI green @ `e01527a` (11/11). Honesty/R1 follow-up verified; finite software FR residuals exhausted; draft ready for operator review; **no merge/NUC**.
