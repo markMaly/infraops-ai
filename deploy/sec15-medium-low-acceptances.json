@@ -23,8 +23,8 @@
     {
       "id": "SEC15-ML-003",
       "severity": "low",
-      "title": "Single-admin browser auth; multi-role RBAC viewer matrix deferred to SEC-02/03 hardening",
-      "rationale": "SEC-14 scenario 3 proves forged role/cookie and webhook bearer cannot escalate to admin against current deny-by-default admin gate.",
+      "title": "Multi-user RBAC beyond admin/viewer/machine roles not required for RC",
+      "rationale": "SEC-02/03 landed admin/viewer/machine RBAC. SEC-14 scenario 3 proves real viewer session cannot POST admin paths; forged role cookie and webhook bearer cannot escalate.",
       "accepted_by": "sec-13-15-e2e-ci",
       "accepted_at": "2026-12-13"
     }

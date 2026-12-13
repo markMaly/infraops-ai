@@ -35,6 +35,7 @@ class Sec13MonitoringTests(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "8",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            "JARVIS_MFA_REQUIRED": "1",
             "JARVIS_SEC_LOGIN_FAIL_THRESHOLD": "3",
             "JARVIS_SEC_WEBHOOK_FAIL_THRESHOLD": "3",
             "INFRAOPS_INTEGRATION_ADMIN_TOKEN": "x" * 32,
@@ -49,11 +50,18 @@ class Sec13MonitoringTests(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
+    def _totp(self) -> str:
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        return auth.totp_at(state["totp_secret"])
+
     def test_auth_success_and_fail_logged(self):
         with self.assertRaises(auth.AuthDenied):
             auth.authenticate_password("admin", "wrong-password!!", remote="10.0.0.9")
         session = auth.authenticate_password(
-            "admin", "CorrectHorseBatteryStaple!", remote="10.0.0.8"
+            "admin",
+            "CorrectHorseBatteryStaple!",
+            remote="10.0.0.8",
+            totp_code=self._totp(),
         )
         self.assertIn("session_id", session)
         events = {row["event"] for row in self.log.recent(limit=20)}

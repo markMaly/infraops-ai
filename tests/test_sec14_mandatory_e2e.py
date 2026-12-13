@@ -61,6 +61,7 @@ class Sec14MandatoryE2ETests(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "5",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "5",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "120",
+            "JARVIS_MFA_REQUIRED": "1",
             "JARVIS_SEC_LOGIN_FAIL_THRESHOLD": "3",
             "INFRAOPS_INTEGRATION_ADMIN_TOKEN": ADMIN_TOKEN,
             "INFRAOPS_GRAFANA_WEBHOOK_TOKEN": WEBHOOK_TOKEN,
@@ -79,6 +80,18 @@ class Sec14MandatoryE2ETests(unittest.TestCase):
         deactivate_security_audit_log()
         self.patch.stop()
         self.tmp.cleanup()
+
+    def _totp(self) -> str:
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        return auth.totp_at(state["totp_secret"])
+
+    def _login(self, *, remote: str | None = None) -> dict:
+        return auth.authenticate_password(
+            "admin",
+            "Sec14CorrectHorse!!",
+            remote=remote,
+            totp_code=self._totp(),
+        )
 
     def _init_agent_db(self, *, emergency_stop: bool) -> None:
         with sqlite3.connect(self.agent_db) as db:
@@ -155,7 +168,7 @@ class Sec14MandatoryE2ETests(unittest.TestCase):
 
     # --- Scenario 2: invalid / expired session ---
     def test_02_invalid_expired_session_denied(self):
-        session = auth.authenticate_password("admin", "Sec14CorrectHorse!!")
+        session = self._login()
         auth.revoke_session(session["session_id"])
         self.assertIsNone(
             auth.validate_session(session["session_id"], require_csrf=False)
@@ -177,7 +190,33 @@ class Sec14MandatoryE2ETests(unittest.TestCase):
 
     # --- Scenario 3: viewer → admin privilege escalation ---
     def test_03_viewer_cannot_escalate_to_admin(self):
-        # No viewer role grants admin. Forged role claim in cookie must not authorize.
+        # Real viewer session (SEC-02/03 RBAC) cannot perform admin writes/recovery.
+        viewer_init = auth.initialize_admin_password(
+            "Sec14CorrectHorse!!",
+            force=True,
+            role="viewer",
+        )
+        self.assertEqual(viewer_init.get("role"), "viewer")
+        viewer = auth.authenticate_password(
+            "admin",
+            "Sec14CorrectHorse!!",
+            totp_code=self._totp(),
+        )
+        self.assertEqual(viewer.get("role"), "viewer")
+        ok_write = auth.application_admin_authorized(
+            host_valid=True,
+            authorization_values=[],
+            cookie_header=f"{auth.COOKIE_NAME}={viewer['session_id']}; "
+            f"{auth.CSRF_COOKIE}={viewer['csrf']}",
+            csrf_header=viewer["csrf"],
+            method="POST",
+            origin_header="https://jarvis.example",
+            host_header="jarvis.example",
+            sec_fetch_site="same-origin",
+            path="/topology",
+        )
+        self.assertFalse(ok_write)
+        # Forged role claim in cookie must not authorize.
         forged = (
             f"{auth.COOKIE_NAME}=viewer-forged; role=admin; "
             f"{auth.CSRF_COOKIE}=forged-csrf"
@@ -204,6 +243,12 @@ class Sec14MandatoryE2ETests(unittest.TestCase):
         self.assertFalse(ok_wh)
         record_security_event(
             "viewer_privilege_escalation_denied", path="/admin", scenario=3
+        )
+        # Restore admin for subsequent scenarios in this class instance.
+        auth.initialize_admin_password(
+            "Sec14CorrectHorse!!",
+            force=True,
+            role="admin",
         )
 
     # --- Scenario 4: forged Grafana webhook ---
@@ -362,7 +407,7 @@ class Sec14MandatoryE2ETests(unittest.TestCase):
 
     # --- Scenario 12: direct origin bypass Cloudflare ---
     def test_12_direct_origin_bypass_cf_denied(self):
-        session = auth.authenticate_password("admin", "Sec14CorrectHorse!!")
+        session = self._login()
         # Missing Sec-Fetch-Site / Origin mismatch → deny (simulates direct origin hit)
         ok_missing = auth.application_admin_authorized(
             host_valid=True,

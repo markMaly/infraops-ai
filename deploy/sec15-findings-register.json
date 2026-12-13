@@ -21,7 +21,7 @@
     {
       "id": "SEC15-ML-003",
       "severity": "low",
-      "title": "Single-admin browser auth; multi-role RBAC viewer matrix deferred to SEC-02/03 hardening",
+      "title": "Multi-user RBAC beyond admin/viewer/machine roles not required for RC",
       "status": "accepted",
       "stream": "SEC-14"
     }
