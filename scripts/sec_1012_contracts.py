@@ -34,6 +34,9 @@ def check_staging_dockerfile() -> list[str]:
         errors.append("dockerfile_default_bind_all_interfaces")
     if "INFRAOPS_STAGING_BIND=127.0.0.1" not in text:
         errors.append("dockerfile_missing_loopback_default_bind")
+    # AUD-R2-06: base image must be digest-pinned (no floating mutable tag alone).
+    if not re.search(r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}\s*$", text):
+        errors.append("dockerfile_base_missing_digest_pin")
     return errors
 
 
@@ -75,6 +78,15 @@ def check_staging_compose() -> list[str]:
         errors.append("compose_recovery_publishes_host_ports")
     if "10.89.0.21" not in text:
         errors.append("compose_recovery_ip_missing")
+    # AUD-R2-06: third-party images used in release validation must be digest-pinned.
+    for m in re.finditer(r"(?m)^\s*image:\s*(\S+)\s*$", text):
+        ref = m.group(1).strip().strip("\"'")
+        if ref.startswith("${") or "Dockerfile" in ref:
+            continue
+        if "@sha256:" not in ref:
+            errors.append(f"compose_image_missing_digest:{ref}")
+        if re.search(r":(latest|stable|weekly)(@|$)", ref):
+            errors.append(f"compose_mutable_tag_forbidden:{ref}")
     return errors
 
 
@@ -90,6 +102,9 @@ def check_security_workflow() -> list[str]:
         ("zap", "ci_missing_zap"),
         ("m610_source_security.py", "ci_missing_source_security"),
         ("sec_1012_contracts.py", "ci_missing_contracts"),
+        ("pip-audit==2.10.1", "ci_missing_pip_audit_version_pin"),
+        ("version: v0.77.0", "ci_missing_trivy_version_pin"),
+        ("security_scan_repro.py", "ci_missing_scan_repro_metadata"),
     ):
         if needle.lower() not in text.lower():
             errors.append(code)
@@ -106,6 +121,73 @@ def check_security_workflow() -> list[str]:
             unpinned.append(ref.split("@")[0])
     if unpinned:
         errors.append("ci_actions_not_sha_pinned:" + ",".join(sorted(set(unpinned))))
+    # AUD-R2-06: forbid mutable scanner tags in release validation.
+    if re.search(r"zaproxy/zaproxy:(stable|weekly|latest)\b", text):
+        errors.append("ci_zap_mutable_tag_forbidden")
+    if "zaproxy/zaproxy:2.16.1@sha256:" not in text:
+        errors.append("ci_zap_missing_version_digest_pin")
+    if "semgrep/semgrep:1.110.0@sha256:" not in text:
+        errors.append("ci_semgrep_missing_digest_pin")
+    if "curlimages/curl:8.10.1@sha256:" not in text:
+        errors.append("ci_curl_missing_digest_pin")
+    return errors
+
+
+def check_continuous_scan_workflow() -> list[str]:
+    """AUD-R2-05: daily continuous scan must exist and never auto-merge/deploy."""
+    path = ROOT / ".github/workflows/continuous-security-scan.yml"
+    errors = []
+    if not path.is_file():
+        return ["ci_missing_continuous_security_scan_workflow"]
+    text = path.read_text(encoding="utf-8")
+    if "schedule:" not in text or "cron:" not in text:
+        errors.append("continuous_scan_missing_daily_schedule")
+    if "pip-audit" not in text.lower():
+        errors.append("continuous_scan_missing_dependency_audit")
+    if "scan-type: image" not in text and "scan-type:image" not in text:
+        errors.append("continuous_scan_missing_container_image_scan")
+    if "auto_merge: False" not in text and "auto_merge\": false" not in text.lower():
+        # Explicit policy markers in workflow / summaries.
+        if "Never auto-merge" not in text and "never auto-merge" not in text.lower():
+            errors.append("continuous_scan_missing_no_automerge_policy")
+    # Only fail if a workflow step actually invokes merge/deploy — not guard prose.
+    if re.search(r"(?m)^\s*(-\s*)?run:.*\bgh\s+pr\s+merge\b", text):
+        errors.append("continuous_scan_automerge_forbidden")
+    if re.search(r"(?i)automerge:\s*true", text):
+        errors.append("continuous_scan_automerge_true_forbidden")
+    return errors
+
+
+def check_scanner_pins_file() -> list[str]:
+    path = ROOT / "deploy/security-scanner-pins.json"
+    if not path.is_file():
+        return ["missing_security_scanner_pins_json"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return ["pins_json_invalid"]
+    errors: list[str] = []
+    policy = data.get("policy") or {}
+    if policy.get("auto_merge_dependency_updates") is not False:
+        errors.append("pins_policy:auto_merge_must_be_false")
+    if policy.get("auto_deploy_on_scan") is not False:
+        errors.append("pins_policy:auto_deploy_must_be_false")
+    scanners = data.get("scanners") or {}
+    for key in ("pip-audit", "cyclonedx-bom", "trivy", "semgrep", "zap"):
+        if key not in scanners:
+            errors.append(f"pins_missing_scanner:{key}")
+    zap_image = str((scanners.get("zap") or {}).get("image") or "")
+    if ":stable" in zap_image or ":weekly" in zap_image or ":latest" in zap_image:
+        errors.append("pins_zap_mutable_tag_forbidden")
+    if "@sha256:" not in zap_image:
+        errors.append("pins_zap_missing_digest")
+    semgrep_image = str((scanners.get("semgrep") or {}).get("image") or "")
+    if "@sha256:" not in semgrep_image:
+        errors.append("pins_semgrep_missing_digest")
+    for name, row in (data.get("images") or {}).items():
+        ref = str((row or {}).get("ref") or "")
+        if "@sha256:" not in ref:
+            errors.append(f"pins_image_missing_digest:{name}")
     return errors
 
 
@@ -149,6 +231,8 @@ def review() -> dict:
         check_staging_dockerfile,
         check_staging_compose,
         check_security_workflow,
+        check_continuous_scan_workflow,
+        check_scanner_pins_file,
         check_secret_examples,
     ):
         for code in check():
@@ -159,6 +243,8 @@ def review() -> dict:
         "findings": findings,
         "release_authorized": False,
         "npm_audit": "not_applicable_no_package_json",
+        "auto_merge": False,
+        "auto_deploy": False,
     }
 
 

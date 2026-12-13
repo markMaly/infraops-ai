@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "purpose": "AUD-R2-05/06 reproducible security scanner and image pins for PR #19",
+  "policy": {
+    "auto_merge_dependency_updates": false,
+    "auto_deploy_on_scan": false,
+    "mandatory_pr_security_gates": ".github/workflows/m610-security.yml",
+    "continuous_daily_scan": ".github/workflows/continuous-security-scan.yml",
+    "mutable_tags_forbidden_in_release_validation": true
+  },
+  "scanners": {
+    "pip-audit": {
+      "version": "2.10.1",
+      "install": "pip-audit==2.10.1"
+    },
+    "cyclonedx-bom": {
+      "version": "9.0.2",
+      "install": "cyclonedx-bom==9.0.2",
+      "cli": "cyclonedx-py"
+    },
+    "trivy": {
+      "version": "v0.77.0",
+      "action": "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25",
+      "action_tag": "v0.36.0"
+    },
+    "gitleaks_action": {
+      "action": "gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7",
+      "action_tag": "v2.3.9"
+    },
+    "semgrep": {
+      "version": "1.110.0",
+      "image": "semgrep/semgrep:1.110.0@sha256:a147965cd455dd773f639b09c53b1428aa2d24f1c3459ca203a8ce84845e8f18"
+    },
+    "zap": {
+      "version": "2.16.1",
+      "image": "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab",
+      "note": "Versioned tag + digest; never use :stable/:weekly mutable tags in release validation"
+    },
+    "codeql_upload_sarif": {
+      "action": "github/codeql-action/upload-sarif@fca7ace96b7d713c7035871441bd52efbe39e27e",
+      "action_tag": "v3.28.19"
+    }
+  },
+  "images": {
+    "python_slim": {
+      "ref": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+      "tag": "3.12-slim",
+      "digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+    },
+    "curl": {
+      "ref": "curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b",
+      "tag": "8.10.1",
+      "digest": "sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b"
+    },
+    "prometheus": {
+      "ref": "prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94",
+      "tag": "v2.54.1",
+      "digest": "sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94"
+    },
+    "grafana": {
+      "ref": "grafana/grafana:11.2.0@sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f",
+      "tag": "11.2.0",
+      "digest": "sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f"
+    },
+    "coredns": {
+      "ref": "coredns/coredns:1.11.3@sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e",
+      "tag": "1.11.3",
+      "digest": "sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e"
+    },
+    "wiremock": {
+      "ref": "wiremock/wiremock:3.9.1@sha256:8fe02bc3f9b63deb1454d41750dbaf081adf4b3e8c74fd8e31f790bee5647b88",
+      "tag": "3.9.1",
+      "digest": "sha256:8fe02bc3f9b63deb1454d41750dbaf081adf4b3e8c74fd8e31f790bee5647b88"
+    },
+    "nginx": {
+      "ref": "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+      "tag": "1.27-alpine",
+      "digest": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
+    },
+    "node_exporter": {
+      "ref": "prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706",
+      "tag": "v1.8.2",
+      "digest": "sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706"
+    }
+  },
+  "actions": {
+    "checkout": "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+    "setup_python": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+    "upload_artifact": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+  },
+  "pin_recorded_at": "2026-12-13T13:40:00Z",
+  "pin_timezone_note": "Europe/Bratislava (UTC+1) at authoring"
+}

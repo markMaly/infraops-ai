@@ -160,7 +160,7 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | Staging CoreDNS omit NNP | **Medium (scoped)** | Residual / **proposed** | dns1/dns2 only; agent retains NNP; contracts PASS |
 | SEC15-ML-002 | Medium | **Proposed (CI register)** | No live CF in CI — **not** operator-approved |
 | IR-F04 webhook neg. HTTP | Medium | Partial / **proposed** | Follow-on coverage |
-| Tip CI scanners | Medium | Partial | Fail-closed; do not waive; pin via §6b when sibling feeds land |
+| Tip CI scanners | Medium | Partial | Fail-closed; do not waive; AUD-R2-06 pins landed §6b |
 | Host forge / `__Host-` / baseline `source/app.py` | Low–Med | Residual / **proposed** | Access + never deploy baseline bare |
 | Prod Compose root UID | Low–Med | Residual / **proposed** | Staging non-root Closed |
 | SEC15-ML-001 / ML-003 | Low | **Proposed (CI register)** | Audit≠HSM; RBAC residual — **not** operator-approved |
@@ -196,21 +196,29 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 
 ---
 
-## 6b. AUD-R2-06 — Scanner / supply pinning (fold sibling feeds when landed)
+## 6b. AUD-R2-06 — Scanner / supply pinning (AUD-R2-05/06 feed)
 
-Workflow pins from `.github/workflows/m610-security.yml` (tool versions / action SHAs). **Tip CI run timestamps, image content digests, and vuln-DB versions** are filled when sibling feeds land — do not invent.
+Canonical pin manifest: `deploy/security-scanner-pins.json`.  
+Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal/aud-r2-05-06-feed.md`.  
+**Policy:** `auto_merge_dependency_updates=false` · `auto_deploy_on_scan=false` · mutable `:stable`/`:latest`/`:weekly` forbidden in release validation.  
+**Daily continuous scan:** `.github/workflows/continuous-security-scan.yml` (cron `17 5 * * *` UTC) — PR gates remain in `m610-security.yml`.
 
 | Pin | Value | Source | Tip CI / DB timestamp |
 |-----|-------|--------|------------------------|
-| Gitleaks action | `gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7` (v2.3.9) | workflow | **Await sibling feed** |
-| Semgrep image | `semgrep/semgrep:1.110.0` | workflow | **Await sibling feed** (image digest + vuln DB) |
-| Trivy action | `aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25` (v0.36.0) | workflow | **Await sibling feed** (DB version + scan time) |
-| ZAP image | `ghcr.io/zaproxy/zaproxy:stable` | workflow | **Await sibling feed** (digest + run time; prefer digest pin) |
-| Staging agent image (ZAP job) | build `infraops-staging-agent:sec12` from `staging/Dockerfile.agent` | workflow | **Await sibling feed** (content digest) |
-| curl helper | `curlimages/curl:8.10.1` | workflow | **Await sibling feed** |
-| checkout / setup-python / upload-artifact | pinned SHAs in workflow | workflow | n/a |
+| Gitleaks action | `gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7` (v2.3.9) | pins + workflow | Recorded in job logs; artifact timestamps after tip CI |
+| Semgrep image | `semgrep/semgrep:1.110.0@sha256:a147965cd455dd773f639b09c53b1428aa2d24f1c3459ca203a8ce84845e8f18` | pins + workflow | Version file + `semgrep-scan-*-at.txt` artifacts |
+| Trivy action | `aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25` (v0.36.0) | pins + workflow | Binary pin `version: v0.77.0` |
+| Trivy binary | `v0.77.0` | pins + workflow | `trivy-version.json` + `VulnerabilityDB` in scan JSON (tip CI) |
+| pip-audit / cyclonedx-bom | `2.10.1` / `9.0.2` | pins + workflow | `audit-tools.txt` + `scan-repro-metadata.json` |
+| ZAP image | `ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab` | pins + workflow | **Replaces** mutable `:stable`; `zap-image-pin.txt` + start/finish timestamps |
+| Staging agent base | `python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | `staging/Dockerfile.agent` | Built image Id → `staging-agent-image-id.txt` (tip CI) |
+| curl helper | `curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b` | pins + workflow + compose | Digest pin |
+| Staging compose images | prometheus / grafana / coredns / wiremock / nginx / node-exporter / python — all `@sha256:…` | `staging/docker-compose.yml` + pins | Release-validation digest pins |
+| checkout / setup-python / upload-artifact / upload-sarif | SHA-pinned actions | pins + workflows | n/a |
 | CycloneDX SBOM | `docs/sec-12-cyclonedx-sbom.json` · digest in §1b/§1c | in-tree | tip blob |
 | Lockfile | `requirements-integrations.lock.txt` | in-tree | tip blob |
+
+**Vuln DB + scan timestamps:** emitted per run into `security-evidence/` / `zap-out/` (`scan-started-at`, `scan-finished-at`, `trivy-repro.json` / `trivy-version.json` with `VulnerabilityDB`, ZAP pin file). First tip CI after this pin commit populates live DB updated-at — do not invent pre-run values.
 
 ---
 
@@ -270,7 +278,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 - [x] Crit/High SECURITY GO documented and **committed on #19** (in-tree at tip)
 - [x] AUD-R2-04 proposed vs operator-approved separation landed
-- [ ] Tip CI scanners green or documented residuals + AUD-R2-06 pins from sibling feeds
+- [x] AUD-R2-06 scanner/image digest pins + continuous daily scan landed (§6b); tip CI green still separate
 - [ ] §10 CF checklist with operator evidence (Medium residual)
 - [ ] Operator-approved rows in §6a / `operator_approved[]`
 - [ ] Separate Final merge / NUC deploy GO
@@ -289,6 +297,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | 2026-12-13 ~14:28 CET | Tip → `552bed1` (checksum/manifest digest rebind only); audited SHA bumped; Access/bind/staging unchanged; Crit/High still **zero**; **GO holds** |
 | 2026-12-13 ~14:29 CET | Evidence tip → actual HEAD `8e9f3c8` (AUD-04 docs + checksum); control digests identical to `552bed1`; Crit/High still **zero**; **GO holds** |
 | 2026-12-13 ~14:36 CET | **AUD-R2-04:** proposed vs operator-approved risk acceptance; agents cannot approve; Crit/High never waived; **AUD-R2-06** pinning stub (await sibling feeds); Crit/High **GO holds** |
+| 2026-12-13 ~14:45 CET | **AUD-R2-05/06:** daily continuous scan workflow; scanner version + image digest pins; ZAP `:stable` removed; vuln-DB/timestamp artifacts; §6b filled from sibling feed; no auto-merge/deploy; Crit/High **GO holds** |
 
 ---
 

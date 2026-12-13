@@ -1,5 +1,8 @@
 # SEC-10…15 security gates (PR #19).
 # Do not weaken scanners to force green CI. Findings must be fixed or explicitly waived.
+# AUD-R2-05: mandatory PR gates preserved here; daily continuous scans live in
+# continuous-security-scan.yml (never auto-merge/deploy).
+# AUD-R2-06: scanner versions + image digests pinned via deploy/security-scanner-pins.json.
 name: Release security audit
 on:
   pull_request:
@@ -19,20 +22,28 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Prepare isolated audit environments
+      - name: Prepare isolated audit environments (pinned tools)
         run: |
           python -m venv "$RUNNER_TEMP/audit-tools"
           python -m venv "$RUNNER_TEMP/application"
-          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install pip-audit cyclonedx-bom
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install \
+            'pip-audit==2.10.1' 'cyclonedx-bom==9.0.2'
           "$RUNNER_TEMP/application/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/application/bin/python" -m pip install --only-binary=:all: -r requirements-integrations.lock.txt
-      - name: Capture resolved dependency inventory
+      - name: Capture resolved dependency inventory + repro metadata
         run: |
           mkdir -p security-evidence
           "$RUNNER_TEMP/application/bin/python" -m pip check
           "$RUNNER_TEMP/application/bin/python" -m pip freeze --all > security-evidence/resolved-dependencies.txt
           git rev-parse HEAD > security-evidence/revision.txt
           "$RUNNER_TEMP/audit-tools/bin/python" -m pip freeze --all > security-evidence/audit-tools.txt
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/scan-started-at.txt
+          "$RUNNER_TEMP/audit-tools/bin/python" -B scripts/security_scan_repro.py \
+            --python "$RUNNER_TEMP/audit-tools/bin/python" \
+            --workflow release-security-audit \
+            --job dependency-audit \
+            --out security-evidence/scan-repro-metadata.json
       - name: Generate CycloneDX SBOM and audit dependencies
         run: |
           set +e
@@ -43,6 +54,7 @@ jobs:
           fi
           "$RUNNER_TEMP/audit-tools/bin/cyclonedx-py" requirements requirements-integrations.lock.txt \
             -o security-evidence/sbom-requirements.json --of JSON || true
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/scan-finished-at.txt
           exit "$result"
       - name: Upload dependency evidence
         if: always()
@@ -67,6 +79,8 @@ jobs:
         run: python -B scripts/m610_source_security.py --repo .
       - name: SEC-10/11/12 static contracts (incl. F-03 non-root + loopback default)
         run: python -B scripts/sec_1012_contracts.py
+      - name: AUD-R2-06 pin policy contracts
+        run: python -B scripts/security_scan_repro.py --check-pins-only
       - run: python -B -m unittest discover -s tests -p test_m610_source_security.py -v
       - run: python -B -m unittest discover -s tests -p test_sec_1012_hardening.py -v
 
@@ -88,16 +102,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
-      image: semgrep/semgrep:1.110.0
+      # Digest-pinned (AUD-R2-06); see deploy/security-scanner-pins.json
+      image: semgrep/semgrep:1.110.0@sha256:a147965cd455dd773f639b09c53b1428aa2d24f1c3459ca203a8ce84845e8f18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Semgrep (SEC-10/11 custom rules + p/python ERROR+)
         run: |
+          mkdir -p security-evidence
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/semgrep-scan-started-at.txt
+          semgrep --version | tee security-evidence/semgrep-version.txt
           semgrep scan --config .semgrep.yml --config p/python \
             --severity ERROR --error --metrics=off \
             --exclude tests --exclude docs --exclude staging/wiremock --exclude staging/wiremock-mikrotik
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/semgrep-scan-finished-at.txt
+      - name: Upload Semgrep repro evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: semgrep-security-evidence
+          path: security-evidence/
+          retention-days: 30
 
   trivy:
     runs-on: ubuntu-latest
@@ -111,18 +137,55 @@ jobs:
         with:
           scan-type: fs
           scan-ref: .
+          version: v0.77.0
           severity: CRITICAL,HIGH,MEDIUM
           exit-code: '1'
           ignore-unfixed: false
-          format: table
+          format: json
+          output: security-evidence/trivy-fs.json
+      - name: Record Trivy DB + timestamps
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          date -u +%Y-%m-%dT%H:%M:%SZ | tee security-evidence/trivy-scan-finished-at.txt
+          if command -v trivy >/dev/null 2>&1; then
+            trivy version --format json | tee security-evidence/trivy-version.json || true
+          fi
+          python3 - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("security-evidence/trivy-fs.json")
+          meta = {}
+          if p.is_file() and p.stat().st_size:
+              try:
+                  data = json.loads(p.read_text())
+                  meta = data.get("Metadata") or {}
+              except json.JSONDecodeError:
+                  pass
+          out = {
+              "pinned_trivy_version": "v0.77.0",
+              "vulnerability_db": meta.get("VulnerabilityDB"),
+              "scan_finished_at": pathlib.Path("security-evidence/trivy-scan-finished-at.txt").read_text().strip(),
+          }
+          pathlib.Path("security-evidence/trivy-repro.json").write_text(json.dumps(out, indent=2) + "\n")
+          print(json.dumps(out, indent=2))
+          PY
       - name: Trivy config scan (Docker/Compose)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: .
+          version: v0.77.0
           severity: CRITICAL,HIGH,MEDIUM
           exit-code: '1'
           format: table
+      - name: Upload Trivy repro evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-security-evidence
+          path: security-evidence/
+          retention-days: 30
 
   zap-isolated-rc:
     # OWASP ZAP against isolated staging *public* surface only — never production.
@@ -134,9 +197,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Build staging agent image (isolated)
+      - name: Build staging agent image (isolated, digest-pinned base)
         run: |
+          mkdir -p zap-out
+          date -u +%Y-%m-%dT%H:%M:%SZ > zap-out/zap-started-at.txt
           docker build -f staging/Dockerfile.agent -t infraops-staging-agent:sec12 .
+          docker image inspect infraops-staging-agent:sec12 --format '{{.Id}}' \
+            | tee zap-out/staging-agent-image-id.txt
       - name: Run agent on internal network
         run: |
           set -euo pipefail
@@ -158,10 +225,13 @@ jobs:
             --tmpfs /var/lib/infraops:size=64m,uid=10001,gid=10001,mode=700 \
             --tmpfs /run/infraops-executor:size=8m,uid=10001,gid=10001,mode=700 \
             infraops-staging-agent:sec12
+          # Digest-pinned curl helper (AUD-R2-06) — never :latest
           docker run -d --name zap-proxy --network infraops-zap-net \
             --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:size=32m,mode=1777 \
-            --entrypoint sleep curlimages/curl:8.10.1 infinity
+            --entrypoint sleep \
+            curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b \
+            infinity
           ready=0
           for i in $(seq 1 45); do
             # Public /health is always 200 once the process listens (SEC-05).
@@ -179,7 +249,7 @@ jobs:
           fi
           docker exec zap-proxy curl -fsS "http://zap-agent:8090/health" | head -c 300
           echo
-      - name: OWASP ZAP baseline (isolated network, no prod)
+      - name: OWASP ZAP baseline (isolated network, no prod; version+digest pin)
         run: |
           set -euo pipefail
           # ZAP container user (zap) must write reports under /zap/wrk; runner-owned
@@ -189,12 +259,18 @@ jobs:
           # Scan the public probe (/health → 200). Root path returns 401 without Bearer
           # (SEC-05 fail-closed) and is not the isolated public surface under test.
           # -I ignores WARN-only; FAIL alerts still fail the job (no suppress-to-green).
+          # AUD-R2-06: never :stable/:weekly — pin 2.16.1@sha256:…
           docker run --rm --network infraops-zap-net \
             -v "$PWD/zap-out:/zap/wrk:rw" \
-            ghcr.io/zaproxy/zaproxy:stable \
+            ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab \
             zap-baseline.py -t http://zap-agent:8090/health -r zap-baseline.html -J zap-baseline.json -I
           test -s zap-out/zap-baseline.html
           test -s zap-out/zap-baseline.json
+          date -u +%Y-%m-%dT%H:%M:%SZ > zap-out/zap-finished-at.txt
+          printf '%s\n' \
+            'image=ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab' \
+            'mutable_tag=false' \
+            > zap-out/zap-image-pin.txt
       - name: Upload ZAP evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

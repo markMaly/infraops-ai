@@ -60,6 +60,32 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertRegex(text, r"actions/checkout@[0-9a-f]{40}")
         self.assertRegex(text, r"gitleaks/gitleaks-action@[0-9a-f]{40}")
         self.assertRegex(text, r"aquasecurity/trivy-action@[0-9a-f]{40}")
+        # AUD-R2-06 digest / version pins
+        self.assertIn("pip-audit==2.10.1", text)
+        self.assertIn("version: v0.77.0", text)
+        self.assertIn("semgrep/semgrep:1.110.0@sha256:", text)
+        self.assertIn("zaproxy/zaproxy:2.16.1@sha256:", text)
+        self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
+
+    def test_continuous_security_scan_scheduled(self):
+        path = ROOT / ".github" / "workflows" / "continuous-security-scan.yml"
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("schedule:", text)
+        self.assertIn("cron:", text)
+        self.assertIn("pip-audit", text.lower())
+        self.assertIn("scan-type: image", text)
+        self.assertIn('"auto_merge": False', text)
+        self.assertIn("Never auto-merge", text)
+        self.assertNotRegex(text, r"(?i)automerge:\s*true")
+
+    def test_scanner_pins_manifest(self):
+        pins = (ROOT / "deploy" / "security-scanner-pins.json").read_text(encoding="utf-8")
+        self.assertIn('"auto_merge_dependency_updates": false', pins)
+        self.assertIn('"auto_deploy_on_scan": false', pins)
+        self.assertIn("sha256:", pins)
+        dockerfile = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile, r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}\s*$")
 
     def test_f03_jarvis_http_bind_defaults_loopback(self):
         agent_env = (ROOT / "deploy" / "agent.env.example").read_text(encoding="utf-8")
