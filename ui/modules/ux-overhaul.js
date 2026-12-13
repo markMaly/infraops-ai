@@ -474,10 +474,10 @@ homePage=async function homePage(root){
  metrics.append(picMetric('Aktívne',activeMetric));
  metrics.append(picMetric('V riešení',untrustedZero(sum.in_resolution)));
  metrics.append(picMetric('Vyriešené dnes',untrustedZero(sum.resolved_today)));
- if(!countsTrusted){
+ banner.append(metrics);
+ if(!countsTrusted&&!incidentBrief?.grafana_health?.note_sk){
   banner.append(el('p','Grafana viditeľnosť nie je dôveryhodná — nuly ≠ healthy all-clear.','warning'));
  }
- banner.append(metrics);
  // Devices / AutoResolver honesty line (no fake 42/42 or 99.98%)
  const metaLine=el('p',undefined,'pic-meta muted');
  let devices='Unavailable';
@@ -1657,7 +1657,11 @@ const LEGACY_NAV_ALIASES=[['integrations','Integrations']];
  try{
   if(!prefs.accent||prefs.accent==='teal')prefs.accent='sky';
   if(!prefs.theme||prefs.theme==='system')prefs.theme='dark';
-  if(!prefs.lang)prefs.lang='sk';
+  // UX-FIX-08: default SK once for PIC shell (operator lock); user can still switch in Settings.
+  if(localStorage.getItem('jarvis.pic.langDefault')!=='1'){
+   prefs.lang='sk';
+   localStorage.setItem('jarvis.pic.langDefault','1');
+  }else if(!prefs.lang)prefs.lang='sk';
   applyPrefs();
  }catch(_e){}
  const brand=document.querySelector('.sidebar .brand');
