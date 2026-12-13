@@ -81,6 +81,17 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
             )
         )
 
+    correlated = incident.get("correlated_member_ids")
+    if isinstance(correlated, list) and len(correlated) > 1:
+        claims.append(
+            _claim(
+                f"Correlated symptom group size: {len(correlated)} "
+                f"(root candidate {incident.get('correlated_root_id') or incident.get('id')}).",
+                "hypothesis",
+                "incident_correlation",
+            )
+        )
+
     confirmed = [c for c in claims if c["kind"] == "confirmed"]
     hypotheses = [c for c in claims if c["kind"] == "hypothesis"]
     unknowns = [c for c in claims if c["kind"] == "unknown"]
@@ -124,11 +135,45 @@ def explain_incidents(rows: list | None) -> dict[str, Any]:
             "reason": "invalid_incidents_payload",
             "invented_data": False,
         }
+    # Enrich with correlation clusters from the existing engine (no parallel resolver).
+    correlation = None
+    try:
+        from resolver.application.use_cases.incident_correlation_facade import (
+            correlate_open_incidents,
+        )
+
+        correlation = correlate_open_incidents(rows)
+        by_id: dict[str, dict[str, Any]] = {}
+        for cluster in correlation.get("clusters") or []:
+            if not isinstance(cluster, dict):
+                continue
+            for mid in cluster.get("member_ids") or []:
+                by_id[str(mid)] = cluster
+        enriched = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            copy = dict(row)
+            cluster = by_id.get(str(row.get("id") or ""))
+            if cluster:
+                copy["correlated_member_ids"] = list(cluster.get("member_ids") or [])
+                copy["correlated_root_id"] = cluster.get("root_incident_id")
+            enriched.append(copy)
+        rows = enriched
+    except Exception:
+        correlation = {
+            "ok": False,
+            "reason": "correlation_unavailable",
+            "clusters": [],
+            "authority": "none",
+            "invented_data": False,
+        }
     explanations = [explain_incident(row) for row in rows if isinstance(row, dict)]
     return {
         "ok": True,
         "explanations": explanations,
         "count": len(explanations),
+        "correlation": correlation,
         "authority": "none",
         "invented_data": False,
     }
