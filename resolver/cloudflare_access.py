@@ -14,6 +14,10 @@ Never trusts ``X-Forwarded-*``, ``X-Real-IP``, or ``CF-Connecting-IP`` for auth.
 AUD-R4-04: JWKS fetch is single-flight, rate-bounded, negatively caches unknown
 kids, limits token/header size, and fails closed (invalid JWTs must not cause
 unlimited external JWKS requests).
+
+AUD-R5-02: refresh exceptions may serve cached keys only within a hard max stale
+age; past that window auth fails closed. Refresh attempts are bounded. Degraded
+JWKS state is exposed via diagnostics (no secrets).
 """
 from __future__ import annotations
 
@@ -48,13 +52,22 @@ _JWKS_CACHE: dict[str, Any] = {
     "keys": {},
     "team": "",
     "negative_kids": {},  # kid -> expires_at (float)
+    "degraded": False,
+    "degraded_reason": "",
+    "refresh_failures": 0,
+    "last_error": "",
 }
 _JWKS_TTL_SECONDS = 3600
+# Hard ceiling for serving keys after a failed refresh (AUD-R5-02). Soft TTL may
+# elapse during a CF outage, but keys older than this fail closed.
+_JWKS_MAX_STALE_SECONDS = 7200
 _JWKS_MIN_FETCH_INTERVAL_SECONDS = 15.0
 _JWKS_NEGATIVE_KID_TTL_SECONDS = 120.0
 _JWKS_NEGATIVE_KID_MAX = 256
 _JWKS_TIMEOUT_SECONDS = 3.0
 _JWKS_MAX_BODY_BYTES = 65536
+_JWKS_REFRESH_MAX_ATTEMPTS = 3
+_JWKS_REFRESH_RETRY_BACKOFF_SECONDS = 0.05
 MAX_ACCESS_JWT_CHARS = 8192
 MAX_ACCESS_KID_CHARS = 128
 _MAX_ACCESS_JWT_CHARS = MAX_ACCESS_JWT_CHARS  # backward-compatible alias
@@ -160,18 +173,71 @@ def _remember_negative_kid(team: str, kid: str, now: float) -> None:
         _JWKS_CACHE["negative_kids"][kid] = now + _JWKS_NEGATIVE_KID_TTL_SECONDS
 
 
-def _cache_keys_if_fresh(team: str, now: float) -> dict[str, Any] | None:
-    """Return a copy of cached JWKS when team matches and TTL is still valid."""
-    with _JWKS_STATE_LOCK:
-        keys = _JWKS_CACHE.get("keys")
-        if (
-            _JWKS_CACHE.get("team") == team
-            and isinstance(keys, dict)
-            and keys
-            and now - float(_JWKS_CACHE.get("fetched_at") or 0) < _JWKS_TTL_SECONDS
-        ):
-            return dict(keys)
+def _cache_age_seconds(now: float) -> float | None:
+    fetched_at = float(_JWKS_CACHE.get("fetched_at") or 0)
+    if fetched_at <= 0:
         return None
+    return max(0.0, now - fetched_at)
+
+
+def _have_team_keys_unlocked(team: str) -> bool:
+    keys = _JWKS_CACHE.get("keys")
+    return (
+        _JWKS_CACHE.get("team") == team
+        and isinstance(keys, dict)
+        and bool(keys)
+    )
+
+
+def _mark_jwks_degraded(
+    reason: str, error: str, *, count_failure: bool = True
+) -> None:
+    """Record degraded JWKS auth state (stable reason tokens only; no secrets)."""
+    _JWKS_CACHE["degraded"] = True
+    _JWKS_CACHE["degraded_reason"] = str(reason or "refresh_failed")[:64]
+    _JWKS_CACHE["last_error"] = str(error or "access_jwks_unavailable")[:64]
+    if count_failure:
+        _JWKS_CACHE["refresh_failures"] = int(_JWKS_CACHE.get("refresh_failures") or 0) + 1
+
+
+def _clear_jwks_degraded() -> None:
+    _JWKS_CACHE["degraded"] = False
+    _JWKS_CACHE["degraded_reason"] = ""
+    _JWKS_CACHE["last_error"] = ""
+    _JWKS_CACHE["refresh_failures"] = 0
+
+
+def _cache_keys_if_fresh(team: str, now: float) -> dict[str, Any] | None:
+    """Return a copy of cached JWKS when team matches and soft TTL is still valid."""
+    with _JWKS_STATE_LOCK:
+        if not _have_team_keys_unlocked(team):
+            return None
+        age = _cache_age_seconds(now)
+        if age is None or age >= _JWKS_TTL_SECONDS:
+            return None
+        return dict(_JWKS_CACHE["keys"])
+
+
+def _cached_keys_within_max_stale(team: str, now: float) -> dict[str, Any] | None:
+    """Return cached keys only when age is strictly below the hard max-stale ceiling.
+
+    AUD-R5-02: refresh failures must not serve keys forever. Soft-TTL expiry is
+    allowed during a brief outage; past ``_JWKS_MAX_STALE_SECONDS`` fail closed.
+    """
+    with _JWKS_STATE_LOCK:
+        if not _have_team_keys_unlocked(team):
+            return None
+        age = _cache_age_seconds(now)
+        if age is None or age >= _JWKS_MAX_STALE_SECONDS:
+            return None
+        return dict(_JWKS_CACHE["keys"])
+
+
+def _error_token(exc: BaseException) -> str:
+    msg = str(exc).strip() if exc else ""
+    if msg.startswith("access_jwks_"):
+        return msg.split(":", 1)[0][:64]
+    return "access_jwks_unavailable"
 
 
 def _fetch_jwks_network(team: str) -> dict[str, Any]:
@@ -211,6 +277,24 @@ def _fetch_jwks_network(team: str) -> dict[str, Any]:
     return keys
 
 
+def _fetch_jwks_network_with_retries(team: str) -> dict[str, Any]:
+    """Bounded retries for a single refresh attempt (still under single-flight)."""
+    attempts = max(1, int(_JWKS_REFRESH_MAX_ATTEMPTS))
+    last_exc: BaseException | None = None
+    for attempt in range(attempts):
+        try:
+            return _fetch_jwks_network(team)
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 >= attempts:
+                break
+            backoff = float(_JWKS_REFRESH_RETRY_BACKOFF_SECONDS) * (2**attempt)
+            if backoff > 0:
+                time.sleep(min(backoff, 0.5))
+    assert last_exc is not None
+    raise last_exc
+
+
 def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = False) -> dict[str, Any]:
     """Fetch/cache Cloudflare Access JWKS for ``team`` (no secrets logged).
 
@@ -220,6 +304,11 @@ def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = Fals
     - concurrency limit (semaphore)
     - bounded timeout + response size
     - fail closed when refresh cannot proceed and no usable cache exists
+
+    AUD-R5-02 controls:
+    - hard max stale age for exception / outage fallback
+    - bounded refresh retries per single-flight attempt
+    - degraded auth diagnostics when serving within the stale window
     """
     now = time.time() if now is None else float(now)
     if not force:
@@ -237,11 +326,7 @@ def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = Fals
 
         with _JWKS_STATE_LOCK:
             last_fetch = float(_JWKS_CACHE.get("last_fetch_at") or 0)
-            have_team_keys = (
-                _JWKS_CACHE.get("team") == team
-                and isinstance(_JWKS_CACHE.get("keys"), dict)
-                and bool(_JWKS_CACHE.get("keys"))
-            )
+            have_team_keys = _have_team_keys_unlocked(team)
             rate_limited = (now - last_fetch) < _JWKS_MIN_FETCH_INTERVAL_SECONDS and last_fetch > 0
 
         if rate_limited:
@@ -250,58 +335,123 @@ def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = Fals
             # raise so callers fail closed *without* writing a negative-kid entry.
             if force:
                 raise RuntimeError("access_jwks_rate_limited")
-            if have_team_keys:
+            stale = _cached_keys_within_max_stale(team, now)
+            if stale is not None:
                 with _JWKS_STATE_LOCK:
-                    return dict(_JWKS_CACHE["keys"])
-            raise RuntimeError("access_jwks_rate_limited")
+                    # Past soft TTL while rate-limited → degraded; within TTL is fine.
+                    age = _cache_age_seconds(now)
+                    if age is not None and age >= _JWKS_TTL_SECONDS:
+                        _mark_jwks_degraded(
+                            "rate_limited_stale",
+                            "access_jwks_rate_limited",
+                            count_failure=False,
+                        )
+                    return dict(stale)
+            raise RuntimeError("access_jwks_stale" if have_team_keys else "access_jwks_rate_limited")
 
         if not _JWKS_FETCH_SEM.acquire(blocking=False):
             if force:
                 raise RuntimeError("access_jwks_busy")
-            if have_team_keys:
+            stale = _cached_keys_within_max_stale(team, now)
+            if stale is not None:
                 with _JWKS_STATE_LOCK:
-                    return dict(_JWKS_CACHE["keys"])
-            raise RuntimeError("access_jwks_busy")
+                    age = _cache_age_seconds(now)
+                    if age is not None and age >= _JWKS_TTL_SECONDS:
+                        _mark_jwks_degraded(
+                            "busy_stale", "access_jwks_busy", count_failure=False
+                        )
+                    return dict(stale)
+            raise RuntimeError("access_jwks_stale" if have_team_keys else "access_jwks_busy")
 
         try:
             # Mark attempt time before network I/O so concurrent waiters see rate limit.
             with _JWKS_STATE_LOCK:
                 _JWKS_CACHE["last_fetch_at"] = now
-            keys = _fetch_jwks_network(team)
+            keys = _fetch_jwks_network_with_retries(team)
             with _JWKS_STATE_LOCK:
                 _JWKS_CACHE["team"] = team
                 _JWKS_CACHE["keys"] = keys
                 _JWKS_CACHE["fetched_at"] = now
                 _JWKS_CACHE["last_fetch_at"] = now
+                _clear_jwks_degraded()
                 neg = _JWKS_CACHE.setdefault("negative_kids", {})
                 if isinstance(neg, dict):
                     for kid in list(neg):
                         if kid in keys:
                             neg.pop(kid, None)
                 return dict(keys)
-        except Exception:
-            # Safe rotation: keep serving prior keys when a refresh fails mid-rotation.
+        except Exception as exc:
+            # AUD-R5-02: serve prior keys only within max stale age; else fail closed.
+            err = _error_token(exc)
+            if not force:
+                stale = _cached_keys_within_max_stale(team, now)
+                if stale is not None:
+                    with _JWKS_STATE_LOCK:
+                        _mark_jwks_degraded("refresh_failed", err)
+                    return dict(stale)
+                with _JWKS_STATE_LOCK:
+                    if _have_team_keys_unlocked(team):
+                        _mark_jwks_degraded("max_stale_exceeded", err)
+                        raise RuntimeError("access_jwks_stale") from exc
             with _JWKS_STATE_LOCK:
-                if (
-                    _JWKS_CACHE.get("team") == team
-                    and isinstance(_JWKS_CACHE.get("keys"), dict)
-                    and _JWKS_CACHE.get("keys")
-                    and not force
-                ):
-                    return dict(_JWKS_CACHE["keys"])
+                _mark_jwks_degraded("refresh_failed", err)
             raise
         finally:
             _JWKS_FETCH_SEM.release()
 
 
 def reset_access_jwks_cache() -> None:
-    """Test helper — clear cached JWKS and negative-kid map."""
+    """Test helper — clear cached JWKS, negative-kid map, and degraded diagnostics."""
     with _JWKS_STATE_LOCK:
         _JWKS_CACHE["fetched_at"] = 0.0
         _JWKS_CACHE["last_fetch_at"] = 0.0
         _JWKS_CACHE["keys"] = {}
         _JWKS_CACHE["team"] = ""
         _JWKS_CACHE["negative_kids"] = {}
+        _clear_jwks_degraded()
+
+
+def jwks_auth_diagnostics(*, now: float | None = None) -> dict[str, Any]:
+    """Operator/auth diagnostics for JWKS cache health (no key material / secrets).
+
+    Status:
+    - ``ok`` — keys present and within soft TTL
+    - ``degraded`` — serving (or last served) within max-stale after refresh trouble
+    - ``stale`` — keys present but past max stale (fail-closed for auth)
+    - ``empty`` — no cached keys for the configured/cached team
+    """
+    now_ts = time.time() if now is None else float(now)
+    with _JWKS_STATE_LOCK:
+        keys = _JWKS_CACHE.get("keys")
+        have_keys = isinstance(keys, dict) and bool(keys)
+        age = _cache_age_seconds(now_ts)
+        degraded = bool(_JWKS_CACHE.get("degraded"))
+        if not have_keys:
+            status = "empty"
+        elif age is None:
+            status = "empty"
+        elif age >= _JWKS_MAX_STALE_SECONDS:
+            status = "stale"
+        elif degraded or age >= _JWKS_TTL_SECONDS:
+            status = "degraded"
+        else:
+            status = "ok"
+        return {
+            "status": status,
+            "team": str(_JWKS_CACHE.get("team") or ""),
+            "keys_cached": have_keys,
+            "key_count": len(keys) if have_keys else 0,
+            "age_seconds": None if age is None else round(age, 3),
+            "ttl_seconds": _JWKS_TTL_SECONDS,
+            "max_stale_seconds": _JWKS_MAX_STALE_SECONDS,
+            "degraded": degraded,
+            "degraded_reason": str(_JWKS_CACHE.get("degraded_reason") or ""),
+            "refresh_failures": int(_JWKS_CACHE.get("refresh_failures") or 0),
+            "last_error": str(_JWKS_CACHE.get("last_error") or ""),
+            "within_max_stale": bool(
+                have_keys and age is not None and age < _JWKS_MAX_STALE_SECONDS
+            ),
+        }
 
 
 def _aud_matches(claim_aud: Any, expected: str) -> bool:
