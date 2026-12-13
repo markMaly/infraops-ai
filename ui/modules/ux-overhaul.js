@@ -1233,6 +1233,8 @@ async function smarthomeCommandPage(root){
   c.append(statusBadge(d.remediation==='enrolled'?'enrolled':'observe',d.remediation==='enrolled'?'healthy':'unknown'));
   const caps=SMART_HOME_CAPABILITY_HINTS[d.id]||SMART_HOME_CAPABILITY_HINTS[(d.integrations||[])[0]]||[];
   if(caps.length)c.append(el('small',caps.map(x=>x.replace(/_/g,' ')).join(' · '),'muted'));
+  const liveFamily=['fibaro'].includes(d.id)||(d.integrations||[]).includes('fibaro');
+  c.append(statusBadge(liveFamily?'observe adapter':'observe stub',liveFamily?'healthy':'unknown'));
   c.append(el('p','Writes: unsupported','muted'));
   c.append(button('Device page',()=>navigate('infrastructure',{device:d.id}),'primary'));
   grid.append(c);

@@ -172,6 +172,13 @@ V238_INTELLIGENT_GET = '''
                 ready=None
                 resolver=None
                 try:
+                    if 'ready_snapshot' in globals():
+                        ready=ready_snapshot()
+                    elif 'resolver_ready' in globals():
+                        ready=resolver_ready()
+                except Exception:
+                    ready=None
+                try:
                     if 'resolver_settings' in globals():
                         resolver={'settings':resolver_settings()}
                 except Exception:

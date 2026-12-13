@@ -25,6 +25,8 @@ REMEDIATION_LIFECYCLE_STEPS: tuple[LifecycleStep, ...] = (
     LifecycleStep(1, "incident_detection", "Incident detection", "resolver.continuous_inspection", "continuous_inspection_collect", "executor_stop"),
     LifecycleStep(2, "event_normalization", "Event normalization", "resolver.incident_correlation", "active_incident_hypotheses", "none"),
     LifecycleStep(3, "topology_discovery", "Infrastructure topology discovery", "resolver.adapter_priority", "discover_topology_edge", "none"),
+    # Step 4 owner is the low-level engine helper; HTTP/UI API uses
+    # resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents (R3).
     LifecycleStep(4, "incident_correlation", "Incident correlation", "resolver.incident_correlation", "find_correlated_incidents", "none"),
     LifecycleStep(5, "historical_lookup", "Historical incident lookup", "resolver.incident_retrieval", "retrieve_related_incidents", "none"),
     LifecycleStep(6, "jira_knowledge", "Jira knowledge retrieval", "resolver.jira_sync", "jira_probe", "jira_hermetic"),

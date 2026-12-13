@@ -29,6 +29,9 @@ class FrRouteContractTests(unittest.TestCase):
         ):
             self.assertIn(route, upgrade)
             self.assertIn(route, mock)
+        self.assertIn("ready_snapshot", upgrade)
+        self.assertIn("question_required", mock)
+        self.assertIn("evidence_authority", mock)
 
     def test_control_plane_brief_never_authorizes_repairs(self):
         out = control_plane_brief(ready={"unified_stop_active": True})

@@ -27,6 +27,8 @@ class SmartHomeCapabilitiesTests(unittest.TestCase):
         # R6: non-Fibaro families stay observe stubs — never claim live adapters.
         self.assertFalse(matrix["non_fibaro_live_adapters"])
         self.assertFalse(matrix["physical_writes"])
+        self.assertIn("philips_hue", ids)
+        self.assertEqual(matrix["id_aliases"]["hue"], "philips_hue")
         for row in matrix["integrations"]:
             if row["id"] == "fibaro":
                 self.assertTrue(row["live_adapter"])

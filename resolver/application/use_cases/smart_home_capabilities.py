@@ -30,6 +30,18 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": (),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "aliases": ("philips_hue",),
+    },
+    "philips_hue": {
+        "family": "Philips Hue",
+        "capabilities": ("light_observe", "sensor_observe", "battery"),
+        "writes": "unsupported",
+        "sensitive": False,
+        "policy_required_for": (),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
+        "aliases": ("hue",),
+        "canonical_id": "hue",
     },
     "nanoleaf": {
         "family": "Nanoleaf",
@@ -111,12 +123,17 @@ def smart_home_capability_matrix() -> dict[str, Any]:
                 "writes": meta["writes"],
                 "sensitive": bool(meta["sensitive"]),
                 "policy_required_for": list(meta["policy_required_for"]),
-                "actuation_blocked": smart_home_actuation_blocked(target_id)
-                if target_id != "homebridge"
-                else True,
+                "actuation_blocked": True
+                if target_id == "homebridge"
+                or meta.get("adapter_status") == "observe_stub"
+                or meta.get("writes") == "unsupported"
+                else smart_home_actuation_blocked(target_id),
+
                 "optional": bool(meta.get("optional")),
                 "live_adapter": bool(meta.get("live_adapter")),
                 "adapter_status": meta.get("adapter_status") or "observe_stub",
+                "aliases": list(meta.get("aliases") or ()),
+                "canonical_id": meta.get("canonical_id") or target_id,
             }
         )
     return {
@@ -128,6 +145,7 @@ def smart_home_capability_matrix() -> dict[str, Any]:
         "invented_data": False,
         "physical_writes": False,
         "non_fibaro_live_adapters": False,
+        "id_aliases": {"hue": "philips_hue", "philips_hue": "hue"},
     }
 
 
@@ -153,6 +171,9 @@ def discover_smart_home_capabilities(
         if not isinstance(target, str):
             continue
         meta = SMART_HOME_CAPABILITIES.get(target)
+        if meta is None and target == "philips_hue":
+            meta = SMART_HOME_CAPABILITIES.get("hue")
+            target = "hue"
         if meta is None:
             observed.append(
                 {

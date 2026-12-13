@@ -12,12 +12,26 @@ SUPPORTED_INTEGRATIONS = frozenset((
     "fibaro",
     "netatmo",
     "philips_hue",
+    "hue",  # alias of philips_hue (capability matrix / discovery id)
+    "nanoleaf",
     "tapo",
     "nuki",
     "roborock",
     "apple_home",
     "fibaro_quick_app",
 ))
+
+# Map capability-matrix / discovery ids onto enrollment integration ids (R6).
+INTEGRATION_ID_ALIASES = {
+    "hue": "philips_hue",
+    "philips_hue": "philips_hue",
+}
+
+
+def normalize_integration_id(integration: str | None) -> str | None:
+    if not isinstance(integration, str):
+        return None
+    return INTEGRATION_ID_ALIASES.get(integration, integration)
 
 
 def smarthome_health_enrollment(entries):
@@ -29,6 +43,7 @@ def smarthome_health_enrollment(entries):
         if not isinstance(entry, dict) or set(entry) != {"integration", "device", "dependency"}:
             raise ValueError("Invalid smart-home health target")
         integration, device, dependency = entry["integration"], entry["device"], entry["dependency"]
+        integration = normalize_integration_id(integration) or integration
         if integration not in SUPPORTED_INTEGRATIONS:
             raise ValueError("Unsupported or simulated integration")
         if not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", device):
@@ -39,7 +54,9 @@ def smarthome_health_enrollment(entries):
         if key in seen:
             raise ValueError("Duplicate smart-home health target")
         seen.add(key)
-        result.append(dict(entry))
+        normalized = dict(entry)
+        normalized["integration"] = integration
+        result.append(normalized)
     return result
 
 

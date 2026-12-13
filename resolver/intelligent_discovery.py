@@ -351,6 +351,7 @@ def smart_home_actuation_blocked(target_id: str | None) -> bool:
         "nuki",
         "netatmo",
         "hue",
+        "philips_hue",
         "nanoleaf",
         "tapo",
         "fibaro",

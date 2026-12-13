@@ -1143,7 +1143,11 @@ def resolver_bind_multi_dispatch(ident,generation,plan_id,plan,contract_sha256=N
 
 
 def resolver_multi_event_sequence(events):
-	"""Validate the actual forward/compensation journal before gate settlement."""
+	"""Validate the actual forward/compensation journal before gate settlement.
+
+	Package twin (hermetic/unit): resolver.application.reconciliation.multi_event_sequence
+	Keep bodies identical — v235 raw-embeds this runtime def (R1).
+	"""
 	if not events or events[0]['step']!=-1 or events[0]['state']!='claimed':
 		return False
 	verified=[]

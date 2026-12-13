@@ -318,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
-        _ = self.rfile.read(length)
+        raw = self.rfile.read(length)
         path = urlparse(self.path).path
         if path == "/auth/login":
             body = {
@@ -330,6 +330,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(body).encode(), "application/json")
         if path == "/auth/logout":
             return self._send(200, json.dumps({"ok": True}).encode(), "application/json")
+        if path == "/infrastructure-assistant":
+            # R7: grounded-answer envelope (not opaque ok) — client body is never Confirmed.
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            question = payload.get("question") if isinstance(payload, dict) else None
+            if not isinstance(question, str) or not question.strip():
+                return self._send(400, json.dumps({"error": "question_required"}).encode(), "application/json")
+            answer = {
+                "ok": True,
+                "question": question,
+                "claims": [
+                    {
+                        "kind": "unknown",
+                        "text": "Mock assistant has no server inventory — nothing Confirmed from client body.",
+                        "source": "assistant",
+                    }
+                ],
+                "authority": "server",
+                "invented_data": False,
+                "physical_writes": False,
+                "evidence_authority": "server",
+            }
+            return self._send(200, json.dumps(answer).encode(), "application/json")
         if path in FIXTURES or path in {
             "/chat",
             "/decision",
