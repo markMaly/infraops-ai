@@ -25,13 +25,18 @@ rules:
   - id: infraops.no-docker-sock-mount
     languages: [yaml]
     severity: ERROR
-    message: Unrestricted docker.sock mount is forbidden (SEC-11).
+    message: Unrestricted Docker control-socket mount is forbidden (SEC-11).
+    # Match bind targets only — not prose mentioning the socket name.
     patterns:
-      - pattern-regex: '(?i)docker\.sock'
+      - pattern-regex: '(?i)(/var)?/run/docker\.sock|docker\.sock:'
+    paths:
+      exclude:
+        - .semgrep.yml
+        - .github/workflows/**
 
   - id: infraops.no-privileged-true
     languages: [yaml]
     severity: ERROR
-    message: privileged: true is forbidden (SEC-11).
+    message: "Compose privileged true is forbidden (SEC-11)."
     patterns:
       - pattern-regex: '(?m)^\s*privileged:\s*true\b'

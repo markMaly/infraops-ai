@@ -39,6 +39,9 @@ def validate_enrollment(entry):
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0.2 <= timeout <= 30:
         raise ValueError("invalid_timeout")
     verify_tls = entry.get("verify_tls", True) is True
+    # SEC-12: HTTPS enrollments must verify certificates — never allow opt-out.
+    if health_url.startswith("https://") and not verify_tls:
+        raise ValueError("tls_verification_required")
     expected_fields = entry.get("expected_json_fields") or {}
     if not isinstance(expected_fields, dict) or len(expected_fields) > 16:
         raise ValueError("invalid_expected_fields")
@@ -62,10 +65,14 @@ def observe_enrolled_service(entry, *, now=None):
     stamp = time.time() if now is None else now
     if not (type(stamp) in (int, float) and math.isfinite(stamp) and stamp >= 0):
         return {"ok": False, "reason": "invalid_clock", "service_id": spec["service_id"]}
-    ctx = ssl.create_default_context() if spec["verify_tls"] else ssl._create_unverified_context()
+    # Prefer verified TLS for https; cleartext http uses no SSL context (SEC-12).
+    ctx = ssl.create_default_context() if spec["health_url"].startswith("https://") else None
     req = Request(spec["health_url"], method=spec["method"])
     try:
-        with urlopen(req, timeout=spec["timeout"], context=ctx) as resp:
+        open_kwargs = {"timeout": spec["timeout"]}
+        if ctx is not None:
+            open_kwargs["context"] = ctx
+        with urlopen(req, **open_kwargs) as resp:
             code = resp.status
             raw = resp.read(65536) if spec["method"] == "GET" else b""
     except HTTPError as exc:
