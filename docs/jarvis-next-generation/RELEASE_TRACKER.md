@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** pending after R6 observe-stub collectors push; last full green @ `11d1a03` (11/11)  
-**Prior verified tip:** green @ `015bd95` (11/11)  
-**Checksum bind:** `deploy/release-checksums.json` → `015bd95` (retip after next green tip; prefer `11d1a03`+)  
+**Tip CI:** green @ `e7edaeb` (11/11) — Playwright search bind (`11d1a03`) + FR-10 R6 observe stubs  
+**Prior verified tip:** green @ `11d1a03` (11/11)  
+**Checksum bind:** `deploy/release-checksums.json` → content tip `e7edaeb`  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,13 +18,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Partial** — last full green @ `11d1a03`; tip CI re-verify after R6 observe stubs |
+| Draft PR ready for operator review? | **Yes** — tip CI green @ `e7edaeb`; BUG-FR + R1–R8 + Playwright fixes on branch |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Last verified green tip (11/11) | `11d1a032814354e1b3269869d4f101e5a7b637ab` |
+| Verified green tip (11/11) | `e7edaeb1853c4a3a3c32902c393bc6c9dd98493c` |
 | Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
-| Content tip recorded in release-checksums | `015bd95` (see latest bind on branch) |
+| Content tip recorded in release-checksums | `e7edaeb` (see latest bind commit on branch) |
 
 ## Complete vs residual (release-scoped)
 
@@ -114,7 +114,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [ ] All 15 epics `done` or explicitly `blocked` with reason *(currently all `partial` with residuals listed)*
 - [ ] No duplicated implementations for the same responsibility *(known residuals documented)*
 - [x] No known unresolved critical/high-severity defects on tip (BUG-FR-001…020 addressed locally)
-- [x] All required CI checks green on tip @ `11d1a03` (re-verify after R6 push)
+- [x] All required CI checks green on tip @ `e7edaeb`
 - [x] Existing production behavior preserved (safety gates, empty PRODUCTION_* registries)
 - [x] Feature-specific acceptance evidence attached
 - [x] Live hardware verification clearly distinguished from simulated testing
@@ -144,6 +144,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-13 | Override: stop passive CI-watch; actively fix BUG-FR-001…009 (verified) and BUG-FR-010…020; same PR #19 only. |
 | 2026-12-13 | Playwright residual corrected: required CI job already enables `INFRAOPS_PLAYWRIGHT=1`. |
 | 2026-12-13 | Tip CI red @ `7892d71` (tests + v237-artifact + Playwright); fixed in `1328d6a`/`c70b885`/`015bd95`; green @ `015bd95`. |
+| 2026-12-13 | Tip CI green @ `e7edaeb` (11/11) after Playwright legacy-search guard (`11d1a03`) + FR-10 R6 observe stubs. |
 
 ## Commit plan (logical slices)
 
