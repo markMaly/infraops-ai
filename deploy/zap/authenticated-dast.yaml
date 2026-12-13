@@ -1,6 +1,10 @@
-# OWASP ZAP Automation Framework — authenticated DAST against isolated generated RC.
+# OWASP ZAP Automation Framework — authenticated *active* DAST (AUD-R3-07).
 # Never point at production. Host-network target must be loopback (Handler.valid()).
 # Requestor headers must be a YAML list of "Name: value" strings (ZAP AF constraint).
+# Physical mutations stay disabled by the generated-RC harness (E-Stop + fencing).
+#
+# Job order matters: unauth requestor probes run *before* the auth replacer so
+# privileged-*-no-auth stays cookieless. Replacer then applies for spider/activeScan.
 env:
   contexts:
     - name: jarvis-rc-admin
@@ -10,6 +14,9 @@ env:
         - http://127.0.0.1:8090.*
       excludePaths:
         - http://127.0.0.1:8090/sw.js
+        # Keep admin session valid throughout spider/activeScan.
+        - http://127.0.0.1:8090/auth/logout
+        - http://127.0.0.1:8090/auth/password
       authentication:
         method: "manual"
       sessionManagement:
@@ -17,10 +24,10 @@ env:
         parameters:
           cookieNames: "jarvis_admin_session,jarvis_csrf"
   parameters:
-    # Requestor connection drops on residual app bugs must not suppress reports;
-    # CI gate still requires non-empty HTML/JSON evidence from the script.
-    failOnError: false
+    # AUD-R3-07: scanner execution failures must fail the plan (no soft-pass).
+    failOnError: true
     failOnWarning: false
+    continueOnFailure: false
     progressToStdout: true
 
 jobs:
@@ -76,7 +83,31 @@ jobs:
         data: '{}'
         headers:
           - "Content-Type: application/json"
+      # Password *change* (authenticated) — unauth must fail. Public recovery/MFA
+      # forgot-reset is out of scope (P0: Cloudflare Access SSO replaces it).
+      - url: http://127.0.0.1:8090/auth/password
+        method: POST
+        name: auth-password-no-auth
+        data: '{}'
+        headers:
+          - "Content-Type: application/json"
+      # Spoofed Access / proxy headers must not grant privileged access on primary RC.
+      - url: http://127.0.0.1:8090/budget
+        method: GET
+        name: access-spoof-headers-no-auth
+        headers:
+          - "CF-Connecting-IP: 198.51.100.10"
+          - "X-Forwarded-For: 198.51.100.10"
+          - "X-Real-IP: 198.51.100.10"
+          - "Cf-Access-Jwt-Assertion: eyJhbGciOiJub25lIn0.eyJhdWQiOiJzcG9vZiJ9.spoof"
+      - url: http://127.0.0.1:8090/auth/logout
+        method: POST
+        name: logout-no-auth
+        data: '{}'
+        headers:
+          - "Content-Type: application/json"
       # AUTH_REQUESTS_INJECTED_BY_SCRIPT
+  # AUTH_REPLACER_INJECTED_BY_SCRIPT — Cookie + CSRF for spider/activeScan only (after requestor).
   - type: spider
     parameters:
       context: jarvis-rc-admin
@@ -86,16 +117,39 @@ jobs:
   - type: passiveScan-wait
     parameters:
       maxDuration: 5
+  - type: activeScan
+    parameters:
+      context: jarvis-rc-admin
+      url: http://127.0.0.1:8090/
+      # Use built-in Default Policy (omit policyDefinition — empty rules ⇒ no attacks).
+      policy: "Default Policy"
+      maxScanDurationInMins: 8
+      maxRuleDurationInMins: 2
+      threadPerHost: 2
+      handleAntiCSRFTokens: true
+      # Parameter-light SPA/API surface — inject a query param so Default Policy rules fire.
+      addQueryParam: true
+      scanHeadersAllRequests: true
+      delayInMs: 0
+      maxAlertsPerRule: 10
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 3
   - type: report
     parameters:
       template: traditional-html
       reportDir: /zap/wrk
       reportFile: zap-authenticated-dast
-      reportTitle: "JARVIS authenticated DAST (isolated RC)"
-      reportDescription: "AUD-R2-01 — admin UI / session / APIs / webhooks; never production"
+      reportTitle: "JARVIS authenticated active DAST (isolated RC)"
+      reportDescription: "AUD-R3-07 — admin UI / session / APIs / webhooks /budget / Access SSO companion; never production"
   - type: report
     parameters:
       template: traditional-json
       reportDir: /zap/wrk
       reportFile: zap-authenticated-dast
-      reportTitle: "JARVIS authenticated DAST (isolated RC)"
+      reportTitle: "JARVIS authenticated active DAST (isolated RC)"
+  - type: exitStatus
+    parameters:
+      # ZAP risk scale tops at High (no separate Critical). Fail closed on High+.
+      # Do not set warnLevel to Medium — CSP unsafe-inline residuals must not fail-closed.
+      errorLevel: High

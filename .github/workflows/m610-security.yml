@@ -364,11 +364,13 @@ jobs:
           docker rm -f zap-agent zap-proxy || true
           docker network rm infraops-zap-net || true
 
-  # AUD-R2-01: separate authenticated DAST — do not merge into zap-isolated-rc (/health).
-  # Uses actual generated V2.38 RC (upgrade chain), synthetic infra, physical mutations off.
+  # AUD-R3-07 / AUD-R2-01: separate authenticated *active* DAST — do not merge into
+  # zap-isolated-rc (/health). Generated V2.38 RC, synthetic infra, mutations off.
+  # Fail closed on Crit/High + scanner execution failures (never report-existence alone).
+  # Authenticated /budget restored via AUD-R3-03 flatten rewrite (8456b08 ancestry).
   zap-authenticated-dast:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -389,7 +391,7 @@ jobs:
           sudo chmod 644 /run/secrets/openai
           sudo touch /data/history.db
           sudo chmod 666 /data/history.db
-      - name: Authenticated DAST (generated RC + OWASP ZAP, no production)
+      - name: Authenticated active DAST (generated RC + OWASP ZAP, no production)
         env:
           # AUD-R2-06 digest pin — same image as zap-isolated-rc (never :stable).
           INFRAOPS_ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
@@ -397,19 +399,56 @@ jobs:
           set -euo pipefail
           # Plan: deploy/zap/authenticated-dast.yaml (loaded by scripts/zap_authenticated_dast.py).
           test -s deploy/zap/authenticated-dast.yaml
+          grep -q 'failOnError: true' deploy/zap/authenticated-dast.yaml
+          grep -q 'type: activeScan' deploy/zap/authenticated-dast.yaml
+          grep -q 'type: exitStatus' deploy/zap/authenticated-dast.yaml
           mkdir -p zap-auth-out
           chmod 777 zap-auth-out
           printf '%s\n' \
             "image=${INFRAOPS_ZAP_IMAGE}" \
             'mutable_tag=false' \
             'job=zap-authenticated-dast' \
+            'mode=active' \
             'public_health_baseline_untouched=true' \
+            'aud=AUD-R3-07' \
+            'budget_coverage=restored' \
             > zap-auth-out/zap-image-pin.txt
           python3 -B scripts/zap_authenticated_dast.py --out zap-auth-out --require-zap
           test -s zap-auth-out/aud-r2-01-evidence.json
+          test -s zap-auth-out/aud-r3-07-evidence.json
           test -s zap-auth-out/rc-agent.sha256
           test -s zap-auth-out/zap-authenticated-dast.html
           test -s zap-auth-out/zap-authenticated-dast.json
+          # Parse-level Crit/High gate (belt-and-suspenders with ZAP exitStatus).
+          python3 - <<'PY'
+          import json, sys
+          from pathlib import Path
+          ev = json.loads(Path("zap-auth-out/aud-r3-07-evidence.json").read_text())
+          zap = ev.get("zap") or {}
+          if not zap.get("ok"):
+              raise SystemExit("evidence zap.ok is false")
+          if not zap.get("active_scan"):
+              raise SystemExit("evidence missing active_scan")
+          if not zap.get("execution_ok"):
+              raise SystemExit("execution_ok false — reports alone are insufficient")
+          crit = ((zap.get("alert_summary") or {}).get("unresolved_crit_high")) or []
+          if crit:
+              raise SystemExit(f"unresolved Crit/High: {crit!r}")
+          auth = ev.get("auth_throughout") or {}
+          if not auth.get("ok"):
+              raise SystemExit("auth_throughout failed")
+          cov = ev.get("route_coverage") or {}
+          if not cov.get("complete"):
+              raise SystemExit(f"route coverage incomplete: {cov.get('gaps')!r}")
+          if not ev.get("budget_coverage_restored"):
+              raise SystemExit("budget_coverage_restored missing")
+          # P0 supersession: Access SSO DAST required; public recovery DAST must stay off.
+          if not ev.get("access_sso_dast"):
+              raise SystemExit("access_sso_dast missing")
+          if ev.get("password_recovery_dast"):
+              raise SystemExit("password_recovery_dast must be false (Access SSO supersession)")
+          print("AUD-R3-07 evidence gates ok")
+          PY
       - name: Upload authenticated DAST evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

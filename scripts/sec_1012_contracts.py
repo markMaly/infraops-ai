@@ -163,13 +163,28 @@ def check_security_workflow() -> list[str]:
     # AUD-R2-02 path split: never repurpose SEC-12 requirements SBOM for image SBOM.
     if "trivy-production-image" in text and "docs/aud-r2-02-production-image-sbom.json" not in text:
         errors.append("ci_image_sbom_path_collision_risk")
-    # AUD-R2-01: public /health baseline must remain a separate job from authenticated DAST.
+    # AUD-R2-01 / AUD-R3-07: public /health baseline separate from authenticated active DAST.
     if "zap-isolated-rc:" not in text:
         errors.append("ci_missing_zap_isolated_rc_job")
     if "zap-baseline.py -t http://zap-agent:8090/health" not in text:
         errors.append("ci_zap_isolated_health_target_missing")
     if "zap-authenticated-dast:" not in text:
         errors.append("ci_missing_zap_authenticated_dast_job")
+    plan = ROOT / "deploy" / "zap" / "authenticated-dast.yaml"
+    if plan.is_file():
+        plan_text = plan.read_text(encoding="utf-8")
+        if "failOnError: true" not in plan_text:
+            errors.append("ci_zap_auth_fail_on_error_missing")
+        if "type: activeScan" not in plan_text:
+            errors.append("ci_zap_auth_active_scan_missing")
+        if "type: exitStatus" not in plan_text:
+            errors.append("ci_zap_auth_exit_status_missing")
+        if "failOnError: false" in plan_text:
+            errors.append("ci_zap_auth_fail_on_error_false_forbidden")
+    else:
+        errors.append("ci_missing_zap_authenticated_dast_plan")
+    if "aud-r3-07-evidence.json" not in text:
+        errors.append("ci_missing_aud_r3_07_evidence_gate")
     # Prefer SHA-pinned actions for high-risk supply chain.
     unpinned = []
     for line in text.splitlines():
