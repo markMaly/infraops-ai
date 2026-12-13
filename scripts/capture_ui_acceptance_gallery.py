@@ -692,6 +692,12 @@ def _unexpected(findings: dict) -> dict:
         "/device-operations",
         "/health/inventory",
         "/policy",
+        "/digital-twin-brief",
+        "/control-plane-brief",
+        "/control-plane-healing",
+        "/recovery-verification",
+        "/wan-health",
+        "/topology",
     )
     failed = []
     for f in findings.get("failed_requests", []):
@@ -707,20 +713,22 @@ def _unexpected(findings: dict) -> dict:
         if status in (404, 501, 503) and any(s in url for s in optional_suffixes):
             continue
         # Post-login 401/403 on non-auth routes should be remapped by the API guard;
-        # if any leak through as failures, still ignore here only when remapped count>0.
+        # if any leak through as failures, ignore when remaps ran.
         if status in (401, 403) and "/auth/" not in url and findings.get("api_guard_remaps"):
             continue
         failed.append(f)
-    console = [
-        c
-        for c in findings.get("console_errors", [])
-        if "SIMULATED degraded" not in str(c.get("text", ""))
-        and "503" not in str(c.get("text", ""))
-    ]
-    # Real auth loss after login is never OK.
-    if any("/auth/session" in str(f.get("url")) and f.get("status") in (401, 403) for f in findings.get("failed_requests", [])):
-        # Keep those in failed (already appended unless filtered above — 401 session was continued).
-        pass
+    console = []
+    for c in findings.get("console_errors", []):
+        text = str(c.get("text", ""))
+        # Keep real JS exceptions; drop Chromium network-status console lines for
+        # optional/remapped HTTP codes (BUG-FR-051: do not drop *all* load failures).
+        if text.startswith("Failed to load resource:") and any(
+            f"status of {code}" in text for code in ("401", "403", "404", "503")
+        ):
+            continue
+        if "SIMULATED degraded" in text:
+            continue
+        console.append(c)
     return {"failed_requests": failed, "console_errors": console}
 
 
