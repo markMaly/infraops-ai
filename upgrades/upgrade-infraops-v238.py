@@ -74,9 +74,18 @@ ORIGIN_ACCESS_GET = '''
 '''
 
 AUTH_ROUTE_POST = '''
+        # SEC-05: endpoint rate limit before body read / expensive auth work.
+        try:
+            _rl_path=self.path.split('?',1)[0]
+            _rl_remote=self.client_address[0] if self.client_address else None
+            _rl_bucket=api_rate_bucket_for_path(_rl_path, self.command) if 'api_rate_bucket_for_path' in globals() else 'admin'
+            if 'api_rate_limit_admit' in globals() and not api_rate_limit_admit(_rl_remote, _rl_bucket):
+                return self.respond(429,json.dumps({'error':'rate_limited'}))
+        except Exception:
+            return self.respond(429,json.dumps({'error':'rate_limited'}))
         # SEC-16 F-02: Access JWT at origin for interactive POSTs (webhook path bypasses below).
         if 'origin_access_gate' in globals() and not origin_access_gate(path=self.path,headers_get=self.headers,host_valid=self.valid(),client_address=self.client_address):
-            return self.respond(401,json.dumps({'error':'cloudflare_access_required','hint':'Cf-Access-Jwt-Assertion'}))
+            return self.respond(401,json.dumps({'error':'cloudflare_access_required'}))
         # UX-19 / SEC-07: Grafana Alertmanager webhook — dedicated M2M auth before CSRF/admin.
         # Bypass Cloudflare Access interactive gate; never trust session cookies or admin Bearer.
         # Preserves inbox hooks: authorize → accept_grafana_webhook → write_inbox_batch → resolver_ingest.
@@ -94,6 +103,9 @@ AUTH_ROUTE_POST = '''
                 size=int(lengths[0])
                 if not 0<=size<=1048576:
                     return self.respond(400,json.dumps({'error':'payload_size'}))
+                idem=self.headers.get('Idempotency-Key') or self.headers.get('X-InfraOps-Idempotency')
+                if 'admit_idempotency_key' in globals() and idem and not admit_idempotency_key(idem,path=self.path.split('?',1)[0],method='POST'):
+                    return self.respond(409,json.dumps({'error':'replay','ok':False}))
                 raw=self.rfile.read(size) if size else b'{}'
                 auth_vals=self.headers.get_all('Authorization') or []
                 authorized=False
@@ -108,7 +120,7 @@ AUTH_ROUTE_POST = '''
                 elif 'grafana_webhook_token_authorized' in globals():
                     authorized=grafana_webhook_token_authorized(auth_vals)
                 if not authorized:
-                    return self.respond(401,json.dumps({'error':'unauthorized','hint':'Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN (+ HMAC when configured)'}))
+                    return self.respond(401,json.dumps({'error':'unauthorized'}))
                 try:
                     body=json.loads(raw.decode('utf-8') or '{}')
                 except Exception:
@@ -118,17 +130,20 @@ AUTH_ROUTE_POST = '''
                 result=accept_grafana_webhook(body) if 'accept_grafana_webhook' in globals() else {'ok':False,'error':'webhook_hooks_unavailable','status':503}
                 code=int(result.get('status') or (202 if result.get('ok') else 503))
                 if code==204:
-                    self.send_response(204);self.send_header('Cache-Control','no-store');self.end_headers();return
+                    self.send_response(204);self.send_header('Cache-Control','no-store');
+                    if 'apply_security_headers' in globals():
+                        apply_security_headers(self.send_header, 'text/plain')
+                    self.end_headers();return
                 return self.respond(code,json.dumps(result,default=str))
-            except ValueError as exc:
-                return self.respond(400,json.dumps({'ok':False,'error':str(exc),'invented_data':False}))
+            except ValueError:
+                return self.respond(400,json.dumps({'ok':False,'error':'bad_request','invented_data':False}))
             except Exception:
                 return self.respond(503,json.dumps({'ok':False,'error':'grafana_webhook_unavailable','invented_data':False}))
         if self.path=='/auth/login':
             try:
                 require_auth_ready()
-            except AuthConfigError as exc:
-                return self.respond(503,json.dumps({'error':str(exc)}))
+            except AuthConfigError:
+                return self.respond(503,json.dumps({'error':'auth_unavailable'}))
             try:
                 if self.headers.get('Transfer-Encoding') is not None:
                     return self.respond(400,'{}')
@@ -161,12 +176,12 @@ AUTH_ROUTE_POST = '''
                     ('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=ttl,secure=secure)),
                 ]
                 return self.respond(200,json.dumps({'ok':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'next':next_path,'mfa':True}),headers=headers)
-            except AuthDenied as exc:
-                return self.respond(401,json.dumps({'error':str(exc)}))
-            except AuthConfigError as exc:
-                return self.respond(503,json.dumps({'error':str(exc)}))
+            except AuthDenied:
+                return self.respond(401,json.dumps({'error':'login_failed'}))
+            except AuthConfigError:
+                return self.respond(503,json.dumps({'error':'auth_unavailable'}))
             except Exception:
-                return self.respond(400,json.dumps({'error':'invalid login request'}))
+                return self.respond(400,json.dumps({'error':'bad_request'}))
         if self.path=='/auth/logout':
             cookie=self.headers.get('Cookie')
             sid=parse_cookie_header(cookie,COOKIE_NAME)
@@ -198,10 +213,10 @@ AUTH_ROUTE_POST = '''
                     return self.respond(401,json.dumps({'error':'session required'}))
                 change_password(row['username'],str(body.get('current_password') or ''),str(body.get('new_password') or ''))
                 return self.respond(200,json.dumps({'ok':True}))
-            except AuthDenied as exc:
-                return self.respond(401,json.dumps({'error':str(exc)}))
+            except AuthDenied:
+                return self.respond(401,json.dumps({'error':'login_failed'}))
             except Exception:
-                return self.respond(400,json.dumps({'error':'password change failed'}))
+                return self.respond(400,json.dumps({'error':'bad_request'}))
 '''
 
 V238_INTELLIGENT_GET = '''
@@ -598,9 +613,10 @@ def _intelligent_infrastructure_modules() -> str:
 
 
 def patch_agent(source: str) -> str:
-    # Embed Access (SEC-06) + RBAC + auth before Handler (order matters for flatten).
+    # Embed Access (SEC-06) + RBAC + auth + HTTP ASVS helpers (order matters for flatten).
     access_block = _load("cloudflare_access")
     auth_block = _load("rbac") + "\n" + _load("admin_browser_auth")
+    http_sec_block = _load("http_security")
     infra_block = _intelligent_infrastructure_modules()
     if "def application_admin_authorized(" in source and "COOKIE_NAME" not in source:
         start = source.index("class Handler(")
@@ -611,6 +627,8 @@ def patch_agent(source: str) -> str:
             + "\n"
             + auth_block
             + "\n"
+            + http_sec_block
+            + "\n"
             + infra_block
             + "\n"
             + source[start:]
@@ -620,12 +638,14 @@ def patch_agent(source: str) -> str:
         source = source[:start] + "\n" + infra_block + "\n" + source[start:]
     elif "COOKIE_NAME" in source and "class Handler(" in source:
         start = source.index("class Handler(")
-        # Idempotent re-entry: inject Access and/or RBAC ahead of Handler if missing.
+        # Idempotent re-entry: inject Access, RBAC, and/or HTTP security if missing.
         prefix = ""
         if "def cloudflare_access_authorized(" not in source:
             prefix += access_block + "\n"
         if "def permission_for_http(" not in source:
             prefix += _load("rbac") + "\n"
+        if "def security_response_headers(" not in source:
+            prefix += http_sec_block + "\n"
         if prefix:
             source = source[:start] + "\n" + prefix + source[start:]
 
@@ -667,40 +687,131 @@ def patch_agent(source: str) -> str:
             "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n        )",
         )
 
-    # Extend respond() to accept optional Set-Cookie headers.
+    # Extend respond() for Set-Cookie + ASVS security headers (SEC-04).
     # Staged V2.37 inherits source/app.py: respond(self,status,data,ctype=...).
-    if "def respond(self,status,data,ctype='application/json',headers=None):" not in source and \
-       "def respond(self, status, data, ctype='application/json', headers=None):" not in source:
-        source = once_if_present(
-            source,
-            "def respond(self,status,data,ctype='application/json'):\n        self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())",
-            "def respond(self,status,data,ctype='application/json',headers=None):\n        self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers();self.wfile.write(data.encode())",
-        )
-        source = once_if_present(
-            source,
-            "def respond(self, status, data, ctype='application/json'):\n        self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff'); self.end_headers(); self.wfile.write(data.encode())",
-            "def respond(self, status, data, ctype='application/json', headers=None):\n        self.send_response(status); self.send_header('Content-Type', ctype); self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff');\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers(); self.wfile.write(data.encode())",
-        )
+    _respond_sec = (
+        "def respond(self,status,data,ctype='application/json',headers=None):\n"
+        "        self.send_response(status);self.send_header('Content-Type',ctype);"
+        "self.send_header('Cache-Control','no-store');\n"
+        "        if 'apply_security_headers' in globals():\n"
+        "            apply_security_headers(self.send_header, ctype)\n"
+        "        else:\n"
+        "            self.send_header('X-Content-Type-Options','nosniff');\n"
+        "            self.send_header('X-Frame-Options','DENY');\n"
+        "        for item in (headers or []):\n"
+        "            self.send_header(item[0], item[1])\n"
+        "        self.end_headers();self.wfile.write(data.encode())"
+    )
+    if "apply_security_headers(self.send_header, ctype)" not in source:
+        if "def respond(self,status,data,ctype='application/json',headers=None):" in source:
+            # Prior v238 cookie-only respond — upgrade to ASVS headers.
+            source = once_if_present(
+                source,
+                "def respond(self,status,data,ctype='application/json',headers=None):\n"
+                "        self.send_response(status);self.send_header('Content-Type',ctype);"
+                "self.send_header('Cache-Control','no-store');"
+                "self.send_header('X-Content-Type-Options','nosniff');\n"
+                "        for item in (headers or []):\n"
+                "            self.send_header(item[0], item[1])\n"
+                "        self.end_headers();self.wfile.write(data.encode())",
+                _respond_sec,
+            )
+        else:
+            source = once_if_present(
+                source,
+                "def respond(self,status,data,ctype='application/json'):\n"
+                "        self.send_response(status);self.send_header('Content-Type',ctype);"
+                "self.send_header('Cache-Control','no-store');"
+                "self.send_header('X-Content-Type-Options','nosniff');"
+                "self.end_headers();self.wfile.write(data.encode())",
+                _respond_sec,
+            )
+            source = once_if_present(
+                source,
+                "def respond(self, status, data, ctype='application/json'):\n"
+                "        self.send_response(status); self.send_header('Content-Type', ctype); "
+                "self.send_header('Cache-Control', 'no-store'); "
+                "self.send_header('X-Content-Type-Options', 'nosniff'); "
+                "self.end_headers(); self.wfile.write(data.encode())",
+                "def respond(self, status, data, ctype='application/json', headers=None):\n"
+                "        self.send_response(status); self.send_header('Content-Type', ctype); "
+                "self.send_header('Cache-Control', 'no-store');\n"
+                "        if 'apply_security_headers' in globals():\n"
+                "            apply_security_headers(self.send_header, ctype)\n"
+                "        else:\n"
+                "            self.send_header('X-Content-Type-Options', 'nosniff');\n"
+                "            self.send_header('X-Frame-Options', 'DENY');\n"
+                "        for item in (headers or []):\n"
+                "            self.send_header(item[0], item[1])\n"
+                "        self.end_headers(); self.wfile.write(data.encode())",
+            )
         # Legacy / alternate compact helpers seen in some fixtures.
         source = once_if_present(
             source,
-            "def respond(self, code, body='{}', content='application/json; charset=utf-8'):\n        body=body.encode(); self.send_response(code); self.send_header('Content-Type', content); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)",
-            "def respond(self, code, body='{}', content='application/json; charset=utf-8', headers=None):\n        body=body.encode(); self.send_response(code); self.send_header('Content-Type', content); self.send_header('Content-Length', str(len(body)));\n        for item in (headers or []):\n            self.send_header(item[0], item[1])\n        self.end_headers(); self.wfile.write(body)",
+            "def respond(self, code, body='{}', content='application/json; charset=utf-8'):\n"
+            "        body=body.encode(); self.send_response(code); "
+            "self.send_header('Content-Type', content); "
+            "self.send_header('Content-Length', str(len(body))); "
+            "self.end_headers(); self.wfile.write(body)",
+            "def respond(self, code, body='{}', content='application/json; charset=utf-8', headers=None):\n"
+            "        body=body.encode(); self.send_response(code); "
+            "self.send_header('Content-Type', content); "
+            "self.send_header('Content-Length', str(len(body)));\n"
+            "        if 'apply_security_headers' in globals():\n"
+            "            apply_security_headers(self.send_header, content)\n"
+            "        for item in (headers or []):\n"
+            "            self.send_header(item[0], item[1])\n"
+            "        self.end_headers(); self.wfile.write(body)",
         )
         source = once_if_present(
             source,
-            "def respond(self,code,body='{}',content='application/json; charset=utf-8'):\n        body=body.encode();self.send_response(code);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)",
-            "def respond(self,code,body='{}',content='application/json; charset=utf-8',headers=None):\n        body=body.encode();self.send_response(code);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));\n        for item in (headers or []):\n            self.send_header(item[0],item[1])\n        self.end_headers();self.wfile.write(body)",
+            "def respond(self,code,body='{}',content='application/json; charset=utf-8'):\n"
+            "        body=body.encode();self.send_response(code);"
+            "self.send_header('Content-Type',content);"
+            "self.send_header('Content-Length',str(len(body)));"
+            "self.end_headers();self.wfile.write(body)",
+            "def respond(self,code,body='{}',content='application/json; charset=utf-8',headers=None):\n"
+            "        body=body.encode();self.send_response(code);"
+            "self.send_header('Content-Type',content);"
+            "self.send_header('Content-Length',str(len(body)));\n"
+            "        if 'apply_security_headers' in globals():\n"
+            "            apply_security_headers(self.send_header, content)\n"
+            "        for item in (headers or []):\n"
+            "            self.send_header(item[0],item[1])\n"
+            "        self.end_headers();self.wfile.write(body)",
         )
 
-    # SEC-16 F-02: Access JWT gate at the start of do_GET (covers /ready + public shell).
+    # Public shell assets: CSP + frame denial (SEC-04).
+    source = once_if_present(
+        source,
+        "def respond_public_shell(self,data,ctype):\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type',ctype)\n"
+        "        self.send_header('Cache-Control','public, max-age=300')\n"
+        "        self.send_header('X-Content-Type-Options','nosniff')\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(data.encode())",
+        "def respond_public_shell(self,data,ctype):\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type',ctype)\n"
+        "        self.send_header('Cache-Control','public, max-age=300')\n"
+        "        if 'apply_security_headers' in globals():\n"
+        "            apply_security_headers(self.send_header, ctype)\n"
+        "        else:\n"
+        "            self.send_header('X-Content-Type-Options','nosniff')\n"
+        "            self.send_header('X-Frame-Options','DENY')\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(data.encode())",
+    )
+
+    # SEC-16 F-02: Access JWT gate at the start of do_GET (covers /ready + public shell when env set).
+    # F-01 still requires probe-only /ready when Access is unset (handled in v237 READY_ROUTE).
     if "origin_access_gate(path=self.path" not in source:
         source = once_if_present(
             source,
             "    def do_GET(self):",
             "    def do_GET(self):" + ORIGIN_ACCESS_GET,
         )
-        # If READY_ROUTE already sits immediately after do_GET, insert Access before it.
         if "origin_access_gate(path=self.path" not in source:
             source = once_if_present(
                 source,
@@ -708,21 +819,35 @@ def patch_agent(source: str) -> str:
                 "    def do_GET(self):" + ORIGIN_ACCESS_GET + "        if self.path.split('?',1)[0]=='/ready':",
             )
 
-    # Public auth session GET + login page.
+    # Public auth session GET + login page + SEC-05 GET rate limit.
     source = once_if_present(
         source,
         "public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg') or self.path.split('?',1)[0]=='/'",
-        "if self.path.split('?',1)[0]=='/auth/session':\n"
+        "try:\n"
+        "            _rl_path=self.path.split('?',1)[0]\n"
+        "            _rl_remote=self.client_address[0] if self.client_address else None\n"
+        "            _rl_bucket=api_rate_bucket_for_path(_rl_path, self.command) if 'api_rate_bucket_for_path' in globals() else 'public'\n"
+        "            if 'api_rate_limit_admit' in globals() and not api_rate_limit_admit(_rl_remote, _rl_bucket):\n"
+        "                return self.respond(429,json.dumps({'error':'rate_limited'}))\n"
+        "        except Exception:\n"
+        "            return self.respond(429,json.dumps({'error':'rate_limited'}))\n"
+        "        if self.path.split('?',1)[0]=='/auth/session':\n"
         "            try:\n"
         "                require_auth_ready()\n"
-        "            except AuthConfigError as exc:\n"
-        "                return self.respond(503,json.dumps({'error':str(exc),'authenticated':False}))\n"
+        "            except AuthConfigError:\n"
+        "                return self.respond(503,json.dumps({'error':'auth_unavailable','authenticated':False}))\n"
         "            cookie=self.headers.get('Cookie')\n"
         "            row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=None,require_csrf=False)\n"
         "            if not row:\n"
         "                return self.respond(401,json.dumps({'authenticated':False}))\n"
         "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'role':row.get('role'),'csrf':row['csrf']}))\n"
         "        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg','/auth/session') or self.path.split('?',1)[0]=='/'",
+    )
+    # Idempotent: if older session injection still returns str(exc), sanitize it.
+    source = once_if_present(
+        source,
+        "return self.respond(503,json.dumps({'error':str(exc),'authenticated':False}))",
+        "return self.respond(503,json.dumps({'error':'auth_unavailable','authenticated':False}))",
     )
 
     # Insert auth POSTs before the admin gate on do_POST (unique first gate).

@@ -192,6 +192,7 @@ READY_ROUTE = '''
             )
             # Never claim auto recovery available when all ops are blocked.
             auto_recovery_available = (ops_blocked is False) and recovery_mode == 'full'
+            # SEC-16 F-01: never expose secret filesystem paths on any /ready view.
             effective_runtime = {
                 "operating_mode": operating_env,
                 "operating_mode_name": operating_mode_name,
@@ -202,44 +203,65 @@ READY_ROUTE = '''
                 "recovery_mode": recovery_mode,
                 "emergency_stop": stop_active if emergency_stop_setting is None else emergency_stop_setting,
                 "openai_secret_present": openai_secret_present,
-                "openai_secret_path": "/run/secrets/openai",
                 "cloud_only_ai_ready": ai_mode == 'cloud_only' and openai_secret_present is True,
             }
-            payload = {
-                "ready": ready,
-                "unified_stop_active": stop_active,
-                "trusted_database": trusted,
-                "unresolved_claims": unresolved,
-                "quarantined_claims": quarantined,
-                "verifying_pending_claims": verifying_pending,
-                "enrollment_active": enrollment_active,
-                "jira_backlog": jira_backlog,
-                "ops_blocked": ops_blocked,
-                "auto_recovery_available": auto_recovery_available,
-                "version": "2.37",
-                "installed_version": "2.37",
-                "deployed_release": deployed_release,
-                "recovery_mode": recovery_mode,
-                "operating_mode": operating_mode_name,
-                "adapter_acceptance": "unenrolled",
-                "production_writes_authorized": production_writes_authorized,
-                "shadow_mode_enforced": shadow_mode_enforced,
-                "physical_writes_blocked": production_writes_authorized is not True,
-                "openai_secret_present": openai_secret_present,
-                "ai_mode": ai_mode,
-                "effective_runtime": effective_runtime,
-                "safety": {
-                    "SHADOW_MODE_ENFORCED": shadow_mode_enforced is True,
-                    "PHYSICAL_WRITES_BLOCKED": production_writes_authorized is not True,
-                    "CLOUD_ONLY_AI_READY": effective_runtime["cloud_only_ai_ready"] is True,
-                    "mutations_allowed": mutations_allowed,
-                },
-            }
+            authorized = False
+            try:
+                authorized = bool(self.application_admin_authorized())
+            except Exception:
+                authorized = False
+            if not authorized:
+                # Public health/LB probe only — no ops posture / AI secret disclosure.
+                payload = {
+                    "ready": ready,
+                    "status": "ready" if ready else "not_ready",
+                    "version": "2.37",
+                    "installed_version": "2.37",
+                    "probe": True,
+                    "detail": "auth_required",
+                }
+            else:
+                payload = {
+                    "ready": ready,
+                    "unified_stop_active": stop_active,
+                    "trusted_database": trusted,
+                    "unresolved_claims": unresolved,
+                    "quarantined_claims": quarantined,
+                    "verifying_pending_claims": verifying_pending,
+                    "enrollment_active": enrollment_active,
+                    "jira_backlog": jira_backlog,
+                    "ops_blocked": ops_blocked,
+                    "auto_recovery_available": auto_recovery_available,
+                    "version": "2.37",
+                    "installed_version": "2.37",
+                    "deployed_release": deployed_release,
+                    "recovery_mode": recovery_mode,
+                    "operating_mode": operating_mode_name,
+                    "adapter_acceptance": "unenrolled",
+                    "production_writes_authorized": production_writes_authorized,
+                    "shadow_mode_enforced": shadow_mode_enforced,
+                    "physical_writes_blocked": production_writes_authorized is not True,
+                    "openai_secret_present": openai_secret_present,
+                    "ai_mode": ai_mode,
+                    "effective_runtime": effective_runtime,
+                    "safety": {
+                        "SHADOW_MODE_ENFORCED": shadow_mode_enforced is True,
+                        "PHYSICAL_WRITES_BLOCKED": production_writes_authorized is not True,
+                        "CLOUD_ONLY_AI_READY": effective_runtime["cloud_only_ai_ready"] is True,
+                        "mutations_allowed": mutations_allowed,
+                    },
+                    "probe": False,
+                    "detail": "full",
+                }
             body = json.dumps(payload, sort_keys=True).encode()
             self.send_response(200 if ready else 503)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
+            if 'apply_security_headers' in globals():
+                apply_security_headers(self.send_header, 'application/json')
+            else:
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('X-Frame-Options', 'DENY')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)

@@ -445,8 +445,18 @@ def _decode_json_body(raw: bytes, *, status: int | None) -> tuple[int | None, di
 
 def _get_json(url: str, timeout: float = 3.0) -> tuple[int | None, dict | None, str | None]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    headers = {}
+    # SEC-16 F-01: detailed /ready posture requires administrator Bearer when available.
+    from urllib.parse import urlparse as _urlparse
+
+    path = _urlparse(url).path
+    if path.rstrip("/").endswith("/ready"):
+        token = os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN") or ""
+        if isinstance(token, str) and len(token) >= 32:
+            headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with opener.open(url, timeout=timeout) as resp:
+        with opener.open(request, timeout=timeout) as resp:
             return _decode_json_body(resp.read(65536), status=resp.status)
     except urllib.error.HTTPError as exc:
         # /ready may return 503 while still advertising unified_stop_active.

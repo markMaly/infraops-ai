@@ -495,7 +495,12 @@ def enqueue_jira(incident, action, payload, *, generation=None):
 
 
 def _read_json(handler, limit=65536):
-    length = int(handler.headers.get("Content-Length") or "0")
+    if handler.headers.get("Transfer-Encoding") is not None:
+        raise ValueError("transfer_encoding_forbidden")
+    lengths = handler.headers.get_all("Content-Length") or []
+    if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+        raise ValueError("content_length_required")
+    length = int(lengths[0])
     if length < 0 or length > limit:
         raise ValueError("Invalid body")
     raw = handler.rfile.read(length) if length else b"{}"
@@ -503,6 +508,24 @@ def _read_json(handler, limit=65536):
     if not isinstance(payload, dict):
         raise ValueError("Invalid JSON object")
     return payload
+
+
+def _staging_authorized(handler) -> bool:
+    """SEC-05: staging /v1 and /metrics require Bearer (fail closed if unset/short)."""
+    import hmac
+
+    token = (
+        os.environ.get("INFRAOPS_STAGING_TOKEN")
+        or os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN")
+        or ""
+    )
+    supplied = handler.headers.get_all("Authorization") or []
+    return (
+        isinstance(token, str)
+        and len(token) >= 32
+        and len(supplied) == 1
+        and hmac.compare_digest(supplied[0].encode(), ("Bearer " + token).encode())
+    )
 
 
 def _fingerprint(alert):
@@ -1199,6 +1222,14 @@ class Handler(BaseHTTPRequestHandler):
         raw = json.dumps(payload, sort_keys=True).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        try:
+            from resolver.http_security import apply_security_headers
+
+            apply_security_headers(self.send_header, "application/json")
+        except Exception:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -1241,6 +1272,19 @@ class Handler(BaseHTTPRequestHandler):
                 and unified_stop is False
                 and snapshot.get("ready") is True
             )
+            # SEC-16 F-01 / SEC-05: public probe is boolean-only; detail needs Bearer.
+            if not _staging_authorized(self):
+                return self._json(
+                    200 if ready else 503,
+                    {
+                        "ready": ready,
+                        "status": "ready" if ready else "not_ready",
+                        "version": "phase4",
+                        "staging": True,
+                        "probe": True,
+                        "detail": "auth_required",
+                    },
+                )
             with closing(sqlite3.connect(DB)) as db:
                 hearts = [
                     {
@@ -1269,11 +1313,16 @@ class Handler(BaseHTTPRequestHandler):
                 "mock_bypass": False,
                 "staging": True,
                 "production_writes": False,
+                "probe": False,
+                "detail": "full",
             }
             # Staging never claims auto recovery available for physical ops.
             payload["auto_recovery_available"] = False
             payload["production_writes_authorized"] = False
             return self._json(200 if ready else 503, payload)
+        # SEC-05: metrics and /v1/* require Bearer (fail closed).
+        if not _staging_authorized(self):
+            return self._json(401, {"error": "unauthorized"})
         if path == "/metrics":
             from resolver.readiness_observability import build_ready_snapshot, render_prometheus_metrics
 
@@ -1290,6 +1339,14 @@ class Handler(BaseHTTPRequestHandler):
             body = ("\n".join(lines) + "\n" + render_prometheus_metrics(snapshot)).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.send_header("Cache-Control", "no-store")
+            try:
+                from resolver.http_security import apply_security_headers
+
+                apply_security_headers(self.send_header, "text/plain")
+            except Exception:
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -1356,6 +1413,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if not _staging_authorized(self):
+            return self._json(401, {"error": "unauthorized"})
         try:
             payload = _read_json(self)
             if path == "/v1/incidents/ingest":
@@ -1395,8 +1454,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid stop action")
                 return self._json(200, {"emergency_stop": STOP.exists()})
             return self._json(404, {"error": "not_found"})
-        except Exception as exc:
-            return self._json(400, {"error": str(exc)})
+        except Exception:
+            return self._json(400, {"error": "bad_request"})
 
 
 def _assert_no_runtime_mocks():

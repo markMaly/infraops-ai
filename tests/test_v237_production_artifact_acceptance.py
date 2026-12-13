@@ -494,11 +494,27 @@ class V237ProductionArtifactAcceptanceTests(unittest.TestCase):
                         ready_status = exc.code
                     self.assertIn(ready_status, (200, 503))
                     self.assertEqual(ready_body.get("version"), "2.37")
-                    self.assertIn("unified_stop_active", ready_body)
                     self.assertIn("ready", ready_body)
-                    self.assertIs(type(ready_body.get("unified_stop_active")), bool)
-                    # Engaged stop remains visible during install-compatible observation.
-                    self.assertTrue(ready_body.get("unified_stop_active") is True or ready_status == 503)
+                    self.assertIs(type(ready_body.get("ready")), bool)
+                    # SEC-16 F-01: unauthenticated /ready is probe-only (health LB safe).
+                    self.assertTrue(ready_body.get("probe") is True or ready_body.get("detail") == "auth_required")
+                    for sensitive in (
+                        "openai_secret_present",
+                        "openai_secret_path",
+                        "unified_stop_active",
+                        "recovery_mode",
+                        "effective_runtime",
+                        "safety",
+                        "ops_blocked",
+                        "auto_recovery_available",
+                        "deployed_release",
+                    ):
+                        self.assertNotIn(sensitive, ready_body)
+                    # Probe HTTP status still reflects readiness boolean.
+                    if ready_body.get("ready") is True:
+                        self.assertEqual(ready_status, 200)
+                    else:
+                        self.assertEqual(ready_status, 503)
                 finally:
                     proc.kill()
                     try:

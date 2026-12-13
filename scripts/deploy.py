@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -1668,17 +1669,36 @@ def bind_production_runtime_profile(config, *, production_config_path=None, comm
 
 
 def _fetch_ready_payload(config):
-	"""Read live agent /ready JSON (running role), not deployer process state."""
+	"""Read live agent /ready JSON (running role), not deployer process state.
+
+	SEC-16 F-01: full posture (stop/AI secret flags) requires administrator Bearer.
+	Probe-only responses without auth lack those fields — fail closed for profile verify.
+	"""
 	parts = urllib.parse.urlsplit(config['health_url'])
 	ready_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/ready', '', ''))
 	opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-	with opener.open(ready_url, timeout=5) as response:
-		raw = response.read(65537)
+	headers = {}
+	token = os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN') or ''
+	if isinstance(token, str) and len(token) >= 32:
+		headers['Authorization'] = 'Bearer ' + token
+	request = urllib.request.Request(ready_url, headers=headers, method='GET')
+	try:
+		with opener.open(request, timeout=5) as response:
+			raw = response.read(65537)
+			status = response.status
+	except urllib.error.HTTPError as exc:
+		# Authorized /ready may still be 503 when not ready; body remains useful.
+		raw = exc.read(65537)
+		status = exc.code
+		if status not in (200, 503):
+			raise
 	if len(raw) > 65536:
 		raise ValueError('ready_response_too_large')
 	payload = json.loads(raw)
 	if not isinstance(payload, dict):
 		raise ValueError('ready_payload_invalid')
+	if payload.get('detail') == 'auth_required' or payload.get('probe') is True:
+		raise ValueError('ready_detail_auth_required')
 	return payload
 
 
