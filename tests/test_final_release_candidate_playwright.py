@@ -153,18 +153,28 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         self.page = self.context.new_page()
 
         def deny_session(route):
+            # Hermetic Access SSO deny (no live CF): matches access_sso_session_payload.
             route.fulfill(
                 status=401,
                 content_type="application/json",
-                body='{"authenticated":false,"error":"not authenticated"}',
+                body=(
+                    '{"authenticated":false,"sso":true,'
+                    '"identity_provider":"cloudflare_access",'
+                    '"error":"cloudflare_access_required"}'
+                ),
             )
 
         self.page.route("**/auth/session", deny_session)
         self.page.goto(f"{self.base}/#home", wait_until="domcontentloaded")
         self.page.wait_for_selector("#login-gate", state="visible", timeout=15000)
-        expect(self.page.locator("#login-gate")).to_contain_text("Sign in")
-        expect(self.page.locator("#login-user")).to_be_visible()
-        expect(self.page.locator("#login-pass")).to_be_visible()
+        # PIC defaults to SK; Access SSO copy is language-stable via "Cloudflare Access".
+        # Do not assert English password "Sign in" (Prihlásiť sa / SSO supersession).
+        gate = self.page.locator("#login-gate")
+        expect(gate).to_contain_text("Cloudflare Access")
+        expect(self.page.locator("#login-sso-note")).to_be_visible()
+        expect(self.page.locator("#login-submit")).to_be_disabled()
+        expect(self.page.locator("#login-user")).to_be_disabled()
+        expect(self.page.locator("#login-pass")).to_be_disabled()
         self._shot("desktop-login-gate")
         self.page.unroute("**/auth/session")
 

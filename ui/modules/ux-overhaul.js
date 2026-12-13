@@ -1576,7 +1576,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
    try{await request('/auth/password',{current_password:cur.value,new_password:neu.value});toast('Password changed. Other sessions were revoked.');}
    catch(ex){toast(ex.message);}
   });
-  c.append(form,button('Sign out',async()=>{syncCsrfFromCookie();const h={};if(jarvisCsrf)h['X-Jarvis-CSRF']=jarvisCsrf;await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:h});authReady=false;jarvisCsrf='';showLogin();},'danger'));
+  c.append(form,button(t('signOut'),()=>jarvisSignOut(),'danger'));
   c.append(el('p','Machine integrations still use INFRAOPS_INTEGRATION_ADMIN_TOKEN. Browser sessions use HttpOnly cookies + CSRF.','muted'));
   pane.append(c);return;}
  }
