@@ -2,9 +2,9 @@
 
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Tip verified green:** `11d1a03` (11/11)  
-**Prior feature tip green:** `015bd95` / `50db0c7` (11/11)  
-**Checksum content tip:** `015bd95` (retip after next green)  
+**Tip verified green:** `e7edaeb` (11/11) — checksum bind on `540aba2`  
+**Prior feature tip green:** `11d1a03` / `015bd95` (11/11)  
+**Checksum content tip:** `e7edaeb`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
 This document separates **release-scoped complete** work from **honest residuals**. Simulated/hermetic evidence is never equated with live hardware verification.
@@ -36,9 +36,9 @@ This document separates **release-scoped complete** work from **honest residuals
 
 | Residual | Why it remains | Risk |
 |----------|----------------|------|
-| Flat `resolver/*.py` monolith + upgrade string-surgery | Out of scope to fully layer in this draft | Medium — future FRs should prefer idempotent helpers |
+| Flat `resolver/*.py` monolith + upgrade string-surgery | Twins: `incident_labels`, `multi_event_sequence`, `resolver_settings_merge`; more remains | Medium |
 | `ui/index.html` vs `ux-overhaul.js` duplication | Mitigated by `scripts/build_ui.py`; legacy surfaces remain | Medium drift |
-| Incident correlator unification beyond façade | Façade is request-local; other correlator modules remain | Medium |
+| Incident correlator unification beyond façade | Lifecycle step 4 → façade; heuristic episode index + other correlators remain | Medium |
 | Hue/Nanoleaf/Tapo/Nuki live adapters | Matrix + runtime observe stubs + catalog UNVERIFIED; no live HTTP yet | Medium |
 | `AiInferenceProvider.recommend` hermetic stubs | Real inference stays in `resolver_ai` transports | Low (documented) |
 | Vector RAG / online retraining | Intentionally off | N/A (policy) |
@@ -62,4 +62,4 @@ This document separates **release-scoped complete** work from **honest residuals
 | Physical writes | **Blocked** |
 | Tip CI (prior verified) | Green @ `015bd95` (11/11) — CI-fix + R4/R5 |
 | Tip CI (search rebind / chrome) | Green @ `11d1a03` (11/11) |
-| Tip CI (R6 observe stub collectors) | Pending after this push |
+| Tip CI (R6 observe stub collectors) | Green @ `e7edaeb` (11/11); checksum bind `540aba2` |

@@ -50,13 +50,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 ### Residuals (not claimed production-complete)
 
-1. Flat resolver monolith + upgrade string-surgery sprawl (R1: `incident_labels` extracted; more remains)  
+1. Flat resolver monolith + upgrade string-surgery sprawl (R1: `incident_labels` + `multi_event_sequence` + `resolver_settings_merge` twins; more remains)  
 2. `ui/index.html` ↔ `ux-overhaul.js` duplication — **mitigated**: idempotent `build_ui.py` + marker regression (R2)  
-3. Multiple incident correlators — **mitigated**: façade documented as sole API entrypoint (R3); engine singleton legacy-only  
+3. Multiple incident correlators — **mitigated**: façade API entrypoint + lifecycle step 4 owner (R3); heuristic episode index legacy  
 4. Hue/Nanoleaf/Tapo/Nuki dedicated **live** adapters — matrix + `production_adapter_runtime` observe stubs + catalog rows honest (R6); live HTTP adapters still residual 
 5. `AiInferenceProvider.recommend` hermetic stubs — **mitigated** (R5 landed)  
 6. Live hardware / NUC acceptance (blocked by freeze)  
-7. Assistant/twin/control-plane HTTP contracts — **mitigated**: `/control-plane-brief` + route contract tests (R7)  
+7. Assistant/twin/control-plane HTTP contracts — **mitigated**: routes + `patch_agent` contract tests (R7)  
 8. Chrome/nav races — **mitigated**: SIDEBAR from NAV_GROUPS + single enhanceSearch guard (R8)
 
 ## Status legend
@@ -75,7 +75,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Epic | Title | Status | Primary surfaces | Tests / evidence | Notes / residuals |
 |------|-------|--------|------------------|------------------|-------------------|
-| FR-01 | Architecture & clean code | `partial` | audit, migration framework, contracts | `test_migration_framework.py`, `test_jarvis_api_contracts.py` | Monolith + upgrade sprawl residual |
+| FR-01 | Architecture & clean code | `partial` | audit, migration framework, contracts | `test_migration_framework.py`, `test_resolver_settings_merge.py` | Monolith residual; settings merge twin landed |
 | FR-02 | Complete JARVIS UI redesign | `partial` | `ux-overhaul.js` live overlay | Playwright E2E (CI required), mock discovery | Index duplication residual |
 | FR-03 | Authentication & onboarding | `partial` | auth + Origin port-exact + Sec-Fetch-Site | auth + Playwright | Residual: deeper IdP polish only |
 | FR-04 | Intelligent incident management | `partial` | explanations + correlator façade | facade + BUG-FR-012 tests | Deeper correlator unify residual |
@@ -122,6 +122,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Residual follow-up after tip green @ `e7edaeb`: R1 `resolver_settings_merge` twin; R3 lifecycle step 4 → `correlate_open_incidents`; R7 `patch_agent` brief-route contract; UI acceptance remains sibling fork.
+- 2026-12-13: Tip CI green @ `e7edaeb` (11/11); checksum bind @ `540aba2`. Continue software residuals on draft #19 only; no merge/NUC.
 - 2026-12-13: R6 follow-up — `collect_smart_home_observe_stub` wired for hue/nanoleaf/tapo/nuki (+ aliases); device_catalog UNVERIFIED rows; observed rows copy adapter_status; no live HTTP / NUC.
 - 2026-12-13: Tip CI green @ `11d1a03` (11/11) after Playwright search rebind (`835d94a`) + chrome skip; UI/UX acceptance screenshots owned by sibling fork.
 - 2026-12-13: Residual batch R1/R2/R3/R6/R7/R8 on draft #19 after tip green @ `015bd95` (incident_labels extract, build_ui idempotence, correlator entrypoint, smart-home observe_stub honesty, control-plane-brief route, nav dedupe).

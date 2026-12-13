@@ -104,6 +104,15 @@ class Phase37LifecycleTests(unittest.TestCase):
         self.assertTrue(snap["ok"])
         self.assertFalse(snap["parallel_engine"])
         self.assertFalse(snap["bypasses_safety"])
+        # R3: step 4 owner is the request-local façade entrypoint.
+        step4 = next(s for s in snap["steps"] if s["id"] == "incident_correlation")
+        self.assertEqual(
+            step4["owner_module"],
+            "resolver.application.use_cases.incident_correlation_facade",
+        )
+        self.assertEqual(step4["owner_symbol"], "correlate_open_incidents")
+        self.assertIn("correlate_open_incidents", snap["correlation_api_entrypoint"])
+
 
     def test_missing_owner_is_detected(self):
         from resolver.architecture.remediation_lifecycle import LifecycleStep, REMEDIATION_LIFECYCLE_STEPS

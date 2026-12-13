@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import unittest
 from pathlib import Path
 
@@ -32,6 +33,51 @@ class FrRouteContractTests(unittest.TestCase):
         self.assertIn("ready_snapshot", upgrade)
         self.assertIn("question_required", mock)
         self.assertIn("evidence_authority", mock)
+
+    def test_patch_agent_wires_brief_routes_with_auth_gates(self):
+        """R7 residual: patch_agent injects brief routes behind admin auth."""
+        spec = importlib.util.spec_from_file_location(
+            "upgrade_v238_fr_routes", ROOT / "upgrades" / "upgrade-infraops-v238.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # Anchors must match v238 surgery: public GET list, admin POST gate, /budget hooks.
+        agent = (
+            "class Handler(BaseHTTPRequestHandler):\n"
+            "    def respond(self,status,data,ctype='application/json'):\n"
+            "        self.send_response(status);self.send_header('Content-Type',ctype);"
+            "self.send_header('Cache-Control','no-store');"
+            "self.send_header('X-Content-Type-Options','nosniff');"
+            "self.end_headers();self.wfile.write(data.encode())\n"
+            "    def application_admin_authorized(self):\n"
+            "        import hmac\n"
+            "        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
+            "        supplied=self.headers.get_all('Authorization') or []\n"
+            "        return self.valid() and len(admin)>=32 and len(supplied)==1 and "
+            "hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())\n"
+            "    def do_GET(self):\n"
+            "        public=self.path in ('/health','/health/inventory','/offline.html',"
+            "'/manifest.webmanifest','/sw.js','/ui-icon.svg') or self.path.split('?',1)[0]=='/'\n"
+            "        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))\n"
+            "        pass\n"
+            "    def do_POST(self):\n"
+            "        if not self.application_admin_authorized():\n"
+            "            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')\n"
+            "        if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))\n"
+            "HTML = \"<html>old</html>\"\n"
+            '{"status":"ok","version":"2.37"}\n'
+        )
+        patched = mod.patch_agent(agent)
+        # Assert route handlers (not UI string coincidences) via unique code markers.
+        self.assertIn("if self.path.split('?',1)[0]=='/infrastructure-assistant':", patched)
+        self.assertIn("if self.path.split('?',1)[0]=='/digital-twin-brief':", patched)
+        self.assertIn("if self.path.split('?',1)[0]=='/control-plane-brief':", patched)
+        self.assertIn("if self.path=='/infrastructure-assistant':", patched)
+        self.assertIn("question_required", patched)
+        self.assertIn("evidence_authority='server'", patched)
+        self.assertIn("physical_writes", patched)
+        self.assertIn("control_plane_brief(", patched)
+        self.assertIn("twin_brief(", patched)
 
     def test_control_plane_brief_never_authorizes_repairs(self):
         out = control_plane_brief(ready={"unified_stop_active": True})
