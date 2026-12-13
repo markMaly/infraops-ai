@@ -18,22 +18,29 @@ class CapacityPredictionsUseCaseTests(unittest.TestCase):
         self.assertEqual(payload["forecasts"], [])
 
     def test_normalizes_snapshot_rows(self):
+        now = 1_700_000_000.0
         rows = [
             {
                 "id": "qnap-volume1",
+                "kind": "disk_used_percent",
+                "observed": now - 60,
                 "forecast": {"status": "projected_threshold"},
                 "confidence": 0.71,
                 "evidence": "trend",
+                "source": "capacity_forecasts",
             }
         ]
         with mock.patch(
             "resolver.application.use_cases.capacity_predictions._load_capacity_snapshot",
             return_value=lambda database, now=None: rows,
         ):
-            payload = capacity_predictions_report("db.sqlite", enabled=True)
+            payload = capacity_predictions_report("db.sqlite", enabled=True, now=now)
         self.assertEqual(len(payload["forecasts"]), 1)
         self.assertEqual(payload["forecasts"][0]["title"], "qnap-volume1")
         self.assertEqual(payload["forecasts"][0]["confidence"], 0.71)
+        self.assertEqual(payload["forecasts"][0]["metric_type"], "disk_used_percent")
+        self.assertEqual(payload["forecasts"][0]["freshness"], "fresh")
+        self.assertEqual(payload["forecasts"][0]["forecast_status"], "projected_threshold")
 
 
 if __name__ == "__main__":

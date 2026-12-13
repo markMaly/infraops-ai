@@ -59,6 +59,39 @@ class KnowledgeVersioningTests(unittest.TestCase):
                 entries=[{"kind": "verified_success", "verified": False, "payload": {}}],
             )
 
+    def test_historical_versions_keep_shared_entry_ids(self):
+        first = publish_knowledge_version(
+            self.db,
+            summary="v1",
+            entries=[
+                {
+                    "entry_id": "same",
+                    "kind": "verified_success",
+                    "verified": True,
+                    "payload": {"n": 1},
+                }
+            ],
+            now=10.0,
+        )
+        second = publish_knowledge_version(
+            self.db,
+            summary="v2",
+            entries=[
+                {
+                    "entry_id": "same",
+                    "kind": "verified_success",
+                    "verified": True,
+                    "payload": {"n": 2},
+                }
+            ],
+            parent_version=first["version_id"],
+            now=20.0,
+        )
+        snap = knowledge_snapshot(self.db, version_id=first["version_id"])
+        self.assertEqual(snap["entries"][0]["payload"]["n"], 1)
+        snap2 = knowledge_snapshot(self.db, version_id=second["version_id"])
+        self.assertEqual(snap2["entries"][0]["payload"]["n"], 2)
+
     def test_learning_policy_and_feedback_audit_flags(self):
         policy = learning_policy()
         self.assertFalse(policy["automatic_retraining"])

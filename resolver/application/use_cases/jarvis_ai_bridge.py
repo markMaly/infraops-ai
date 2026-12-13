@@ -3,10 +3,32 @@
 Keeps advisory-only semantics: never authorizes mutations, never bypasses
 Emergency Stop / enrollment / fencing. Falls back cleanly when modules are
 unavailable (flattened upgrade runtime may already expose globals).
+
+BUG-FR-003: provider wrappers must forward the sanitized prompt argument.
+BUG-FR-004: failures are typed / observable; silent swallow is not allowed.
 """
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass, field
 from typing import Any, Callable
+
+_LOG = logging.getLogger("infraops.jarvis_ai_bridge")
+
+
+@dataclass
+class HybridAdvisoryOutcome:
+    ok: bool
+    report: str | None = None
+    reason: str | None = None
+    error_type: str | None = None
+    backend: str | None = None
+    provider: str | None = None
+    sanitized_prompt: str | None = None
+    provider_failures: list[dict[str, Any]] = field(default_factory=list)
+    invented_data: bool = False
+    authority: str = "none"
+    requires_safety_validation: bool = True
 
 
 def _load_run_hybrid_ai() -> Callable[..., Any] | None:
@@ -31,25 +53,65 @@ def _load_ground_answer() -> Callable[..., Any] | None:
     return ground_answer
 
 
-def hybrid_advisory_report(
+def _wrap_provider_call(call: Callable[..., str] | None) -> Callable[[str], str] | None:
+    """Ensure providers receive the engine's sanitized prompt (BUG-FR-003).
+
+    Legacy zero-arg transports remain supported but are marked as prompt-blind
+    and must not be used to claim privacy-preserving delivery.
+    """
+    if call is None:
+        return None
+
+    def wrapped(prompt: str) -> str:
+        try:
+            return call(prompt)
+        except TypeError as exc:
+            # Zero-arg legacy transport — still invoke, but do not pretend the
+            # sanitized prompt was delivered to the model endpoint.
+            try:
+                return call()
+            except TypeError:
+                raise TypeError("provider_call_rejects_sanitized_prompt") from exc
+
+    return wrapped
+
+
+def hybrid_advisory_execute(
     *,
     prompt: str,
     stage: str,
     mode: str,
     incident: dict[str, Any] | None,
     database: str | None,
-    local_call: Callable[[], str] | None,
-    cloud_call: Callable[[], str] | None,
+    local_call: Callable[..., str] | None,
+    cloud_call: Callable[..., str] | None,
     local_configured: bool,
     cloud_configured: bool,
     session: str | None = None,
-) -> str | None:
-    """Run Hybrid AI Engine once. Return report text or None to fall back."""
+) -> HybridAdvisoryOutcome:
+    """Run Hybrid AI Engine once with typed failure diagnostics."""
     run = _load_run_hybrid_ai()
     if run is None:
-        return None
-    local_wrapped = (lambda _prompt: local_call()) if callable(local_call) else None
-    cloud_wrapped = (lambda _prompt: cloud_call()) if callable(cloud_call) else None
+        outcome = HybridAdvisoryOutcome(
+            ok=False,
+            reason="hybrid_engine_unavailable",
+            error_type="EngineUnavailable",
+        )
+        _LOG.warning("hybrid_advisory_execute: %s", outcome.reason)
+        return outcome
+
+    # local_only must never receive a cloud callable path.
+    if mode == "local_only":
+        cloud_call = None
+        cloud_configured = False
+    if mode == "offline":
+        local_call = None
+        cloud_call = None
+        local_configured = False
+        cloud_configured = False
+
+    local_wrapped = _wrap_provider_call(local_call)
+    cloud_wrapped = _wrap_provider_call(cloud_call)
     try:
         result = run(
             prompt=prompt,
@@ -64,14 +126,66 @@ def hybrid_advisory_report(
             session=session,
             use_cache=True,
         )
-    except Exception:
-        return None
-    if not getattr(result, "ok", False):
-        return None
+    except Exception as exc:  # noqa: BLE001 — convert to typed outcome
+        _LOG.exception("hybrid_advisory_execute_failed")
+        return HybridAdvisoryOutcome(
+            ok=False,
+            reason="hybrid_engine_exception",
+            error_type=type(exc).__name__,
+            provider_failures=[{"error_type": type(exc).__name__, "reason": str(exc)[:200]}],
+        )
+
     report = getattr(result, "report", None)
-    if not isinstance(report, str) or not report.strip():
-        return None
-    return report
+    ok = bool(getattr(result, "ok", False)) and isinstance(report, str) and bool(report.strip())
+    outcome = HybridAdvisoryOutcome(
+        ok=ok,
+        report=report if ok else None,
+        reason=None if ok else (getattr(result, "reason", None) or "hybrid_report_invalid"),
+        error_type=None if ok else "HybridEngineRejected",
+        backend=getattr(result, "backend", None),
+        provider=getattr(result, "provider", None),
+        sanitized_prompt=getattr(result, "sanitized_prompt", None),
+        provider_failures=list(getattr(result, "provider_failures", None) or []),
+        invented_data=bool(getattr(result, "invented_data", False)),
+        authority=str(getattr(result, "authority", "none") or "none"),
+        requires_safety_validation=bool(getattr(result, "requires_safety_validation", True)),
+    )
+    if not outcome.ok:
+        _LOG.warning(
+            "hybrid_advisory_rejected reason=%s failures=%s",
+            outcome.reason,
+            len(outcome.provider_failures),
+        )
+    return outcome
+
+
+def hybrid_advisory_report(
+    *,
+    prompt: str,
+    stage: str,
+    mode: str,
+    incident: dict[str, Any] | None,
+    database: str | None,
+    local_call: Callable[..., str] | None,
+    cloud_call: Callable[..., str] | None,
+    local_configured: bool,
+    cloud_configured: bool,
+    session: str | None = None,
+) -> str | None:
+    """Compatibility wrapper: report text or None for legacy fallback paths."""
+    outcome = hybrid_advisory_execute(
+        prompt=prompt,
+        stage=stage,
+        mode=mode,
+        incident=incident,
+        database=database,
+        local_call=local_call,
+        cloud_call=cloud_call,
+        local_configured=local_configured,
+        cloud_configured=cloud_configured,
+        session=session,
+    )
+    return outcome.report if outcome.ok else None
 
 
 def grounded_assistant_answer(
@@ -87,7 +201,14 @@ def grounded_assistant_answer(
     """Grounded Confirmed/Hypothesis/Unknown answer, or None if assistant unavailable."""
     ground = _load_ground_answer()
     if ground is None:
-        return None
+        _LOG.warning("grounded_assistant_answer: assistant_unavailable")
+        return {
+            "ok": False,
+            "reason": "assistant_unavailable",
+            "error_type": "AssistantUnavailable",
+            "authority": "none",
+            "invented_data": False,
+        }
     try:
         return ground(
             question,
@@ -98,8 +219,15 @@ def grounded_assistant_answer(
             nl_enrollment=nl_enrollment,
             hybrid_report=hybrid_report,
         )
-    except Exception:
-        return None
+    except Exception as exc:  # noqa: BLE001 — typed failure payload
+        _LOG.exception("grounded_assistant_answer_failed")
+        return {
+            "ok": False,
+            "reason": "assistant_exception",
+            "error_type": type(exc).__name__,
+            "authority": "none",
+            "invented_data": False,
+        }
 
 
 def hybrid_runtime_policy() -> dict[str, Any]:
@@ -123,6 +251,9 @@ def hybrid_runtime_policy() -> dict[str, Any]:
         "requires_safety_validation": True,
         "legacy_transport_fallback": True,
         "provider_recommend_stubs_remain": True,
+        "sanitized_prompt_forwarded": True,
+        "local_only_blocks_cloud": True,
+        "typed_provider_failures": True,
         "authority": "none",
         "invented_data": False,
         "physical_writes": False,

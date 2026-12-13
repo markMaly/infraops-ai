@@ -1,11 +1,129 @@
-"""FR-12 — daily infrastructure briefing from existing evidence packs."""
+"""FR-12 — daily infrastructure briefing from existing evidence packs.
+
+BUG-FR-008: overnight windows are timezone-aware (Europe/Bratislava) including DST.
+"""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 
 from resolver.application.use_cases.control_plane_brief import control_plane_brief
 from resolver.application.use_cases.incident_explanations import explain_incidents
 from resolver.application.use_cases.wan_policy_brief import wan_policy_brief
+
+DEFAULT_TZ = "Europe/Bratislava"
+
+
+class _EuropeBratislavaFallback(tzinfo):
+    """EU DST rules for Europe/Bratislava when system/zoneinfo tzdata is absent.
+
+    Uses local wall-clock transitions (no recursive utcoffset calls):
+    last Sunday of March 02:00 → CEST; last Sunday of October 03:00 → CET.
+    """
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return timedelta(hours=1)
+        return timedelta(hours=2) if self._is_dst(dt) else timedelta(hours=1)
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return timedelta(0)
+        return timedelta(hours=1) if self._is_dst(dt) else timedelta(0)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "CEST" if self.dst(dt) else "CET"
+
+    @staticmethod
+    def _last_sunday(year: int, month: int) -> datetime:
+        day = 31
+        while day >= 1:
+            candidate = datetime(year, month, day)
+            if candidate.weekday() == 6:
+                return candidate
+            day -= 1
+        raise ValueError("no_sunday")
+
+    def _is_dst(self, dt: datetime) -> bool:
+        wall = dt.replace(tzinfo=None)
+        start = self._last_sunday(wall.year, 3).replace(hour=2, minute=0, second=0, microsecond=0)
+        end = self._last_sunday(wall.year, 10).replace(hour=3, minute=0, second=0, microsecond=0)
+        return start <= wall < end
+
+
+def resolve_timezone(tz_name: str = DEFAULT_TZ) -> tzinfo:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(tz_name)
+    except Exception:
+        if tz_name in (DEFAULT_TZ, "Europe/Bratislava", "CET", "CEST"):
+            return _EuropeBratislavaFallback()
+        raise
+
+
+def overnight_window(
+    *,
+    now: float | None = None,
+    tz_name: str = DEFAULT_TZ,
+    start_hour: int = 18,
+    end_hour: int = 8,
+) -> dict[str, Any]:
+    """Return the local overnight window ending at today's `end_hour`.
+
+    Example (Europe/Bratislava): yesterday 18:00 → today 08:00, DST-safe.
+    Before end_hour the same window is still "current overnight".
+    """
+    if not (0 <= start_hour <= 23 and 0 <= end_hour <= 23 and start_hour != end_hour):
+        raise ValueError("invalid_overnight_hours")
+    tz = resolve_timezone(tz_name)
+    if now is None:
+        local_now = datetime.now(tz)
+    else:
+        local_now = datetime.fromtimestamp(now, tz=timezone.utc).astimezone(tz)
+
+    end_local = local_now.replace(hour=end_hour, minute=0, second=0, microsecond=0)
+    if local_now < end_local:
+        # Before end_hour: overnight still ending at today's end_hour.
+        pass
+    # After end_hour: last completed overnight ended at today's end_hour.
+    start_local = (end_local - timedelta(days=1)).replace(
+        hour=start_hour, minute=0, second=0, microsecond=0
+    )
+    return {
+        "timezone": tz_name,
+        "start_local": start_local.isoformat(),
+        "end_local": end_local.isoformat(),
+        "start_unix": start_local.timestamp(),
+        "end_unix": end_local.timestamp(),
+        "dst_active_start": bool(start_local.dst()),
+        "dst_active_end": bool(end_local.dst()),
+    }
+
+
+def _in_window(ts: float | None, window: dict[str, Any]) -> bool:
+    if type(ts) not in (int, float):
+        return False
+    return window["start_unix"] <= float(ts) <= window["end_unix"]
+
+
+def _incident_timestamp(incident: dict[str, Any]) -> float | None:
+    for key in ("observed", "created", "updated", "started", "opened_at"):
+        value = incident.get(key)
+        if type(value) in (int, float):
+            return float(value)
+    event = incident.get("event")
+    if isinstance(event, dict):
+        for key in ("startsAt", "updated", "observed"):
+            value = event.get(key)
+            if type(value) in (int, float):
+                return float(value)
+            if isinstance(value, str):
+                try:
+                    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    continue
+    return None
 
 
 def daily_infrastructure_briefing(
@@ -16,26 +134,82 @@ def daily_infrastructure_briefing(
     resolver: dict | None = None,
     platform: dict | None = None,
     question: str = "What happened overnight?",
+    now: float | None = None,
+    tz_name: str = DEFAULT_TZ,
+    wan_enrollment: list | None = None,
+    multiwan_snapshot: dict | None = None,
+    repairs: list | None = None,
 ) -> dict[str, Any]:
-    incident_block = explain_incidents(incidents)
-    wan_block = wan_policy_brief(probes=wan)
+    window = overnight_window(now=now, tz_name=tz_name)
+    all_incidents = [i for i in (incidents or []) if isinstance(i, dict)]
+    overnight_incidents = []
+    unresolved = []
+    for incident in all_incidents:
+        state = str(incident.get("state") or "").lower()
+        if state not in ("resolved", "test", "closed"):
+            unresolved.append(incident)
+        ts = _incident_timestamp(incident)
+        if ts is None or _in_window(ts, window):
+            # Missing timestamps stay in overnight candidate set as unknown timing.
+            overnight_incidents.append(incident)
+
+    incident_block = explain_incidents(overnight_incidents)
+    wan_block = wan_policy_brief(
+        probes=wan,
+        enrollment=wan_enrollment,
+        multiwan_snapshot=multiwan_snapshot,
+    )
     control_block = control_plane_brief(ready=ready, resolver=resolver, platform=platform)
+
+    completed_repairs: list[dict[str, Any]] = []
+    for repair in repairs or []:
+        if not isinstance(repair, dict):
+            continue
+        outcome = str(repair.get("outcome") or repair.get("status") or "").lower()
+        ts = repair.get("observed") or repair.get("completed") or repair.get("created")
+        if outcome in ("verified", "verified_repair", "resolved", "success") and (
+            ts is None or _in_window(ts if type(ts) in (int, float) else None, window)
+        ):
+            completed_repairs.append(repair)
+
     lines = [
         f"Briefing: {question}",
+        f"Window ({window['timezone']}): {window['start_local']} → {window['end_local']}",
         "Confirmed / hypothesis / unknown claims below are evidence-bound only.",
     ]
     if incident_block.get("ok"):
-        lines.append(f"Incidents explained: {incident_block.get('count', 0)}")
+        lines.append(f"Overnight incidents explained: {incident_block.get('count', 0)}")
     else:
         lines.append(f"Incidents: {incident_block.get('reason', 'unavailable')}")
+    lines.append(f"Unresolved problems (open): {len(unresolved)}")
+    lines.append(f"Completed repairs in window: {len(completed_repairs)}")
+    if wan_block.get("active_wan"):
+        lines.append(f"Active WAN: {wan_block['active_wan']}")
+    else:
+        lines.append("Active WAN: unknown")
+
     return {
         "ok": True,
         "question": question,
         "answer": "\n".join(lines),
+        "window": window,
         "incidents": incident_block,
+        "overnight_incident_count": len(overnight_incidents),
+        "unresolved_problems": [
+            {
+                "id": i.get("id"),
+                "state": i.get("state"),
+                "summary": (i.get("event") or {}).get("labels", {}).get("alertname")
+                if isinstance(i.get("event"), dict)
+                else i.get("summary"),
+            }
+            for i in unresolved[:50]
+        ],
+        "completed_repairs": completed_repairs[:50],
         "wan": wan_block,
         "control_plane": control_block,
         "authority": "none",
         "invented_data": False,
         "requires_safety_validation": True,
+        "timezone": tz_name,
     }

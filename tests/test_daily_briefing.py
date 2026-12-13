@@ -24,16 +24,22 @@ class DailyBriefingTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertFalse(out["invented_data"])
         self.assertEqual(out["authority"], "none")
-        self.assertIn("Incidents explained", out["answer"])
+        self.assertIn("incidents explained", out["answer"].lower())
         self.assertTrue(out["incidents"]["ok"])
         self.assertTrue(out["wan"]["ok"])
         self.assertTrue(out["control_plane"]["ok"])
+        self.assertEqual(out["timezone"], "Europe/Bratislava")
+        self.assertIn("window", out)
 
     def test_missing_surfaces_stay_honest(self):
         out = daily_infrastructure_briefing()
         self.assertTrue(out["ok"])
         self.assertFalse(out["invented_data"])
-        self.assertIn("unavailable", out["answer"].lower())
+        answer = out["answer"].lower()
+        self.assertTrue(
+            "unknown" in answer or "unavailable" in answer,
+            msg=answer,
+        )
 
 
 if __name__ == "__main__":

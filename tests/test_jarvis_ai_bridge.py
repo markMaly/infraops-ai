@@ -7,6 +7,7 @@ from unittest import mock
 
 from resolver.application.use_cases.jarvis_ai_bridge import (
     grounded_assistant_answer,
+    hybrid_advisory_execute,
     hybrid_advisory_report,
     hybrid_runtime_policy,
 )
@@ -39,6 +40,32 @@ class JarvisAiBridgeTests(unittest.TestCase):
         )
         self.assertIsInstance(report, str)
         self.assertIn("WAN", report)
+
+    def test_hybrid_advisory_forwards_sanitized_prompt(self):
+        seen = {}
+
+        def cloud(prompt: str) -> str:
+            seen["prompt"] = prompt
+            return (
+                "Diagnostika: observed WAN latency on enrolled probe; "
+                "no mutation authorized here."
+            )
+
+        outcome = hybrid_advisory_execute(
+            prompt="Diagnostika: api_key=SHOULD_NOT_LEAK_TO_PROVIDER for WAN review.",
+            stage="analysis",
+            mode="cloud_only",
+            incident={"labels": {"alertname": "WANLatencyHigh"}},
+            database=self.db,
+            local_call=None,
+            cloud_call=cloud,
+            local_configured=False,
+            cloud_configured=True,
+        )
+        self.assertTrue(outcome.ok)
+        self.assertIn("prompt", seen)
+        self.assertNotIn("SHOULD_NOT_LEAK_TO_PROVIDER", seen["prompt"])
+        self.assertEqual(outcome.sanitized_prompt, seen["prompt"])
 
     def test_hybrid_advisory_falls_back_when_engine_missing(self):
         with mock.patch(
@@ -81,6 +108,9 @@ class JarvisAiBridgeTests(unittest.TestCase):
         self.assertTrue(policy["cloud_only_without_gpu_supported"])
         self.assertTrue(policy["legacy_transport_fallback"])
         self.assertTrue(policy["provider_recommend_stubs_remain"])
+        self.assertTrue(policy["sanitized_prompt_forwarded"])
+        self.assertTrue(policy["local_only_blocks_cloud"])
+        self.assertTrue(policy["typed_provider_failures"])
         self.assertEqual(policy["authority"], "none")
 
 

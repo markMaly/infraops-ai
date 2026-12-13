@@ -54,6 +54,19 @@ CREATE TABLE IF NOT EXISTS hybrid_ai_token_usage (
   prompt_tokens INTEGER NOT NULL,
   completion_tokens INTEGER NOT NULL,
   estimated_usd REAL NOT NULL,
+  created REAL NOT NULL,
+  estimated INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ok'
+)
+"""
+DIAGNOSTICS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hybrid_ai_provider_diagnostics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT,
+  backend TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  error_type TEXT NOT NULL,
+  reason TEXT NOT NULL,
   created REAL NOT NULL
 )
 """
@@ -65,6 +78,46 @@ _TOKEN_USD = {
     "null": 0.0,
     "deterministic": 0.0,
 }
+
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|bearer)\s*[:=]\s*\S+"),
+    re.compile(r"(?i)\b(authorization)\s*[:=]\s*bearer\s+\S+"),
+    re.compile(r"\bsk-[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+)
+
+
+class HybridAiProviderError(Exception):
+    """Typed provider failure that must remain observable."""
+
+    def __init__(self, backend: str, provider: str, reason: str, *, error_type: str | None = None):
+        self.backend = backend
+        self.provider = provider
+        self.reason = reason
+        self.error_type = error_type or type(self).__name__
+        super().__init__(f"{backend}:{provider}:{reason}")
+
+
+def sanitize_prompt(prompt: str) -> str:
+    """Redact secrets/credentials from prompts before provider transport.
+
+    BUG-FR-003: the sanitized prompt is the only text that may leave the engine.
+    """
+    if not isinstance(prompt, str):
+        raise ValueError("invalid_prompt")
+
+    def _labeled(match: re.Match[str]) -> str:
+        label = match.group(1) if match.lastindex else "secret"
+        return f"{label}=<redacted>"
+
+    cleaned = prompt
+    cleaned = _SECRET_PATTERNS[0].sub(_labeled, cleaned)
+    cleaned = _SECRET_PATTERNS[1].sub(_labeled, cleaned)
+    cleaned = _SECRET_PATTERNS[2].sub("<redacted-secret>", cleaned)
+    cleaned = _SECRET_PATTERNS[3].sub("<redacted-secret>", cleaned)
+    cleaned = _SECRET_PATTERNS[4].sub("<redacted-secret>", cleaned)
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -107,6 +160,10 @@ class HybridAiEngineResult:
     invented_data: bool = False
     authority: str = "none"
     reason: str | None = None
+    sanitized_prompt: str | None = None
+    prompt_sanitized: bool = False
+    provider_failures: list[dict[str, Any]] = field(default_factory=list)
+    usage_estimated: bool = False
 
 
 def detect_gpu_availability(observation: dict | None = None) -> bool | None:
@@ -348,23 +405,69 @@ def record_token_usage(
     prompt_tokens: int,
     completion_tokens: int,
     now: float | None = None,
+    estimated: bool = True,
+    status: str = "ok",
 ) -> float:
     if type(prompt_tokens) is not int or prompt_tokens < 0 or prompt_tokens > 2_000_000:
         raise ValueError("invalid_prompt_tokens")
     if type(completion_tokens) is not int or completion_tokens < 0 or completion_tokens > 2_000_000:
         raise ValueError("invalid_completion_tokens")
-    rate = _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
-    estimated = round((prompt_tokens + completion_tokens) * rate, 8)
+    if status not in ("ok", "failed", "cancelled"):
+        raise ValueError("invalid_usage_status")
+    # Local inference never consumes cloud USD budget.
+    rate = 0.0 if backend == "local" else _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
+    cost = round((prompt_tokens + completion_tokens) * rate, 8)
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db, db:
         db.execute(USAGE_SCHEMA)
         db.execute(
             "INSERT INTO hybrid_ai_token_usage "
-            "(session,backend,provider,prompt_tokens,completion_tokens,estimated_usd,created) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (session, backend, provider, prompt_tokens, completion_tokens, estimated, now),
+            "(session,backend,provider,prompt_tokens,completion_tokens,estimated_usd,created,estimated,status) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                session,
+                backend,
+                provider,
+                prompt_tokens,
+                completion_tokens,
+                cost,
+                now,
+                1 if estimated else 0,
+                status,
+            ),
         )
-    return estimated
+    return cost
+
+
+def record_provider_failure(
+    database: str | None,
+    *,
+    session: str | None,
+    backend: str,
+    provider: str,
+    error_type: str,
+    reason: str,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Persist observable provider diagnostics (BUG-FR-004)."""
+    now = time.time() if now is None else now
+    row = {
+        "backend": backend,
+        "provider": provider,
+        "error_type": error_type,
+        "reason": reason,
+        "created": now,
+    }
+    if not database:
+        return row
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(DIAGNOSTICS_SCHEMA)
+        db.execute(
+            "INSERT INTO hybrid_ai_provider_diagnostics "
+            "(session,backend,provider,error_type,reason,created) VALUES (?,?,?,?,?,?)",
+            (session, backend, provider, error_type, reason, now),
+        )
+    return row
 
 
 def budget_dashboard(
@@ -458,11 +561,17 @@ def run_hybrid_ai(
     monthly_budget: float = 10.0,
     now: float | None = None,
 ) -> HybridAiEngineResult:
-    """Execute one advisory Hybrid AI turn with safety invariants intact."""
+    """Execute one advisory Hybrid AI turn with safety invariants intact.
+
+    BUG-FR-003: providers always receive the sanitized+compressed prompt.
+    local_only never falls back to cloud. Cloud budget exhaustion does not
+    block local inference. Usage is recorded even when caching is disabled.
+    """
     now = time.time() if now is None else now
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 100_000:
         raise ValueError("invalid_prompt")
-    compressed = compress_context(prompt)
+    sanitized = sanitize_prompt(prompt)
+    compressed = compress_context(sanitized)
     selection = select_backends(
         mode=mode,
         stage=stage,
@@ -472,6 +581,12 @@ def run_hybrid_ai(
         cloud_configured=cloud_configured if cloud_configured is not None else bool(cloud_call),
         gpu_observation=gpu_observation,
     )
+    # Hard invariant: local_only / offline never include cloud backends.
+    if selection.mode == "local_only" and "cloud" in selection.backends:
+        raise HybridAiProviderError("cloud", selection.cloud_provider, "local_only_cloud_forbidden")
+    if selection.mode == "offline" and selection.backends:
+        raise HybridAiProviderError("offline", "none", "offline_backends_forbidden")
+
     labels = incident.get("labels") if isinstance(incident, dict) else None
     related = retrieve_incident_knowledge(
         database,
@@ -479,26 +594,24 @@ def run_hybrid_ai(
         (incident or {}).get("fingerprint") if isinstance(incident, dict) else None,
     )
 
+    budget = None
     if database:
         budget = budget_dashboard(
             database, daily_limit=daily_budget, monthly_limit=monthly_budget, now=now
         )
-        if budget.blocked and selection.backends:
-            return HybridAiEngineResult(
-                ok=False,
-                report=None,
-                backend=None,
-                provider=None,
-                selection=selection,
-                evidence_class="hermetic",
-                related_incidents=related,
-                reason="budget_exceeded",
-            )
 
     health = provider_health_snapshot(health_probes)
     callers = {
         "local": (local_call, selection.local_provider, build_local_provider(selection.local_provider)),
         "cloud": (cloud_call, selection.cloud_provider, build_cloud_provider(selection.cloud_provider)),
+    }
+
+    base_kwargs = {
+        "selection": selection,
+        "evidence_class": "hermetic",
+        "related_incidents": related,
+        "sanitized_prompt": compressed,
+        "prompt_sanitized": sanitized != prompt or compressed != prompt,
     }
 
     if not selection.backends:
@@ -507,21 +620,57 @@ def run_hybrid_ai(
             report=None,
             backend=None,
             provider=None,
-            selection=selection,
-            evidence_class="hermetic",
-            related_incidents=related,
             reason="no_available_backend",
+            **base_kwargs,
         )
 
     last_reason = "backend_failed"
+    failures: list[dict[str, Any]] = []
     for backend in selection.backends:
         call, provider_kind, provider_obj = callers[backend]
+        # Cloud USD budget must not block local-only inference.
+        if backend == "cloud" and budget is not None and budget.blocked:
+            last_reason = "budget_exceeded"
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type="BudgetExceeded",
+                    reason="budget_exceeded",
+                    now=now,
+                )
+            )
+            continue
         probe = health["backends"].get(backend) or {}
         if probe.get("status") in ("circuit_open", "unauthorized_endpoint"):
             last_reason = f"{backend}_circuit_open"
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type="CircuitOpen",
+                    reason=last_reason,
+                    now=now,
+                )
+            )
             continue
         if call is None or not provider_allows_transport(provider_kind):
             last_reason = f"{backend}_unavailable"
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type="Unavailable",
+                    reason=last_reason,
+                    now=now,
+                )
+            )
             continue
         cache_key = None
         if use_cache and database:
@@ -529,41 +678,71 @@ def run_hybrid_ai(
             hit = cache_get(database, cache_key, now=now)
             if hit is not None:
                 validation = validate_structured_response(hit, stage=stage)
-                return HybridAiEngineResult(
-                    ok=validation["valid"],
-                    report=hit,
-                    backend=backend,
-                    provider=provider_kind,
-                    selection=selection,
-                    evidence_class="hermetic",
-                    structured=validation.get("artifact"),
-                    cache_hit=True,
-                    related_incidents=related,
-                    reason="cache_hit" if validation["valid"] else validation["reason"],
-                )
+                if not validation["valid"]:
+                    # Treat invalid cached responses as misses.
+                    last_reason = f"cache_invalid:{validation['reason']}"
+                else:
+                    return HybridAiEngineResult(
+                        ok=True,
+                        report=hit,
+                        backend=backend,
+                        provider=provider_kind,
+                        structured=validation.get("artifact"),
+                        cache_hit=True,
+                        reason="cache_hit",
+                        provider_failures=failures,
+                        **base_kwargs,
+                    )
         try:
             report = call(compressed)
-        except Exception as exc:  # noqa: BLE001 — advisory path fail-closed per backend
+        except Exception as exc:  # noqa: BLE001 — typed diagnostic, then next backend
             last_reason = f"{backend}_{type(exc).__name__}"
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type=type(exc).__name__,
+                    reason=last_reason,
+                    now=now,
+                )
+            )
+            if database:
+                prompt_tokens = max(1, len(compressed) // 4)
+                record_token_usage(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=0,
+                    now=now,
+                    estimated=True,
+                    status="failed",
+                )
             continue
         validation = validate_structured_response(report if isinstance(report, str) else "", stage=stage)
         if not validation["valid"]:
             last_reason = validation["reason"]
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type="ValidationError",
+                    reason=last_reason,
+                    now=now,
+                )
+            )
             continue
         # Keep recommendation object for safety assertion surface.
         _ = provider_obj.recommend(incident or {}, knowledge={"related": related})
-        if database and cache_key:
-            cache_put(
-                database,
-                cache_key,
-                mode=selection.mode,
-                stage=stage,
-                response=report,
-                provider=provider_kind,
-                now=now,
-            )
-            prompt_tokens = max(1, len(compressed) // 4)
-            completion_tokens = max(1, len(report) // 4)
+        prompt_tokens = max(1, len(compressed) // 4)
+        completion_tokens = max(1, len(report) // 4)
+        if database:
+            # Always record usage independently of caching (FR-03 / BUG-FR-003).
             record_token_usage(
                 database,
                 session=session,
@@ -572,17 +751,33 @@ def run_hybrid_ai(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 now=now,
+                estimated=True,
+                status="ok",
             )
+            if cache_key:
+                cache_put(
+                    database,
+                    cache_key,
+                    mode=selection.mode,
+                    stage=stage,
+                    response=report,
+                    provider=provider_kind,
+                    now=now,
+                )
         return HybridAiEngineResult(
             ok=True,
             report=report,
             backend=backend,
             provider=provider_kind,
-            selection=selection,
-            evidence_class="hermetic",
             structured=validation.get("artifact"),
             related_incidents=related,
             reason=selection.reason,
+            sanitized_prompt=compressed,
+            prompt_sanitized=True,
+            provider_failures=failures,
+            usage_estimated=True,
+            selection=selection,
+            evidence_class="hermetic",
         )
 
     return HybridAiEngineResult(
@@ -590,10 +785,9 @@ def run_hybrid_ai(
         report=None,
         backend=None,
         provider=None,
-        selection=selection,
-        evidence_class="hermetic",
-        related_incidents=related,
         reason=last_reason,
+        provider_failures=failures,
+        **base_kwargs,
     )
 
 
@@ -657,15 +851,23 @@ def ensure_hybrid_ai_schema(database: str) -> dict[str, Any]:
     with closing(sqlite3.connect(database)) as db, db:
         db.execute(CACHE_SCHEMA)
         db.execute(USAGE_SCHEMA)
+        db.execute(DIAGNOSTICS_SCHEMA)
+        # Best-effort column upgrades for older usage tables.
+        cols = {row[1] for row in db.execute("PRAGMA table_info(hybrid_ai_token_usage)")}
+        if "estimated" not in cols:
+            db.execute("ALTER TABLE hybrid_ai_token_usage ADD COLUMN estimated INTEGER NOT NULL DEFAULT 1")
+        if "status" not in cols:
+            db.execute("ALTER TABLE hybrid_ai_token_usage ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'")
         tables = {
             row[0]
             for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name IN ('hybrid_ai_cache','hybrid_ai_token_usage')"
+                "AND name IN ('hybrid_ai_cache','hybrid_ai_token_usage','hybrid_ai_provider_diagnostics')"
             )
         }
     return {
-        "ok": tables == {"hybrid_ai_cache", "hybrid_ai_token_usage"},
+        "ok": tables
+        == {"hybrid_ai_cache", "hybrid_ai_token_usage", "hybrid_ai_provider_diagnostics"},
         "tables": sorted(tables),
         "authority": "none",
     }

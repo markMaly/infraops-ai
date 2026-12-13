@@ -337,7 +337,17 @@ homePage=async function homePage(root){
  const hybrid=values[8];
  const predictions=values[9];
  const hero=el('header',undefined,'hero');
- hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',values[0]?.status==='ok'?t('operational'):'Application status unavailable.','lede'));
+ // BUG-FR-006: API/agent reachability ≠ infrastructure health ≠ evidence availability.
+ const agentReachable=values[0]!=null&&values[0]?.status==='ok';
+ const agentEvidence=values[0]==null?'missing':(values[0]?.status?'available':'unknown');
+ const infraHealth=(!incidentsOk||values[0]==null)?'unknown'
+  :(critCount>0?'unhealthy':(openCount>0?'degraded':(agentReachable?'healthy':'unknown')));
+ const heroLede=agentEvidence==='missing'
+  ?'Agent health evidence unavailable — infrastructure state unknown.'
+  :(agentReachable
+   ?(infraHealth==='healthy'?t('operational'):(infraHealth==='degraded'?'Agent reachable; infrastructure degraded.':'Agent reachable; infrastructure unhealthy.'))
+   :'Application status unavailable.');
+ hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',heroLede,'lede'));
  const attention=[];
  if(openCount!==null)attention.push(openCount+' incidents');else attention.push('incidents unavailable');
  if(pendingCount!==null)attention.push(pendingCount+' pending');else attention.push('approvals unavailable');
@@ -361,11 +371,16 @@ homePage=async function homePage(root){
   if(action)c.append(button(actionLabel||'Open',action,'primary'));
   return c;
  }
- const healthy=values[0]?.status==='ok';
- const healthAnswer=healthy
-  ?(critCount>0?'Reachable, but critical incidents need review.':(openCount>0?'Reachable with open incidents.':'Yes — agent reachable and no open critical incidents.'))
-  :(values[0]==null?'Unknown — health evidence unavailable.':'No — agent health is not OK.');
- briefing.append(briefCard('Is my infrastructure healthy?',healthAnswer,healthy&&!(critCount>0)?'':'warning',()=>navigate('infrastructure'),'Infrastructure'));
+ const healthAnswer=infraHealth==='unknown'
+  ?(agentEvidence==='missing'
+   ?'Unknown — health evidence unavailable. Agent reachability and infrastructure health are separate.'
+   :'Unknown — incident or agent evidence incomplete; not reported as healthy.')
+  :(infraHealth==='healthy'
+   ?'Yes — agent reachable and no open incidents in evidence.'
+   :(infraHealth==='degraded'
+    ?'Degraded — agent reachable with open incidents (not equivalent to healthy).'
+    :'No — critical incidents indicate unhealthy infrastructure.'));
+ briefing.append(briefCard('Is my infrastructure healthy?',healthAnswer,infraHealth==='healthy'?'':'warning',()=>navigate('infrastructure'),'Infrastructure'));
 
  let broken='Nothing currently listed as broken.';
  if(!incidentsOk)broken='Incident feed unavailable — cannot list broken services.';
@@ -409,7 +424,7 @@ homePage=async function homePage(root){
  root.append(briefing);
 
  const grid=el('div',undefined,'widget-grid');
- grid.append(metricCard('Infrastructure health',values[0]?.status==='ok'?'Operational':'Unavailable',{hint:'Agent reachability',tone:values[0]?.status==='ok'?'success':'error',action:()=>navigate('infrastructure'),actionLabel:'Infrastructure'}));
+ grid.append(metricCard('Infrastructure health',infraHealth==='healthy'?'Healthy':(infraHealth==='degraded'?'Degraded':(infraHealth==='unhealthy'?'Unhealthy':'Unknown')),{hint:'Separated from agent API status ('+(agentReachable?'reachable':'unreachable')+')',tone:infraHealth==='healthy'?'success':(infraHealth==='unknown'?'':'error'),action:()=>navigate('infrastructure'),actionLabel:'Infrastructure'}));
  grid.append(metricCard('Active incidents',metricOrUnavailable(incidentsOk,openCount),{action:()=>navigate('incidents'),actionLabel:'Open incidents'}));
  grid.append(metricCard('Critical incidents',metricOrUnavailable(incidentsOk,critCount),{hint:'Severity critical / fatal / P1 only'}));
  {
