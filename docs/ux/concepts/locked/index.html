@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="sk" data-concept="locked-hybrid" data-state="healthy">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<title>JARVIS — Personal Intelligence Center (locked concept)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+<style>
+:root {
+  --bg: #0b0e14;
+  --bg-elev: #121722;
+  --card: #161c28;
+  --card-2: #1a2230;
+  --ink: #eef2f8;
+  --muted: #8b97ab;
+  --line: #243044;
+  --blue: #3b82f6;
+  --blue-soft: rgba(59,130,246,.16);
+  --ai: #8b5cf6;
+  --ai-soft: rgba(139,92,246,.18);
+  --ok: #22c55e;
+  --ok-soft: rgba(34,197,94,.14);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245,158,11,.14);
+  --crit: #ef4444;
+  --crit-soft: rgba(239,68,68,.14);
+  --radius: 16px;
+  --nav-h: 64px;
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --font: "Source Sans 3", system-ui, sans-serif;
+  --display: "Outfit", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  color: var(--ink);
+  background:
+    radial-gradient(900px 420px at 50% -10%, rgba(59,130,246,.10), transparent 55%),
+    var(--bg);
+  padding-bottom: calc(var(--nav-h) + var(--safe-b) + 72px);
+}
+button, input { font: inherit; color: inherit; }
+.demo-badge {
+  position: fixed; top: 10px; right: 10px; z-index: 60;
+  background: #fff; color: #111; font-size: 10px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase;
+  padding: 4px 8px; border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.35);
+}
+.synth {
+  background: #152018; color: #b7e0c4; text-align: center;
+  font-size: 11px; letter-spacing: .05em; text-transform: uppercase;
+  padding: 7px 12px; border-bottom: 1px solid #243a2c;
+}
+.app { max-width: 430px; margin: 0 auto; padding: 14px 16px 24px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: linear-gradient(145deg, #3b82f6, #1d4ed8);
+  display: grid; place-items: center; font-weight: 700; font-size: 14px;
+  box-shadow: 0 0 0 3px rgba(59,130,246,.2);
+}
+.brand h1 { margin: 0; font-family: var(--display); font-size: 1.05rem; letter-spacing: -.02em; }
+.brand p { margin: 0; color: var(--muted); font-size: .75rem; }
+.top-actions { display: flex; gap: 8px; align-items: center; }
+.icon-round {
+  width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line);
+  background: var(--card); display: grid; place-items: center; cursor: pointer;
+}
+.avatar {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: linear-gradient(145deg, #334155, #1e293b);
+  display: grid; place-items: center; font-weight: 700; font-size: 12px;
+  border: 1px solid var(--line);
+}
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.chip-btn {
+  border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  border-radius: 999px; padding: 7px 12px; font-size: .85rem; cursor: pointer;
+}
+.greeting { margin: 18px 0 14px; }
+.greeting h2 {
+  margin: 0 0 4px; font-family: var(--display); font-size: 1.75rem;
+  letter-spacing: -.03em; font-weight: 700;
+}
+.greeting p { margin: 0; color: var(--muted); }
+.health {
+  border: 1px solid rgba(34,197,94,.35);
+  background: linear-gradient(180deg, rgba(34,197,94,.12), rgba(34,197,94,.04));
+  border-radius: var(--radius); padding: 14px 14px 12px; margin-bottom: 12px;
+}
+.health h3 { margin: 0 0 4px; font-size: 1.05rem; display: flex; gap: 8px; align-items: center; }
+.health .sub { color: #86efac; font-size: .9rem; margin-bottom: 12px; }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.metric { text-align: center; }
+.metric .v { color: var(--ok); font-weight: 700; font-size: 1.05rem; }
+.metric .l { color: var(--muted); font-size: .72rem; margin-top: 2px; }
+.sites { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px; }
+.site {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px;
+}
+.site .name { font-weight: 700; }
+.site .kind { color: var(--muted); font-size: .8rem; margin: 2px 0 8px; }
+.site .st { color: var(--ok); font-size: .85rem; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.site .st i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.section-title {
+  display: flex; align-items: center; gap: 8px;
+  font-family: var(--display); font-weight: 650; margin: 0 0 10px; font-size: 1rem;
+}
+.section-title .spark { color: var(--ai); }
+.ai-stack { display: grid; gap: 10px; margin-bottom: 18px; }
+.brief {
+  background: linear-gradient(160deg, #1a2744, #141c2e);
+  border: 1px solid #2a3b5c; border-radius: 14px; padding: 14px;
+}
+.brief .k { color: #93c5fd; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
+.brief strong { display: block; margin-bottom: 6px; }
+.brief p { margin: 0 0 10px; color: #c7d2e5; font-size: .92rem; line-height: 1.45; }
+.linkish { background: none; border: 0; color: #93c5fd; padding: 0; cursor: pointer; font-weight: 600; }
+.prevent {
+  background: linear-gradient(160deg, #2a2416, #1a170f);
+  border: 1px solid #4a3b1d; border-radius: 14px; padding: 14px;
+}
+.prevent .k { color: #fbbf24; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
+.prevent p { margin: 0 0 12px; color: #e7d9b5; font-size: .92rem; line-height: 1.45; }
+.btn {
+  border: 0; border-radius: 999px; padding: 9px 14px; cursor: pointer; font-weight: 650;
+}
+.btn.ai { background: var(--ai); color: #fff; }
+.btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--ink); }
+.tiles {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px;
+}
+.tile {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 16px 12px; text-align: center; cursor: pointer;
+}
+.tile .ic { font-size: 1.25rem; margin-bottom: 6px; }
+.tile .lb { font-weight: 650; font-size: .92rem; }
+.ask {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--nav-h) + var(--safe-b) + 10px);
+  width: min(398px, calc(100% - 24px)); z-index: 45;
+  display: flex; gap: 8px; align-items: center;
+  background: var(--card-2); border: 1px solid var(--line); border-radius: 999px;
+  padding: 8px 8px 8px 14px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.35);
+}
+.ask .spark { color: var(--ai); }
+.ask input {
+  flex: 1; border: 0; background: transparent; outline: none; color: var(--ink);
+}
+.ask button {
+  width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--blue); color: #fff; cursor: pointer;
+}
+.bottom-nav {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+  height: calc(var(--nav-h) + var(--safe-b));
+  padding: 6px 10px var(--safe-b);
+  display: grid; grid-template-columns: repeat(5, 1fr);
+  background: rgba(11,14,20,.92); backdrop-filter: blur(16px);
+  border-top: 1px solid var(--line);
+}
+.bottom-nav button {
+  border: 0; background: transparent; color: var(--muted); font-size: 11px;
+  display: grid; place-items: center; gap: 2px; cursor: pointer;
+}
+.bottom-nav button[aria-current="page"] { color: var(--blue); font-weight: 700; }
+.bottom-nav .ic { font-size: 16px; line-height: 1; }
+.panel { display: none; animation: rise .35s ease both; }
+.panel.active { display: block; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px);} to { opacity: 1; transform: none;} }
+.seg {
+  display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 10px 0 14px;
+}
+.seg button { border: 0; background: transparent; padding: 7px 11px; cursor: pointer; font-size: .8rem; }
+.seg button[aria-pressed="true"] { background: var(--blue-soft); color: #93c5fd; font-weight: 650; }
+.counts { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; margin-bottom: 16px; }
+.count {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 8px; text-align: center;
+}
+.count .n { font-family: var(--display); font-size: 1.6rem; font-weight: 700; line-height: 1; }
+.count .l { color: var(--muted); font-size: .72rem; margin-top: 4px; }
+.count.crit .n { color: var(--crit); }
+.count.warn .n { color: var(--warn); }
+.count.ok .n { color: var(--ok); }
+.inc-card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 10px;
+}
+.inc-head { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+.inc-head h4 { margin: 0; font-size: .98rem; }
+.pill {
+  font-size: 11px; font-weight: 700; border-radius: 999px; padding: 3px 8px;
+}
+.pill.crit { background: var(--crit-soft); color: #fca5a5; }
+.pill.warn { background: var(--warn-soft); color: #fcd34d; }
+.meta { color: var(--muted); font-size: .8rem; margin: 6px 0 10px; }
+.ai-box {
+  background: var(--ai-soft); border: 1px solid rgba(139,92,246,.28);
+  border-radius: 12px; padding: 10px 12px;
+}
+.ai-box strong { display: block; margin-bottom: 4px; }
+.ai-box p { margin: 0 0 8px; color: #ddd6fe; font-size: .85rem; }
+.bar { height: 4px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 40%; background: var(--ai); border-radius: inherit; }
+.steps { color: #c4b5fd; font-size: .75rem; margin-top: 6px; }
+.monitor { color: var(--warn); font-size: .85rem; font-weight: 600; }
+.prep { color: var(--ink); font-size: .85rem; }
+.resolved-note { color: var(--ok); font-size: .85rem; font-weight: 600; }
+.honesty { color: var(--muted); font-size: .75rem; margin-top: 12px; line-height: 1.4; }
+.chat { display: grid; gap: 8px; margin-top: 12px; }
+.bubble { border: 1px solid var(--line); background: var(--card); border-radius: 14px; padding: 12px; }
+.bubble.user { background: var(--blue-soft); border-color: transparent; margin-left: 18px; }
+.bubble .tag { color: var(--ai); font-size: 11px; font-weight: 700; margin-bottom: 4px; }
+.topo {
+  height: 220px; border-radius: 14px; border: 1px dashed #2a3b5c; margin-top: 10px;
+  background: radial-gradient(circle at 30% 30%, rgba(59,130,246,.12), transparent 45%), var(--card);
+}
+.topo svg { width: 100%; height: 100%; }
+.topo-node { fill: var(--card-2); stroke: var(--blue); stroke-width: 2; }
+.topo-node.warn { stroke: var(--warn); }
+.topo-node.bad { stroke: var(--crit); }
+.topo-label { fill: var(--ink); font-size: 10px; font-family: var(--font); }
+.topo-edge { stroke: rgba(148,163,184,.35); stroke-width: 1.5; }
+.desktop-hint { display: none; }
+@media (min-width: 880px) {
+  body { padding-bottom: 40px; }
+  .app { max-width: 980px; }
+  .desktop-hint { display: block; color: var(--muted); font-size: .85rem; margin-bottom: 8px; }
+  .home-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 18px; align-items: start; }
+  .ask { left: auto; right: max(16px, calc(50% - 490px + 16px)); transform: none; width: min(420px, 40vw); }
+  .bottom-nav { max-width: 430px; left: 50%; transform: translateX(-50%); border-radius: 16px 16px 0 0; }
+}
+</style>
+</head>
+<body>
+<div class="demo-badge" title="Ilustračné dáta">DEMO</div>
+<div class="synth" role="status">SYNTHETIC / DEMO — ilustračné dáta · nie live infraštruktúra · nie production API</div>
+<div class="app">
+  <p class="desktop-hint">Operator-locked hybrid concept (mobile-first). Reference: media/ux-direction/*.png</p>
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">J</div>
+      <div>
+        <h1>JARVIS</h1>
+        <p>Personal Intelligence Center</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="icon-round" aria-label="Upozornenia">🔔</button>
+      <div class="avatar" aria-label="Profil">JZ</div>
+    </div>
+  </div>
+  <div class="row-between" style="margin-top:12px">
+    <button type="button" class="chip-btn">Všetky lokality ▾</button>
+    <div class="seg" role="group" aria-label="Syntetický stav infraštruktúry">
+      <button type="button" data-state-set="healthy" aria-pressed="true">OK</button>
+      <button type="button" data-state-set="degraded">Degrad.</button>
+      <button type="button" data-state-set="critical">Krit.</button>
+    </div>
+  </div>
+
+  <main id="main">
+    <section class="panel active" id="view-home" data-view="home"></section>
+    <section class="panel" id="view-infra" data-view="infra"></section>
+    <section class="panel" id="view-jarvis" data-view="jarvis"></section>
+    <section class="panel" id="view-opravy" data-view="opravy"></section>
+    <section class="panel" id="view-incident" data-view="incident"></section>
+    <section class="panel" id="view-more" data-view="more">
+      <h2 style="font-family:var(--display)">Viac</h2>
+      <p class="honesty">Nastavenia, nasadenie, rozpočet — Phase C. Emergency Stop ostáva dostupný v produkte. Žiadny druhý incident model.</p>
+    </section>
+  </main>
+</div>
+
+<form class="ask" id="ask-bar" autocomplete="off">
+  <span class="spark" aria-hidden="true">✦</span>
+  <input name="q" placeholder="Opýtaj sa JARVISa..." aria-label="Opýtaj sa JARVISa"/>
+  <button type="submit" aria-label="Odoslať">↑</button>
+</form>
+
+<nav class="bottom-nav" aria-label="Hlavná navigácia">
+  <button type="button" data-nav="home" aria-current="page"><span class="ic">⌂</span>Domov</button>
+  <button type="button" data-nav="infra"><span class="ic">◎</span>Infra</button>
+  <button type="button" data-nav="jarvis"><span class="ic">✦</span>JARVIS</button>
+  <button type="button" data-nav="opravy"><span class="ic">⚡</span>Opravy</button>
+  <button type="button" data-nav="more"><span class="ic">⚙</span>Viac</button>
+</nav>
+
+<script>
+/** UX-19 single model — Grafana firing/resolved; remediation separate. Sibling owns product sync. */
+const DATA = {
+  healthy: {
+    healthTitle: 'Všetko pod kontrolou',
+    healthSub: 'Žiadny kritický incident',
+    metrics: [['99,98 %','Dostupnosť'],['42/42','Zariadenia'],['Aktívny','AutoResolver']],
+    briefingTitle: 'Počas noci som vyriešil jeden problém.',
+    briefingBody: 'DNS služba bola dočasne nedostupná. Obnova bola nezávisle overená. Ostatné služby fungujú normálne.',
+    prevent: 'Jeden Wi-Fi klient vykazuje zhoršujúcu sa kvalitu signálu.',
+    active: [],
+    resolving: 0,
+    resolvedToday: 8,
+    recent: [{
+      id: 'inc-0988', title: 'Cloudflare Tunnel degraded', severity: 'warning',
+      grafana: 'resolved', where: 'Grafana · vyriešené pred 42 min',
+      note: 'Automatická obnova nezávisle overená', remediation: 'verified'
+    }]
+  },
+  degraded: {
+    healthTitle: 'Pozor — degradácia',
+    healthSub: 'Žiadny kritický firing · 2 varovania aktívne',
+    metrics: [['99,91 %','Dostupnosť'],['42/42','Zariadenia'],['Aktívny','AutoResolver']],
+    briefingTitle: 'Sledujem zvýšenú latenciu na Starlinku.',
+    briefingBody: 'Grafana hlási firing WANLatencyHigh. Zatiaľ bez automatického zásahu (mode: safe).',
+    prevent: 'Wi-Fi klient má zhoršujúci sa signál — vhodné analyzovať pred výpadkom.',
+    active: [
+      { id:'inc-1042', title:'Starlink high latency', severity:'warning', grafana:'firing',
+        where:'Grafana · Bernolákovo · pred 8 min', remediation:'monitor',
+        note:'Monitorovanie – bez zásahu' },
+      { id:'inc-1055', title:'QNAP storage warning', severity:'warning', grafana:'firing',
+        where:'Grafana · pred 25 min', remediation:'preparing',
+        note:'JARVIS pripravuje odporúčanie.' }
+    ],
+    resolving: 0,
+    resolvedToday: 8,
+    recent: [{
+      id: 'inc-0988', title: 'Cloudflare Tunnel degraded', severity: 'warning',
+      grafana: 'resolved', where: 'Grafana · vyriešené pred 42 min',
+      note: 'Automatická obnova nezávisle overená', remediation: 'verified'
+    }]
+  },
+  critical: {
+    healthTitle: 'Kritický stav',
+    healthSub: '1 kritický firing · JARVIS analyzuje',
+    metrics: [['97,40 %','Dostupnosť'],['41/42','Zariadenia'],['Aktívny','AutoResolver']],
+    briefingTitle: 'Technitium DNS je nedostupný — analyzujem príčinu.',
+    briefingBody: 'Grafana firing Critical. Remediácia je samostatný priebeh (diagnostika 2/5), nie druhý incident model.',
+    prevent: 'Po obnove DNS overím závislé služby (tunnel, smart home).',
+    active: [
+      { id:'inc-1101', title:'Technitium DNS unavailable', severity:'critical', grafana:'firing',
+        where:'Grafana · Bernolákovo · pred 3 min', remediation:'diagnosing',
+        analysis:'JARVIS analyzuje príčinu',
+        analysisDetail:'Prebieha kontrola DNS služby a sieťovej dostupnosti.',
+        progress:40, steps:'Diagnostika · 2/5 krokov' },
+      { id:'inc-1042', title:'Starlink high latency', severity:'warning', grafana:'firing',
+        where:'Grafana · Bernolákovo · pred 8 min', remediation:'monitor',
+        note:'Monitorovanie – bez zásahu' },
+      { id:'inc-1055', title:'QNAP storage warning', severity:'warning', grafana:'firing',
+        where:'Grafana · pred 25 min', remediation:'preparing',
+        note:'JARVIS pripravuje odporúčanie.' }
+    ],
+    resolving: 1,
+    resolvedToday: 8,
+    recent: [{
+      id: 'inc-0988', title: 'Cloudflare Tunnel degraded', severity: 'warning',
+      grafana: 'resolved', where: 'Grafana · vyriešené pred 42 min',
+      note: 'Automatická obnova nezávisle overená', remediation: 'verified'
+    }]
+  }
+};
+
+const state = { view: 'home', health: 'healthy', incidentId: null };
+
+function $(s,r=document){return r.querySelector(s)}
+function $all(s,r=document){return [...r.querySelectorAll(s)]}
+function bag(){ return DATA[state.health]; }
+function criticalFiring(){ return bag().active.filter(i => i.severity==='critical' && i.grafana==='firing'); }
+
+function healthClass(){
+  if(state.health==='healthy') return 'health';
+  if(state.health==='degraded') return 'health';
+  return 'health';
+}
+function healthStyleOverride(){
+  if(state.health==='healthy') return '';
+  if(state.health==='degraded') return 'border-color:rgba(245,158,11,.4);background:linear-gradient(180deg,rgba(245,158,11,.12),rgba(245,158,11,.04));';
+  return 'border-color:rgba(239,68,68,.45);background:linear-gradient(180deg,rgba(239,68,68,.14),rgba(239,68,68,.04));';
+}
+function subColor(){
+  if(state.health==='healthy') return '#86efac';
+  if(state.health==='degraded') return '#fcd34d';
+  return '#fca5a5';
+}
+function metricColor(){
+  if(state.health==='healthy') return 'var(--ok)';
+  if(state.health==='degraded') return 'var(--warn)';
+  return 'var(--crit)';
+}
+
+function renderHome(){
+  const d = bag();
+  const crit = criticalFiring();
+  const root = $('#view-home');
+  root.innerHTML = `
+    <div class="greeting">
+      <h2>Dobré ráno, JZ.</h2>
+      <p>Tu je prehľad tvojej infraštruktúry.</p>
+    </div>
+    <div class="${healthClass()}" style="${healthStyleOverride()}">
+      <h3>${state.health==='healthy'?'🛡 ':state.health==='degraded'?'⚠ ':'❗ '}${d.healthTitle}</h3>
+      <div class="sub" style="color:${subColor()}">${d.healthSub}</div>
+      <div class="metrics">
+        ${d.metrics.map(([v,l])=>`<div class="metric"><div class="v" style="color:${metricColor()}">${v}</div><div class="l">${l}</div></div>`).join('')}
+      </div>
+    </div>
+    <div class="sites">
+      <div class="site"><div class="name">Bernolákovo</div><div class="kind">Starlink</div><div class="st"><i></i>Online</div></div>
+      <div class="site"><div class="name">Malachov</div><div class="kind">Vzdialená lokalita</div><div class="st"><i></i>Online</div></div>
+    </div>
+    ${crit.length ? `<div class="section-title">Kritické firing</div>
+      ${crit.map(inc => `<button type="button" class="inc-card" style="width:100%;text-align:left;cursor:pointer" data-open-inc="${inc.id}">
+        <div class="inc-head"><h4>${inc.title}</h4><span class="pill crit">Critical</span></div>
+        <div class="meta">${inc.where} · Grafana: firing</div>
+      </button>`).join('')}` : ''}
+    <div class="section-title"><span class="spark">✦</span> JARVIS Intelligence</div>
+    <div class="ai-stack">
+      <div class="brief">
+        <div class="k">Denný briefing</div>
+        <strong>${d.briefingTitle}</strong>
+        <p>${d.briefingBody}</p>
+        <button type="button" class="linkish" data-nav="opravy">Zobraziť podrobnosti ›</button>
+      </div>
+      <div class="prevent">
+        <div class="k">💡 Preventívne odporúčanie</div>
+        <p>${d.prevent}</p>
+        <button type="button" class="btn ai" data-nav="jarvis">Analyzovať príčinu</button>
+      </div>
+    </div>
+    <div class="tiles">
+      ${[['Sieť','infra'],['Služby','infra'],['Smart Home','infra'],['Monitoring','infra'],['Automatiky','more'],['História','opravy']].map(([lb,nav])=>`
+        <button type="button" class="tile" data-nav="${nav}"><div class="ic">◆</div><div class="lb">${lb}</div></button>`).join('')}
+    </div>
+    <p class="honesty">Grafana platform health ≠ zdravie infraštruktúry. Hodnoty vyššie sú DEMO / SYNTHETIC — product cesty nesmú inventovať úspech.</p>
+  `;
+}
+
+function renderOpravy(){
+  const d = bag();
+  const root = $('#view-opravy');
+  root.innerHTML = `
+    <h2 style="font-family:var(--display);margin:12px 0 4px">Incident Center</h2>
+    <p style="color:var(--muted);margin:0 0 12px;font-size:.9rem">Jeden model · Grafana firing/resolved · remediácia oddelene</p>
+    <div class="counts">
+      <div class="count crit"><div class="n">${d.active.length}</div><div class="l">Aktívne</div></div>
+      <div class="count warn"><div class="n">${d.resolving}</div><div class="l">V riešení</div></div>
+      <div class="count ok"><div class="n">${d.resolvedToday}</div><div class="l">Vyriešené dnes</div></div>
+    </div>
+    <div class="row-between" style="margin-bottom:8px">
+      <div class="section-title" style="margin:0">Aktívne incidenty</div>
+      <button type="button" class="linkish">Všetky lokality</button>
+    </div>
+    <div id="active-list"></div>
+    <div class="section-title" style="margin-top:16px">Nedávno vyriešené</div>
+    <div id="recent-list"></div>
+    <p class="honesty">Grafana health ≠ infra health. Remediačný progress nie je druhý zoznam incidentov. Backend sync: sibling (grafana_incident_hooks → inbox).</p>
+  `;
+  const al = root.querySelector('#active-list');
+  if(!d.active.length){
+    al.innerHTML = '<div class="inc-card"><div class="meta">Žiadne Grafana firing v tomto syntetickom stave.</div></div>';
+  } else {
+    al.innerHTML = d.active.map(inc => `
+      <button type="button" class="inc-card" style="width:100%;text-align:left;cursor:pointer" data-open-inc="${inc.id}">
+        <div class="inc-head">
+          <h4>${inc.title}</h4>
+          <span class="pill ${inc.severity==='critical'?'crit':'warn'}">${inc.severity==='critical'?'Critical':'Warning'}</span>
+        </div>
+        <div class="meta">${inc.where}</div>
+        ${inc.remediation==='diagnosing' ? `
+          <div class="ai-box">
+            <strong>✦ ${inc.analysis}</strong>
+            <p>${inc.analysisDetail}</p>
+            <div class="bar"><i style="width:${inc.progress||40}%"></i></div>
+            <div class="steps">${inc.steps}</div>
+          </div>` : `
+          <div class="${inc.remediation==='monitor'?'monitor':'prep'}">${inc.note}</div>`}
+      </button>`).join('');
+  }
+  root.querySelector('#recent-list').innerHTML = d.recent.map(inc => `
+    <button type="button" class="inc-card" style="width:100%;text-align:left;cursor:pointer" data-open-inc="${inc.id}">
+      <div class="inc-head"><h4>✓ ${inc.title}</h4></div>
+      <div class="meta">${inc.where}</div>
+      <div class="resolved-note">${inc.note}</div>
+    </button>`).join('');
+}
+
+function openIncident(id){
+  const d = bag();
+  const inc = [...d.active, ...d.recent].find(x => x.id===id);
+  const root = $('#view-incident');
+  if(!inc){ root.innerHTML = '<p>Incident nenájdený v DEMO dátach.</p>'; show('incident'); return; }
+  root.innerHTML = `
+    <button type="button" class="chip-btn" data-nav="opravy">← Incident Center</button>
+    <h2 style="font-family:var(--display);margin:14px 0 6px">${inc.title}</h2>
+    <div class="meta">ID ${inc.id} · Grafana: <strong>${inc.grafana}</strong> · severity ${inc.severity}</div>
+    <div class="inc-card">
+      <div class="k" style="color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Grafana alert</div>
+      <p style="margin:0 0 8px">${inc.where}</p>
+      <div class="ai-box">
+        <div class="k" style="color:#c4b5fd;font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Remediácia (oddelene)</div>
+        <strong>JARVIS: ${inc.remediation}</strong>
+        <p>${inc.analysisDetail || inc.note || '—'}</p>
+        ${inc.progress ? `<div class="bar"><i style="width:${inc.progress}%"></i></div><div class="steps">${inc.steps}</div>` : ''}
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button type="button" class="btn ai" data-nav="jarvis">Opýtať sa JARVISa</button>
+      <button type="button" class="btn ghost">Schváliť plán (demo)</button>
+    </div>
+    <p class="honesty">Product API nesmie hlásiť fake success. DEMO badge ostáva, kým nie sú live dôkazy.</p>
+  `;
+  show('incident');
+}
+
+function renderJarvis(){
+  const d = bag();
+  const crit = criticalFiring();
+  const root = $('#view-jarvis');
+  root.innerHTML = `
+    <h2 style="font-family:var(--display);margin:12px 0 4px">JARVIS</h2>
+    <p style="color:var(--muted);margin:0 0 12px">Asistent · odpovede nižšie sú SYNTHETIC</p>
+    <div class="chat">
+      <div class="bubble"><div class="tag">JARVIS · SYNTHETIC</div>
+        Stav infra: <strong>${d.healthTitle}</strong>. ${d.briefingBody}
+        Kritické firing: ${crit.length ? crit.map(c=>c.title).join(', ') : 'žiadne'}.
+        Grafana platforma (DEMO): dostupná ≠ zdravie lokality.
+      </div>
+      <div class="bubble user">Čo vyžaduje moju pozornosť?</div>
+      <div class="bubble"><div class="tag">JARVIS · SYNTHETIC</div>
+        ${d.active.length ? 'Pozri Incident Center — Grafana firing karty. Remediácia je na tej istej karte, nie v druhom zozname.' : 'Nič kritické. Môžem rozvinúť preventívne odporúčanie o Wi-Fi klientovi.'}
+      </div>
+    </div>
+  `;
+}
+
+function renderInfra(){
+  const bad = new Set();
+  if(state.health!=='healthy') bad.add('star');
+  if(state.health==='critical') bad.add('dns');
+  const pos = {star:[60,40],ccr:[160,40],crs:[280,100],ap:[380,40],dns:[380,120],nuc:[280,180],graf:[160,180]};
+  const nodes=[['star','Starlink'],['ccr','CCR2004'],['crs','CRS328'],['ap','Zyxel'],['dns','DNS'],['nuc','NUC'],['graf','Grafana']];
+  const edges=[['star','ccr'],['ccr','crs'],['crs','ap'],['crs','dns'],['crs','nuc'],['nuc','graf']];
+  let lines='', circles='';
+  edges.forEach(([a,b])=>{const A=pos[a],B=pos[b]; lines+=`<line class="topo-edge" x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}"/>`;});
+  nodes.forEach(([id,lb])=>{const p=pos[id]; const cls=bad.has(id)?(id==='dns'?'bad':'warn'):''; circles+=`<g><circle class="topo-node ${cls}" cx="${p[0]}" cy="${p[1]}" r="14"/><text class="topo-label" x="${p[0]}" y="${p[1]+28}" text-anchor="middle">${lb}</text></g>`;});
+  $('#view-infra').innerHTML = `
+    <h2 style="font-family:var(--display);margin:12px 0 4px">Infra</h2>
+    <p style="color:var(--muted);margin:0">Topológia · SYNTHETIC glance (Grafana uzol ≠ zdravie lokality)</p>
+    <div class="topo" role="img" aria-label="Syntetická topológia"><svg viewBox="0 0 440 220">${lines}${circles}</svg></div>
+    <div class="sites" style="margin-top:12px">
+      <div class="site"><div class="name">Bernolákovo</div><div class="kind">Starlink</div><div class="st"><i></i>Online</div></div>
+      <div class="site"><div class="name">Malachov</div><div class="kind">Vzdialená lokalita</div><div class="st"><i></i>Online</div></div>
+    </div>
+  `;
+}
+
+function show(view){
+  state.view = view;
+  $all('.panel').forEach(p => p.classList.toggle('active', p.dataset.view===view));
+  const navView = view==='incident' ? 'opravy' : view;
+  $all('.bottom-nav [data-nav]').forEach(b => {
+    if(b.getAttribute('data-nav')===navView) b.setAttribute('aria-current','page');
+    else b.removeAttribute('aria-current');
+  });
+  if(view==='home') renderHome();
+  if(view==='opravy') renderOpravy();
+  if(view==='jarvis') renderJarvis();
+  if(view==='infra') renderInfra();
+  location.hash = view;
+}
+
+function setHealth(h){
+  state.health = h;
+  $all('[data-state-set]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.stateSet===h)));
+  if(state.view==='incident'){
+    const d=bag();
+    if([...d.active,...d.recent].some(i=>i.id===state.incidentId)) openIncident(state.incidentId);
+    else show('opravy');
+  } else show(state.view);
+}
+
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('[data-open-inc]');
+  if(open){ state.incidentId = open.getAttribute('data-open-inc'); openIncident(state.incidentId); return; }
+  const nav = e.target.closest('[data-nav]');
+  if(nav){ show(nav.getAttribute('data-nav')); return; }
+  const st = e.target.closest('[data-state-set]');
+  if(st) setHealth(st.getAttribute('data-state-set'));
+});
+
+$('#ask-bar').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = e.target.q.value.trim();
+  show('jarvis');
+  if(q){
+    const root = $('#view-jarvis .chat');
+    if(root){
+      const u=document.createElement('div'); u.className='bubble user'; u.textContent=q;
+      const a=document.createElement('div'); a.className='bubble';
+      a.innerHTML=`<div class="tag">JARVIS · SYNTHETIC</div>Rozumiem: „${q}“. V produkte ide na /chat. Pre incidenty otvor Incident Center (Grafana firing/resolved).`;
+      root.append(u,a);
+    }
+    e.target.q.value='';
+  }
+});
+
+const boot=(location.hash||'#home').slice(1);
+show(['home','infra','jarvis','opravy','more'].includes(boot)?boot:'home');
+setHealth('healthy');
+</script>
+</body>
+</html>
