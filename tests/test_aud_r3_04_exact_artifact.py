@@ -62,6 +62,19 @@ class AudR304ExactArtifactTests(unittest.TestCase):
         self.assertEqual(bind["least_privilege"].get("default_euid_observed"), 10001)
         self.assertEqual(bind["least_privilege"].get("required_default_euid"), 10001)
         self.assertEqual(bind["trivy"].get("critical_high_library_count"), 0)
+        # AUD-R3-01 B+C: OpenSSH Crit cleared (package removed); High remain fail-closed.
+        sev = bind["trivy"].get("severity_counts") or {}
+        self.assertEqual(sev.get("CRITICAL", 0), 0)
+        self.assertGreater(sev.get("HIGH", 0), 0)  # residual OS High — not waived
+        openssh = [
+            row
+            for row in bind["trivy"].get("critical_high") or []
+            if "openssh" in (row.get("pkg") or "").lower()
+        ]
+        self.assertEqual(openssh, [])
+        self.assertEqual(
+            bind["build_inputs"].get("app_py"), "generated_upgrade_chain_v238"
+        )
 
     def test_scan_script_and_ci_wire_exact_artifact(self):
         scan = (ROOT / "scripts" / "aud_r2_02_production_image_scan.py").read_text(
