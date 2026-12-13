@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -495,16 +496,28 @@ def _install_post_login_api_guard(page, findings: dict) -> None:
     replaces the page with the login gate (BUG-FR-050 collapse). Gallery remaps
     those GETs to empty 200 JSON so chrome stays authenticated. /auth/* is never
     remapped. Remaps are recorded for honesty — not treated as live evidence.
+
+    BUG-FR-056: a later page.route('**/health') 503 mock loses to this catch-all
+    ``**/*`` handler (first-registered Playwright routes win; route.fetch() also
+    bypasses sibling mocks). Degraded /health must be fulfilled here.
     """
 
     def handler(route):
         req = route.request
         url = req.url
+        path = urllib.parse.urlparse(url).path.rstrip("/") or "/"
         if "/auth/" in url:
             route.continue_()
             return
         if req.method.upper() != "GET":
             route.continue_()
+            return
+        if findings.get("degrade_health") and path == "/health":
+            route.fulfill(
+                status=503,
+                content_type="application/json; charset=utf-8",
+                body='{"status":"unavailable","error":"SIMULATED degraded"}',
+            )
             return
         try:
             response = route.fetch()
@@ -537,6 +550,25 @@ def _assert_no_login_gate(page, where: str) -> None:
         pass
     if "Session expired" in body and "Sign in" in body:
         raise RuntimeError(f"{where}: session-expired login copy visible (BUG-FR-050)")
+
+
+def _visible_honesty_text(page) -> str:
+    """innerText via evaluate — locator.inner_text() can miss overflow-clipped chrome."""
+    try:
+        return str(
+            page.evaluate(
+                """() => {
+                  const main = document.querySelector('#main');
+                  const body = document.body;
+                  const a = (main && main.innerText) || '';
+                  const b = (body && body.innerText) || '';
+                  return a + '\\n' + b;
+                }"""
+            )
+            or ""
+        )
+    except Exception:
+        return ""
 
 
 def _assert_authenticated_pngs(out_root: Path, label: str) -> dict:
@@ -627,6 +659,7 @@ def capture(base: str, out_root: Path, label: str) -> dict:
         "console_errors": [],
         "failed_requests": [],
         "pages": [],
+        "degrade_health": False,
     }
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -710,41 +743,47 @@ def capture(base: str, out_root: Path, label: str) -> dict:
             page.screenshot(path=str(dest / "loading-skeleton.png"), full_page=True)
             findings["pages"].append(str((dest / "loading-skeleton.png").relative_to(OUT)))
 
-            # Degraded /health (intentional 503) — must still be authenticated chrome.
-            page.route(
-                "**/health",
-                lambda route: route.fulfill(
-                    status=503,
-                    content_type="application/json",
-                    body='{"status":"unavailable","error":"SIMULATED degraded"}',
-                ),
-            )
+            # Degraded /health (intentional 503) — fulfilled by the API guard, not a
+            # sibling page.route that loses to **/*. Remount home so the SPA refetches.
+            findings["degrade_health"] = True
+            _goto_route(page, base, "settings")
             _goto_route(page, base, "home")
-            page.wait_for_timeout(900)
-            _assert_no_login_gate(page, f"{label}/{vp_name}/degraded-health")
-            try:
-                degraded_text = page.locator("body").inner_text()
-            except Exception:
-                degraded_text = ""
-            try:
-                # PIC hides honest heroLede in .screen-reader (clip) — inner_text skips it.
-                compat = page.locator("[data-hero-lede]").evaluate_all(
-                    "els => els.map(e => (e.textContent||'')+' '+(e.dataset.infraHealth||'')).join(' ')"
-                )
-            except Exception:
-                compat = ""
-            combined = f"{degraded_text}\n{compat}"
-            # origin/main baseline may predate PIC honesty chrome; PR #19 lane is fail-closed.
-            if label != "main":
-                assert_degraded_honesty(combined, f"{label}/{vp_name}/degraded-health")
-            else:
+            combined = ""
+            last_err: RuntimeError | None = None
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                _assert_no_login_gate(page, f"{label}/{vp_name}/degraded-health")
+                degraded_text = _visible_honesty_text(page)
                 try:
-                    assert_degraded_honesty(combined, f"{label}/{vp_name}/degraded-health")
+                    # PIC hides honest heroLede in .screen-reader (clip) — inner_text skips it.
+                    compat = page.locator("[data-hero-lede]").evaluate_all(
+                        "els => els.map(e => (e.textContent||'')+' '+(e.dataset.infraHealth||'')).join(' ')"
+                    )
+                except Exception:
+                    compat = ""
+                combined = f"{degraded_text}\n{compat}"
+                try:
+                    assert_degraded_honesty(
+                        combined, f"{label}/{vp_name}/degraded-health"
+                    )
+                    last_err = None
+                    break
                 except RuntimeError as exc:
-                    findings.setdefault("notes", []).append(str(exc))
+                    last_err = exc
+                    page.wait_for_timeout(200)
+            if last_err is not None:
+                # origin/main baseline may predate PIC honesty chrome; PR #19 is fail-closed.
+                if label == "main":
+                    findings.setdefault("notes", []).append(
+                        f"{last_err}; text={combined[:400]!r}"
+                    )
+                else:
+                    raise RuntimeError(
+                        f"{last_err}; text={combined[:400]!r}"
+                    ) from last_err
             page.screenshot(path=str(dest / "degraded-health.png"), full_page=True)
             findings["pages"].append(str((dest / "degraded-health.png").relative_to(OUT)))
-            page.unroute("**/health")
+            findings["degrade_health"] = False
 
             # Offline shell (embedded JARVIS_OFFLINE)
             page.goto(f"{base}/offline.html", wait_until="domcontentloaded")

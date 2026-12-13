@@ -92,7 +92,7 @@ class BugFr056GalleryHonestyHelpers(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("data-hero-lede", capture)
-        self.assertIn('label != "main"', capture)
+        self.assertIn('label == "main"', capture)
 
     def test_offline_requires_offline_url(self):
         from scripts.ui_gallery_honesty import assert_offline_static_shell
@@ -104,6 +104,10 @@ class BugFr056GalleryHonestyHelpers(unittest.TestCase):
         self.assertIn("assert_skeleton_honesty", capture)
         self.assertIn("assert_degraded_honesty", capture)
         self.assertIn("assert_offline_static_shell", capture)
+        self.assertIn("degrade_health", capture)
+        self.assertIn('path == "/health"', capture)
+        self.assertNotIn("page.unroute", capture)
+        self.assertIn("_visible_honesty_text", capture)
 
 
 class BugFr057ResidualPolish(unittest.TestCase):
