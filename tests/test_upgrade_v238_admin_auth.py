@@ -87,6 +87,13 @@ class UpgradeV238Tests(unittest.TestCase):
             if stripped.startswith("from resolver.") or stripped.startswith("from ."):
                 self.fail(f"unflattened import remains: {stripped}")
 
+    def test_intelligent_routes_gate_on_handler_not_ui_string(self):
+        """UI JS contains '/hybrid-ai'; gating on that substring skipped Incident Center."""
+        text = (ROOT / "upgrades" / "upgrade-infraops-v238.py").read_text(encoding="utf-8")
+        gate_region = text[text.find("# F1/F2/F11"): text.find("# Re-embed JARVIS UI")]
+        self.assertIn("if self.path.split('?',1)[0]=='/hybrid-ai':", gate_region)
+        self.assertNotIn('if "/hybrid-ai" not in source:', gate_region)
+
     def test_password_route_mirrors_login_body_gates(self):
         self.assertIn("if self.path=='/auth/password':", self.mod.AUTH_ROUTE_POST)
         self.assertIn("Transfer-Encoding", self.mod.AUTH_ROUTE_POST)

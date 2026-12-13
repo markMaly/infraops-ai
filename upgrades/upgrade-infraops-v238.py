@@ -654,18 +654,26 @@ def patch_agent(source: str) -> str:
         + "        if not self.application_admin_authorized():\n            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')",
     )
 
-    # F1/F2/F11 API routes (admin-authorized; discovery/assistant remain non-mutating by default).
-    if "/hybrid-ai" not in source:
+    # F1/F2/F11 + UX-19 API routes (admin-authorized).
+    # Gate on the *handler* form — UI JS already contains the string "/hybrid-ai",
+    # which previously skipped injection and left /incident-center 404 on generated runtime.
+    if "if self.path.split('?',1)[0]=='/hybrid-ai':" not in source:
         source = once_if_present(
             source,
             "if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))",
             V238_INTELLIGENT_GET
             + "        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))",
         )
+        # do_POST handlers sit inside try: (12-space indent); GET uses 8-space class body.
+        post_routes = "\n".join(
+            (("    " + line) if line.strip() else line) for line in V238_INTELLIGENT_POST.splitlines()
+        )
+        if not post_routes.endswith("\n"):
+            post_routes += "\n"
         source = once_if_present(
             source,
             "if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))",
-            V238_INTELLIGENT_POST
+            post_routes
             + "            if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))",
         )
         # Expand POST allow-list when present.
