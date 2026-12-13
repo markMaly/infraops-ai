@@ -40,6 +40,18 @@ EXPECTED_IMAGE_ID = (
 )
 EVIDENCE_NAME = "aud-r4-08-prod-staging-evidence.json"
 LOG_NAME = "aud-r4-08-prod-staging-redacted.log"
+PROGRESS_NAME = "aud-r4-08-ci-stage-progress.json"
+# AUD-R6-05: GHA steps that fail *before* the accept harness can write JSON.
+CI_PRE_HARNESS_STAGES = ("checkout", "python_setup", "dependency_install")
+# Later-stage labels that must never overwrite an earlier primary cause.
+NOISE_FAILED_STAGES = frozenset({"write_evidence", "unknown", ""})
+CI_STAGE_BUCKETS = {
+    "checkout": "checkout",
+    "python_setup": "python_setup",
+    "dependency_install": "dependency_install",
+    "generate_release_agent": "artifact_generation",
+    "build_managed_image": "docker_build",
+}
 ADMIN_TOKEN = "aud-r4-08-integration-admin-token-32"
 WEBHOOK_TOKEN = "aud-r4-08-grafana-webhook-token-32xx"
 SSO_TEAM = "aud-r408-hermetic"
@@ -103,14 +115,47 @@ def _git_checkout_sha() -> str:
         return f"unavailable:{type(exc).__name__}"
 
 
-class StageTracker:
-    """Track accept stages for AUD-R5-03 executed/failed/skipped counts."""
+def ci_stage_bucket(stage: str | None) -> str:
+    """Map a precise failed_stage to the AUD-R6-05 evidence bucket."""
+    name = str(stage or "")
+    if name in CI_STAGE_BUCKETS:
+        return CI_STAGE_BUCKETS[name]
+    if name in CI_PRE_HARNESS_STAGES:
+        return name
+    if name in ACCEPT_STAGES and name not in ("generate_release_agent", "build_managed_image"):
+        return "acceptance"
+    return "acceptance" if name else "unknown"
 
-    def __init__(self, names: tuple[str, ...] = ACCEPT_STAGES) -> None:
+
+class StageTracker:
+    """Track accept stages for AUD-R5-03 executed/failed/skipped counts.
+
+    AUD-R6-05: optionally persist a progress heartbeat so a crash before
+    ``_failure_report`` still names the *running* stage (not write_evidence).
+    """
+
+    def __init__(
+        self,
+        names: tuple[str, ...] = ACCEPT_STAGES,
+        progress_path: Path | None = None,
+    ) -> None:
         self.order = list(names)
         self.status: dict[str, str] = {name: "pending" for name in names}
         self.current: str | None = None
         self.notes: dict[str, str] = {}
+        self.progress_path = progress_path
+        self._flush_progress()
+
+    def _flush_progress(self) -> None:
+        if self.progress_path is None:
+            return
+        self.progress_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "diagnostics_audit": "AUD-R6-05",
+            "current": self.current,
+            **self.as_dict(),
+        }
+        self.progress_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     def begin(self, name: str) -> None:
         if name not in self.status:
@@ -118,6 +163,7 @@ class StageTracker:
             self.status[name] = "pending"
         self.current = name
         self.status[name] = "running"
+        self._flush_progress()
 
     def ok(self, name: str | None = None, note: str = "") -> None:
         target = name or self.current
@@ -128,6 +174,7 @@ class StageTracker:
             self.notes[target] = note
         if self.current == target:
             self.current = None
+        self._flush_progress()
 
     def fail(self, name: str | None = None, note: str = "") -> None:
         target = name or self.current
@@ -138,12 +185,14 @@ class StageTracker:
             self.notes[target] = note
         if self.current == target:
             self.current = None
+        self._flush_progress()
 
     def skip_remaining(self, reason: str = "not_reached") -> None:
         for name, state in list(self.status.items()):
             if state in ("pending", "running"):
                 self.status[name] = "skipped"
                 self.notes.setdefault(name, reason)
+        self._flush_progress()
 
     def counts(self) -> dict[str, int]:
         executed = sum(1 for s in self.status.values() if s == "executed")
@@ -183,6 +232,191 @@ def _write_evidence(evidence_dir: Path, report: dict) -> Path:
     return out
 
 
+def _read_json(path: Path) -> dict | None:
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _existing_primary_failure(report: dict | None) -> bool:
+    if not report or report.get("status") != "FAIL":
+        return False
+    stage = str(report.get("failed_stage") or "")
+    return stage not in NOISE_FAILED_STAGES
+
+
+def infer_primary_failure(
+    *,
+    progress: dict | None = None,
+    step_outcomes: dict | None = None,
+    existing: dict | None = None,
+) -> tuple[str, str]:
+    """Return (failed_stage, root_cause) preserving the earliest failure.
+
+    Order: GHA pre-harness steps → existing non-noise FAIL JSON → progress
+    heartbeat (running/failed harness stage) → write_evidence last resort.
+    """
+    outcomes = {str(k): str(v).lower() for k, v in (step_outcomes or {}).items()}
+    for stage in CI_PRE_HARNESS_STAGES:
+        if outcomes.get(stage) == "failure":
+            return stage, f"ci_step_failed:{stage}"
+    if _existing_primary_failure(existing):
+        return (
+            str(existing.get("failed_stage")),
+            str(existing.get("root_cause") or f"preserved:{existing.get('failed_stage')}"),
+        )
+    progress = progress or {}
+    status = progress.get("status") or {}
+    notes = progress.get("notes") or {}
+    for stage, state in status.items():
+        if state == "failed":
+            return str(stage), str(notes.get(stage) or f"progress_failed:{stage}")
+    current = progress.get("current")
+    if current:
+        return str(current), f"harness_aborted_during:{current}"
+    running = [name for name, state in status.items() if state == "running"]
+    if running:
+        return str(running[0]), f"harness_aborted_during:{running[0]}"
+    return "write_evidence", "evidence_json_missing_after_accept_ci_fallback"
+
+
+def _ci_fail_skeleton(
+    *,
+    failed_stage: str,
+    root_cause: str,
+    checkout_sha: str = "",
+    extra: dict | None = None,
+) -> dict:
+    tip = checkout_sha or _git_checkout_sha()
+    report = {
+        "audit": "AUD-R4-08",
+        "diagnostics_audit": "AUD-R6-05",
+        "status": "FAIL",
+        "timezone_note": "Europe/Bratislava",
+        "checkout_sha": tip,
+        "tip_sha": tip,
+        "failed_stage": failed_stage,
+        "ci_stage_bucket": ci_stage_bucket(failed_stage),
+        "root_cause": root_cause,
+        "expected_image_id": None,
+        "actual_image_id": None,
+        "expected_agent_sha256": None,
+        "actual_agent_sha256": None,
+        "expected_executor_sha256": None,
+        "actual_executor_sha256": None,
+        "build_fingerprints": {},
+        "executed_count": 0,
+        "failed_count": 1,
+        "skipped_count": 0,
+        "redacted_logs": _redact_log(root_cause),
+        "nuc_deploy": False,
+        "production_deploy": False,
+        "live_cloudflare": False,
+        "accept_marked_successful": False,
+        "primary_failure_preserved": True,
+        "ci_run_id": os.environ.get("GITHUB_RUN_ID"),
+    }
+    if extra:
+        report.update(extra)
+    return report
+
+
+def record_ci_stage(
+    evidence_dir: Path,
+    stage: str,
+    status: str,
+    *,
+    checkout_sha: str = "",
+) -> dict:
+    """Record a GHA pre-harness stage. On failure, emit FAIL JSON unless a
+    *earlier* primary cause is already published.
+    """
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    path = evidence_dir / PROGRESS_NAME
+    progress = _read_json(path) or {
+        "diagnostics_audit": "AUD-R6-05",
+        "current": None,
+        "order": list(CI_PRE_HARNESS_STAGES),
+        "status": {name: "pending" for name in CI_PRE_HARNESS_STAGES},
+        "notes": {},
+        "counts": {},
+    }
+    progress.setdefault("status", {})
+    progress.setdefault("notes", {})
+    progress.setdefault("order", [])
+    if stage not in progress["order"]:
+        progress["order"].append(stage)
+    normalized = str(status or "").lower()
+    if normalized == "failure":
+        progress["status"][stage] = "failed"
+        progress["notes"][stage] = f"ci_step_failed:{stage}"
+        progress["current"] = None
+    elif normalized in {"success", "ok", "executed"}:
+        progress["status"][stage] = "executed"
+        progress["current"] = None
+    else:
+        progress["status"][stage] = "running"
+        progress["current"] = stage
+    path.write_text(json.dumps(progress, indent=2) + "\n", encoding="utf-8")
+    existing = _read_json(evidence_dir / EVIDENCE_NAME)
+    if normalized == "failure":
+        if _existing_primary_failure(existing):
+            # Earlier stage already published — do not overwrite with later noise.
+            existing["primary_failure_preserved"] = True
+            return existing
+        report = _ci_fail_skeleton(
+            failed_stage=stage,
+            root_cause=f"ci_step_failed:{stage}",
+            checkout_sha=checkout_sha,
+        )
+        _write_evidence(evidence_dir, report)
+        return report
+    return progress
+
+
+def synthesize_ci_fallback(
+    evidence_dir: Path,
+    *,
+    step_outcomes: dict | None = None,
+    checkout_sha: str = "",
+) -> dict:
+    """Publish FAIL JSON when the harness did not. Never replace a real primary cause.
+
+    PASS evidence is left untouched. FAIL with a non-noise ``failed_stage`` is
+    kept. Missing JSON / write_evidence-only skeletons are replaced using
+    progress + GHA step outcomes.
+    """
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    existing = _read_json(evidence_dir / EVIDENCE_NAME)
+    progress = _read_json(evidence_dir / PROGRESS_NAME)
+    if existing and existing.get("status") == "PASS":
+        existing.setdefault("diagnostics_audit", existing.get("diagnostics_audit") or "AUD-R6-05")
+        return existing
+    if _existing_primary_failure(existing):
+        existing["primary_failure_preserved"] = True
+        existing.setdefault("ci_stage_bucket", ci_stage_bucket(existing.get("failed_stage")))
+        existing.setdefault("diagnostics_audit", "AUD-R6-05")
+        _write_evidence(evidence_dir, existing)
+        return existing
+    stage, cause = infer_primary_failure(
+        progress=progress,
+        step_outcomes=step_outcomes,
+        existing=existing,
+    )
+    report = _ci_fail_skeleton(
+        failed_stage=stage,
+        root_cause=cause,
+        checkout_sha=checkout_sha or (existing or {}).get("checkout_sha") or "",
+        extra={"progress": progress or {}},
+    )
+    _write_evidence(evidence_dir, report)
+    return report
+
+
 def _failure_report(
     *,
     evidence_dir: Path,
@@ -208,13 +442,15 @@ def _failure_report(
     stages.skip_remaining(reason=f"after_failure:{root_cause.split(':', 1)[0]}")
     report = {
         "audit": "AUD-R4-08",
-        "diagnostics_audit": "AUD-R5-03",
+        "diagnostics_audit": "AUD-R6-05",
         "status": "FAIL",
         "timezone_note": "Europe/Bratislava",
         "checkout_sha": tip_sha or _git_checkout_sha(),
         "tip_sha": tip_sha or _git_checkout_sha(),
         "failed_stage": failed_stage or stages.current or "unknown",
+        "ci_stage_bucket": ci_stage_bucket(failed_stage or stages.current),
         "root_cause": root_cause,
+        "primary_failure_preserved": True,
         "expected_image_id": expected_image_id or EXPECTED_IMAGE_ID,
         "actual_image_id": actual_image_id or None,
         "accepted_image_id": actual_image_id or None,
@@ -812,7 +1048,7 @@ def _production_failclosed_probe(image_id: str, work: Path) -> dict:
 def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict:
     """Run prod-equivalent accept. Always writes evidence JSON (AUD-R5-03)."""
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    stages = StageTracker()
+    stages = StageTracker(progress_path=evidence_dir / PROGRESS_NAME)
     tip = ""
     expected_id = EXPECTED_IMAGE_ID
     image_id = ""
@@ -1113,14 +1349,55 @@ def main() -> int:
         default=True,
         help="When rebuilt image Id differs but payload SHAs match bind, accept tip rebind path",
     )
+    parser.add_argument(
+        "--record-ci-stage",
+        choices=CI_PRE_HARNESS_STAGES,
+        help="AUD-R6-05: record a GHA pre-harness stage (checkout / python_setup / dependency_install)",
+    )
+    parser.add_argument(
+        "--ci-stage-status",
+        default="",
+        help="GHA step outcome: success | failure | skipped | cancelled",
+    )
+    parser.add_argument(
+        "--synthesize-ci-fallback",
+        action="store_true",
+        help="AUD-R6-05: emit FAIL JSON from progress / step outcomes without overwriting a primary cause",
+    )
+    parser.add_argument("--ci-step-checkout", default="")
+    parser.add_argument("--ci-step-python-setup", default="")
+    parser.add_argument("--ci-step-dependency-install", default="")
     args = parser.parse_args()
     evidence_dir = args.evidence_dir
     evidence_dir.mkdir(parents=True, exist_ok=True)
 
+    if args.record_ci_stage:
+        payload = record_ci_stage(
+            evidence_dir,
+            args.record_ci_stage,
+            args.ci_stage_status or "success",
+        )
+        print(json.dumps(payload, indent=2, default=str))
+        if str(args.ci_stage_status).lower() == "failure":
+            return 1
+        return 0
+
+    if args.synthesize_ci_fallback:
+        report = synthesize_ci_fallback(
+            evidence_dir,
+            step_outcomes={
+                "checkout": args.ci_step_checkout,
+                "python_setup": args.ci_step_python_setup,
+                "dependency_install": args.ci_step_dependency_install,
+            },
+        )
+        print(json.dumps(report, indent=2, default=str))
+        return 0 if report.get("status") == "PASS" else 1
+
     if not Path(_docker_bin()).exists() and not shutil.which("docker"):
         msg = "docker_unavailable_for_aud_r4_08"
         if _require_ci():
-            stages = StageTracker()
+            stages = StageTracker(progress_path=evidence_dir / PROGRESS_NAME)
             stages.begin("build_managed_image")
             report = _failure_report(
                 evidence_dir=evidence_dir,
@@ -1132,23 +1409,16 @@ def main() -> int:
             )
             print(json.dumps(report, indent=2, default=str))
             return 1
-        skip = {"status": "SKIP", "reason": msg, "diagnostics_audit": "AUD-R5-03"}
+        skip = {"status": "SKIP", "reason": msg, "diagnostics_audit": "AUD-R6-05"}
         print(json.dumps(skip))
         return 0
 
     report = run_acceptance(evidence_dir=evidence_dir, allow_tip_rebind=args.allow_tip_rebind)
-    # AUD-R5-03 invariant: never treat FAIL/missing evidence as success.
+    # AUD-R5-03 / AUD-R6-05: never treat FAIL/missing evidence as success.
+    # Missing JSON infers the running stage from progress (not write_evidence noise).
     evidence_path = evidence_dir / EVIDENCE_NAME
     if not evidence_path.is_file() or evidence_path.stat().st_size == 0:
-        stages = StageTracker()
-        _failure_report(
-            evidence_dir=evidence_dir,
-            stages=stages,
-            root_cause="evidence_json_missing_after_accept",
-            failed_stage="write_evidence",
-            tip_sha=_git_checkout_sha(),
-            redacted_logs="evidence_json_missing_after_accept",
-        )
+        synthesize_ci_fallback(evidence_dir)
         return 1
     status = (report or {}).get("status")
     if status != "PASS":

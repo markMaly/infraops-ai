@@ -155,5 +155,32 @@ class SingleAuthorityAcceptanceTests(unittest.TestCase):
         self.assertTrue((ROOT / "tests" / "test_architecture_debt_remediation.py").is_file())
 
 
+class ArchitectureDebtMetricsSnapshotTests(unittest.TestCase):
+    """AUD-R6-08: measure actual remaining debt. Split is deferred (not Crit/High)."""
+
+    def test_runtime_monolith_still_present(self):
+        loc = len((ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8").splitlines())
+        self.assertGreaterEqual(loc, 3000, "runtime.py monolith unexpectedly extracted")
+        self.assertLess(loc, 6000, "runtime.py grew past the documented residual band")
+
+    def test_temporary_cycle_exception_still_documented(self):
+        from resolver.architecture.layers import TEMPORARY_CYCLE_EXCEPTIONS
+
+        self.assertTrue(TEMPORARY_CYCLE_EXCEPTIONS)
+        joined = " ".join(sorted(next(iter(TEMPORARY_CYCLE_EXCEPTIONS))))
+        self.assertIn("adapter_priority", joined)
+        self.assertIn("production_adapter_runtime", joined)
+
+    def test_frontend_dual_source_still_gated_by_build_ui(self):
+        self.assertTrue((ROOT / "scripts" / "build_ui.py").is_file())
+        self.assertTrue((ROOT / "ui" / "index.html").is_file())
+        self.assertTrue((ROOT / "ui" / "modules" / "ux-overhaul.js").is_file())
+
+    def test_ai_provider_recommend_stubs_remain_honest(self):
+        text = (ROOT / "resolver" / "architecture" / "ai_providers.py").read_text(encoding="utf-8")
+        self.assertIn("Recommendations never bypass deterministic safety validation", text)
+        self.assertIn("Local inference stub", text)
+
+
 if __name__ == "__main__":
     unittest.main()

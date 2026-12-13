@@ -225,6 +225,22 @@ def cascade_protection_precheck(
                 "source": "change_impact",
             }
         )
+    else:
+        # AUD-R6-07 / R6 software: GET (and any no-target call) must not allow-by-default.
+        # Advisory only — still execution_authorization false. Do not add blast-radius features.
+        blocks.append(
+            {
+                "code": "incomplete_precheck",
+                "detail": "No enrolled target and dependency map — cascade analysis not performed; refuse allow.",
+            }
+        )
+        claims.append(
+            {
+                "kind": "unknown",
+                "text": "Cascade precheck incomplete without target+dependencies; allowed is false.",
+                "source": "cascade_protection",
+            }
+        )
 
     # Shared UX-19 packs: never treat Grafana resolve as verification.
     if isinstance(evidence_packs, dict):

@@ -225,6 +225,27 @@ class BugFr016ManagementFencing(unittest.TestCase):
         )
 
 
+class BugFr018CircuitReadUnderLock(unittest.TestCase):
+    def test_runtime_reads_failures_under_backend_lock(self):
+        text = Path("resolver/runtime.py").read_text(encoding="utf-8")
+        self.assertIn("RESOLVER_BACKEND_LOCK", text)
+        self.assertIn("BUG-FR-018", text)
+
+
+class BugFr019NavQuerySnapshot(unittest.TestCase):
+    def test_current_nav_query_helper_present(self):
+        overhaul = Path("ui/modules/ux-overhaul.js").read_text(encoding="utf-8")
+        self.assertIn("function currentNavQuery()", overhaul)
+        self.assertIn("BUG-FR-019", overhaul)
+
+
+class BugFr020StopAndSearchNotStacked(unittest.TestCase):
+    def test_legacy_boot_must_not_stack_enhance_search(self):
+        ui = Path("ui/index.html").read_text(encoding="utf-8")
+        self.assertIn("BUG-FR-020", ui)
+        self.assertIn("if(!window.__jarvisChromeEnhanced)", ui)
+
+
 class BugFr017SqliteBusy(unittest.TestCase):
     def test_connect_sets_busy_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:

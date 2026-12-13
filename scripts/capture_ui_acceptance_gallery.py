@@ -45,6 +45,11 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 
+from ui_gallery_honesty import (  # noqa: E402
+    assert_degraded_honesty,
+    assert_offline_static_shell,
+    assert_skeleton_honesty,
+)
 from ui_gallery_scenarios import (  # noqa: E402
     FIX20_SCENARIO_NAMES,
     HEALTHY_FALSE_POSITIVES,
@@ -697,6 +702,11 @@ def capture(base: str, out_root: Path, label: str) -> dict:
             )
             page.wait_for_timeout(200)
             _assert_no_login_gate(page, f"{label}/{vp_name}/loading-skeleton")
+            try:
+                skeleton_html = page.locator("#main").inner_html()
+            except Exception:
+                skeleton_html = page.content()
+            assert_skeleton_honesty(skeleton_html, f"{label}/{vp_name}/loading-skeleton")
             page.screenshot(path=str(dest / "loading-skeleton.png"), full_page=True)
             findings["pages"].append(str((dest / "loading-skeleton.png").relative_to(OUT)))
 
@@ -712,6 +722,11 @@ def capture(base: str, out_root: Path, label: str) -> dict:
             _goto_route(page, base, "home")
             page.wait_for_timeout(900)
             _assert_no_login_gate(page, f"{label}/{vp_name}/degraded-health")
+            try:
+                degraded_text = page.locator("body").inner_text()
+            except Exception:
+                degraded_text = ""
+            assert_degraded_honesty(degraded_text, f"{label}/{vp_name}/degraded-health")
             page.screenshot(path=str(dest / "degraded-health.png"), full_page=True)
             findings["pages"].append(str((dest / "degraded-health.png").relative_to(OUT)))
             page.unroute("**/health")
@@ -719,6 +734,11 @@ def capture(base: str, out_root: Path, label: str) -> dict:
             # Offline shell (embedded JARVIS_OFFLINE)
             page.goto(f"{base}/offline.html", wait_until="domcontentloaded")
             page.wait_for_timeout(400)
+            try:
+                offline_text = page.locator("body").inner_text()
+            except Exception:
+                offline_text = ""
+            assert_offline_static_shell(page.url, offline_text, f"{label}/{vp_name}/offline")
             page.screenshot(path=str(dest / "offline.png"), full_page=True)
             findings["pages"].append(str((dest / "offline.png").relative_to(OUT)))
 

@@ -78,7 +78,7 @@ This is the **single in-repository release tracker** consolidating FR-01…FR-15
 12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
 13. Chrome/nav races — **mitigated** (R8)  
 14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; **UX-FIX-05** Grafana unavailable ≠ healthy zeros (`counts_trusted`); **UX-FIX-09** topology/briefing contract notes for PIC gallery; evidence in store `internal/ux19-*`; operator visual RC-05 still open; no NUC  
-15. **JI Intelligence Engine (JI-01…15)** — **NOT original-DoD** (AUD-R6-07): façades + advisory panels only; **0 functional**. Do not claim learning/ML/RCA/cascade-protect/continuous-verify/personalized recs. Honesty residual: GET `/cascade-protection` no-target `allowed:true` (not executor/UI). No merge/NUC/soak.  
+15. **JI Intelligence Engine (JI-01…15)** — **NOT original-DoD** (AUD-R6-07): façades + advisory panels only; **0 functional**. Do not claim learning/ML/RCA/cascade-protect/continuous-verify/personalized recs. GET `/cascade-protection` no-target fail-closed `incomplete_precheck` (AUD-R6 software). No merge/NUC/soak.  
 
 ## Status legend
 
@@ -135,13 +135,21 @@ This is the **single in-repository release tracker** consolidating FR-01…FR-15
 | BUG-FR-025 | P0 | **fixed** | Atomic login admission+reservation before verify |
 | BUG-FR-026 | P1 | **fixed** | `clear_login_failures(..., config=cfg)` propagation |
 | BUG-FR-027 | P0 | **fixed** | Session DB/WAL/SHM fail-closed; no unrelated parent chmod |
+| BUG-FR-028…035 | P0/P1 | **fixed** | RFC SNMPv3 / MikroTik HTTPS / inject honesty — `86fdc9d`/`1a6f28a`; embed `ada2794` |
+| BUG-FR-036…039 | P1 | **fixed** | session reuse / Mbps / MikroTik 404 / NoSuch* — `77421a2` |
+| BUG-FR-040…044 | P1 | **fixed** | ifHighSpeed=0 / catalog invent / RouterOS flatten / fleet worst-of — `139c17f` |
+| BUG-FR-045…049 | P2 | **fixed** | bps heuristic / session_reused / deadline reset / hollow USM / invent persist — `0ed12d8` |
+| BUG-FR-050/051 | P0 | **fixed** | gallery login-collapse + harness false-green — `18f2ceb` |
+| BUG-FR-052…055 | P1 | **fixed** | capacity default OFF / Healthy honesty / WAN evidence / catalog_only — `139c17f` |
+| BUG-FR-056 | P1 | **fixed** | gallery degraded/skeleton/offline honesty helpers (AUD-R6-03) |
+| BUG-FR-057 | P2 | **residual** | login/chrome polish — not release-blocking |
 
 ## Definition of Done (release)
 
 - [x] Exactly one feature release PR (this branch / draft #19)
 - [ ] All 15 epics `done` or explicitly `blocked` with reason *(all `partial` release-scoped complete; blocked vs deferred residuals listed)*
 - [ ] No duplicated implementations for the same responsibility *(known deferred debt documented)*
-- [x] No known unresolved critical/high-severity defects on tip (BUG-FR-001…020 addressed locally)
+- [x] No known unresolved critical/high-severity defects on tip (BUG-FR-001…057 assigned; 057 residual P2 polish)
 - [x] All required CI checks green on tip @ `e01527a`
 - [x] Existing production behavior preserved (safety gates, empty PRODUCTION_* registries)
 - [x] Feature-specific acceptance evidence attached
@@ -150,6 +158,7 @@ This is the **single in-repository release tracker** consolidating FR-01…FR-15
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: AUD-R6 software (R6-03/05/06/08 + R6-07 GET honesty): BUG-FR-028…057 ledgered; gallery 056 fail-closed; CI pre-harness diagnostics preserve primary cause; installer vs `migration_framework` honesty (TD-08 residual); GET `/cascade-protection` no-target `incomplete_precheck`. Exact rebind required (flatten embed). **no merge/NUC**.
 - 2026-12-13: Protocol audit P0/P1 — BUG-FR-034 replace proprietary encrypted-JSON UDP with pysnmp RFC SNMPv3 USM authPriv + Net-SNMP interop; BUG-FR-029/030 inject never live; BUG-FR-035 MikroTik HTTPS+cert+no redirects+path allowlist; BUG-FR-028/031/032/033 MTU≠speed, passphrase keys, port 161, numeric isolation. **Not prod-ready** while tip CI + RC-05 UI + NUC unverified; **no merge/NUC**.
 - 2026-12-13: RC-01…04 landed @ `1a6f28a` — real SNMPv3/MikroTik/Zyxel collectors, production TEST_INJECT reject, lifecycle fail-gates, checksum bind to content tip; RC-05 UI gallery remains sibling `bc-eadd5282`; **no merge/NUC**; never deploy main V2.38.
 - 2026-12-13: Operator priority: complete corrected V2.38 via draft #19 with full gates; **never deploy current main V2.38**; no quality reduction for schedule; no merge/NUC without explicit approval. Critical debt: v238 embed worker helpers + auth route hardening + Argon2 verify bound + rollback checksum gate + migration digests in release artifacts + PRODUCTION_RC_CHECKLIST.

@@ -9,8 +9,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from upgrades.migration_framework import (  # noqa: E402
+    Migration,
     discover_migrations,
     execute_migration_plan,
+    ledger_snapshot,
     migration_plan,
     validate_all,
     validate_migration_source,
@@ -47,6 +49,88 @@ class MigrationFrameworkTests(unittest.TestCase):
             path.write_text("VALUE = 1\n", encoding="utf-8")
             errors = validate_migration_source(path)
             self.assertTrue(any("missing_entry_point" in e for e in errors))
+
+    def test_execute_replays_interrupted_started_row(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "upgrade-infraops-v238.py"
+            script.write_text("def main():\n    return 0\n", encoding="utf-8")
+            migration = Migration(version=238, path=script, label=script.name)
+            db = str(Path(tmp) / "ledger.db")
+            sha = migration.content_sha256()
+            with sqlite3.connect(db) as conn, conn:
+                conn.execute(
+                    "CREATE TABLE migration_ledger ("
+                    "version INTEGER NOT NULL, script TEXT NOT NULL, "
+                    "content_sha256 TEXT NOT NULL, status TEXT NOT NULL, "
+                    "started REAL NOT NULL, finished REAL, error TEXT, "
+                    "PRIMARY KEY (version, content_sha256))"
+                )
+                conn.execute(
+                    "INSERT INTO migration_ledger "
+                    "(version,script,content_sha256,status,started,finished,error) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (238, script.name, sha, "started", 1.0, None, None),
+                )
+            calls = {"n": 0}
+
+            def ok_runner(m: Migration) -> None:
+                calls["n"] += 1
+
+            result = execute_migration_plan(
+                [migration], database=db, runner=ok_runner, now=2.0, resume=True
+            )
+            self.assertTrue(result["ok"])
+            self.assertEqual(calls["n"], 1)
+            rows = ledger_snapshot(db)
+            self.assertTrue(any(r["status"] == "completed" for r in rows))
+
+    def test_content_checksum_change_is_a_new_plan_row(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "upgrade-infraops-v238.py"
+            script.write_text("def main():\n    return 0\n", encoding="utf-8")
+            migration = Migration(version=238, path=script, label=script.name)
+            db = str(Path(tmp) / "ledger.db")
+            first = execute_migration_plan(
+                [migration], database=db, runner=lambda m: None, now=1.0
+            )
+            self.assertTrue(first["ok"])
+            script.write_text("def main():\n    return 1\n", encoding="utf-8")
+            changed = Migration(version=238, path=script, label=script.name)
+            second = execute_migration_plan(
+                [changed], database=db, runner=lambda m: None, now=2.0, resume=True
+            )
+            self.assertTrue(second["ok"])
+            self.assertEqual(len(second["executed"]), 1)
+
+    def test_installer_does_not_call_execute_migration_plan(self):
+        """Actual install path is deploy.py prepare/install — framework is preflight/ledger."""
+        deploy = (ROOT / "scripts" / "deploy.py").read_text(encoding="utf-8")
+        self.assertNotIn("execute_migration_plan", deploy)
+        self.assertIn("apply_authorized_live_schema_migration", deploy)
+        self.assertIn("reconcile_interrupted_deploy", deploy)
+        preflight = (ROOT / "scripts" / "production_preflight.py").read_text(encoding="utf-8")
+        self.assertIn("check_migrations", preflight)
+        self.assertIn('"migrations": check_migrations()', preflight)
+
+    def test_release_checksums_bind_discovered_migration_digests(self):
+        import json
+
+        checksums = json.loads(
+            (ROOT / "deploy" / "release-checksums.json").read_text(encoding="utf-8")
+        )
+        scripts = (checksums.get("migrations") or {}).get("scripts") or {}
+        self.assertTrue(scripts, "release-checksums.json must bind migration script digests")
+        discovered = {m.label: m.content_sha256() for m in discover_migrations(ROOT)}
+        for label, sha in discovered.items():
+            self.assertIn(label, scripts)
+            self.assertEqual(scripts[label]["sha256"], sha, label)
 
 
 if __name__ == "__main__":

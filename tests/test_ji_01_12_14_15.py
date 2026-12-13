@@ -147,6 +147,17 @@ class JiFacadesTests(unittest.TestCase):
         self.assertIn("structured", base)
         self.assertEqual(base["structured"]["evidence"]["contract"], "ux19_ji_shared_v1")
 
+    def test_ji15_get_without_target_is_incomplete_precheck(self):
+        """AUD-R6-07 honesty: GET /cascade-protection (no target) must not allow:true."""
+        out = cascade_protection_precheck()
+        self.assertFalse(out["allowed"])
+        self.assertTrue(out["blocked"])
+        self.assertEqual(out["recovery_recommendation"], "halt_cascade_sensitive_actions")
+        self.assertIs(out["execution_authorization"], False)
+        self.assertEqual(out["authority"], "none")
+        codes = {b["code"] for b in out["blocks"]}
+        self.assertIn("incomplete_precheck", codes)
+
     def test_ji15_emergency_stop_and_blast_radius(self):
         stop = cascade_protection_precheck(emergency_stop=True)
         self.assertTrue(stop["blocked"])

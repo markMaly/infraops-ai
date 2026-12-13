@@ -70,6 +70,12 @@ def check_aud_r4_08_prod_staging() -> list[str]:
         ("build_fingerprints", "aud_r4_08_missing_build_fingerprints"),
         ("redacted_logs", "aud_r4_08_missing_redacted_logs"),
         ("accept_marked_successful", "aud_r4_08_missing_accept_success_guard"),
+        # AUD-R6-05: pre-harness + crash progress must preserve the primary cause.
+        ("AUD-R6-05", "aud_r4_08_missing_aud_r6_05_diagnostics"),
+        ("synthesize_ci_fallback", "aud_r4_08_missing_ci_fallback_synthesizer"),
+        ("infer_primary_failure", "aud_r4_08_missing_primary_failure_infer"),
+        ("CI_PRE_HARNESS_STAGES", "aud_r4_08_missing_pre_harness_stages"),
+        ("PROGRESS_NAME", "aud_r4_08_missing_stage_progress_file"),
     ):
         if needle not in text:
             errors.append(code)
@@ -84,6 +90,19 @@ def check_aud_r4_08_prod_staging() -> list[str]:
         errors.append("aud_r4_08_ci_missing_upload_fail_closed")
     if "AUD-R5-03" not in workflow and "aud-r5-03" not in workflow:
         errors.append("aud_r4_08_ci_missing_aud_r5_03_wiring")
+    if "AUD-R6-05" not in workflow:
+        errors.append("aud_r4_08_ci_missing_aud_r6_05_wiring")
+    if "--synthesize-ci-fallback" not in workflow:
+        errors.append("aud_r4_08_ci_missing_synthesize_fallback")
+    if "--record-ci-stage checkout" not in workflow:
+        errors.append("aud_r4_08_ci_missing_checkout_stage_record")
+    if "--record-ci-stage python_setup" not in workflow:
+        errors.append("aud_r4_08_ci_missing_python_setup_stage_record")
+    if "--record-ci-stage dependency_install" not in workflow:
+        errors.append("aud_r4_08_ci_missing_dependency_install_stage_record")
+    # Must not emit write_evidence as the default missing-JSON cause (later-stage noise).
+    if "failed_stage\": \"write_evidence\"" in workflow and "evidence_json_missing_after_accept_ci_fallback" in workflow:
+        errors.append("aud_r4_08_ci_fallback_overwrites_primary_with_write_evidence")
     bind = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
     if not bind.is_file():
         errors.append("aud_r4_08_digest_bind_missing")

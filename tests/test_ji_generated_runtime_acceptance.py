@@ -242,6 +242,13 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
         self.assertIn("emergency_stop", stop_codes)
         self.assertIn("conflicting_plans", stop_codes)
 
+    def test_05b_get_without_target_incomplete_precheck_on_flatten(self):
+        out = self.ns["cascade_protection_precheck"]()
+        self.assertFalse(out["allowed"])
+        self.assertIn("incomplete_precheck", {b["code"] for b in out["blocks"]})
+        self.assertEqual(out["recovery_recommendation"], "halt_cascade_sensitive_actions")
+        self.assertIs(out["execution_authorization"], False)
+
     def test_06_grafana_down_and_cloud_ai_deterministic_on_flatten(self):
         grafana = self.ns["cascade_protection_precheck"](grafana_available=False)
         self.assertTrue(grafana["blocked"])

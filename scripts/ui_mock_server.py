@@ -410,7 +410,7 @@ FIXTURES = {
         "features_extended": ["JI-11", "JI-13"],
         "allowed": False,
         "blocked": True,
-        "blocks": [{"code": "dependencies_required", "detail": "mock default fail-closed"}],
+        "blocks": [{"code": "incomplete_precheck", "detail": "mock default fail-closed"}],
         "http_200_is_not_verification": True,
         "execution_authorization": False,
         "authority": "none",
