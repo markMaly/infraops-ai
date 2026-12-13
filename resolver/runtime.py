@@ -683,37 +683,67 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	else:
 		allowed={'local','cloud'}
 	# Prefer Hybrid AI Engine when the flattened upgrade (or test harness) injected
-	# hybrid_advisory_report into globals. Never import resolver.* here — generated
-	# artifacts must stay package-free (PR12-AUD-012).
+	# hybrid_advisory_execute / hybrid_advisory_report into globals. Never import
+	# resolver.* here — generated artifacts must stay package-free (PR12-AUD-012).
+	# BUG-FR-003 residual: budget / local_only / privacy policy failures must NOT
+	# fall through to legacy transports that re-spend cloud budget.
+	hybrid_execute=globals().get('hybrid_advisory_execute')
 	hybrid_bridge=globals().get('hybrid_advisory_report')
-	if callable(hybrid_bridge) and mode!='offline' and allowed:
+	if (callable(hybrid_execute) or callable(hybrid_bridge)) and mode!='offline' and allowed:
+		labels_for_hybrid=json.loads(case.get('event','{}')).get('labels',{}) if isinstance(case.get('event'),str) else {}
+		incident_for_hybrid={
+			'labels':labels_for_hybrid if isinstance(labels_for_hybrid,dict) else {},
+			'fingerprint':case.get('fingerprint'),
+			'id':case.get('id'),
+		}
+		hybrid_kwargs=dict(
+			prompt=prompt,
+			stage=stage,
+			mode=mode,
+			incident=incident_for_hybrid,
+			database=DB,
+			local_call=local if 'local' in allowed and local_ready else None,
+			cloud_call=cloud if 'cloud' in allowed and cloud_ready else None,
+			local_configured=local_ready,
+			cloud_configured=cloud_ready,
+			session=session,
+		)
+		hybrid_reason=None
+		hybrid_error_type=None
 		try:
-			labels_for_hybrid=json.loads(case.get('event','{}')).get('labels',{}) if isinstance(case.get('event'),str) else {}
-			incident_for_hybrid={
-				'labels':labels_for_hybrid if isinstance(labels_for_hybrid,dict) else {},
-				'fingerprint':case.get('fingerprint'),
-				'id':case.get('id'),
-			}
-			hybrid_report=hybrid_bridge(
-				prompt=prompt,
-				stage=stage,
-				mode=mode,
-				incident=incident_for_hybrid,
-				database=DB,
-				local_call=local if 'local' in allowed and local_ready else None,
-				cloud_call=cloud if 'cloud' in allowed and cloud_ready else None,
-				local_configured=local_ready,
-				cloud_configured=cloud_ready,
-				session=session,
-			)
+			if callable(hybrid_execute):
+				outcome=hybrid_execute(**hybrid_kwargs)
+				hybrid_report=getattr(outcome,'report',None) if getattr(outcome,'ok',False) else None
+				hybrid_reason=getattr(outcome,'reason',None)
+				hybrid_error_type=getattr(outcome,'error_type',None)
+			else:
+				hybrid_report=hybrid_bridge(**hybrid_kwargs)
 			if isinstance(hybrid_report,str) and hybrid_report.strip():
 				validator=globals().get('adaptive_report_valid')
 				if not validator or validator(hybrid_report):
 					with resolver_database.connect(DB) as db:
-						resolver_log(db,case['id'],'ai_backend',{'backend':'hybrid_engine','stage':stage,'outcome':'success'})
+						# Separate phase: ai_backend journal only allows local/cloud backends.
+						resolver_log(db,case['id'],'hybrid_engine',{'stage':stage,'outcome':'success'})
 					return hybrid_report
-		except Exception:
-			pass
+		except Exception as exc:
+			hybrid_reason=f'hybrid_exception:{type(exc).__name__}'
+			hybrid_error_type=type(exc).__name__
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,case['id'],'hybrid_engine',{'stage':stage,'outcome':'exception','error_type':hybrid_error_type})
+		else:
+			if hybrid_reason or hybrid_report in (None,''):
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,case['id'],'hybrid_engine',{'stage':stage,'outcome':'rejected','reason':hybrid_reason,'error_type':hybrid_error_type})
+		# Hard policy: never bypass Hybrid budget / local_only via legacy cloud spend.
+		block_legacy=(
+			hybrid_reason in ('budget_exceeded','local_only_cloud_forbidden','offline_backends_forbidden')
+			or (isinstance(hybrid_reason,str) and hybrid_reason.startswith('budget_'))
+			or (mode=='local_only' and hybrid_reason not in (None,'hybrid_engine_unavailable'))
+		)
+		if block_legacy:
+			raise RuntimeError(f'Hybrid AI blocked legacy fallback ({hybrid_reason or hybrid_error_type or "policy"})')
+		# Engine missing → legacy transport fallback remains allowed.
+		# Other soft misses also fall through, but never for the hard reasons above.
 	backends=[]
 	for name in dict.fromkeys(decision['backends']):
 		if name not in allowed:

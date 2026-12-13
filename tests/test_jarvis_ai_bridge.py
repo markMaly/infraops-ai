@@ -111,6 +111,8 @@ class JarvisAiBridgeTests(unittest.TestCase):
         self.assertTrue(policy["sanitized_prompt_forwarded"])
         self.assertTrue(policy["local_only_blocks_cloud"])
         self.assertTrue(policy["typed_provider_failures"])
+        self.assertTrue(policy["runtime_prefers_hybrid_advisory_execute"])
+        self.assertIn("budget_exceeded", policy["legacy_fallback_blocked_on"])
         self.assertEqual(policy["authority"], "none")
 
 

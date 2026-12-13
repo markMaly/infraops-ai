@@ -285,3 +285,36 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener.open.return_value=self.response({"choices":[{"finish_reason":"stop","message":{"content":"Advice","function_call":{"name":"shell","arguments":"{}"}}}]})
         with self.assertRaises(RuntimeError):
             self.ai(self.case,"analysis","private","session")
+
+    def test_hybrid_budget_exceeded_blocks_legacy_cloud(self):
+        """BUG-FR-003 residual: hybrid budget denial must not re-enter legacy spend."""
+        self.settings["ai_mode"]="cloud_only"
+
+        class Outcome:
+            ok=False
+            report=None
+            reason="budget_exceeded"
+            error_type="BudgetExceeded"
+
+        self.env["hybrid_advisory_execute"]=lambda **kwargs: Outcome()
+        with self.assertRaisesRegex(RuntimeError, "budget_exceeded"):
+            self.ai(self.case,"analysis","private","session")
+        self.opener.open.assert_not_called()
+        self.env["reserve_cost"].assert_not_called()
+
+    def test_hybrid_engine_unavailable_allows_legacy(self):
+        self.settings["ai_mode"]="cloud_only"
+        self.opener.open.return_value=self.response(
+            {"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice after hybrid miss."}]}]}
+        )
+
+        class Outcome:
+            ok=False
+            report=None
+            reason="hybrid_engine_unavailable"
+            error_type="EngineUnavailable"
+
+        self.env["hybrid_advisory_execute"]=lambda **kwargs: Outcome()
+        report=self.ai(self.case,"analysis","private","session")
+        self.assertIn("Cloud advice",report)
+        self.env["reserve_cost"].assert_called_once()
