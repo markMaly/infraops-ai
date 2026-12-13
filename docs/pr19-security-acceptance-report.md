@@ -1,12 +1,12 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
 **Status:** SEC-17 consolidator acceptance — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:35 CET  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:55 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Audited evidence baseline:** `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`) · **Report tip:** see §1  
 **Governance:** `docs/pr19-aud-r3-05-governance.md` (AUD-R3-05)  
-**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **agents must not approve residual risks for the operator** · **never waive Crit/High**
+**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **agents must not approve residual risks for the operator** · **never waive Crit/High** · **password-recovery public surface superseded by CF Access JWT SSO**
 
 **Library mirror (consolidator store):** `/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/pr19-security-acceptance-report.md` (kept in sync with this in-tree file)
 
@@ -46,17 +46,20 @@
 | **Authoritative decision** | **NO-GO** |
 | Decision basis | Evidence matrix below (fail closed) |
 | Audited evidence baseline | `6227ae0` (⊂ tip) |
-| Crit/High clear | **FALSE** — Trivy CRITICAL=1 (`CVE-2026-60002`) + HIGH=61 |
+| Crit/High clear | **FALSE** — Trivy CRITICAL=1 (`CVE-2026-60002`) + HIGH=52 @ tip digest |
 | Crit/High waivers | **FORBIDDEN** (agents and operators) |
 | Operator Medium/Low acceptance | **PENDING** — `operator_approved[]` empty |
 | Agents approving operator risk | **FORBIDDEN** |
+| CF Access JWT SSO (primary browser IdP) | Software fail-closed **Verified**; **live enroll Not verified** (P0 OPEN) |
+| Local password-recovery public surface | **Cancelled / superseded** — not a production path when Access SSO verified |
+| Offline NUC CLI recovery | **Retained** (`scripts/jarvis_admin_init.py --force`) — out-of-band only |
 | Merge / NUC / freeze lift | **Not authorized** |
 
 ### Evidence matrix (derived status — fail closed)
 
-| Evidence | Result @ tip (baseline `6227ae0` ⊂) | Blocks production GO? |
+| Evidence | Result @ tip `f51080a` (baseline `6227ae0` ⊂) | Blocks production GO? |
 |----------|--------------------|------------------------|
-| Trivy digest `docs/aud-r2-02-production-image-digest.json` | Present · CRITICAL=**1** · HIGH=**61** · image `sha256:2b8cfa8c…` | **YES** |
+| Trivy digest `docs/aud-r2-02-production-image-digest.json` | Present · CRITICAL=**1** · HIGH=**52** · image `sha256:c48d94df…` (bind tip `b63b1a9` ⊂) | **YES** |
 | Findings register Crit/High | OPEN rows `AUD-R2-02-OS-CRIT-001`, `AUD-R2-02-OS-HIGH-001` | **YES** |
 | Register ↔ Trivy consistency | Both show Crit/High open (consistent OPEN) | — |
 | Register-alone Crit/High clear | **Insufficient / forbidden** (AUD-R3-05; gate enforces Trivy) | N/A (not claimed) |
@@ -65,10 +68,10 @@
 | AUD-R2-02 library (python-pkg) | Crit/High/Medium **0** @ `e92507a` — does **not** clear OS Crit | no (alone) |
 | AUD-R2-03 runtime | Landed @ `1b6bd18` — no Crit/High delta | no |
 | Medium/Low `operator_approved[]` | **Empty** | **YES** (production residuals) |
-| Live Cloudflare Verified | **No** (Not verified) | **YES** (Medium residual) |
+| Live Cloudflare Access SSO Verified | **No** (Not verified) — primary browser IdP mandate | **YES** (P0) |
 | Missing / stale / inconsistent evidence | None claimed clear without proof | fail-closed policy active |
 
-**Why NO-GO:** Production-image Trivy evidence shows unresolved OS CRITICAL `CVE-2026-60002` (`openssh-client` **required**, Debian trixie **no FixedVersion**) plus 61 OS HIGH. Crit/High clear requires scanner evidence with CRITICAL=0 and HIGH=0 **and** a consistent findings register — **not** the register alone. No Crit/High waiver path exists. Medium/Low production acceptance remains operator-PENDING.
+**Why NO-GO:** Production-image Trivy evidence shows unresolved OS CRITICAL `CVE-2026-60002` (`openssh-client` **required**, Debian trixie **no FixedVersion**) plus 52 OS HIGH. Crit/High clear requires scanner evidence with CRITICAL=0 and HIGH=0 **and** a consistent findings register — **not** the register alone. No Crit/High waiver path exists. Live Cloudflare Access JWT SSO (primary browser IdP) remains **Not verified**. Medium/Low production acceptance remains operator-PENDING.
 
 **This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, Crit/High waiver, or operator residual-risk acceptance.**
 
@@ -80,9 +83,12 @@
 |------|---------|
 | Software F-01 / F-02 / F-03 (SEC-16) | **Closed** @ `93631fc` (fail-closed Verified) — does **not** clear OS Crit/High |
 | AUD-R2-01 authenticated DAST (local) | Crit/High = 0 (29/29 probes PASS) @ `7fb6a73` — tip CI not claimed green |
-| AUD-R2-02 production image OS | **OPEN** — CRITICAL `CVE-2026-60002` + 61 HIGH; image `sha256:2b8cfa8c…` |
+| AUD-R2-02 / R3-01 production image OS | **OPEN** — CRITICAL `CVE-2026-60002` + 52 HIGH; image `sha256:c48d94df…` |
 | AUD-R2-02 production image **library** (python-pkg) | Cleared @ `e92507a` — Crit/High/Medium **0** (does **not** clear OS HOLD) |
 | AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` — 5/5 local OK; NUC **NOT_CLAIMED** |
+| Browser IdP | **Cloudflare Access JWT SSO** primary (software fail-closed); live enroll **Not verified** |
+| Local public password recovery | **Cancelled** — superseded by Access SSO; no SMTP/forgot/reset public lifecycle |
+| Offline NUC CLI password recovery | **Retained** — audited `jarvis_admin_init.py --force --operator` only |
 | Operator Crit/High residual acceptance | **N/A / FORBIDDEN** — Crit/High must be fixed + re-scanned; never waived |
 | Operator Medium/Low residual acceptance | **PENDING** — `operator_approved[]` empty |
 | Confidence | High that OS CRITICAL is real/unfixed/required; software Crit/High remain Closed; authoritative decision = **NO-GO** |
@@ -93,11 +99,11 @@
 
 | Field | Value |
 |-------|-------|
-| **Branch tip / report tip** | `d576e6b2de2613669d2fc8043a31455c068a9576` (`d576e6b`) — AUD-R3-05 on tip (`888aa40` ⊂) |
-| **Audited evidence baseline** | `6227ae0` ⊂ tip (assignment HEAD; OS Crit OPEN unchanged) |
-| **Evidence tip (security controls)** | `e92507a` ⊂ tip — production-image rebind; OS Crit OPEN; library C/H/M = 0 |
-| **Report tip (this file on #19)** | Branch HEAD after AUD-R3-05 governance fold |
-| AUD-R2-02 image bind tip | `e92507a` / bind `1294f5a` — image Id `sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d` |
+| **Branch tip / report tip** | `f51080aa8708d36edf2f374ac46a6f736a22b87e` (`f51080a`) — SSO threat-model supersession fold |
+| **Audited evidence baseline** | `6227ae0` ⊂ tip (OS Crit OPEN unchanged) |
+| **Evidence tip (security controls)** | `b63b1a9` ⊂ tip — remediating image rebind; OS Crit OPEN; library C/H/M = 0 |
+| **Report tip (this file on #19)** | Branch HEAD after CF Access SSO threat-model supersession |
+| Production image bind tip | `b63b1a9` / tip bind `f51080a` — image Id `sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd` |
 | Prior evidence tip | `0a6ba39` AUD-R2-05/06; `8e9f3c8` AUD-04 docs+checksum; `552bed1` digest rebind |
 | Software F-02 fail-closed tip | `93631fc` — F-02 Verified (ancestor; **not** production GO) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
@@ -113,7 +119,7 @@
 | `deploy/sec15-findings-register.json` | See tip §1c (AUD-R2-02 OS Crit/High **OPEN** rows) |
 | `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` |
 | `deploy/security-scanner-pins.json` | `5fc6d9ca4b490be25cd0c9eed3306a4fb46aaad8c4a9132db3ffeea123cc2a62` |
-| `docs/aud-r2-02-production-image-digest.json` | `7c84cc63e107d0d09a85ad169c3ffb376716781fd95f66ff1859589d1e879214` |
+| `docs/aud-r2-02-production-image-digest.json` | Tip bind @ `b63b1a9`/`f51080a` — CRITICAL=1 HIGH=52 (see §1c) |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
 | `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
 | `staging/Dockerfile.agent` | `ad8e02cb34d9f363d9a7e19004cc15283189981e5d60c2321922c3bd1aa186b0` |
@@ -140,7 +146,8 @@ Digests of this report and governance doc are recorded in §1c after they land o
 
 ### Medium residual (does **not** clear production NO-GO; **not** operator-approved)
 
-- **Live Cloudflare Access / Zero Trust enrollment Not verified** (`SEC15-ML-002`) — **proposed** for CI register only; operator approval **PENDING**.
+- **Live Cloudflare Access JWT SSO Not verified** (`SEC15-ML-002` / CF Access SSO P0) — **primary browser IdP**; software fail-closed Verified; live enroll **PENDING**; operator approval **PENDING**.
+- **Public local password recovery cancelled** — no forgot/reset/SMTP/MFA-recovery-code surface when SSO verified; offline NUC CLI retained.
 - **Staging CoreDNS omit NNP** — `dns1`/`dns2` only (`dns_hardening`: still `cap_drop: ALL` + `NET_BIND_SERVICE` + `read_only`); **agent retains** `no-new-privileges` — **not** F-03 reopen; residual **proposed**, not operator-approved.
 - Manual checklist §10 / `CLOUDFLARE_ZERO_TRUST_MANUAL.md` + AUD-03 `CLOUDFLARE_LIVE_ENROLLMENT.md` (public interactive HOLD until production security acceptance) — complementary ops, never sole control.
 
@@ -148,19 +155,50 @@ Digests of this report and governance doc are recorded in §1c after they land o
 
 ## 3. Threat model (SEC-01) — trust boundaries
 
+### 3a. Supersession (2026-12-13)
+
+| Prior path | Decision |
+|------------|----------|
+| Public/local password recovery (forgot/reset tokens, SMTP, MFA recovery codes, email verify) | **Cancelled** — not pursued on PR #19 |
+| Primary browser identity | **Cloudflare Access JWT SSO** (Zero Trust IdP) |
+| When Access SSO is verified (TEAM+AUD + live enroll) | Local password-recovery **public surface removed** — browser auth is Access JWT at the edge/origin; no public forgot/reset/SMTP lifecycle |
+| Offline NUC CLI | **Kept** — `scripts/jarvis_admin_init.py --force --operator …` for break-glass on-box only (audited; not a public HTTP surface) |
+| Authoritative release | Remains **NO-GO** (OS Crit HOLD + live SSO Not verified + other gates) — **no Crit/High waive** |
+
+### 3b. Trust-boundary diagram
+
 ```
 Browser / Grafana / remote-site
-  → Cloudflare Tunnel (+ Access — live enroll Medium residual)
+  → Cloudflare Tunnel + Access (primary browser IdP — JWT SSO)
+      → Cf-Access-Jwt-Assertion (RS256 / JWKS; TEAM+AUD)
       → Agent HTTP (JARVIS_HTTP_BIND defaults 127.0.0.1)
-          ├─ Production/release: Access TEAM+AUD mandatory (fail-closed if missing)
+          ├─ Production/release: Access TEAM+AUD mandatory (fail-closed if missing/misconfigured)
+          ├─ Interactive browser: Access JWT is primary IdP; app session/CSRF/RBAC may layer after JWT
+          ├─ Local public password recovery (forgot/reset/SMTP/MFA recovery codes): REMOVED when SSO verified
           ├─ /ready: public probe-only; full posture admin-gated
-          ├─ Session+CSRF+RBAC+TOTP OR admin Bearer (+ Access JWT when enforced)
+          ├─ Machine Bearer (opt-in recovery forbid by default) OR webhook Bearer/HMAC (not Access JWT)
           ├─ Grafana webhook: Bearer≠admin + Host + HMAC opt + allowlist
           │     recovery_authorized_by_webhook: false (always)
           └─ Privileged APIs → authorized recovery under RBAC / E-Stop / fencing
+
+Offline NUC (break-glass; not public):
+  → scripts/jarvis_admin_init.py --force --operator <id>
+      → privileged_password_recovery (audited; rotates password + MFA; revokes sessions)
 ```
 
-AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connecting-IP` never grant auth.
+AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connecting-IP` never grant auth. Access JWT validation never trusts those headers (`resolver/cloudflare_access.py`).
+
+### 3c. IdP / recovery surface matrix
+
+| Surface | Role | Status |
+|---------|------|--------|
+| Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) | **Primary browser IdP** | Software fail-closed **Verified**; live enroll **Not verified** (P0 OPEN) |
+| JWKS / TEAM+AUD / outage | Fail closed when required | Prod/release cannot disable via `JARVIS_CF_ACCESS_REQUIRED=0` |
+| App session + CSRF + RBAC (+ optional TOTP behind Access) | Post-IdP app layer | **PASS software** |
+| Public forgot / reset / SMTP / MFA recovery codes | Local password recovery | **Cancelled / removed when SSO verified** |
+| HTTP `POST /auth/recovery` | Privileged admin recovery API | Admin-only; machine opt-in; **not** a public recovery IdP |
+| Offline NUC CLI `jarvis_admin_init.py --force` | Break-glass | **Retained** |
+| Webhook Bearer/HMAC | M2M | Never Access JWT; never authorizes recovery |
 
 ---
 
@@ -171,7 +209,9 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | **`JARVIS_HTTP_BIND`** | Default **`127.0.0.1`** | Keep loopback; no WAN `0.0.0.0` |
 | **Tunnel (docs)** | `CLOUDFLARE_ZERO_TRUST_MANUAL.md` → `http://127.0.0.1:8090` | Operator-only; not live-verified |
 | **No public origin** | Loopback default + prod Access fail-closed | Confirm :8090 unreachable without tunnel |
-| **Access env** | Prod requires TEAM+AUD or deny | Set before serving interactive traffic |
+| **Access SSO (primary IdP)** | Prod requires TEAM+AUD + valid JWT or deny | Enroll Access app + MFA; verify JWT/JWKS/logout/outage fail-closed |
+| **Local public password recovery** | Superseded — do **not** expose forgot/reset/SMTP | Keep public recovery surface absent when SSO verified |
+| **Offline NUC CLI** | `jarvis_admin_init.py --force --operator` | Break-glass only; audit operator id; rotate MFA |
 | **Grafana webhook** | `POST /grafana-webhook` (+ alias) | Split hooks host; never admin token |
 | **Authorized recovery** | Webhook never authorizes recovery | Freeze/shadow until recovery acceptance elsewhere |
 
@@ -181,12 +221,12 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 
 | ID | Theme | Result |
 |----|-------|--------|
-| SEC-01 | Threat model | **PASS** |
-| SEC-02 | AuthN (Argon2id, TOTP MFA, lockout) | **PASS software** |
+| SEC-01 | Threat model | **PASS** — Access JWT SSO primary IdP; public password recovery cancelled; offline NUC CLI retained |
+| SEC-02 | AuthN (Access JWT SSO primary; app session/TOTP layered; lockout) | **PASS software** — no public forgot/reset/SMTP lifecycle |
 | SEC-03 | AuthZ RBAC | **PASS software** |
 | SEC-04 | Web ASVS (headers, logout CSRF) | **PASS software** |
 | SEC-05 | API (rate, errors, staging Bearer, `/ready` probe) | **PASS software** |
-| SEC-06 | CF Access / edge | **PASS software** — fail-closed Verified; live CF **Not verified** (Medium) |
+| SEC-06 | CF Access JWT SSO / edge | **PASS software** — fail-closed Verified; **primary browser IdP**; live enroll **Not verified** (P0) |
 | SEC-07 | Webhooks M2M | **PASS software** |
 | SEC-08 | AI / agentic authz | **PASS software** |
 | SEC-09 | Recovery / supervisor ACL | **PASS software** |
@@ -208,13 +248,13 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | ID | Sev | Status | Note |
 |----|-----|--------|------|
 | AUD-R2-02-OS-CRIT-001 / `CVE-2026-60002` | **Critical** | **OPEN** | openssh-client **required**; Debian trixie **no FixedVersion**; **never waive** |
-| AUD-R2-02-OS-HIGH-001 | **High** | **OPEN** | 61 OS HIGH (9 FixedVersion available via apt rebuild; 52 unfixed) — **never waive** |
+| AUD-R2-02-OS-HIGH-001 | **High** | **OPEN** | 52 OS HIGH @ tip Trivy digest (was 61; FixedVersion apt path partial) — **never waive** |
 
 ### Medium/Low (proposed only — production needs operator approval)
 
 | ID | Sev | Status | Note |
 |----|-----|--------|------|
-| Live CF enroll / attest | **Medium** | Residual / **proposed** | Not verified; prod deny without TEAM+AUD |
+| Live CF Access SSO enroll / attest | **Medium→P0** | Residual / **proposed** | Primary browser IdP Not verified; JWT/JWKS/RBAC/logout/outage fail-closed still required |
 | Staging CoreDNS omit NNP | **Medium (scoped)** | Residual / **proposed** | dns1/dns2 only; agent retains NNP; contracts PASS |
 | SEC15-ML-002 | Medium | **Proposed (CI register)** | No live CF in CI — **not** operator-approved |
 | IR-F04 webhook neg. HTTP | Medium | Partial / **proposed** | Follow-on coverage |
@@ -335,7 +375,9 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | AUD-R2-02 OS Crit | **OPEN** — openssh required; CVE-2026-60002 unfixed |
 | AUD-R2-02 library | **Cleared** @ `e92507a` (python-pkg C/H/M = 0) |
 | AUD-R2-03 runtime | Landed — no Crit/High impact |
-| Live CF | Explicitly **Not verified** |
+| Live CF Access SSO | Explicitly **Not verified** (primary IdP mandate) |
+| Public password recovery | **Cancelled / superseded** by Access SSO |
+| Offline NUC CLI | **Retained** |
 | Operator Medium/Low acceptance | **PENDING**; Crit/High never waived |
 | Library report | store `docs/pr19-independent-security-review.md` |
 
@@ -347,7 +389,10 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 - [ ] Tunnel → loopback only (`JARVIS_HTTP_BIND=127.0.0.1`)
 - [ ] Confirm :8090 **not** WAN-reachable without tunnel
-- [ ] Access app + MFA; set `JARVIS_CF_ACCESS_TEAM` + `JARVIS_CF_ACCESS_AUD`
+- [ ] Access app as **primary browser IdP** + MFA; set `JARVIS_CF_ACCESS_TEAM` + `JARVIS_CF_ACCESS_AUD`
+- [ ] Verify Access JWT / JWKS / logout / Access-outage **fail-closed** (live)
+- [ ] Confirm local public password-recovery surface **absent** once SSO verified (no forgot/reset/SMTP)
+- [ ] Offline NUC CLI break-glass documented (`jarvis_admin_init.py --force --operator`)
 - [ ] Split webhook hostname; Bearer≠admin; optional HMAC
 - [ ] WAF/rate limits; firewall deny direct :8090; `JARVIS_COOKIE_SECURE=1`
 - [ ] Audit retention; rotate offline — **never paste secrets**
@@ -366,9 +411,11 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 - [x] AUD-R2-01 authenticated DAST landed — local Crit/High **0** noted
 - [x] AUD-R2-03 runtime integration noted @ `1b6bd18` (no Crit/High impact)
 - [x] AUD-R2-02 library inventory cleared @ `e92507a`; OS Crit **OPEN** unchanged
+- [x] Threat model supersession: CF Access JWT SSO primary IdP; public password recovery cancelled; offline NUC CLI retained
 - [ ] Debian openssh rebuild **or** operator-authorized SSH migration + re-scan → Trivy CRITICAL=0 and HIGH=0
 - [ ] Findings register reconciled to matching Trivy clear (never register-alone)
-- [ ] §10 CF checklist with operator evidence (Medium residual)
+- [ ] Live CF Access SSO verified (JWT/JWKS/RBAC/logout/outage fail-closed) — P0
+- [ ] §10 CF checklist with operator evidence
 - [ ] Operator-approved rows in §6a / `operator_approved[]`
 - [ ] Tip CI green claimed with artifacts
 - [ ] Separate Final merge / NUC deploy GO by operator
@@ -395,6 +442,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | 2026-12-13 ~15:10 CET | Tip CI `sec15-security-gates`: keep OPEN on `unresolved_crit_high` (CVE-2026-60002) |
 | 2026-12-13 ~15:13 CET | Tip → `e92507a`: AUD-R2-02 **library** Trivy cleared; OS Crit **OPEN** — **not waived** |
 | 2026-12-13 ~15:35 CET | **AUD-R3-05:** single authoritative **NO-GO**; remove contradictory SECURITY GO wording; Crit/High never waive; Medium/Low need operator approval; release status from Trivy+evidence (fail closed); gate no longer register-alone |
+| 2026-12-13 ~15:55 CET | **SSO supersession:** password recovery cancelled; CF Access JWT SSO = primary browser IdP; local public recovery removed when SSO verified; offline NUC CLI retained; authoritative **NO-GO** kept; tip evidence HIGH=52 |
 
 ---
 
@@ -403,8 +451,8 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | Artifact | SHA-256 |
 |----------|---------|
 | `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
-| `docs/pr19-aud-r3-05-governance.md` | `8b8ea6c7d5b853214be4a35cbda92a320efb067911b77ec8b0165378132e0c7d` (pre-commit content; tip blob after commit) |
+| `docs/pr19-aud-r3-05-governance.md` | See tip blob |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
-| `docs/aud-r2-02-production-image-digest.json` | `7c84cc63e107d0d09a85ad169c3ffb376716781fd95f66ff1859589d1e879214` |
+| `docs/aud-r2-02-production-image-digest.json` | `7afa38890e958393c68bbe109500c3de76ad303e56041db1a9e0315e39fa8520` |
 | `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` |
 | `deploy/sec15-findings-register.json` | `ddca4d66cec8da9a61dd54c2e0ff8dc91e99099070ec9ff3ce3b812daa9d52ee` |
