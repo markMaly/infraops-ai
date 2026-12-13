@@ -209,8 +209,8 @@ const SETTINGS_SECTIONS=[
 // Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
 const NAV_GROUPS=[
  {title:'Command Center',items:[
-  ['home','Overview'],['incidents','Incidents'],['infrastructure','Infrastructure'],['topology','Topology'],
-  ['jarvis','AI Assistant'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
+  ['home','Domov'],['incidents','Incident Center'],['infrastructure','Infrastructure'],['topology','Topology'],
+  ['jarvis','JARVIS'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
   ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
  ]}
 ];
@@ -866,7 +866,9 @@ function incidentCenterCard(item){
  return c;
 }
 resolverIncidents=async function resolverIncidents(root){
- pageHeader(root,'Incident Center','Grafana alerty a JARVIS remediácia sú oddelené stavy. Žiadne vymyslené dôkazy.');
+ pageHeader(root,'Incident Center','Jeden model · Grafana firing/resolved · remediácia oddelene. Žiadne vymyslené dôkazy.');
+ const honesty=el('p','Grafana health ≠ infra health. Remediačný progress nie je druhý zoznam incidentov.','muted incident-honesty');
+ root.append(honesty);
  const summaryRow=el('div',undefined,'incident-summary-row');
  summaryRow.append(skeletonBlock(1));
  root.append(summaryRow);
@@ -1503,8 +1505,9 @@ Object.assign(renderers,{
 });
 // R8: single source for sidebar — derived from NAV_GROUPS (no duplicate lists).
 const SIDEBAR_NAV=(NAV_GROUPS.find(g=>g.title==='Command Center')||{items:[]}).items.slice();
+// PIC Phase C / locked mockup order: Domov · Infra · JARVIS · Opravy · Viac
 const MOBILE_NAV=[
- ['home','Overview'],['incidents','Incidents'],['infrastructure','Infra'],['jarvis','AI'],['more','More']
+ ['home','Domov'],['infrastructure','Infra'],['jarvis','JARVIS'],['incidents','Opravy'],['more','Viac']
 ];
 // Integrations only — JARVIS AI / Automations strings stay in PAGES for contracts; avoid duplicate nav rows.
 const LEGACY_NAV_ALIASES=[['integrations','Integrations']];

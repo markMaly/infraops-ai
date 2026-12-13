@@ -15,6 +15,7 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 | `/grafana-incident-health` | GET | Incident Center health panel | Sync/webhook/inbox/auth/discrepancies | Unreachable Grafana ≠ healthy infra |
 | `/incident-analytics` | GET | Incident Center analytics | Evidence-only MTTD/MTTR | Null when samples insufficient — never fabricated |
 | `/homepage-incident-brief` | GET | Homepage banner + denný briefing | Evidence-bound SK copy | No invented overnight wins |
+| `/incident-evidence-packs` | GET | JI-* / briefing / RCA shared read model | `ux19_ji_shared_v1` packs from AutoResolver rows (provenance + alert≠remediation) | **≠** V235 `/incident-evidence` (F145); no second incident DB |
 | `/device-operations` | GET | Overview, Approvals | Pending ops | |
 | `/device-decision` | POST | Approvals | Approve/reject device op | Explicit mutation |
 | `/approvals` | GET | Approvals | Inventory notes | |
@@ -69,6 +70,7 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 - **Ingest path:** `grafana_incident_hooks` → inbox → `resolver_ingest` / `incident_worker` only (no `POST /intelligent-discovery` for alerts).
 - **Reconciliation:** read-only Grafana runtime pull enqueues inbox diffs; API outage preserves local cases and never assumes zero alerts.
 - **Product implementation:** landed on this tip (visibility + reconcile + Incident Center UI matching locked concept). Concepts remain SYNTHETIC demos only.
+- **JI-* share:** Intelligence Engine consumes `ux19_ji_shared_v1` packs (`GET /incident-evidence-packs`, Incident Center / daily briefing / explain consumers) — same AutoResolver evidence; never a parallel incident store.
 
 ### Explicit non-goals for product UI
 

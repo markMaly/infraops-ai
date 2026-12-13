@@ -92,6 +92,42 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
             )
         )
 
+    # Shared UX-19 / JI-* provenance (read-only; no second incident DB).
+    evidence_pack = None
+    try:
+        build = globals().get("build_incident_evidence_pack")
+        if not callable(build):
+            from resolver.incident_evidence_pack import build_incident_evidence_pack as build
+
+        evidence_pack = build(incident)
+        if isinstance(evidence_pack, dict) and evidence_pack.get("ok"):
+            prov = evidence_pack.get("provenance") if isinstance(evidence_pack.get("provenance"), dict) else {}
+            channel = prov.get("channel") or "unknown"
+            claims.append(
+                _claim(
+                    f"Evidence provenance channel: {channel}.",
+                    "confirmed" if channel != "unknown" else "unknown",
+                    "incident_evidence_pack",
+                )
+            )
+            claims.append(
+                _claim(
+                    f"Alert state {evidence_pack.get('alert_state')} · remediation {evidence_pack.get('remediation_state')} (separate).",
+                    "confirmed",
+                    "incident_evidence_pack",
+                )
+            )
+            if evidence_pack.get("grafana_resolved_is_not_verification"):
+                claims.append(
+                    _claim(
+                        "Grafana resolve is not independent repair verification.",
+                        "confirmed",
+                        "incident_evidence_pack",
+                    )
+                )
+    except Exception:
+        evidence_pack = None
+
     confirmed = [c for c in claims if c["kind"] == "confirmed"]
     hypotheses = [c for c in claims if c["kind"] == "hypothesis"]
     unknowns = [c for c in claims if c["kind"] == "unknown"]
@@ -111,9 +147,11 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
             "hypothesis": len(hypotheses),
             "unknown": len(unknowns),
         },
+        "evidence_pack": evidence_pack if isinstance(evidence_pack, dict) else None,
         "authority": "none",
         "invented_data": False,
         "requires_independent_verification": True,
+        "ji_contract": "ux19_ji_shared_v1",
     }
 
 

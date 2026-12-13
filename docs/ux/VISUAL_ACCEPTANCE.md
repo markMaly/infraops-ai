@@ -44,7 +44,7 @@ These Project-store mockups **supersede** any Concept A / B / C recommendation (
 | Phase A inventories | Delivered in `docs/ux/` |
 | Phase B concepts | **Locked to mockups** (canonical `concepts/locked/`) |
 | Operator visual-direction lock | **YES** (mockups) |
-| Phase C full product implementation | **Allowed to start toward lock** — still honesty-gated; no fake APIs/success |
+| Phase C full product implementation | **In progress toward lock** — Incident Center SK/mobile nav (Domov/Opravy) + summary cards on tip; still honesty-gated; no fake APIs/success; RC-05 not closed |
 | RC-05 closed | **NO** — needs real UI match + operator accept |
 | Gallery AUTH-G | Fixed on tip `80db3af`+ (sibling) — does not close RC-05 |
 

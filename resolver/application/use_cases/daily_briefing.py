@@ -154,6 +154,20 @@ def daily_infrastructure_briefing(
             overnight_incidents.append(incident)
 
     incident_block = explain_incidents(overnight_incidents)
+    # Shared packs for JI-* / RCA consumers — same overnight incident evidence.
+    evidence_packs = None
+    try:
+        build_packs = globals().get("build_incident_evidence_packs")
+        if not callable(build_packs):
+            from resolver.incident_evidence_pack import (
+                build_incident_evidence_packs as build_packs,
+            )
+
+        evidence_packs = build_packs(
+            overnight_incidents, now=window.get("end_unix") or now
+        )
+    except Exception:
+        evidence_packs = None
     wan_block = wan_policy_brief(
         probes=wan,
         enrollment=wan_enrollment,
@@ -200,6 +214,8 @@ def daily_infrastructure_briefing(
         "window": window,
         "incidents": incident_block,
         "overnight_incident_count": len(overnight_incidents),
+        "evidence_packs": evidence_packs,
+        "ji_contract": "ux19_ji_shared_v1",
         "unresolved_problems": [
             {
                 "id": i.get("id"),

@@ -92,6 +92,23 @@ def incident_center_snapshot(
             active_items.append(i)
         if i.get("remediation_state") == "repaired" or i.get("alert_state") == "resolved":
             resolved_items.append(i)
+    # Shared evidence packs for JI-* / briefing / RCA (same AutoResolver rows).
+    evidence = _call(
+        "resolver.incident_evidence_pack",
+        "build_incident_evidence_packs",
+        summary.get("items") if summary.get("ok") else rows,
+        now=now,
+    )
+    if not isinstance(evidence, dict):
+        evidence = {
+            "ok": False,
+            "packs": [],
+            "authority": "none",
+            "invented_data": False,
+            "parallel_db": False,
+            "contract": "ux19_ji_shared_v1",
+        }
+
     return {
         "ok": bool(summary.get("ok")),
         "summary": {
@@ -104,10 +121,12 @@ def incident_center_snapshot(
         "recently_resolved": resolved_items[:20],
         "analytics": analytics,
         "grafana_health": health,
+        "evidence_packs": evidence,
         "authority": "none",
         "invented_data": False,
         "parallel_db": False,
         "parallel_executor": False,
+        "ji_contract": "ux19_ji_shared_v1",
     }
 
 
@@ -249,6 +268,8 @@ def homepage_incident_brief(
             "note_sk": health.get("note_sk"),
             "infra_implication": health.get("infra_implication"),
         },
+        "evidence_packs": center.get("evidence_packs"),
+        "ji_contract": "ux19_ji_shared_v1",
         "authority": "none",
         "invented_data": False,
     }

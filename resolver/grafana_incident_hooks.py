@@ -164,6 +164,11 @@ def intelligence_extension_points() -> dict[str, Any]:
         "reconciliation": "resolver.grafana_alert_reconciliation.reconcile_grafana_alerts",
         "visibility": "resolver.grafana_incident_visibility.enrich_incident_center_item",
         "incident_center": "resolver.application.use_cases.grafana_incident_center.incident_center_snapshot",
+        "evidence_pack": "resolver.incident_evidence_pack.build_incident_evidence_packs",
+        "evidence_api": "GET /incident-evidence-packs",
+        "ji_contract": "ux19_ji_shared_v1",
+        "briefing_consumer": "resolver.application.use_cases.daily_briefing.daily_infrastructure_briefing",
+        "rca_consumer": "resolver.incident_evidence_pack.evidence_pack_for_rca_context",
         "parallel_db": False,
         "parallel_executor": False,
         "do_not_use_for_alerts": [

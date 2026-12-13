@@ -9,7 +9,7 @@
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
-**UX-19:** Grafana Incident Intelligence `in_progress` — hooks tip `028bd1e`/`753f9fb`; Incident Center + reconcile + health (see `docs/ux/API_CAPABILITY_MATRIX.md`)  
+**UX-19:** Grafana Incident Intelligence `partial` — landing `be73554`; acceptance suite green (isolated Grafana + V2.38 embed); PIC Phase C UI lock; shared `ux19_ji_shared_v1` evidence packs for JI-*/briefing/RCA (no second DB); see `docs/ux/API_CAPABILITY_MATRIX.md`  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
@@ -72,7 +72,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 11. Autonomous recovery verification — `recovery_verification.py` independent probe evidence  
 12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
 13. Chrome/nav races — **mitigated** (R8)  
-14. **UX-19 Unified Grafana Incident Intelligence** — `in_progress`: reuse `grafana_incident_hooks` → inbox → AutoResolver; reconcile + Incident Center UI (locked concept); hermetic unit tests green; full acceptance matrix (isolated Grafana + generated V2.38 app) still open  
+14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; evidence in store `internal/ux19-acceptance-evidence.*`; operator visual RC-05 still open; no NUC  
 
 ## Status legend
 

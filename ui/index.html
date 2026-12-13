@@ -302,33 +302,39 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
 .claim-list{margin:8px 0 0;padding-left:1.1rem;display:grid;gap:6px}
 .claim-list li{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
-/* —— UX-19 Incident Center (locked concept) —— */
+/* —— UX-19 Incident Center (PIC Phase C / locked mockup) —— */
+:root{
+  --ic-ai:#8b5cf6;--ic-ok:#22c55e;--ic-warn:#f59e0b;--ic-crit:#ef4444;
+  --ic-card:color-mix(in oklab,var(--raised) 92%,#161c28);
+}
+.incident-honesty{font-size:.82rem;margin:0 0 12px}
 .incident-summary-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 16px}
-.incident-summary-metric{padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--raised)}
+.incident-summary-metric{padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--ic-card)}
 .incident-summary-metric .metric{font-size:1.75rem;font-weight:700;font-variant-numeric:tabular-nums}
-.incident-summary-metric .metric.critical{color:var(--status-critical)}
-.incident-summary-metric .metric.warn{color:var(--status-warn)}
-.incident-summary-metric .metric.ok{color:var(--status-healthy)}
+.incident-summary-metric .metric.critical{color:var(--ic-crit)}
+.incident-summary-metric .metric.warn{color:var(--ic-warn)}
+.incident-summary-metric .metric.ok{color:var(--ic-ok)}
 .incident-section{margin:18px 0;display:grid;gap:12px}
-.incident-section h2{margin:0;font-size:1.05rem;font-weight:650}
-.incident-center-card{display:grid;gap:8px}
+.incident-section h2{margin:0;font-size:1.05rem;font-weight:650;letter-spacing:-.01em}
+.incident-center-card{display:grid;gap:8px;border-radius:16px}
 .incident-card-head{display:flex;justify-content:flex-end;gap:8px}
 .incident-meta{font-size:.85rem}
-.jarvis-analysis{border:1px solid color-mix(in oklab,#8b7cf8 45%,var(--line));background:color-mix(in oklab,#8b7cf8 10%,var(--raised));border-radius:var(--radius-md);padding:12px;display:grid;gap:6px}
-.jarvis-analysis-title{margin:0;font-weight:650}
+.jarvis-analysis{border:1px solid color-mix(in oklab,var(--ic-ai) 45%,var(--line));background:color-mix(in oklab,var(--ic-ai) 14%,var(--raised));border-radius:14px;padding:12px;display:grid;gap:6px}
+.jarvis-analysis-title{margin:0;font-weight:650;color:color-mix(in oklab,var(--ic-ai) 70%,var(--text))}
 .progress-track{height:6px;border-radius:999px;background:color-mix(in oklab,#fff 8%,var(--line));overflow:hidden}
-.progress-fill{height:100%;border-radius:999px;background:#8b7cf8}
+.progress-fill{height:100%;border-radius:999px;background:var(--ic-ai)}
 .grafana-health-panel{margin:0 0 14px}
-.health-banner{border-radius:var(--radius-md);padding:14px 16px;margin:0 0 14px;border:1px solid var(--line);display:grid;gap:8px}
+.health-banner{border-radius:16px;padding:14px 16px;margin:0 0 14px;border:1px solid var(--line);display:grid;gap:8px}
 .health-banner h2{margin:0;font-size:1.05rem}
-.health-banner-healthy{border-color:color-mix(in oklab,var(--status-healthy) 45%,var(--line));background:color-mix(in oklab,var(--status-healthy) 12%,var(--raised))}
-.health-banner-warn{border-color:color-mix(in oklab,var(--status-warn) 45%,var(--line));background:color-mix(in oklab,var(--status-warn) 10%,var(--raised))}
-.health-banner-critical{border-color:color-mix(in oklab,var(--status-critical) 45%,var(--line));background:color-mix(in oklab,var(--status-critical) 10%,var(--raised))}
+.health-banner-healthy{border-color:color-mix(in oklab,var(--ic-ok) 45%,var(--line));background:color-mix(in oklab,var(--ic-ok) 12%,var(--raised))}
+.health-banner-warn{border-color:color-mix(in oklab,var(--ic-warn) 45%,var(--line));background:color-mix(in oklab,var(--ic-warn) 10%,var(--raised))}
+.health-banner-critical{border-color:color-mix(in oklab,var(--ic-crit) 45%,var(--line));background:color-mix(in oklab,var(--ic-crit) 10%,var(--raised))}
 .health-banner-unknown{background:var(--raised)}
 .health-banner-metrics{display:flex;flex-wrap:wrap;gap:12px 18px;font-variant-numeric:tabular-nums;font-size:.9rem}
-.daily-briefing-card{margin:0 0 16px}
+.daily-briefing-card{margin:0 0 16px;border-radius:16px}
 @media(max-width:700px){
   .incident-summary-row{grid-template-columns:1fr}
+  .bottom-nav .tab-button{font-size:.72rem}
 }
 /* __UX_OVERHAUL_CSS_END__ */
 </style>
@@ -1142,8 +1148,8 @@ const SETTINGS_SECTIONS=[
 // Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
 const NAV_GROUPS=[
  {title:'Command Center',items:[
-  ['home','Overview'],['incidents','Incidents'],['infrastructure','Infrastructure'],['topology','Topology'],
-  ['jarvis','AI Assistant'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
+  ['home','Domov'],['incidents','Incident Center'],['infrastructure','Infrastructure'],['topology','Topology'],
+  ['jarvis','JARVIS'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
   ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
  ]}
 ];
@@ -1799,7 +1805,9 @@ function incidentCenterCard(item){
  return c;
 }
 resolverIncidents=async function resolverIncidents(root){
- pageHeader(root,'Incident Center','Grafana alerty a JARVIS remediácia sú oddelené stavy. Žiadne vymyslené dôkazy.');
+ pageHeader(root,'Incident Center','Jeden model · Grafana firing/resolved · remediácia oddelene. Žiadne vymyslené dôkazy.');
+ const honesty=el('p','Grafana health ≠ infra health. Remediačný progress nie je druhý zoznam incidentov.','muted incident-honesty');
+ root.append(honesty);
  const summaryRow=el('div',undefined,'incident-summary-row');
  summaryRow.append(skeletonBlock(1));
  root.append(summaryRow);
@@ -2436,8 +2444,9 @@ Object.assign(renderers,{
 });
 // R8: single source for sidebar — derived from NAV_GROUPS (no duplicate lists).
 const SIDEBAR_NAV=(NAV_GROUPS.find(g=>g.title==='Command Center')||{items:[]}).items.slice();
+// PIC Phase C / locked mockup order: Domov · Infra · JARVIS · Opravy · Viac
 const MOBILE_NAV=[
- ['home','Overview'],['incidents','Incidents'],['infrastructure','Infra'],['jarvis','AI'],['more','More']
+ ['home','Domov'],['infrastructure','Infra'],['jarvis','JARVIS'],['incidents','Opravy'],['more','Viac']
 ];
 // Integrations only — JARVIS AI / Automations strings stay in PAGES for contracts; avoid duplicate nav rows.
 const LEGACY_NAV_ALIASES=[['integrations','Integrations']];

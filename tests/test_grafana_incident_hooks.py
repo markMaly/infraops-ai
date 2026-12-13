@@ -63,6 +63,8 @@ class GrafanaIncidentHooksTests(unittest.TestCase):
         self.assertIs(points["parallel_executor"], False)
         self.assertIn("resolver_ingest", points["ingest"])
         self.assertIn("POST /intelligent-discovery", points["do_not_use_for_alerts"])
+        self.assertEqual(points.get("ji_contract"), "ux19_ji_shared_v1")
+        self.assertEqual(points.get("evidence_api"), "GET /incident-evidence-packs")
 
     def test_discovery_invent_refuse_does_not_touch_resolver_tables(self):
         """BUG-FR-049 residual: client discovery must not create AutoResolver rows."""

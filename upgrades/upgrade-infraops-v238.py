@@ -251,6 +251,17 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(brief,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'banner':{'tone':'unknown','headline_sk':'Nedostupné'},'authority':'none','invented_data':False}))
+        if self.path.split('?',1)[0]=='/incident-evidence-packs':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # Shared UX-19 ↔ JI-* read model — AutoResolver rows only; no second DB.
+                # Distinct from V235 /incident-evidence (F145 confidence snapshot).
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                packs=build_incident_evidence_packs(rows) if 'build_incident_evidence_packs' in globals() else {'ok':False,'packs':[],'authority':'none','invented_data':False,'parallel_db':False,'contract':'ux19_ji_shared_v1'}
+                return self.respond(200,json.dumps(packs,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'packs':[],'authority':'none','invented_data':False,'parallel_db':False,'contract':'ux19_ji_shared_v1'}))
 '''
 
 V238_INTELLIGENT_POST = '''
@@ -346,6 +357,7 @@ def _intelligent_infrastructure_modules() -> str:
         "grafana_incident_analytics",
         "grafana_alert_reconciliation",
         "grafana_incident_health",
+        "incident_evidence_pack",
         "application/use_cases/grafana_incident_center",
     ):
         parts.append(_load(name))
