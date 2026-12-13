@@ -146,6 +146,20 @@ class AudR402AuthorizationTests(unittest.TestCase):
         self.assertEqual(result["status"], "PASS")
         self.assertTrue(result["authorized"])
 
+    def test_missing_freshness_fails_validate_bind(self):
+        from scripts.aud_r4_02_image_evidence_integrity import validate_bind
+
+        config = "sha256:" + ("d" * 64)
+        bind = self._minimal_bind(config)
+        bind["evidence_integrity"]["vulnerability_db"] = {
+            "captured": False,
+            "updated_at": None,
+        }
+        bind["trivy"]["vulnerability_db"] = bind["evidence_integrity"]["vulnerability_db"]
+        result = validate_bind(bind)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertIn("missing_vulnerability_db_freshness", result["errors"])
+
 
 class AudR402CommittedBindTests(unittest.TestCase):
     def test_committed_digest_bind_passes_r4_02(self):
@@ -182,6 +196,15 @@ class AudR402CommittedBindTests(unittest.TestCase):
         self.assertIn("registry_manifest_digest", scan)
         self.assertIn("AUD-R4-02", wf)
         self.assertIn("aud_r4_02_image_evidence_integrity.py", wf)
+        # Freshness must be captured after `trivy image` (cold CI has no DB yet).
+        self.assertIn(
+            "Capture freshness AFTER vuln scan downloads the DB",
+            scan,
+        )
+        self.assertIn("missing_vulnerability_db_freshness", scan)
+        self.assertIn("trivy-vulnerability-db.json", scan)
+        self.assertIn("vuln_db_updated_at", wf)
+        self.assertIn("aud_r4_02_pass_freshness_ok", wf)
 
 
 if __name__ == "__main__":

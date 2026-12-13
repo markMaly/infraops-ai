@@ -259,7 +259,16 @@ jobs:
           assert bind["tip_sha"] == bind["source_sha"]
           assert bind.get("evidence_integrity_audit") == "AUD-R4-02"
           assert bind["evidence_integrity"]["rules"]["historical_scan_does_not_authorize_rebuild"] is True
-          print("aud_r3_04_bind_ok", bind["image"]["id"], bind["build_inputs"]["app_py_sha256"][:12])
+          # AUD-R4-02 freshness must be present (gate stays fail-closed; do not skip).
+          vdb = (bind.get("evidence_integrity") or {}).get("vulnerability_db") or {}
+          assert vdb.get("captured") is True and vdb.get("updated_at"), vdb
+          print(
+              "aud_r3_04_bind_ok",
+              bind["image"]["id"],
+              bind["build_inputs"]["app_py_sha256"][:12],
+              "vuln_db_updated_at",
+              vdb.get("updated_at"),
+          )
           PY
           # AUD-R4-02: evidence completeness + refuse authorizing a different rebuilt Id.
           BUILT_ID="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["config_id"])')"
@@ -267,6 +276,16 @@ jobs:
             --bind docs/aud-r2-02-production-image-digest.json \
             --candidate-config-id "$BUILT_ID" \
             --out security-evidence/aud-r4-02-image-evidence-integrity.json
+          python3 - <<'PY'
+          import json
+          report = json.load(open("security-evidence/aud-r4-02-image-evidence-integrity.json"))
+          assert report.get("status") == "PASS", report
+          assert "missing_vulnerability_db_freshness" not in (report.get("errors") or [])
+          bind = json.load(open("docs/aud-r2-02-production-image-digest.json"))
+          vdb = bind["evidence_integrity"]["vulnerability_db"]
+          assert vdb.get("captured") and vdb.get("updated_at"), vdb
+          print("aud_r4_02_pass_freshness_ok", vdb.get("updated_at"))
+          PY
           IMAGE_ID="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["id"])')"
           # Use --flag=value form: a bare "false" is parsed as a second image target
           # ("multiple targets cannot be specified") and breaks the library gate.
@@ -295,6 +314,7 @@ jobs:
             security-evidence/sbom-production-image.json
             security-evidence/trivy-production-image-vuln.json
             security-evidence/trivy-production-image-vuln.txt
+            security-evidence/trivy-vulnerability-db.json
             security-evidence/production-image-digest-bind.json
             security-evidence/aud-r2-02-pins-check.json
             security-evidence/aud-r4-02-image-evidence-integrity.json

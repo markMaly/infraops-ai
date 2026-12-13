@@ -426,7 +426,9 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="aud-r3-04-prod-image."))
     try:
         scan_started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        vulnerability_db = trivy_vulnerability_db(trivy_bin=_trivy_bin())
+        # Do not capture VulnerabilityDB freshness before the first scan: a cold
+        # runner has no DB yet (`trivy version --format json` → Version only).
+        # AUD-R4-02 requires updated_at after the DB is downloaded by `trivy image`.
         image_id, tag = build_image(work, tip_short, release["agent"])
         # Resolve base digest from image history / local inspect best-effort.
         from scripts.runtime_dependencies import (
@@ -474,7 +476,9 @@ def main() -> int:
         smoke = smoke_nonroot(image_id, release["agent_sha256"])
         summary = summarize_vulns(vuln_json)
         scan_finished = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        # Prefer VulnerabilityDB from the scan JSON Metadata when present.
+        # Capture freshness AFTER vuln scan downloads the DB. Trivy image JSON
+        # Metadata does not include VulnerabilityDB (0.77); use `trivy version`.
+        vulnerability_db = trivy_vulnerability_db(trivy_bin=_trivy_bin())
         vuln_meta = (json.loads(vuln_json.read_text(encoding="utf-8")).get("Metadata") or {})
         if vuln_meta.get("VulnerabilityDB") and not (vulnerability_db or {}).get("updated_at"):
             row = vuln_meta["VulnerabilityDB"]
@@ -486,6 +490,19 @@ def main() -> int:
                 "next_update": row.get("NextUpdate"),
                 "downloaded_at": row.get("DownloadedAt"),
             }
+        # Fail closed: never emit a PASS bind without AUD-R4-02 freshness.
+        if not (
+            isinstance(vulnerability_db, dict)
+            and vulnerability_db.get("captured")
+            and vulnerability_db.get("updated_at")
+        ):
+            raise SystemExit(
+                "missing_vulnerability_db_freshness:"
+                f"{json.dumps(vulnerability_db, sort_keys=True)}"
+            )
+        (evidence / "trivy-vulnerability-db.json").write_text(
+            json.dumps(vulnerability_db, indent=2) + "\n", encoding="utf-8"
+        )
         bind_path = write_bind(
             tip=tip,
             image_id=image_id,
