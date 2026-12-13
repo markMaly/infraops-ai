@@ -380,7 +380,7 @@ function currentNavQuery(){
 }
 homePage=async function homePage(root){
  pageHeader(root,'Overview','Answers the five operational questions. Unavailable evidence stays unavailable.');
- const paths=['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology','/hybrid-ai','/capacity-predictions'];
+ const paths=['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology','/hybrid-ai','/capacity-predictions','/homepage-incident-brief'];
  const results=await Promise.allSettled(paths.map(p=>{
   if(p==='/ready')return fetchReadyMetrics();
   return request(p).catch(err=>{throw err;});
@@ -397,6 +397,7 @@ homePage=async function homePage(root){
  const topology=values[7];
  const hybrid=values[8];
  const predictions=values[9];
+ const incidentBrief=values[10];
  const hero=el('header',undefined,'hero');
  // BUG-FR-006: API/agent reachability ≠ infrastructure health ≠ evidence availability.
  const agentReachable=values[0]!=null&&values[0]?.status==='ok';
@@ -427,6 +428,31 @@ homePage=async function homePage(root){
  buildMeta.textContent=sha?'Agent '+ver+' · build '+String(sha).slice(0,12):'Agent '+ver;
  hero.append(buildMeta);
  root.append(hero);
+
+ // Locked UX direction: health banner + denný briefing from Incident Center evidence.
+ if(incidentBrief&&incidentBrief.banner){
+  const tone=incidentBrief.banner.tone||'unknown';
+  const banner=el('section',undefined,'health-banner health-banner-'+tone);
+  banner.append(el('h2',incidentBrief.banner.headline_sk||'Stav neznámy'));
+  banner.append(el('p',incidentBrief.banner.detail_sk||'','muted'));
+  const sum=incidentBrief.summary||{};
+  const metrics=el('div',undefined,'health-banner-metrics');
+  metrics.append(el('div',`Aktívne: ${sum.active==null?'—':sum.active}`));
+  metrics.append(el('div',`V riešení: ${sum.in_resolution==null?'—':sum.in_resolution}`));
+  metrics.append(el('div',`Vyriešené dnes: ${sum.resolved_today==null?'—':sum.resolved_today}`));
+  banner.append(metrics);
+  if(incidentBrief.grafana_health?.note_sk)banner.append(el('p',incidentBrief.grafana_health.note_sk,'muted'));
+  root.append(banner);
+  if(incidentBrief.briefing){
+   const daily=card('Denný briefing',incidentBrief.briefing.detail_sk||'');
+   daily.classList.add('daily-briefing-card');
+   daily.append(el('p',incidentBrief.briefing.headline_sk||'','lede'));
+   daily.append(button('Zobraziť podrobnosti',()=>navigate('incidents'),'primary'));
+   root.append(daily);
+  }
+ }else if(results[10]&&results[10].status==='rejected'){
+  root.append(el('p','Homepage incident brief unavailable — no illustrative health invented.','warning'));
+ }
 
  const briefing=el('section',undefined,'ops-briefing');
  briefing.setAttribute('aria-label','Operational briefing');
@@ -787,61 +813,183 @@ function showDeviceDetail(root,d){
  root.prepend(panel);
  panel.scrollIntoView({behavior:'smooth',block:'start'});
 }
-resolverIncidents=async function resolverIncidents(root){
- head(root,'Incidents','Unified incident workspace from alert ingestion to resolution.');
- const filter=el('div',undefined,'filter-bar');
- const q=el('input');q.type='search';q.placeholder='Filter alert, device, Jira…';
- const phase=el('select');phase.append(new Option('All phases',''));
- for(const p of INCIDENT_PHASES)phase.append(new Option(p.replace(/_/g,' '),p));
- filter.append(q,phase);root.append(filter);
- const list=el('div');root.append(list);
- async function draw(){
-  list.replaceChildren(skeletonPage());
-  let rows=[];
-  try{rows=await request('/incidents');}catch(e){list.replaceChildren(el('p',e.message,'error'));return;}
-  list.replaceChildren();
-  const term=q.value.trim().toLowerCase();
-  const want=phase.value;
-  let shown=0;
-  for(const item of rows){
-   if(['test'].includes(item.state))continue;
-   const title=item.event?.labels?.alertname||item.id;
-   const p=normalizeIncidentPhase(item);
-   const jira=item.jira?.key||item.jira_key||item.event?.labels?.jira||'';
-   const hay=`${title} ${item.id} ${p} ${jira} ${JSON.stringify(item.event?.labels||{})}`.toLowerCase();
-   if(term&&!fuzzyIncludes(hay,term))continue;
-   if(want&&p!==want)continue;
-   shown++;
-   const c=card(title);
-   c.append(badge((item.event?.labels?.severity||item.severity||'unknown')+''),badge(p.replace(/_/g,' ')));
-   c.append(phaseRail(p));
-   c.append(el('p',item.resolver?.detail||item.summary||'No operator summary yet.','muted'));
-   const explain=card('Why JARVIS decided this','Confirmed evidence vs hypothesis. Independent verification still required.');
-   const claims=explainIncidentClaims(item);
-   const ul=el('ul',undefined,'claim-list');
-   for(const claim of claims){
-    const li=el('li');li.append(statusBadge(claim.kind,claim.kind==='confirmed'?'healthy':(claim.kind==='hypothesis'?'warning':'unknown')),document.createTextNode(' '+claim.text));ul.append(li);
-   }
-   explain.append(ul);c.append(explain);
-   if(item.root_cause_candidates?.length)c.append(el('p','Root cause candidates (review only)','muted'),jsonDetails('Root cause evidence',item.root_cause_candidates));
-   if(item.resolver){
-    c.append(el('p',`AI diagnosis / planning attempts: ${item.resolver.attempts??'—'} · Grafana: ${item.resolver.grafana||'not reported'}`));
-    if(item.resolver_journal?.length)c.append(jsonDetails('Evidence & journal',item.resolver_journal));
-   }
-   const blockers=item.blocker||item.blocked_reason||item.resolver?.blocked_reason;
-   if(blockers)c.append(el('p','Blocked: '+blockers,'error'),el('p','Resolve the blocker, then retry from Automations or Approvals.','muted'));
-   if(jira)c.append(button('Open Jira '+jira,()=>toast('Jira deep-link opens when integration endpoint is configured.'),''));
-   if(item.recurrence)c.append(el('p',`Recurrence: ${item.recurrence.occurrences} episodes`,'muted'));
-   const tl=el('div',undefined,'timeline');
-   for(const [label,ok] of [['Detected',true],['Diagnosing',!!item.resolver],['Planning',!!item.resolver?.detail],['Resolving',(item.resolver?.attempts||0)>0],['Verifying',item.resolver?.grafana==='recovered'||p==='verifying'||p==='resolved'],['Resolved',p==='resolved']]){
-    const row=el('div',undefined,'timeline-item');row.append(el('strong',label),el('span',ok?' · recorded':' · pending','muted'));tl.append(row);
-   }
-   c.append(tl);
-   list.append(c);
-  }
-  if(!shown)empty(list,'No incidents match this filter.');
+function incidentMetaLine(item){
+ const parts=['Grafana'];
+ if(item.site)parts.push(item.site);
+ if(item.alert_state==='resolved'||item.remediation_state==='repaired'){
+  parts.push(item.resolved_age_label_sk||item.age_label_sk||'čas neznámy');
+ }else{
+  parts.push(item.age_label_sk||'čas neznámy');
  }
- q.addEventListener('input',()=>draw());phase.addEventListener('change',()=>draw());
+ return parts.filter(Boolean).join(' · ');
+}
+function incidentCenterCard(item){
+ const title=item.title||item.event?.labels?.alertname||item.id||'Incident';
+ const c=card(title);c.classList.add('incident-center-card');
+ const headRow=el('div',undefined,'incident-card-head');
+ const sev=item.severity||item.event?.labels?.severity||'unknown';
+ headRow.append(statusBadge(sev,sev==='critical'?'critical':(sev==='warning'?'warning':(sev==='high'?'critical':'unknown'))));
+ c.append(headRow);
+ c.append(el('p',incidentMetaLine(item),'muted incident-meta'));
+ // Alert state ≠ remediation state — always show both.
+ c.append(el('p',`Alert: ${item.alert_state||'pending_unknown'} · Remediácia: ${item.remediation_state||'pending_unknown'}`,'muted'));
+ const act=item.jarvis_activity||{};
+ const mode=act.mode||'pending';
+ if(mode==='analyzing'){
+  const box=el('div',undefined,'jarvis-analysis');
+  box.append(el('p',act.headline||'JARVIS analyzuje príčinu','jarvis-analysis-title'));
+  box.append(el('p',act.detail||'','muted'));
+  const prog=item.progress||{};
+  const step=Number(prog.step||0),total=Number(prog.total||5)||5;
+  const bar=el('div',undefined,'progress-track');
+  const fill=el('div',undefined,'progress-fill');
+  fill.style.width=Math.max(0,Math.min(100,Math.round((step/total)*100)))+'%';
+  bar.append(fill);box.append(bar);
+  box.append(el('p',act.progress_label||(`Krok ${step}/${total}`),'muted'));
+  c.append(box);
+ }else if(mode==='monitoring_only'){
+  c.append(el('p',act.headline||'Monitorovanie – bez zásahu','warning'));
+ }else if(mode==='verified'){
+  c.append(el('p',act.headline||'Automatická obnova nezávisle overená','success'));
+ }else if(mode==='repaired_unverified'){
+  c.append(el('p',act.headline||'Uzavreté bez nezávislého overenia','warning'));
+ }else if(mode==='no_adapter'||mode==='failed'||mode==='excluded'){
+  c.append(el('p',act.headline||'Vyžaduje operátora','error'));
+  if(act.detail)c.append(el('p',act.detail,'muted'));
+ }else{
+  c.append(el('p',act.headline||'JARVIS pripravuje odporúčanie.','muted'));
+ }
+ if(item.safe_annotations&&Object.keys(item.safe_annotations).length){
+  c.append(jsonDetails('Annotations (untrusted, sanitized)',item.safe_annotations));
+ }
+ if(item.resolver_journal?.length)c.append(jsonDetails('Evidence & journal',item.resolver_journal.slice(0,20)));
+ return c;
+}
+resolverIncidents=async function resolverIncidents(root){
+ pageHeader(root,'Incident Center','Grafana alerty a JARVIS remediácia sú oddelené stavy. Žiadne vymyslené dôkazy.');
+ const summaryRow=el('div',undefined,'incident-summary-row');
+ summaryRow.append(skeletonBlock(1));
+ root.append(summaryRow);
+ const healthPanel=el('section',undefined,'grafana-health-panel');
+ root.append(healthPanel);
+ const filter=el('div',undefined,'filter-bar');
+ const q=el('input');q.type='search';q.placeholder='Filter alert, lokalita, Jira…';
+ const site=el('select');site.append(new Option('Všetky lokality',''));
+ const vis=el('select');
+ for(const [v,l] of [['','Všetky stavy'],['firing','Firing'],['in_resolution','V riešení'],['monitoring_only','Monitorovanie'],['no_remediation_adapter','Bez adaptera'],['resolved','Resolved'],['recurring','Recurring']])vis.append(new Option(l,v));
+ filter.append(q,site,vis);root.append(filter);
+ const activeSec=el('section',undefined,'incident-section');
+ activeSec.append(el('h2','Aktívne incidenty'));
+ const activeList=el('div');activeSec.append(activeList);
+ const resolvedSec=el('section',undefined,'incident-section');
+ resolvedSec.append(el('h2','Nedávno vyriešené'));
+ const resolvedList=el('div');resolvedSec.append(resolvedList);
+ const analyticsCard=card('Analytika (iba evidencia)','MTTD/MTTR sa nezobrazia bez dostatočných vzoriek.');
+ root.append(activeSec,resolvedSec,analyticsCard);
+ async function draw(){
+  activeList.replaceChildren(skeletonPage());
+  resolvedList.replaceChildren();
+  let center=null,analytics=null,health=null;
+  try{
+   const packed=await Promise.allSettled([
+    request('/incident-center').catch(()=>null),
+    request('/incidents'),
+    request('/grafana-incident-health').catch(()=>null),
+    request('/incident-analytics').catch(()=>null)
+   ]);
+   center=packed[0].status==='fulfilled'?packed[0].value:null;
+   const rows=packed[1].status==='fulfilled'?packed[1].value:[];
+   health=packed[2].status==='fulfilled'?packed[2].value:null;
+   analytics=packed[3].status==='fulfilled'?packed[3].value:null;
+   if(!center||center.ok===false){
+    // Fallback: client projection from /incidents enrichment fields when route missing.
+    const items=Array.isArray(rows)?rows.filter(x=>x&&x.state!=='test'):[];
+    center={
+     ok:Array.isArray(rows),
+     summary:{
+      active:items.filter(x=>x.alert_state==='firing'||(!['resolved','closed'].includes(x.state)&&x.alert_state!=='resolved'&&x.remediation_state!=='repaired')).length,
+      in_resolution:items.filter(x=>x.remediation_state==='in_resolution').length,
+      resolved_today:null,
+      labels_sk:{active:'Aktívne',in_resolution:'V riešení',resolved_today:'Vyriešené dnes'}
+     },
+     active_incidents:items.filter(x=>x.alert_state==='firing'||(!['resolved','closed'].includes(String(x.state||''))&&x.remediation_state!=='repaired'&&x.alert_state!=='resolved')),
+     recently_resolved:items.filter(x=>x.remediation_state==='repaired'||x.alert_state==='resolved'),
+     invented_data:false
+    };
+   }
+  }catch(e){
+   activeList.replaceChildren(el('p',e.message,'error'));
+   return;
+  }
+  const labels=center.summary?.labels_sk||{active:'Aktívne',in_resolution:'V riešení',resolved_today:'Vyriešené dnes'};
+  summaryRow.replaceChildren();
+  for(const [key,tone] of [['active','critical'],['in_resolution','warning'],['resolved_today','healthy']]){
+   const mc=el('div',undefined,'ds-metric-card incident-summary-metric');
+   const val=center.summary?.[key];
+   mc.append(el('div',val==null?'—':String(val),'metric '+(tone==='critical'?'critical':(tone==='warning'?'warn':'ok'))));
+   mc.append(el('div',labels[key]||key,'muted'));
+   summaryRow.append(mc);
+  }
+  healthPanel.replaceChildren();
+  if(health){
+   const hc=card('Grafana integration health',health.note_sk||'Nedostupný Grafana ≠ zdravá infra.');
+   hc.append(el('p',`Status: ${health.status||'unknown'} · sync: ${health.last_sync_status||'—'} · pending batches: ${health.pending_batches??'—'} · discrepancies: ${health.discrepancies??'—'}`));
+   if(health.infra_implication)hc.append(el('p','Infra implication: '+health.infra_implication,'muted'));
+   healthPanel.append(hc);
+  }else{
+   healthPanel.append(el('p','Grafana health panel unavailable — not assumed healthy.','warning'));
+  }
+  const sites=new Set();
+  for(const item of [...(center.active_incidents||[]),...(center.recently_resolved||[])]){
+   if(item.site)sites.add(item.site);
+  }
+  const prevSite=site.value;
+  site.replaceChildren(new Option('Všetky lokality',''));
+  for(const s of [...sites].sort())site.append(new Option(s,s));
+  if(prevSite)site.value=prevSite;
+  const term=q.value.trim().toLowerCase();
+  const wantSite=site.value;
+  const wantVis=vis.value;
+  function match(item){
+   if(wantSite&&item.site!==wantSite)return false;
+   if(wantVis){
+    const tags=item.visibility_tags||[];
+    if(wantVis==='firing'&&item.alert_state!=='firing')return false;
+    if(wantVis==='resolved'&&item.alert_state!=='resolved'&&item.remediation_state!=='repaired')return false;
+    if(wantVis==='in_resolution'&&item.remediation_state!=='in_resolution')return false;
+    if(wantVis==='monitoring_only'&&!(tags.includes('monitoring_only')||item.jarvis_activity?.mode==='monitoring_only'))return false;
+    if(wantVis==='no_remediation_adapter'&&item.remediation_state!=='no_remediation_adapter')return false;
+    if(wantVis==='recurring'&&!tags.includes('recurring'))return false;
+   }
+   if(!term)return true;
+   const hay=`${item.title||''} ${item.id||''} ${item.site||''} ${JSON.stringify(item.safe_labels||{})}`.toLowerCase();
+   return fuzzyIncludes(hay,term);
+  }
+  activeList.replaceChildren();
+  let shown=0;
+  for(const item of (center.active_incidents||[])){
+   if(!match(item))continue;
+   shown++;activeList.append(incidentCenterCard(item));
+  }
+  if(!shown)empty(activeList,'Žiadne aktívne incidenty v evidencii.');
+  resolvedList.replaceChildren();
+  let rshown=0;
+  for(const item of (center.recently_resolved||[])){
+   if(!match(item))continue;
+   rshown++;resolvedList.append(incidentCenterCard(item));
+  }
+  if(!rshown)empty(resolvedList,'Žiadne vyriešené incidenty v evidencii.');
+  analyticsCard.replaceChildren(el('h3','Analytika (iba evidencia)'),el('p','MTTD/MTTR sa nezobrazia bez dostatočných vzoriek.','muted'));
+  if(analytics){
+   const mttr=analytics.mttr?.status||analytics.status;
+   const mttd=analytics.mttd?.status||analytics.status;
+   analyticsCard.append(el('p',`MTTR: ${analytics.mttr_seconds==null?'insufficient_evidence':(Math.round(analytics.mttr_seconds)+'s')} (${mttr})`));
+   analyticsCard.append(el('p',`MTTD: ${analytics.mttd_seconds==null?'insufficient_evidence':(Math.round(analytics.mttd_seconds)+'s')} (${mttd})`));
+   if(analytics.counts)analyticsCard.append(el('p',`Firing: ${analytics.counts.firing??'—'} · verified: ${analytics.counts.independently_verified??'—'} · grafana-resolved-only: ${analytics.counts.grafana_resolved_without_repair??'—'}`,'muted'));
+   if(analytics.note_sk)analyticsCard.append(el('p',analytics.note_sk,'muted'));
+  }else analyticsCard.append(el('p','Analytics endpoint unavailable — no fabricated metrics.','warning'));
+ }
+ q.addEventListener('input',()=>draw());site.addEventListener('change',()=>draw());vis.addEventListener('change',()=>draw());
  await draw();
 }
 async function jarvisControlPage(root){

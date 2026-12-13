@@ -10,7 +10,11 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 | `/health` | GET | Overview, status strip | Agent reachability | ≠ infrastructure health |
 | `/health/inventory` | GET | Public probe | Inventory allowlist | Public shell |
 | `/ready` | GET | Overview, Deployment, Readiness | Version, stop, enroll counts | Via `fetchReadyMetrics` |
-| `/incidents` | GET | Overview criticals, **Incident Center**, search | **UX-19 single model:** Grafana alert state `firing`/`resolved` + nested remediation/resolver fields | Empty firing ≠ healthy alone; Grafana platform health is a **different** signal (Monitoring / reachability) — never merge into infra health |
+| `/incidents` | GET | Overview criticals, **Incident Center**, search | **UX-19 single model:** Grafana alert state `firing`/`resolved` + nested remediation/resolver fields (`alert_state` ≠ `remediation_state`) | Empty firing ≠ healthy alone; Grafana platform health is a **different** signal (Monitoring / reachability) — never merge into infra health |
+| `/incident-center` | GET | **Incident Center** (locked concept) | Summary Aktívne / V riešení / Vyriešené dnes + enriched cards | Same AutoResolver rows; no parallel DB |
+| `/grafana-incident-health` | GET | Incident Center health panel | Sync/webhook/inbox/auth/discrepancies | Unreachable Grafana ≠ healthy infra |
+| `/incident-analytics` | GET | Incident Center analytics | Evidence-only MTTD/MTTR | Null when samples insufficient — never fabricated |
+| `/homepage-incident-brief` | GET | Homepage banner + denný briefing | Evidence-bound SK copy | No invented overnight wins |
 | `/device-operations` | GET | Overview, Approvals | Pending ops | |
 | `/device-decision` | POST | Approvals | Approve/reject device op | Explicit mutation |
 | `/approvals` | GET | Approvals | Inventory notes | |
@@ -60,9 +64,11 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 
 - **Authoritative list:** one `/incidents` (or sibling-extended equivalent) consumed by homepage criticals **and** Incident Center — same IDs.
 - **Grafana alert state** (`firing` / `resolved`) is primary for “is this still an open alert?”
-- **Remediation state** (resolver phase / AI action) is adjacent metadata — never a second queue named Alerts/Cases/Problems.
+- **Remediation state** (resolver phase / AI action) is adjacent metadata — never a second namespace named Alerts/Cases/Problems.
 - **Grafana health** (can we reach Grafana/Prometheus?) belongs with observability honesty — **≠** infrastructure health and **≠** “zero firing.”
-- Backend sync + product Incident Center implementation: **sibling worker**. Concepts only demonstrate the model with **SYNTHETIC** fixtures.
+- **Ingest path:** `grafana_incident_hooks` → inbox → `resolver_ingest` / `incident_worker` only (no `POST /intelligent-discovery` for alerts).
+- **Reconciliation:** read-only Grafana runtime pull enqueues inbox diffs; API outage preserves local cases and never assumes zero alerts.
+- **Product implementation:** landed on this tip (visibility + reconcile + Incident Center UI matching locked concept). Concepts remain SYNTHETIC demos only.
 
 ### Explicit non-goals for product UI
 

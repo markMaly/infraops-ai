@@ -195,3 +195,32 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
 .wizard-caps{margin-top:8px}
 .claim-list{margin:8px 0 0;padding-left:1.1rem;display:grid;gap:6px}
 .claim-list li{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+
+/* —— UX-19 Incident Center (locked concept) —— */
+.incident-summary-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 16px}
+.incident-summary-metric{padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--raised)}
+.incident-summary-metric .metric{font-size:1.75rem;font-weight:700;font-variant-numeric:tabular-nums}
+.incident-summary-metric .metric.critical{color:var(--status-critical)}
+.incident-summary-metric .metric.warn{color:var(--status-warn)}
+.incident-summary-metric .metric.ok{color:var(--status-healthy)}
+.incident-section{margin:18px 0;display:grid;gap:12px}
+.incident-section h2{margin:0;font-size:1.05rem;font-weight:650}
+.incident-center-card{display:grid;gap:8px}
+.incident-card-head{display:flex;justify-content:flex-end;gap:8px}
+.incident-meta{font-size:.85rem}
+.jarvis-analysis{border:1px solid color-mix(in oklab,#8b7cf8 45%,var(--line));background:color-mix(in oklab,#8b7cf8 10%,var(--raised));border-radius:var(--radius-md);padding:12px;display:grid;gap:6px}
+.jarvis-analysis-title{margin:0;font-weight:650}
+.progress-track{height:6px;border-radius:999px;background:color-mix(in oklab,#fff 8%,var(--line));overflow:hidden}
+.progress-fill{height:100%;border-radius:999px;background:#8b7cf8}
+.grafana-health-panel{margin:0 0 14px}
+.health-banner{border-radius:var(--radius-md);padding:14px 16px;margin:0 0 14px;border:1px solid var(--line);display:grid;gap:8px}
+.health-banner h2{margin:0;font-size:1.05rem}
+.health-banner-healthy{border-color:color-mix(in oklab,var(--status-healthy) 45%,var(--line));background:color-mix(in oklab,var(--status-healthy) 12%,var(--raised))}
+.health-banner-warn{border-color:color-mix(in oklab,var(--status-warn) 45%,var(--line));background:color-mix(in oklab,var(--status-warn) 10%,var(--raised))}
+.health-banner-critical{border-color:color-mix(in oklab,var(--status-critical) 45%,var(--line));background:color-mix(in oklab,var(--status-critical) 10%,var(--raised))}
+.health-banner-unknown{background:var(--raised)}
+.health-banner-metrics{display:flex;flex-wrap:wrap;gap:12px 18px;font-variant-numeric:tabular-nums;font-size:.9rem}
+.daily-briefing-card{margin:0 0 16px}
+@media(max-width:700px){
+  .incident-summary-row{grid-template-columns:1fr}
+}

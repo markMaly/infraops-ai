@@ -215,6 +215,42 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(report,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[],'enabled':False}))
+        if self.path.split('?',1)[0]=='/incident-center':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # UX-19: unified Incident Center from existing incidents_list — no parallel DB.
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                snap=incident_center_snapshot(rows,database=DB) if 'incident_center_snapshot' in globals() else {'ok':False,'authority':'none','invented_data':False,'error':'incident_center_unavailable'}
+                return self.respond(200,json.dumps(snap,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'error':'incident_center_unavailable','authority':'none','invented_data':False}))
+        if self.path.split('?',1)[0]=='/grafana-incident-health':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                health=grafana_integration_health(database=DB) if 'grafana_integration_health' in globals() else {'status':'unavailable','authority':'none','invented_data':False}
+                return self.respond(200,json.dumps(health,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'status':'unavailable','authority':'none','invented_data':False,'infra_implication':'unknown_not_healthy'}))
+        if self.path.split('?',1)[0]=='/incident-analytics':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                analytics=compute_incident_analytics(rows) if 'compute_incident_analytics' in globals() else {'status':'insufficient_evidence','mttr_seconds':None,'mttd_seconds':None,'invented_data':False,'authority':'none'}
+                return self.respond(200,json.dumps(analytics,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'status':'insufficient_evidence','mttr_seconds':None,'mttd_seconds':None,'invented_data':False,'authority':'none'}))
+        if self.path.split('?',1)[0]=='/homepage-incident-brief':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                brief=homepage_incident_brief(rows,database=DB) if 'homepage_incident_brief' in globals() else {'banner':{'tone':'unknown','headline_sk':'Nedostupné'},'authority':'none','invented_data':False}
+                return self.respond(200,json.dumps(brief,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'banner':{'tone':'unknown','headline_sk':'Nedostupné'},'authority':'none','invented_data':False}))
 '''
 
 V238_INTELLIGENT_POST = '''
@@ -302,6 +338,15 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/control_plane_brief",
         "application/use_cases/control_plane_healing",
         "application/use_cases/recovery_verification",
+        # UX-19 Grafana Incident Intelligence (hooks → inbox → AutoResolver only).
+        # Order matters: flatten strips relative imports; callees must precede callers.
+        "grafana_annotation_sanitize",
+        "grafana_incident_hooks",
+        "grafana_incident_visibility",
+        "grafana_incident_analytics",
+        "grafana_alert_reconciliation",
+        "grafana_incident_health",
+        "application/use_cases/grafana_incident_center",
     ):
         parts.append(_load(name))
     parts.append(

@@ -3599,12 +3599,42 @@ def resolver_tick():
 	resolver_move(ident, generation, 'verifying', 'Executor result: ' + str(status), operation=result.get('id'), next_at=time.time() + 15)
 
 
+_GRAFANA_RECONCILE_LAST = 0.0
+_GRAFANA_RECONCILE_INTERVAL = 60.0
+
+
+def resolver_grafana_reconcile_tick():
+	"""Periodic read-only Grafana sync → inbox hooks → existing resolver_ingest.
+
+	Never interprets API outage as zero alerts. No parallel executor.
+	"""
+	global _GRAFANA_RECONCILE_LAST
+	import os
+	if os.environ.get('INFRAOPS_GRAFANA_RECONCILE', '1') in ('0', 'false', 'False'):
+		return None
+	now = time.time()
+	if now - _GRAFANA_RECONCILE_LAST < _GRAFANA_RECONCILE_INTERVAL:
+		return None
+	_GRAFANA_RECONCILE_LAST = now
+	try:
+		from resolver.application.use_cases.grafana_incident_center import run_grafana_reconciliation
+		return run_grafana_reconciliation(database=DB, inbox=str(INBOX) if 'INBOX' in globals() else None)
+	except Exception as exc:
+		try:
+			from resolver.grafana_alert_reconciliation import record_sync_health
+			record_sync_health(DB, status='tick_error', detail={'error': type(exc).__name__, 'message': str(exc)[:300], 'zero_alerts_assumed': False}, now=now)
+		except Exception:
+			pass
+		return None
+
+
 def incident_worker():
 	# One consumer owns AI and repair stages; inbox ingestion remains independently responsive.
 	while True:
 		try:
 			resolver_worker_heartbeat('incident','running')
 			ingest()
+			resolver_grafana_reconcile_tick()
 			resolver_tick()
 			resolver_worker_heartbeat('incident','ok')
 		except Exception as exc:
@@ -3647,6 +3677,12 @@ def incidents_list():
 				except (NameError,sqlite3.Error): pass
 				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
 			row['resolver_journal'] = [dict(x) for x in db.execute('SELECT ts,phase,data FROM resolver_journal WHERE incident=? ORDER BY seq DESC LIMIT 100', (row['id'],))]
+	# UX-19: project alert_state ≠ remediation_state for Incident Center (read-only enrichment).
+	try:
+		from resolver.grafana_incident_visibility import enrich_incident_center_item
+		rows = [enrich_incident_center_item(row) for row in rows]
+	except Exception:
+		pass
 	return rows
 
 

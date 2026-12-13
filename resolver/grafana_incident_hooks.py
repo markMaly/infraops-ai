@@ -161,6 +161,9 @@ def intelligence_extension_points() -> dict[str, Any]:
         "correlation": "resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents",
         "explanations": "resolver.application.use_cases.incident_explanations.explain_incident",
         "concept_index_hook": "record_incident_concepts (optional globals hook in ingest)",
+        "reconciliation": "resolver.grafana_alert_reconciliation.reconcile_grafana_alerts",
+        "visibility": "resolver.grafana_incident_visibility.enrich_incident_center_item",
+        "incident_center": "resolver.application.use_cases.grafana_incident_center.incident_center_snapshot",
         "parallel_db": False,
         "parallel_executor": False,
         "do_not_use_for_alerts": [
