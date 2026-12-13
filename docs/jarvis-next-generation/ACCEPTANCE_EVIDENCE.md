@@ -39,13 +39,12 @@ This document separates **release-scoped complete** work from **honest residuals
 | Flat `resolver/*.py` monolith + upgrade string-surgery | Twins: `incident_labels`, `multi_event_sequence`, `resolver_settings_merge`; more remains | Medium |
 | `ui/index.html` vs `ux-overhaul.js` duplication | Mitigated by `scripts/build_ui.py`; legacy surfaces remain | Medium drift |
 | Incident correlator unification beyond façade | Lifecycle step 4 → façade; heuristic episode index + other correlators remain | Medium |
-| Live NUC / physical bridge acceptance | Freeze + operator authorization — **blocked** | Blocking for production |
+| Live NUC / physical acceptance | Freeze + operator authorization — **blocked** | Blocking for production |
 | Voice / personal_* assistant | Explicitly out of draft scope — **blocked** | N/A (product) |
-| Smart-home live NUC adapters | Enrollment-gated hermetic observe for Hue/Nanoleaf/Tapo/Nuki/Netatmo/TV/HDHomeRun | Medium |
+| Smart-home live NUC adapters | Enrollment-gated hermetic observe (Hue…HDHomeRun); NUC **blocked** | Medium |
 | SNMP/ARP live fleet collectors | Discovery catalog marks `not_configured` (FR-06 honesty) | Medium |
 | `AiInferenceProvider.recommend` hermetic stubs | Real inference stays in `resolver_ai` transports | Low (documented) |
 | Vector RAG / online retraining | Intentionally off | N/A (policy) |
-| Live NUC / physical acceptance | Freeze + operator authorization required | Blocking for production |
 
 ## Hardware vs simulated
 
