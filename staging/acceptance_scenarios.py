@@ -22,15 +22,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def _staging_auth_headers() -> dict:
+    token = (
+        os.environ.get("INFRAOPS_STAGING_TOKEN")
+        or os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN")
+        or ""
+    )
+    if isinstance(token, str) and len(token) >= 32:
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
 def _http_json(method, url, payload=None, timeout=5):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    headers = {}
+    headers = dict(_staging_auth_headers())
     if data is not None:
         headers["Content-Type"] = "application/json"
-    # SEC-05: agent /v1 and authenticated detail need Bearer when token is configured.
-    token = os.environ.get("INFRAOPS_STAGING_TOKEN") or os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN") or ""
-    if isinstance(token, str) and len(token) >= 32 and "/v1/" in url:
-        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         url,
         data=data,

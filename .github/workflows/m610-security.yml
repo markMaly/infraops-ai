@@ -141,6 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           docker network create --internal infraops-zap-net
+          # tmpfs uid/mode must match USER 10001 so trusted_agent_database accepts the DB parent.
           docker run -d --name zap-agent --network infraops-zap-net \
             --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --user 10001:10001 --pids-limit 256 --memory 512m \
@@ -151,9 +152,11 @@ jobs:
             -e INFRAOPS_STAGING_DATA=/var/lib/infraops \
             -e INFRAOPS_AGENT_STOP_DATABASE=/var/lib/infraops/agent.sqlite \
             -e INFRAOPS_EXECUTOR_STOP_FILE=/run/infraops-executor/emergency-stop \
-            --tmpfs /tmp:size=64m,mode=1777 \
-            --tmpfs /var/lib/infraops:size=64m,mode=1777 \
-            --tmpfs /run/infraops-executor:size=8m,mode=1777 \
+            -e INFRAOPS_AGENT_DATABASE_UID=10001 \
+            -e INFRAOPS_STAGING_TOKEN=infraops-staging-ci-hermetic-token-v1 \
+            --tmpfs /tmp:size=64m,uid=10001,gid=10001,mode=700 \
+            --tmpfs /var/lib/infraops:size=64m,uid=10001,gid=10001,mode=700 \
+            --tmpfs /run/infraops-executor:size=8m,uid=10001,gid=10001,mode=700 \
             infraops-staging-agent:sec12
           docker run -d --name zap-proxy --network infraops-zap-net \
             --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -161,6 +164,7 @@ jobs:
             --entrypoint sleep curlimages/curl:8.10.1 infinity
           ready=0
           for i in $(seq 1 45); do
+            # Public /health is always 200 once the process listens (SEC-05).
             if docker exec zap-proxy curl -fsS "http://zap-agent:8090/health" >/dev/null; then
               echo "agent health ok (attempt $i)"
               ready=1
@@ -168,7 +172,11 @@ jobs:
             fi
             sleep 2
           done
-          test "$ready" = "1"
+          if [[ "$ready" != "1" ]]; then
+            echo "agent never became healthy"
+            docker logs zap-agent || true
+            exit 1
+          fi
           docker exec zap-proxy curl -fsS "http://zap-agent:8090/health" | head -c 300
           echo
       - name: OWASP ZAP baseline (isolated network, no prod)

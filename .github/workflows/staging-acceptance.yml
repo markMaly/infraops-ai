@@ -60,7 +60,7 @@ jobs:
           while (( SECONDS < DEADLINE )); do
             set +e
             docker compose -f staging/docker-compose.yml exec -T agent \
-              python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=2).read().decode())" \
+              python -c "import os,urllib.request; t=os.environ['INFRAOPS_STAGING_TOKEN']; r=urllib.request.Request('http://127.0.0.1:8090/ready',headers={'Authorization':'Bearer '+t}); print(urllib.request.urlopen(r,timeout=2).read().decode())" \
               >"$READY_FILE" 2>/tmp/ready_err.txt
             RC=$?
             set -e
@@ -73,9 +73,7 @@ jobs:
               ready=json.loads(raw)
           except json.JSONDecodeError as exc:
               print("invalid_json", exc); sys.exit(4)
-          # SEC-16 public /ready probe is boolean-only (no mock_bypass key).
-          # Full Bearer detail includes mock_bypass=false. Reject only explicit True.
-          if ready.get("ready") is True and ready.get("mock_bypass") is not True:
+          if ready.get("ready") is True and ready.get("mock_bypass") is False and ready.get("probe") is not True:
               print("ready_ok", ready)
               sys.exit(0)
           print("not_ready", ready)
@@ -142,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           docker compose -f staging/docker-compose.yml exec -T agent \
-            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=5).read().decode())" \
+            python -c "import os,urllib.request; t=os.environ['INFRAOPS_STAGING_TOKEN']; r=urllib.request.Request('http://127.0.0.1:8090/ready',headers={'Authorization':'Bearer '+t}); print(urllib.request.urlopen(r,timeout=5).read().decode())" \
             | tee /tmp/ready-final.json
           docker compose -f staging/docker-compose.yml exec -T agent \
             python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5).read().decode())"

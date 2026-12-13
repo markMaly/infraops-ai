@@ -9,8 +9,20 @@ import urllib.error
 import urllib.request
 
 
+def _auth_headers() -> dict[str, str]:
+    token = (
+        os.environ.get("INFRAOPS_STAGING_TOKEN")
+        or os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN")
+        or ""
+    )
+    if isinstance(token, str) and len(token) >= 32:
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
 def get(url):
-    with urllib.request.urlopen(url, timeout=5) as response:
+    req = urllib.request.Request(url, headers=_auth_headers())
+    with urllib.request.urlopen(req, timeout=5) as response:
         body = response.read(65536)
         return response.status, json.loads(body.decode("utf-8"))
 
