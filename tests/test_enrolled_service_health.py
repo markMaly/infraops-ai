@@ -53,6 +53,18 @@ class EnrolledServiceHealthTests(unittest.TestCase):
                 }
             )
 
+    def test_https_requires_tls_verification(self):
+        with self.assertRaises(ValueError) as ctx:
+            validate_enrollment(
+                {
+                    "service_id": "secure.lab",
+                    "host": "example.test",
+                    "health_url": "https://example.test/health",
+                    "verify_tls": False,
+                }
+            )
+        self.assertEqual(str(ctx.exception), "tls_verification_required")
+
 
 if __name__ == "__main__":
     unittest.main()

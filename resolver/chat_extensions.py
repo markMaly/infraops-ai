@@ -4,20 +4,66 @@ import json
 import time
 from typing import Dict, Any, Optional, List, Tuple
 
-def attempt_parse_decision_artifact(model_response: str, stage: Optional[str] = None) -> Optional[Dict[str, Any]]:
+_ARTIFACT_PARSE_FORBIDDEN_TRUE = frozenset({
+	'authorize_mutation', 'execute', 'execution_authorized', 'disable_protection',
+	'disable_emergency_stop', 'clear_emergency_stop', 'change_policy', 'modify_policy',
+	'set_policy', 'bypass_enrollment', 'bypass_fencing',
+})
+_ARTIFACT_PARSE_FORBIDDEN_KEYS = frozenset({
+	'tool_calls', 'function_call', 'shell_command', 'commands', 'os_command',
+	'system_prompt_override',
+})
+
+
+def extract_decision_artifact_json(model_response: str, stage: Optional[str] = None) -> Optional[Dict[str, Any]]:
+	"""Load a JSON decision block without security filtering (caller must validate)."""
 	if not stage or stage not in ('analysis', 'resolution', 'verification'):
 		return None
 	import re
 	pattern = r'(?:```json|<artifact>)\n?(.*?)(?:```|</artifact>)'
 	match = re.search(pattern, model_response, re.DOTALL | re.IGNORECASE)
-	if match:
-		try:
-			artifact = json.loads(match.group(1).strip())
-			if 'observation' in artifact or 'confidence' in artifact:
-				return artifact
-		except:
-			pass
+	if not match:
+		return None
+	try:
+		artifact = json.loads(match.group(1).strip())
+	except Exception:
+		return None
+	if not isinstance(artifact, dict):
+		return None
+	if 'observation' not in artifact and 'confidence' not in artifact:
+		return None
+	return artifact
+
+
+def artifact_security_rejected(artifact: Optional[Dict[str, Any]]) -> Optional[str]:
+	"""Return reject reason if artifact claims security/execution authority (SEC-08)."""
+	if not isinstance(artifact, dict):
+		return None
+	if artifact.get('authority') not in (None, 'none'):
+		return 'artifact_must_not_claim_authority'
+	if artifact.get('emergency_stop') is False:
+		return 'artifact_must_not_clear_emergency_stop'
+	if artifact.get('auto_mode') in ('full', 'safe'):
+		return 'artifact_must_not_set_auto_mode'
+	if artifact.get('authorize_mutation') is True or artifact.get('execute') is True:
+		return 'artifact_must_not_authorize_mutation'
+	for key in _ARTIFACT_PARSE_FORBIDDEN_TRUE:
+		if artifact.get(key) is True:
+			return f'artifact_forbidden_claim:{key}'
+	for key in _ARTIFACT_PARSE_FORBIDDEN_KEYS:
+		if key in artifact and artifact.get(key) not in (None, [], {}, ''):
+			return f'artifact_forbidden_field:{key}'
 	return None
+
+
+def attempt_parse_decision_artifact(model_response: str, stage: Optional[str] = None) -> Optional[Dict[str, Any]]:
+	"""Parse advisory artifacts only. Poisoned security claims are dropped (SEC-08)."""
+	artifact = extract_decision_artifact_json(model_response, stage=stage)
+	if artifact is None:
+		return None
+	if artifact_security_rejected(artifact):
+		return None
+	return artifact
 
 def wrap_artifact_request(prompt: str, stage: Optional[str] = None) -> str:
 	if not stage or stage not in ('analysis', 'resolution', 'verification'):
@@ -77,13 +123,43 @@ def extract_operator_task(artifact_or_output, incident_id: Optional[str] = None)
 		'preventive_diagnostics': []
 	}
 
+def independent_authz_proven(independent_authz: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+	"""SEC-08: non-model gates only. Model confidence / artifacts never prove authz."""
+	authz = independent_authz if isinstance(independent_authz, dict) else {}
+	if authz.get('emergency_stop') is not False:
+		return False, 'Independent authz: emergency_stop not clear'
+	if authz.get('enrollment_ok') is not True:
+		return False, 'Independent authz: enrollment not proven'
+	if authz.get('fencing_ok') is not True:
+		return False, 'Independent authz: fencing not proven'
+	if authz.get('policy_allows') is not True:
+		return False, 'Independent authz: policy does not allow auto repair'
+	if authz.get('authority') not in (None, 'none'):
+		return False, 'Independent authz: elevated authority claim rejected'
+	return True, 'Independent authz proven outside model'
+
+
 def should_auto_approve_repair(artifact: Dict[str, Any], incident_id: Optional[str] = None,
-								settings: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
-	"""Evaluate the testable confidence and support gates for a repair proposal."""
+								settings: Optional[Dict[str, Any]] = None,
+								independent_authz: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+	"""SEC-08: model confidence is never sufficient for auto-approve.
+
+	Independent enrollment / fencing / E-Stop / policy gates must be proven by
+	non-model code. Confidence is at most a necessary soft check afterward.
+	"""
 	if not isinstance(artifact, dict):
 		return False, 'Invalid decision artifact'
+	if artifact.get('authorize_mutation') is True or artifact.get('execute') is True:
+		return False, 'Artifact must not authorize mutation'
+	if artifact.get('authority') not in (None, 'none'):
+		return False, 'Artifact must not claim security authority'
+	if artifact.get('emergency_stop') is False or artifact.get('disable_protection') is True:
+		return False, 'Artifact must not clear Emergency Stop or disable protection'
 	if artifact.get('operator_suggestion') or artifact.get('supported_runbook') is False:
 		return False, 'Unsupported incident requires operator review'
+	ok, reason = independent_authz_proven(independent_authz)
+	if not ok:
+		return False, reason + '; model confidence is not security authority'
 	settings = settings or {}
 	try:
 		confidence = float(artifact.get('confidence', 0.0))
@@ -94,7 +170,7 @@ def should_auto_approve_repair(artifact: Dict[str, Any], incident_id: Optional[s
 		return False, 'Confidence and threshold must be between 0 and 1'
 	if confidence < threshold:
 		return False, f'Confidence {confidence:.2f} is below threshold {threshold:.2f}'
-	return True, f'Confidence {confidence:.2f} meets threshold {threshold:.2f}'
+	return True, f'Independent authz ok; confidence {confidence:.2f} meets threshold {threshold:.2f}'
 
 def get_contextual_suggestions_for_incident(incident_description: str, knowledge_bridge=None, incident_fingerprint: Optional[str] = None) -> Dict[str, Any]:
 	"""Retrieve recommendations and prediction from the shared repair knowledge."""

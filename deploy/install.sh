@@ -23,6 +23,8 @@ fi
 # deploy.py verifies release checksums, auth/signers, bootstraps missing host
 # dependencies, runs unified preflight, then builds and smoke-tests the exact
 # candidate Docker image before stopping production services.
+# Recovered already-running pending candidates use deploy.py
+# --finalize-running-candidate (never this script; no restart/rebuild).
 EXTRA_ARGS=()
 if [[ "${INFRAOPS_REQUIRE_INTERACTIVE_CONFIRM:-0}" == "1" ]]; then
   EXTRA_ARGS+=(--require-interactive-confirm)

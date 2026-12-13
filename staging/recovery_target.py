@@ -20,7 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-HOST = os.environ.get("INFRAOPS_RECOVERY_TARGET_BIND", "0.0.0.0")
+# SEC-16 F-03: fail closed to loopback; staging compose sets bridge bind explicitly.
+HOST = os.environ.get("INFRAOPS_RECOVERY_TARGET_BIND", "127.0.0.1")
 PORT = int(os.environ.get("INFRAOPS_RECOVERY_TARGET_PORT", "8092"))
 DATA = Path(os.environ.get("INFRAOPS_RECOVERY_TARGET_DATA", "/var/lib/infraops-recovery-target"))
 DB_FILE = DATA / "target.sqlite"

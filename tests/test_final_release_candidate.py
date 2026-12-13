@@ -14,6 +14,10 @@ PW = (ROOT / "tests" / "test_final_release_candidate_playwright.py").read_text(e
 class FinalReleaseCandidateRegressionTests(unittest.TestCase):
     def test_workspaces_and_deploy_center_present(self):
         for label in (
+            "Domov",
+            "Infra",
+            "Opravy",
+            "JARVIS",
             "Overview",
             "Infrastructure",
             "Incidents",

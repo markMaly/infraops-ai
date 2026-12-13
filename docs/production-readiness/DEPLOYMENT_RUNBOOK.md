@@ -192,7 +192,7 @@ PY
 
 ## STOP — human acceptance required
 
-Software Phase XXI / XXIII hermetic paths are CONDITIONAL GO on CI-green tips (see `PHASE21_STATUS.md`, `PHASE23_STATUS.md`). **Do not proceed** without separate human authorization for:
+Software Phase XXI / XXIII hermetic paths are CONDITIONAL GO on CI-green tips (see archived `docs/archive/phase-status/PHASE21_STATUS.md`, `docs/archive/phase-status/PHASE23_STATUS.md`). **Do not proceed** without separate human authorization for:
 
 1. Merge of PR #3 to `main`
 2. NUC deploy / signed apply of any candidate SHA

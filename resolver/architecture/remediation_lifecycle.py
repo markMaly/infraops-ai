@@ -21,11 +21,20 @@ class LifecycleStep:
 
 
 # Owner symbols verified against live modules (BUG-XXXVII-004).
+# Step 2 = heuristic episode index (legacy engine helper).
+# Step 4 = open-incident API clustering via request-local façade (R3).
 REMEDIATION_LIFECYCLE_STEPS: tuple[LifecycleStep, ...] = (
     LifecycleStep(1, "incident_detection", "Incident detection", "resolver.continuous_inspection", "continuous_inspection_collect", "executor_stop"),
     LifecycleStep(2, "event_normalization", "Event normalization", "resolver.incident_correlation", "active_incident_hypotheses", "none"),
     LifecycleStep(3, "topology_discovery", "Infrastructure topology discovery", "resolver.adapter_priority", "discover_topology_edge", "none"),
-    LifecycleStep(4, "incident_correlation", "Incident correlation", "resolver.incident_correlation", "find_correlated_incidents", "none"),
+    LifecycleStep(
+        4,
+        "incident_correlation",
+        "Incident correlation",
+        "resolver.application.use_cases.incident_correlation_facade",
+        "correlate_open_incidents",
+        "none",
+    ),
     LifecycleStep(5, "historical_lookup", "Historical incident lookup", "resolver.incident_retrieval", "retrieve_related_incidents", "none"),
     LifecycleStep(6, "jira_knowledge", "Jira knowledge retrieval", "resolver.jira_sync", "jira_probe", "jira_hermetic"),
     LifecycleStep(7, "root_cause", "Root cause analysis", "resolver.root_cause", "root_cause_candidates", "none"),
@@ -159,6 +168,10 @@ def _bypasses_safety_evidence(reg: RemediationLifecycleRegistry) -> tuple[bool, 
 
 
 def lifecycle_snapshot() -> dict:
+    from resolver.application.use_cases.incident_correlation_facade import (
+        CORRELATION_API_ENTRYPOINT,
+    )
+
     reg = RemediationLifecycleRegistry()
     parallel, parallel_evidence = _parallel_engine_evidence()
     bypass, bypass_evidence = _bypasses_safety_evidence(reg)
@@ -171,5 +184,6 @@ def lifecycle_snapshot() -> dict:
         "bypasses_safety": bypass,
         "bypasses_safety_evidence": list(bypass_evidence),
         "owner_errors": reg.verify_owners(),
+        "correlation_api_entrypoint": CORRELATION_API_ENTRYPOINT,
         "phase": 37,
     }

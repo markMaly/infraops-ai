@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -646,6 +647,103 @@ def apply_lock_path(config):
 	return Path(config['state_path'] + '.lock')
 
 
+def apply_lock_owner_path(lock):
+	return Path(lock) / 'owner.json'
+
+
+def read_boot_id():
+	path = Path('/proc/sys/kernel/random/boot_id')
+	value = path.read_text(encoding='utf-8').strip()
+	if not re.fullmatch(r'[0-9a-f-]{36}', value):
+		raise RuntimeError('boot_id_unreadable')
+	return value
+
+
+def apply_lock_owner_alive(lock):
+	"""True when lock directory is owned by a live same-boot process."""
+	owner_path = apply_lock_owner_path(lock)
+	if owner_path.is_symlink() or not owner_path.is_file():
+		return False
+	try:
+		private_file(owner_path)
+		owner = json.loads(owner_path.read_text(encoding='utf-8'))
+	except (OSError, ValueError, json.JSONDecodeError, UnicodeError):
+		# Untrusted/corrupt owner evidence is not proof of an active holder.
+		return False
+	if not isinstance(owner, dict) or owner.get('schema') != 1:
+		return False
+	if owner.get('boot_id') != read_boot_id():
+		return False
+	pid = owner.get('pid')
+	if type(pid) is not int or pid <= 1:
+		return False
+	try:
+		os.kill(pid, 0)
+	except ProcessLookupError:
+		return False
+	except PermissionError:
+		# PID exists but is not kill(0)-visible to this UID — treat as held.
+		return True
+	return True
+
+
+def clear_stale_apply_lock(lock):
+	"""Remove only proven-stale apply locks. Never delete an active owned lock."""
+	lock = Path(lock)
+	if not lock.exists():
+		return False
+	if lock.is_symlink() or not lock.is_dir():
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: untrusted apply lock {lock}')
+	if apply_lock_owner_alive(lock):
+		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: apply lock held: {lock}')
+	owner_path = apply_lock_owner_path(lock)
+	if owner_path.exists() or owner_path.is_symlink():
+		try:
+			owner_path.unlink()
+		except OSError as exc:
+			raise RuntimeError(
+				f'Interrupted deployment requires manual reconciliation: stale apply lock owner unreadable ({lock})'
+			) from exc
+	# Refuse to delete a non-empty lock with unexpected contents.
+	leftover = [path.name for path in lock.iterdir()]
+	if leftover:
+		raise RuntimeError(
+			f'Interrupted deployment requires manual reconciliation: non-empty apply lock {lock}: {leftover}'
+		)
+	lock.rmdir()
+	sync_directory(lock.parent)
+	return True
+
+
+def install_diagnostic(
+	*,
+	transaction_id,
+	phase,
+	code,
+	component,
+	message,
+	stopped=None,
+	startup_attempted=None,
+	rollback=None,
+	pending=None,
+	operator_action=None,
+):
+	"""Structured, secret-free operator diagnostic for install/finalize failures."""
+	return {
+		'schema': 1,
+		'transaction_id': transaction_id,
+		'phase': phase,
+		'code': code,
+		'component': component,
+		'message': sanitize_subprocess_text(message, limit=500),
+		'stopped': stopped,
+		'startup_attempted': startup_attempted,
+		'rollback': rollback,
+		'pending': pending,
+		'operator_action': operator_action,
+	}
+
+
 def clear_pending(config):
 	marker = pending_path(config)
 	marker.unlink()
@@ -658,6 +756,7 @@ def reconcile_interrupted_deploy(config):
 	Auto-clears a pending marker only when live sources still match the
 	pre-mutate ``original_hashes`` and candidate startup was never attempted.
 	Any candidate write/start ambiguity fails closed for operator review.
+	Never deletes an apply lock owned by a live same-boot process.
 	"""
 	marker = pending_path(config)
 	lock = apply_lock_path(config)
@@ -666,10 +765,8 @@ def reconcile_interrupted_deploy(config):
 	if marker.is_symlink() or (lock.exists() and lock.is_symlink()):
 		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: untrusted marker/lock at {marker}')
 	if not marker.exists():
-		# Stale empty apply lock without a pending marker — clear if empty dir.
-		if lock.is_dir() and not any(lock.iterdir()):
-			lock.rmdir()
-			sync_directory(lock.parent)
+		# Active ApplyLock always writes owner.json; never assume an empty dir is stale.
+		if clear_stale_apply_lock(lock):
 			return {'status': 'cleared_stale_lock', 'pending': False, 'lock': False}
 		raise RuntimeError(f'Interrupted deployment requires manual reconciliation: apply lock held: {lock}')
 	private_file(marker)
@@ -700,11 +797,8 @@ def reconcile_interrupted_deploy(config):
 			f'before clearing pending ({marker}): {type(exc).__name__}:{exc}'
 		) from None
 	clear_pending(config)
-	if lock.is_dir():
-		if any(lock.iterdir()):
-			raise RuntimeError(f'Interrupted deployment requires manual reconciliation: non-empty apply lock {lock}')
-		lock.rmdir()
-		sync_directory(lock.parent)
+	if lock.exists() or lock.is_symlink():
+		clear_stale_apply_lock(lock)
 	return {
 		'status': 'auto_recovered',
 		'pending': False,
@@ -1226,13 +1320,38 @@ def collect_process_specs(config, *, identity_reader=None):
 			raise ValueError('process_identity_kind_unsupported')
 		observed_proc = reader(pid)
 		exact = observed_proc.get('cmdline_exact')
-		if not isinstance(exact, (bytes, bytearray)) or artifact.encode() not in exact:
+		if not isinstance(exact, (bytes, bytearray)):
+			raise RuntimeError('process_cmdline_missing_artifact:' + role)
+		if row.get('kind') == 'docker':
+			# The enrolled container PID uses its own filesystem namespace.
+			# Only accept the known Python script invocation and bind its bytes
+			# to the trusted installed artifact; never accept basename alone.
+			args = bytes(exact).rstrip(b'\x00').split(b'\x00')
+			inside = '/app/' + Path(artifact).name
+			if (len(args) != 2 or Path(os.fsdecode(args[0])).name not in ('python', 'python3', 'python3.12')
+			    or args[1] not in (os.fsencode(inside), os.fsencode(Path(inside).name))):
+				raise RuntimeError('docker_process_cmdline_invalid:' + role)
+			proc = Path('/proc') / str(pid)
+			if args[1] != os.fsencode(inside):
+				if os.readlink(proc / 'cwd') != '/app':
+					raise RuntimeError('docker_process_workdir_invalid:' + role)
+			live_artifact = proc / 'root' / inside.lstrip('/')
+			trusted = mod.verify_trusted_artifact_path(Path(artifact))
+			expected = mod.file_sha256(trusted)
+			if live_artifact.is_symlink() or not live_artifact.is_file() or mod.file_sha256(live_artifact) != expected:
+				raise RuntimeError('docker_process_artifact_digest_mismatch:' + role)
+			if _docker_host_pid(row)[0] != pid or reader(pid).get('cmdline_exact') != exact:
+				raise RuntimeError('docker_process_identity_changed:' + role)
+			meta.update({'namespace_artifact_path': str(live_artifact),
+			             'namespace_artifact_sha256': expected})
+		elif artifact.encode() not in bytes(exact).split(b'\x00'):
 			raise RuntimeError('process_cmdline_missing_artifact:' + role)
 		rows.append({
 			'role': role,
 			'pid': pid,
 			'exe': observed_proc.get('exe'),
 			'cmdline_exact': bytes(exact),
+			'uid': observed_proc.get('uid'),
 			**meta,
 		})
 	return rows
@@ -1497,7 +1616,7 @@ def apply_authorized_live_schema_migration(config, plan, *, production_config=No
 	return results
 
 
-def bind_production_runtime_profile(config, *, production_config_path=None):
+def bind_production_runtime_profile(config, *, production_config_path=None, commit=None, prepared_agent=None, backup=None):
 	"""Bind production.config into agent EnvironmentFile + process env before start.
 
 	Never writes OpenAI secret material. Never arms physical writes.
@@ -1514,6 +1633,11 @@ def bind_production_runtime_profile(config, *, production_config_path=None):
 	operating = str(cfg.get('operating_mode') or 'shadow')
 	deploy_block = cfg.get('deploy') if isinstance(cfg.get('deploy'), dict) else {}
 	agent_env = Path(deploy_block.get('agent_env_file') or '/etc/infraops/agent.env')
+	runtime_bind = {}
+	if prepared_agent is not None:
+		runtime_bind = runtime_dependencies.configure_runtime(
+			config, prepared_agent, commit, path, agent_env, backup, run=run, atomic_write=atomic_write
+		)
 	env_result = profile.ensure_agent_env_profile(
 		agent_env_file=agent_env,
 		production_config_path=path,
@@ -1537,23 +1661,44 @@ def bind_production_runtime_profile(config, *, production_config_path=None):
 		'production_config_path': str(path),
 		'operating_mode': operating,
 		'agent_env': env_result,
+		'runtime_config_paths': list(runtime_bind.get('runtime_config_paths') or ()),
+		'created_runtime_configs': list(runtime_bind.get('created_runtime_configs') or ()),
 		'agent_env_file': str(agent_env),
 		'physical_writes_authorized': False,
 	}
 
 
 def _fetch_ready_payload(config):
-	"""Read live agent /ready JSON (running role), not deployer process state."""
+	"""Read live agent /ready JSON (running role), not deployer process state.
+
+	SEC-16 F-01: full posture (stop/AI secret flags) requires administrator Bearer.
+	Probe-only responses without auth lack those fields — fail closed for profile verify.
+	"""
 	parts = urllib.parse.urlsplit(config['health_url'])
 	ready_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/ready', '', ''))
 	opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-	with opener.open(ready_url, timeout=5) as response:
-		raw = response.read(65537)
+	headers = {}
+	token = os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN') or ''
+	if isinstance(token, str) and len(token) >= 32:
+		headers['Authorization'] = 'Bearer ' + token
+	request = urllib.request.Request(ready_url, headers=headers, method='GET')
+	try:
+		with opener.open(request, timeout=5) as response:
+			raw = response.read(65537)
+			status = response.status
+	except urllib.error.HTTPError as exc:
+		# Authorized /ready may still be 503 when not ready; body remains useful.
+		raw = exc.read(65537)
+		status = exc.code
+		if status not in (200, 503):
+			raise
 	if len(raw) > 65536:
 		raise ValueError('ready_response_too_large')
 	payload = json.loads(raw)
 	if not isinstance(payload, dict):
 		raise ValueError('ready_payload_invalid')
+	if payload.get('detail') == 'auth_required' or payload.get('probe') is True:
+		raise ValueError('ready_detail_auth_required')
 	return payload
 
 
@@ -1644,6 +1789,16 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 		failures.append(f'ready_fetch:{type(exc).__name__}')
 		ready = None
 	if isinstance(ready, dict):
+		# Host /run/secrets/openai need not exist for a Docker agent. Prove the
+		# enrolled process sees its own mounted nonempty secret without reading it.
+		agent_identity = validate_process_identity(config)['agent']
+		if agent_identity['kind'] == 'docker':
+			pid, _ = _docker_host_pid(agent_identity)
+			secret = Path('/proc') / str(pid) / 'root/run/secrets/openai'
+			if ready.get('openai_secret_present') is True and secret.is_file() and secret.stat().st_size > 0:
+				failures = [f for f in failures if f != 'openai_secret_missing']
+				if ready.get('ai_mode') == 'cloud_only':
+					report.setdefault('acceptance', {})['CLOUD_ONLY_AI_READY'] = True
 		safety = ready.get('safety') if isinstance(ready.get('safety'), dict) else {}
 		effective = ready.get('effective_runtime') if isinstance(ready.get('effective_runtime'), dict) else {}
 		if ready.get('shadow_mode_enforced') is not True and safety.get('SHADOW_MODE_ENFORCED') is not True:
@@ -1675,21 +1830,26 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 				live_env = _docker_container_env(row['container_id'])
 				if live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
 					role_env_failures.append(f'{role}_operating_mode_not_bound')
-				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
-					role_env_failures.append(f'{role}_physical_writes_armed')
+				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') != '0':
+					role_env_failures.append(f'{role}_physical_write_block_not_bound')
+				if live_env.get('INFRAOPS_AGENT_STOP_DATABASE') != '/data/history.db':
+					role_env_failures.append(f'{role}_database_path_not_bound')
 			elif row.get('kind') == 'systemd':
-				_systemd_main_pid(row['unit'])
-				live_env = _systemd_unit_env(row['unit'])
+				pid = _systemd_main_pid(row['unit'])
+				raw_env = (Path('/proc') / str(pid) / 'environ').read_bytes()
+				live_env = {}
+				for entry in raw_env.split(b'\x00'):
+					key, sep, value = entry.partition(b'=')
+					if sep and key in (b'INFRAOPS_OPERATING_MODE', b'INFRAOPS_ALLOW_PHYSICAL_WRITES',
+					                   b'INFRAOPS_AGENT_STOP_DATABASE'):
+						live_env[key.decode()] = value.decode()
+				if Path(live_env.get('INFRAOPS_AGENT_STOP_DATABASE') or '') not in validate_database_paths(config):
+					role_env_failures.append(f'{role}_database_path_not_bound')
+				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') != '0':
+					role_env_failures.append(f'{role}_physical_write_block_not_bound')
 				# Prefer Environment= / parsed EnvironmentFiles; else require file path listed.
-				if live_env.get('INFRAOPS_OPERATING_MODE') not in (None, '', expected_mode):
+				if live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
 					role_env_failures.append(f'{role}_operating_mode_not_bound')
-				elif live_env.get('INFRAOPS_OPERATING_MODE') != expected_mode:
-					raw = run(
-						['/usr/bin/systemctl', 'show', '--property=EnvironmentFiles', '--', row['unit']],
-						timeout=8,
-					).decode()
-					if str(agent_env_path) not in raw:
-						role_env_failures.append(f'{role}_environment_file_not_loaded')
 				if live_env.get('INFRAOPS_ALLOW_PHYSICAL_WRITES') in ('1', 'true', 'TRUE', 'yes'):
 					role_env_failures.append(f'{role}_physical_writes_armed')
 			else:
@@ -1777,6 +1937,7 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 	candidate_start_attempted = False
 	docker_mounts = None
 	docker_restarts_disabled = False
+	runtime_bind = None
 	try:
 		if plan['route']:
 			lifecycle_attempted = True
@@ -1833,13 +1994,15 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			# Bind production.config → EnvironmentFile + process env before any start.
 			# Recovery workers must see shadow / cloud_only / physical_writes=0.
 			runtime_bind = bind_production_runtime_profile(
-				config, production_config_path=production_config_path
+				config, production_config_path=production_config_path, commit=plan['commit'],
+				prepared_agent=prepared_agent, backup=backup,
 			)
 			manifest['production_runtime_bind'] = {
 				'production_config_path': runtime_bind.get('production_config_path'),
 				'operating_mode': runtime_bind.get('operating_mode'),
 				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
 				'physical_writes_authorized': False,
+				'runtime_config_paths': runtime_bind.get('runtime_config_paths') or [],
 			}
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 			# Persist the boundary before startup: the candidate may migrate the
@@ -1853,6 +2016,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			atomic_write(pending_path(config),json.dumps(marker,indent=2).encode())
 			candidate_start_attempted = True
 			if prepared_agent is not None:
+				if config_path is not None:
+					atomic_write(Path(config_path), json.dumps({key: config[key] for key in EXAMPLE}, indent=2).encode()+b'\n')
 				runtime_dependencies.start_prepared_agent(config, prepared_agent, run=run)
 			else:
 				lifecycle(config, 'start_commands')
@@ -1873,13 +2038,15 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 		if not plan['route']:
 			# Metadata-only path still binds env so verify sees authorized posture.
 			runtime_bind = bind_production_runtime_profile(
-				config, production_config_path=production_config_path
+				config, production_config_path=production_config_path, commit=plan['commit'],
+				prepared_agent=prepared_agent, backup=backup,
 			)
 			manifest['production_runtime_bind'] = {
 				'production_config_path': runtime_bind.get('production_config_path'),
 				'operating_mode': runtime_bind.get('operating_mode'),
 				'agent_env_action': (runtime_bind.get('agent_env') or {}).get('action'),
 				'physical_writes_authorized': False,
+				'runtime_config_paths': runtime_bind.get('runtime_config_paths') or [],
 			}
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
 		check_health(config, plan['target'])
@@ -1932,6 +2099,16 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 						atomic_write(Path(config[key]), data, metadata[key])
 					except Exception as failure:
 						failures.append(key + ': ' + type(failure).__name__ + ':' + str(failure))
+		# Safe path only: restore managed runtime configs mutated before candidate start
+		# (covers metadata-only binds where sources were never rewritten).
+		if (runtime_bind and runtime_bind.get('runtime_config_paths')
+		    and not candidate_start_attempted and not failures):
+			try:
+				runtime_dependencies.restore_runtime_configs(
+					backup, runtime_bind['runtime_config_paths'], run=run, atomic_write=atomic_write
+				)
+			except Exception as failure:
+				failures.append('runtime_config: ' + type(failure).__name__ + ':' + str(failure))
 		try:
 			if lifecycle_attempted and not failures:
 				lifecycle(config, 'start_commands')
@@ -1968,10 +2145,28 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				f'restores {DOCKER_PERMANENT_RESTART_POLICY!r}'
 			)
 		reason=type(error).__name__ if isinstance(error,subprocess.SubprocessError) else str(error)
+		diagnostic = install_diagnostic(
+			transaction_id=digest(str(backup).encode())[:16],
+			phase='install',
+			code=('runtime_dependency_failed' if isinstance(error, runtime_dependencies.RuntimeDependencyError)
+			      else 'deployment_failed'),
+			component='deploy.install',
+			message=f'{reason}{detail}. Backup: {backup}',
+			stopped=stop_confirmed,
+			startup_attempted=candidate_start_attempted,
+			rollback=('incomplete' if failures else ('restored' if lifecycle_attempted and touched else 'untouched')),
+			pending=pending_path(config).exists(),
+			operator_action=('manual_reconciliation_required' if failures or candidate_start_attempted
+			                 else 'retry_after_fix'),
+		)
 		if isinstance(error, runtime_dependencies.RuntimeDependencyError):
 			suffix = '_reconciliation_required' if failures else '_rolled_back'
-			raise runtime_dependencies.RuntimeDependencyError(error.stage + suffix) from None
-		raise RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}') from None
+			exc = runtime_dependencies.RuntimeDependencyError(error.stage + suffix)
+			exc.diagnostic = diagnostic
+			raise exc from None
+		exc = RuntimeError(f'Deployment failed: {reason}{detail}. Backup: {backup}')
+		exc.diagnostic = diagnostic
+		raise exc from None
 	clear_pending(config)
 	return backup
 
@@ -2006,24 +2201,49 @@ def run_unified_preflight(
 
 
 class ApplyLock:
-	"""Crash-safe exclusive apply lock (directory mkdir). Leaves pending marker alone."""
+	"""Crash-safe exclusive apply lock with boot-id + pid ownership.
+
+	Uses mkdir for exclusivity and writes ``owner.json`` so reconcile never
+	mistakes an active empty lock directory for a stale leftover.
+	Leaves the pending marker alone.
+	"""
 
 	def __init__(self, config):
 		self.path = apply_lock_path(config)
 		self._held = False
+		self.transaction_id = None
 
 	def __enter__(self):
 		self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 		try:
 			self.path.mkdir(mode=0o700)
 		except FileExistsError as exc:
-			raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from exc
+			if apply_lock_owner_alive(self.path):
+				raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from exc
+			# Stale lock from a dead/previous-boot owner — reclaim after proof.
+			clear_stale_apply_lock(self.path)
+			try:
+				self.path.mkdir(mode=0o700)
+			except FileExistsError as retry_exc:
+				raise RuntimeError(f'Concurrent or interrupted apply lock held: {self.path}') from retry_exc
+		self.transaction_id = secrets.token_hex(8)
+		owner = {
+			'schema': 1,
+			'boot_id': read_boot_id(),
+			'pid': os.getpid(),
+			'time': time.time(),
+			'transaction_id': self.transaction_id,
+		}
+		atomic_write(apply_lock_owner_path(self.path), json.dumps(owner, indent=2).encode())
 		self._held = True
 		return self
 
 	def __exit__(self, exc_type, exc, tb):
 		if self._held:
+			owner_path = apply_lock_owner_path(self.path)
 			try:
+				if owner_path.exists() or owner_path.is_symlink():
+					owner_path.unlink()
 				self.path.rmdir()
 			except OSError:
 				# Fail closed: leave lock for operator if unexpected contents appear.
@@ -2174,6 +2394,189 @@ def apply_authorized_plan(
 	return {'commit': plan['commit'], 'version': plan['target'], 'backup': str(backup)}
 
 
+def finalize_running_candidate(repo, config, *, authorization, signers, production_config, commit):
+	"""Explicitly accept a recovered, already running candidate; never restart or replay.
+
+	Only unchanged executor ledgers and exact backed-up candidate hashes qualify.
+	All normal readiness/profile checks remain mandatory. No emergency stop clear.
+	Idempotent when the pending marker is already cleared and live state matches.
+	"""
+	try:
+		import auto_deploy
+	except ImportError:
+		from scripts import auto_deploy
+	try:
+		import release_authorization
+	except ImportError:
+		from scripts import release_authorization
+	try:
+		import deployment_gates
+	except ImportError:
+		from scripts import deployment_gates
+	try:
+		import release_artifacts
+	except ImportError:
+		from scripts import release_artifacts
+	if os.environ.get('INFRAOPS_ALLOW_PRODUCTION_DEPLOY') != '1':
+		raise PermissionError('finalization_requires_freeze_lift')
+	if not re.fullmatch(r'[0-9a-f]{40}', commit or ''):
+		raise ValueError('finalization_commit_invalid')
+	signers_path = deployment_gates.verify_signers_file(signers)
+	auto_deploy.verify_signed_revision(repo, signers_path, commit)
+	head = signed_git(repo, 'rev-parse', 'HEAD').decode().strip()
+	auto_deploy.verify_signed_revision(repo, signers_path, head)
+	if signed_git(repo, 'status', '--porcelain', '--untracked-files=no').strip():
+		raise PermissionError('finalization_requires_clean_checkout')
+	signed_git(repo, 'merge-base', '--is-ancestor', commit, head)
+	release = json.loads(signed_git(repo, 'show', head + ':deploy/release-checksums.json'))
+	if release_artifacts.verify_against_disk(release, repo=Path(repo)):
+		raise RuntimeError('finalization_verifier_checksum_mismatch')
+	auth = release_authorization.verify_candidate_authorized(authorization, commit)
+	if (auth.get('authorized') is not True or auth.get('scope') != 'software_install_only'
+	    or auth.get('physical_writes') is not False
+	    or (auth.get('authorized_commit') or auth.get('candidate')) != commit):
+		raise PermissionError('finalization_not_authorized')
+	with ApplyLock(config) as lock:
+		tx = lock.transaction_id
+		marker = pending_path(config)
+		state_path = Path(config['state_path'])
+		# Idempotent path: pending already cleared, live accepted state matches commit.
+		if not marker.exists() and not marker.is_symlink():
+			if state_path.is_symlink() or not state_path.is_file():
+				raise ValueError('finalization_pending_candidate_mismatch')
+			private_file(state_path)
+			previous = json.loads(state_path.read_bytes())
+			live = installed_sources(config)
+			expected = {key: digest(value) for key, value in live.items()}
+			if (previous.get('schema') != 1 or previous.get('commit') != commit
+			    or previous.get('hashes') != expected):
+				raise ValueError('finalization_pending_candidate_mismatch')
+			version = application_version(live['agent_path'])
+			observe_quiescence(config)
+			check_health(config, version)
+			database_preflight(config)
+			ready = _fetch_ready_payload(config)
+			if (ready.get('deployed_release') != commit or ready.get('ready') is not True
+			    or ready.get('trusted_database') is not True or ready.get('shadow_mode_enforced') is not True
+			    or ready.get('physical_writes_blocked') is not True or ready.get('production_writes_authorized') is not False
+			    or ready.get('unified_stop_active') is not False
+			    or any(type(ready.get(k)) is not int or ready[k] != 0 for k in
+			           ('unresolved_claims', 'quarantined_claims', 'verifying_pending_claims'))):
+				raise RuntimeError('finalization_live_readiness_mismatch')
+			check_production_readiness(config, version, commit, expected_hashes=expected)
+			profile = verify_production_runtime_profile(config, production_config_path=production_config)
+			if profile.get('status') != 'PASS':
+				raise RuntimeError('finalization_profile_failed')
+			return {
+				'status': 'already_finalized',
+				'commit': commit,
+				'version': version,
+				'pending': False,
+				'diagnostic': install_diagnostic(
+					transaction_id=tx, phase='finalize', code='already_finalized',
+					component='deploy.finalize_running_candidate',
+					message='pending marker absent; live state already accepts candidate',
+					stopped=False, startup_attempted=False, rollback=None, pending=False,
+					operator_action='none',
+				),
+			}
+		private_file(marker)
+		raw = marker.read_bytes()
+		payload = json.loads(raw)
+		if (payload.get('schema') != 1 or payload.get('commit') != commit
+		    or payload.get('candidate_start_attempted') is not True):
+			raise ValueError('finalization_pending_candidate_mismatch')
+		backup = Path(payload['backup'])
+		if backup.resolve() != backup or backup.parent != Path(config['backup_root']).resolve():
+			raise ValueError('finalization_backup_path_invalid')
+		info = backup.lstat()
+		if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+			raise ValueError('finalization_backup_untrusted')
+		manifest_path = backup / 'deployment.json'
+		private_file(manifest_path)
+		manifest = json.loads(manifest_path.read_bytes())
+		if manifest.get('commit') != commit or manifest.get('hashes') != payload.get('original_hashes'):
+			raise ValueError('finalization_backup_manifest_mismatch')
+		expected = payload.get('candidate_hashes')
+		live = installed_sources(config)
+		if expected != {key: digest(value) for key, value in live.items()}:
+			raise ValueError('finalization_candidate_hash_mismatch')
+		for key, expected_original in payload['original_hashes'].items():
+			if key not in live:
+				raise ValueError('finalization_original_key_invalid')
+			path = backup / (key + '.bak')
+			private_file(path)
+			if digest(path.read_bytes()) != expected_original:
+				raise ValueError('finalization_source_backup_mismatch')
+		for field, required_paths in (
+			('database_backups', set(map(str, validate_database_paths(config)))),
+			('executor_ledger_backups', set(r['path'] for r in validate_executor_ledgers(config))),
+		):
+			records = payload.get(field)
+			if not isinstance(records, list) or records != manifest.get(field):
+				raise ValueError('finalization_backup_records_mismatch')
+			if {r['source'] for r in records} != required_paths or len(records) != len(required_paths):
+				raise ValueError('finalization_backup_coverage_mismatch')
+			for row in records:
+				if Path(row['file']).name != row['file']:
+					raise ValueError('finalization_backup_filename_invalid')
+				path = backup / row['file']
+				private_file(path)
+				if digest(path.read_bytes()) != row['sha256']:
+					raise ValueError('finalization_backup_digest_mismatch')
+				if field == 'executor_ledger_backups' and digest(Path(row['source']).read_bytes()) != row['sha256']:
+					raise RuntimeError('finalization_executor_ledger_changed')
+		version = application_version(live['agent_path'])
+		release_manifest = json.loads(signed_git(repo, 'show', commit + ':deploy/manifest.json'))
+		if version != release_manifest.get('latest') or version != manifest.get('target'):
+			raise ValueError('finalization_version_mismatch')
+		observe_quiescence(config)
+		check_health(config, version)
+		database_preflight(config)
+		ready = _fetch_ready_payload(config)
+		if (ready.get('deployed_release') != commit or ready.get('ready') is not True
+		    or ready.get('trusted_database') is not True or ready.get('shadow_mode_enforced') is not True
+		    or ready.get('physical_writes_blocked') is not True or ready.get('production_writes_authorized') is not False
+		    or ready.get('unified_stop_active') is not False
+		    or any(type(ready.get(k)) is not int or ready[k] != 0 for k in
+		           ('unresolved_claims', 'quarantined_claims', 'verifying_pending_claims'))):
+			raise RuntimeError('finalization_live_readiness_mismatch')
+		check_production_readiness(config, version, commit, expected_hashes=expected)
+		profile = verify_production_runtime_profile(config, production_config_path=production_config)
+		if profile.get('status') != 'PASS':
+			raise RuntimeError('finalization_profile_failed')
+		# Recheck immutable transaction evidence before committing the recovered state.
+		if marker.read_bytes() != raw or {k: digest(v) for k,v in installed_sources(config).items()} != expected:
+			raise RuntimeError('finalization_evidence_changed')
+		for row in payload['executor_ledger_backups']:
+			if digest(Path(row['source']).read_bytes()) != row['sha256']:
+				raise RuntimeError('finalization_executor_ledger_changed')
+		private_file(state_path)
+		previous = json.loads(state_path.read_bytes())
+		if previous.get('hashes') not in (payload['original_hashes'], expected):
+			raise RuntimeError('finalization_previous_state_mismatch')
+		state = {'schema': 1, 'commit': commit, 'version': version, 'time': time.time(),
+		         'hashes': expected, 'backup': str(backup)}
+		manifest['manual_recovery_acceptance'] = {'status': 'PASS', 'verifier_commit': head,
+		                                      'physical_writes_authorized': False, 'time': time.time()}
+		atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
+		atomic_write(state_path, json.dumps(state, indent=2).encode())
+		clear_pending(config)
+		return {
+			'status': 'finalized',
+			'commit': commit,
+			'version': version,
+			'pending': False,
+			'diagnostic': install_diagnostic(
+				transaction_id=tx, phase='finalize', code='finalized',
+				component='deploy.finalize_running_candidate',
+				message='running candidate accepted; pending cleared',
+				stopped=False, startup_attempted=False, rollback=None, pending=False,
+				operator_action='none',
+			),
+		}
+
+
 def main():
 	parser = argparse.ArgumentParser(
 		description=(
@@ -2198,6 +2601,7 @@ def main():
 	)
 	parser.add_argument('--preflight-only', action='store_true', help='Run unified production preflight and exit (no mutations)')
 	parser.add_argument('--example-config', action='store_true')
+	parser.add_argument('--finalize-running-candidate', action='store_true', help='Explicitly accept verified running pending candidate; no restart')
 	args = parser.parse_args()
 	if args.example_config:
 		print(json.dumps(EXAMPLE, indent=2))
@@ -2205,6 +2609,11 @@ def main():
 	if args.config is None:
 		parser.error('--config is required; generate a template with --example-config')
 	config = load_config(args.config)
+	if args.finalize_running_candidate:
+		if args.apply or args.preflight_only or not args.authorization or not args.signers or not args.production_config:
+			parser.error('finalization requires authorization, signers and production config; not --apply')
+		print(json.dumps(finalize_running_candidate(args.repo, config, authorization=args.authorization, signers=args.signers, production_config=args.production_config, commit=args.ref), indent=2))
+		return
 	plan = make_plan(args.repo, config, args.ref)
 	print(json.dumps(plan, indent=2))
 	print('Lifecycle command counts:', json.dumps({key: len(config[key]) for key in ('stop_commands', 'start_commands')}))
@@ -2260,8 +2669,14 @@ if __name__ == '__main__':
 		raise SystemExit(1) from None
 	except runtime_dependencies.RuntimeDependencyError as error:
 		print('ERROR: ' + str(error), file=sys.stderr)
+		diagnostic = getattr(error, 'diagnostic', None)
+		if isinstance(diagnostic, dict):
+			print(json.dumps({'install_diagnostic': diagnostic}, indent=2), file=sys.stderr)
 		raise SystemExit(1) from None
 	except (ValueError, RuntimeError, OSError, PermissionError, subprocess.SubprocessError) as error:
 		# Child stderr and argv can contain credentials. Never forward them to journald.
 		print('ERROR: deployment failed ('+type(error).__name__+'); inspect private deployment state and backups',file=sys.stderr)
+		diagnostic = getattr(error, 'diagnostic', None)
+		if isinstance(diagnostic, dict):
+			print(json.dumps({'install_diagnostic': diagnostic}, indent=2), file=sys.stderr)
 		raise SystemExit(1)

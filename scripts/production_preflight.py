@@ -112,10 +112,17 @@ def check_dependencies() -> dict:
     if not lock.is_file():
         return _err("dependency_lock_missing")
     if missing:
+        # Host bootstrap uses Ubuntu/Debian apt packages only — never system pip.
+        apt_map = {
+            "cryptography": "python3-cryptography",
+            "paramiko": "python3-paramiko",
+            "dns": "python3-dnspython",
+        }
+        packages = ",".join(apt_map[name] for name in missing if name in apt_map)
         detail = (
-            "Install: python3 -m pip install -r requirements-integrations.lock.txt ("
-            + ",".join(missing)
-            + ")"
+            "Host deps missing; authorized install bootstraps apt packages only ("
+            + packages
+            + "); never python3 -m pip on system Python"
         )
         if not bwrap_ok:
             detail += "; bubblewrap_missing:/usr/bin/bwrap"
@@ -146,6 +153,19 @@ def check_release_checksums() -> dict:
     if errors:
         return _err("release_checksum_mismatch", ",".join(errors[:8]))
     return _pass({"commit": payload.get("commit"), "package_sha256": payload.get("package_sha256")})
+
+
+def check_migrations() -> dict:
+    """Debt #8: migration framework must validate before release/preflight GO."""
+    try:
+        from upgrades.migration_framework import discover_migrations, validate_all
+    except Exception as exc:  # noqa: BLE001
+        return _err("migration_framework_import", type(exc).__name__)
+    errors = validate_all(ROOT)
+    if errors:
+        return _err("migration_validate_failed", ",".join(str(e) for e in errors[:8]))
+    rows = discover_migrations(ROOT)
+    return _pass({"migrations": len(rows), "validate_all": "ok"})
 
 
 def check_production_config(path: Path | None) -> dict:
@@ -368,6 +388,7 @@ def run_preflight(
         "dependencies": check_dependencies(),
         "jarvis_admin_auth": check_jarvis_admin_auth(),
         "release_checksums": check_release_checksums(),
+        "migrations": check_migrations(),
         "production_config": check_production_config(production_config),
         "authorization": check_authorization(authorization, candidate),
         "signers": check_signers(signers),
@@ -413,7 +434,7 @@ def run_preflight(
     return {
         "decision": decision,
         "candidate": candidate,
-        "release_version": "2.37",
+        "release_version": "2.38",
         "checks": checks,
         "errors": failed,
         "actionable": [e.get("code") for e in failed],

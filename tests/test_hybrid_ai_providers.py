@@ -52,10 +52,12 @@ class HybridAiProviderTests(unittest.TestCase):
 
     def test_wrap_transport_rejects_null(self):
         with self.assertRaises(ValueError):
-            wrap_transport("local", "null", lambda: "x")
-        wrapped = wrap_transport("local", "ollama", lambda: "ok-report-text")
-        self.assertEqual(wrapped.invoke(), "ok-report-text")
+            wrap_transport("local", "null", lambda _p: "x")
+        wrapped = wrap_transport("local", "ollama", lambda prompt: f"ok:{prompt[:8]}")
+        self.assertEqual(wrapped.invoke("sanitized-prompt"), "ok:sanitize")
         self.assertEqual(wrapped.transport_kind, "openai_compat_chat_completions")
+        with self.assertRaises(TypeError):
+            wrapped.invoke(None)  # type: ignore[arg-type]
 
     def test_recommendations_always_require_safety(self):
         for builder in (
@@ -66,6 +68,26 @@ class HybridAiProviderTests(unittest.TestCase):
             rec = builder().recommend({"id": "i1"})
             self.assertTrue(rec.requires_safety_validation)
             assert_not_synthetic_production_evidence(rec)
+
+    def test_hermetic_stubs_never_fabricate_actions(self):
+        """R5: provider recommend stubs stay honest — unavailable, no fake actions."""
+        cases = (
+            (build_local_provider("openai_compat"), "local_inference_unavailable"),
+            (build_cloud_provider("openai"), "cloud_inference_deferred"),
+            (build_local_provider("null"), "ai_disabled"),
+            (build_local_provider("deterministic"), "ai_disabled"),
+        )
+        for provider, summary in cases:
+            with self.subTest(provider=provider.kind, summary=summary):
+                rec = provider.recommend({"id": "stub-1"}, knowledge={"related": []})
+                self.assertEqual(rec.summary, summary)
+                self.assertEqual(rec.actions, ())
+                self.assertEqual(rec.confidence, 0.0)
+                self.assertEqual(rec.evidence_class, "hermetic")
+                self.assertTrue(rec.requires_safety_validation)
+                self.assertIs(rec.metadata.get("available"), False)
+                self.assertIs(rec.metadata.get("stub"), True)
+                assert_not_synthetic_production_evidence(rec)
 
     def test_advisory_deadline_and_config_validation(self):
         self.assertEqual(ai_advisory_deadline_seconds(None), DEFAULT_AI_ADVISORY_DEADLINE_SECONDS)

@@ -15,12 +15,19 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - run: pip install coverage
+      # BUG-FR-034 / AUD-R2-03: Net-SNMP agent for RFC SNMPv3 USM interop (mandatory; no silent skip).
+      - name: Install Net-SNMP for protocol interop
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+          command -v snmpd
+          command -v snmpget
       # AUD-023: fail if generated Python bytecode is tracked.
       - name: Reject tracked bytecode
         run: |
@@ -34,7 +41,10 @@ jobs:
       # Phase XXXVI: architecture boundaries + production freeze + lifecycle completeness.
       - name: Architecture boundary enforcement
         run: python3 scripts/architecture_boundaries.py
-      - run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+      - name: Unit + integration suite (Net-SNMP required — no silent SNMP skips)
+        env:
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+        run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing
       - if: always()
@@ -74,7 +84,7 @@ jobs:
       - if: always()
         run: coverage xml
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: resolver-branch-coverage
           path: |
@@ -82,7 +92,7 @@ jobs:
             safety-critical-coverage.txt
           if-no-files-found: ignore
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: resolver-coverage
           path: coverage.xml
@@ -91,8 +101,8 @@ jobs:
     # PR12-AUD-006: mandatory generated artifact job — must not silently skip.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
@@ -124,11 +134,14 @@ jobs:
     # one hermetic mutation. Separate from artifact startup acceptance.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
+      # AUD-R2-03: Net-SNMP on mandatory generated-runtime jobs (no silent SNMP skips).
+      - name: Install Net-SNMP for protocol interop
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
       - name: Prepare mandatory generated-runtime fixtures
         run: |
           set -euo pipefail
@@ -138,9 +151,12 @@ jobs:
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
           test -r /run/secrets/openai
+          command -v snmpd
+          command -v snmpget
       - name: Run generated app+executor continuous worker recovery
         env:
           INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
           INFRAOPS_GENERATED_RUNTIME_EVIDENCE: '${{ runner.temp }}/generated-runtime-evidence.json'
           PYTHONPATH: 'tests:.'
         run: |
@@ -159,16 +175,131 @@ jobs:
           print('generated-runtime-evidence-ok', evidence.get('agent_sha256', '')[:12], evidence.get('executor_sha256', '')[:12])
           "
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: generated-runtime-recovery-evidence
           path: ${{ runner.temp }}/generated-runtime-evidence.json
           if-no-files-found: ignore
 
+  grafana-webhook-generated-runtime-e2e:
+    # AUD-RC-01/02: mandatory webhook lifecycle E2E — isolated DNS + generated V2.38.
+    # Must not SkipTest when INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI=1.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      # AUD-R2-03: Net-SNMP on mandatory generated-runtime jobs.
+      - name: Install Net-SNMP for protocol interop
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+      - name: Prepare mandatory webhook E2E fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+          command -v snmpd
+          command -v snmpget
+      - name: Run Grafana webhook generated-runtime E2E (10 scenarios)
+        env:
+          INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+          UX19_EVIDENCE_DIR: '${{ runner.temp }}/webhook-e2e'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          mkdir -p "${UX19_EVIDENCE_DIR}"
+          python -B -m unittest tests.test_grafana_webhook_generated_runtime_e2e -v
+          test -s "${UX19_EVIDENCE_DIR}/grafana-webhook-e2e-evidence.json"
+          python -B -c "
+          import json, pathlib
+          ev = json.loads(pathlib.Path('${UX19_EVIDENCE_DIR}/grafana-webhook-e2e-evidence.json').read_text())
+          assert ev.get('json_fake_dns_only') is False, ev
+          assert '01_success_verify_resolved' in ev.get('scenarios', {}), ev
+          print('webhook-e2e-ok', len(ev.get('scenarios', {})), 'scenarios')
+          "
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: grafana-webhook-e2e-evidence
+          path: ${{ runner.temp }}/webhook-e2e/grafana-webhook-e2e-evidence.json
+          if-no-files-found: ignore
+
+  aud-r2-03-generated-agent-runtime:
+    # AUD-R2-03: mandatory generated-agent integration — capacity auth, advisory
+    # bridge lifecycle, SNMPv3, AI cache accounting, production authz boundaries.
+    # Required tests must not SkipTest when Net-SNMP or fixtures are missing.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - name: Install Net-SNMP for protocol interop
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+      - name: Prepare mandatory AUD-R2-03 fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+          command -v snmpd
+          command -v snmpget
+      - name: Run AUD-R2-03 generated-agent runtime suite
+        env:
+          INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+          INFRAOPS_REQUIRE_AUD_R2_03_CI: '1'
+          INFRAOPS_AUD_R2_03_EVIDENCE: '${{ runner.temp }}/aud-r2-03-evidence.json'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          python -B -m unittest \
+            tests.test_aud_r2_03_generated_agent_runtime \
+            tests.test_aud04_codex_generated_runtime \
+            -v
+          test -s "${INFRAOPS_AUD_R2_03_EVIDENCE}"
+          python -B -c "
+          import json, pathlib
+          ev = json.loads(pathlib.Path('${INFRAOPS_AUD_R2_03_EVIDENCE}').read_text())
+          assert ev.get('reconstructed_http_handler') is False, ev
+          assert ev.get('generated_app_process') is True, ev
+          assert ev.get('live_production_evidence') is False, ev
+          scenarios = ev.get('scenarios') or {}
+          for key in (
+              'capacity_predictions_auth',
+              'production_authz_boundaries',
+              'snmpv3_net_snmp',
+              'ai_cache_accounting',
+              'advisory_bridge_lifecycle',
+          ):
+              assert key in scenarios and scenarios[key].get('result') == 'pass', (key, scenarios)
+          labels = ev.get('evidence_labels') or {}
+          assert labels.get('capacity_telemetry') == 'SYNTHETIC', labels
+          assert labels.get('generated_agent_http') == 'SIMULATED_INFRA', labels
+          assert labels.get('production_nuc') == 'NOT_CLAIMED', labels
+          print('aud-r2-03-ok', len(scenarios), 'scenarios', ev.get('agent_sha256', '')[:12])
+          "
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: aud-r2-03-generated-agent-evidence
+          path: ${{ runner.temp }}/aud-r2-03-evidence.json
+          if-no-files-found: ignore
+
   sandbox-integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Real isolated candidate smoke test
         run: sudo /usr/bin/python3 -B tests/sandbox_integration_smoke.py
@@ -188,8 +319,8 @@ jobs:
     # Final release candidate: real browser interactions against mock agent + SPA.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
       - name: Install Playwright E2E deps
@@ -208,8 +339,102 @@ jobs:
           test -d "${INFRAOPS_PLAYWRIGHT_SHOTS}"
           test "$(find "${INFRAOPS_PLAYWRIGHT_SHOTS}" -name '*.png' | wc -l)" -ge 8
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: final-rc-playwright-screenshots
           path: ${{ runner.temp }}/final-rc-playwright
           if-no-files-found: ignore
+
+  ui-acceptance-gallery:
+    # RC-05: main vs PR #19 screenshots against REAL generated V2.38 apps
+    # (upgrade-chain embed of ui/index.html) in isolated staging-class runtimes.
+    # Not mock-only. Artifact is the durable PR evidence link (not store-only).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Fetch main for baseline generated-app UI
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Prepare generated-app fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+      - name: Install Playwright + auth deps
+        run: |
+          set -euo pipefail
+          pip install -r requirements-ui-e2e.txt
+          pip install -r requirements-integrations.lock.txt
+          python -m playwright install --with-deps chromium
+      - name: Capture main vs PR #19 generated V2.38 gallery
+        env:
+          INFRAOPS_UI_GALLERY: '${{ runner.temp }}/pr19-ui-acceptance-gallery'
+          INFRAOPS_UI_MAIN_REF: 'origin/main'
+          OPENAI_MODEL: 'gpt-test'
+          PYTHONPATH: 'tests:.:scripts'
+        run: |
+          set -euo pipefail
+          python -B scripts/capture_ui_acceptance_gallery.py
+          test -f "${INFRAOPS_UI_GALLERY}/manifest.json"
+          test "$(find "${INFRAOPS_UI_GALLERY}" -name '*.png' | wc -l)" -ge 80
+          python -B -c "
+          import hashlib, json, pathlib
+          root = pathlib.Path('${INFRAOPS_UI_GALLERY}')
+          m = json.loads((root / 'manifest.json').read_text())
+          assert m.get('provenance', {}).get('mock_server') is False, m.get('provenance')
+          assert 'generated' in (m.get('data_label') or '').lower(), m.get('data_label')
+          proof = (m.get('auth_proof') or {}).get('pr19') or {}
+          assert proof.get('viewports'), 'BUG-FR-051: missing tip auth_proof'
+          # BUG-FR-050: tip home must not be byte-identical to login-gate; routes must diverge.
+          for vp, digests in proof['viewports'].items():
+              home = root / 'pr19' / vp / 'home.png'
+              login = root / 'pr19' / vp / 'login-gate.png'
+              assert home.is_file() and login.is_file(), (vp, 'missing home/login')
+              assert hashlib.sha256(home.read_bytes()).digest() != hashlib.sha256(login.read_bytes()).digest(), (
+                  f'BUG-FR-050: {vp} home.png == login-gate.png'
+              )
+              assert len(set(digests.values())) >= 3, (vp, digests)
+          # UX-FIX-10/20: populated SYNTHETIC matrix + Grafana unavailable honesty.
+          pop = m.get('populated') or {}
+          scenarios = pop.get('scenarios') or {}
+          fix20 = pop.get('ux_fix_20') or {}
+          for state in ('healthy', 'degraded', 'critical', 'recovering', 'verified'):
+              assert state in scenarios, f'missing UX-FIX-20 state {state}'
+          for vp in ('phone390', 'tablet768', 'ipadLand1024', 'desktop1440', 'ultrawide1920'):
+              assert (root / 'populated' / 'critical' / vp / 'home.png').is_file(), f'missing FIX-20 {vp}'
+          assert 'grafana_unavailable' in scenarios, 'missing grafana_unavailable populated scenario'
+          assert (root / 'populated' / 'grafana_unavailable').is_dir(), 'populated/grafana_unavailable missing'
+          assert (root / 'populated' / 'gha-populated-preview.html').is_file(), 'missing GHA populated preview'
+          # AUD-RC-14: generated-app interactive preview labeled separately from mock populated preview.
+          assert (root / 'pr19' / 'generated-app-interactive-preview.html').is_file(), 'missing AUD-RC-14 generated-app preview'
+          gen_prev = (root / 'pr19' / 'generated-app-interactive-preview.html').read_text()
+          assert 'GENERATED-APP' in gen_prev and 'SYNTHETIC' in gen_prev
+          assert m.get('aud_rc_14_preview') == 'pr19/generated-app-interactive-preview.html'
+          assert (m.get('aud_rc_13_quality') or {}).get('viewports'), 'missing AUD-RC-13 quality gates'
+          # PIC UX-FIX-20 operator matrix is store-only — never ship it as this artifact root.
+          assert 'pic-ux-fix-20-gallery' not in str(root)
+          assert 'pic-aud-rc-generated-gallery' not in str(root)
+          pop_pngs = list((root / 'populated').rglob('*.png'))
+          assert len(pop_pngs) >= 100, f'expected >=100 populated pngs, got {len(pop_pngs)}'
+          assert pop.get('honesty', {}).get('grafana_unavailable_not_healthy') is True
+          assert 'REOPENED' in str(pop.get('rc05') or ''), pop.get('rc05')
+          assert set(fix20.get('states') or []) >= {'healthy', 'degraded', 'critical', 'recovering', 'verified'}
+          print('gallery-ok', m.get('tip'), 'auth_proof_viewports', list(proof['viewports']), 'populated', len(scenarios), 'fix20', fix20.get('viewports'))
+          "
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: pr19-ui-acceptance-gallery
+          path: ${{ runner.temp }}/pr19-ui-acceptance-gallery
+          if-no-files-found: error
+          retention-days: 30

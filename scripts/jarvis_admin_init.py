@@ -22,6 +22,7 @@ from resolver.admin_browser_auth import (  # noqa: E402
     initialize_admin_password,
     initialize_from_password_file,
     load_auth_config,
+    privileged_password_recovery,
 )
 
 
@@ -66,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Read password from a named environment variable (not recommended)",
     )
     parser.add_argument("--operator", default="cli", help="Operator label for audit")
+    parser.add_argument(
+        "--show-mfa-uri",
+        action="store_true",
+        help="Include one-time TOTP provisioning URI in JSON stdout (privileged terminal only)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -86,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
                 return 0
+            if not args.show_mfa_uri:
+                result = {k: v for k, v in result.items() if k != "mfa_provisioning_uri"}
             print(json_ok(result))
             return 0
         if admin_initialized(cfg) and not args.force:
@@ -93,9 +101,18 @@ def main(argv: list[str] | None = None) -> int:
                 "administrator already initialized; refusing overwrite without --force"
             )
         password = _read_password(args)
-        result = initialize_admin_password(
-            password, config=cfg, force=args.force, operator=args.operator
-        )
+        if args.force and admin_initialized(cfg):
+            # SEC-03: privileged recovery is explicit (operator label audited).
+            result = privileged_password_recovery(
+                password, operator=args.operator, config=cfg, identity=None
+            )
+        else:
+            result = initialize_admin_password(
+                password, config=cfg, force=args.force, operator=args.operator
+            )
+        # Never print MFA provisioning URI unless explicitly requested.
+        if not args.show_mfa_uri:
+            result = {k: v for k, v in result.items() if k != "mfa_provisioning_uri"}
         print(json_ok(result))
         return 0
     except (AuthConfigError, AuthDenied) as exc:

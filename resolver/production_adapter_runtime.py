@@ -623,6 +623,43 @@ def collect_cloudflare(*, observation: dict | None = None, now: float | None = N
     }
 
 
+# Non-Fibaro smart-home families: explicit observe stubs (R6). No live collectors.
+SMART_HOME_OBSERVE_STUB_IDS = frozenset(
+    {
+        "hue",
+        "philips_hue",
+        "nanoleaf",
+        "tapo",
+        "nuki",
+        "netatmo",
+        "samsung_tv",
+        "hdhomerun",
+    }
+)
+
+
+def collect_smart_home_observe_stub(
+    adapter_id: str, *, now: float | None = None
+) -> dict:
+    """Honest Not-configured stub for smart-home families without live adapters."""
+    stamp = time.time() if now is None else float(now)
+    canonical = "hue" if adapter_id == "philips_hue" else adapter_id
+    return {
+        "adapter_id": canonical,
+        "requested_adapter_id": adapter_id,
+        "status": "Not configured",
+        "reason": "live_collector_not_configured",
+        "observe_only": True,
+        "writes_disabled": True,
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
+        "physical_writes": False,
+        "authority": "none",
+        "automatic_write": False,
+        "observed": stamp,
+    }
+
+
 def collect_fibaro(*, database: str | None = None, now: float | None = None) -> dict:
     stamp = time.time() if now is None else float(now)
     if not database:
@@ -646,6 +683,53 @@ def collect_fibaro(*, database: str | None = None, now: float | None = None) -> 
         "status": "ok" if snap else "Unknown",
         "authority": "none",
         "automatic_write": False,
+        "observed": stamp,
+    }
+
+
+def collect_hue(
+    *,
+    enrollment: list | None = None,
+    reader: Callable | None = None,
+    now: float | None = None,
+) -> dict:
+    """Hue Bridge observe — enrollment + injectable reader, else honest stub."""
+    stamp = time.time() if now is None else float(now)
+    if not enrollment:
+        return {**collect_smart_home_observe_stub("hue", now=stamp), "collector": "hue_health"}
+    from .hue_health import hue_health_observe
+
+    out = hue_health_observe(enrollment, reader=reader)
+    return {
+        **out,
+        "adapter_id": "hue",
+        "collector": "hue_health",
+        "observed": stamp,
+    }
+
+
+def collect_smarthome_http_family(
+    adapter_id: str,
+    *,
+    enrollment: list | None = None,
+    reader: Callable | None = None,
+    now: float | None = None,
+) -> dict:
+    """Nanoleaf / Tapo / Nuki enrollment-gated observe."""
+    stamp = time.time() if now is None else float(now)
+    family = adapter_id
+    if not enrollment:
+        return {
+            **collect_smart_home_observe_stub(family, now=stamp),
+            "collector": "smarthome_http_observe",
+        }
+    from .smarthome_http_observe import smarthome_http_observe
+
+    out = smarthome_http_observe(family, enrollment, reader=reader)
+    return {
+        **out,
+        "adapter_id": family,
+        "collector": "smarthome_http_observe",
         "observed": stamp,
     }
 
@@ -746,6 +830,21 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         return collect_cloudflare(observation=ctx.get("observation"), now=now)
     if adapter_id == "fibaro":
         return collect_fibaro(database=ctx.get("database"), now=now)
+    if adapter_id in ("hue", "philips_hue"):
+        return collect_hue(
+            enrollment=ctx.get("enrollment"),
+            reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
+            now=now,
+        )
+    if adapter_id in ("nanoleaf", "tapo", "nuki", "netatmo", "samsung_tv", "hdhomerun"):
+        return collect_smarthome_http_family(
+            adapter_id,
+            enrollment=ctx.get("enrollment"),
+            reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
+            now=now,
+        )
+    if adapter_id in SMART_HOME_OBSERVE_STUB_IDS:
+        return collect_smart_home_observe_stub(adapter_id, now=now)
     if adapter_id == "malachov":
         return collect_malachov(database=ctx.get("database"), now=now)
     if adapter_id == "grafana_prometheus":

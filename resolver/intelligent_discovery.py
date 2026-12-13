@@ -85,6 +85,48 @@ class DiscoveredAsset:
 
 
 def discovery_catalog() -> dict[str, Any]:
+    # FR-06: prefer network_collectors (TEST_INJECT / enrollment honesty).
+    # Embed-safe: flattened upgrades strip package imports — use globals first.
+    collectors: dict[str, Any] | None = None
+    fn = globals().get("discovery_live_collectors")
+    if not callable(fn):
+        try:
+            from resolver.network_collectors import discovery_live_collectors as fn
+        except Exception:
+            fn = None
+    try:
+        collectors = fn() if callable(fn) else None
+    except Exception:
+        collectors = None
+    live = (
+        collectors.get("live_collectors")
+        if isinstance(collectors, dict)
+        else {
+            "snmp": {"status": "not_configured", "reason": "live_collector_not_configured"},
+            "arp": {"status": "not_configured", "reason": "live_collector_not_configured"},
+        }
+    )
+    status = (
+        collectors.get("collector_status")
+        if isinstance(collectors, dict)
+        else "not_configured"
+    )
+    # BUG-FR-041: never hardcode invented_data=False when collectors are inject/synthetic.
+    invented = False
+    if isinstance(collectors, dict) and collectors.get("invented_data") is True:
+        invented = True
+    status_l = str(status or "").lower()
+    if status_l in ("injected", "inject", "partial") or status_l.startswith("inject"):
+        invented = True
+    if isinstance(live, dict):
+        for row in live.values():
+            if isinstance(row, dict) and (
+                row.get("invented_data") is True
+                or str(row.get("status") or "").lower() in ("injected", "inject")
+                or str(row.get("source") or "").startswith("TEST_INJECT")
+            ):
+                invented = True
+                break
     return {
         "schema": 1,
         "feature": "F2",
@@ -94,7 +136,9 @@ def discovery_catalog() -> dict[str, Any]:
         "targets": [dict(row) for row in DISCOVERY_TARGETS],
         "device_classes": sorted(DEVICE_CLASSES),
         "authority": "none",
-        "invented_data": False,
+        "invented_data": invented,
+        "live_collectors": live,
+        "collector_status": status,
     }
 
 
@@ -248,8 +292,10 @@ def discover_from_observations(
         "read_only": True,
         "auto_enroll": False,
         "authority": "none",
-        "invented_data": False,
+        # BUG-FR-049: caller-supplied observation rows are not live evidence.
+        "invented_data": True,
         "fabricated": False,
+        "provenance": "client_supplied_observations",
     }
 
 
@@ -261,6 +307,15 @@ def persist_discovery_inventory(
 ) -> dict[str, Any]:
     if discovery.get("status") == "unavailable":
         return {"stored": 0, "status": "unavailable", "authority": "none"}
+    # BUG-FR-049: refuse durable write of invented / client-supplied rows.
+    if discovery.get("invented_data") is True:
+        return {
+            "stored": 0,
+            "status": "refused_invented",
+            "reason": "client_supplied_observations_not_persisted",
+            "authority": "none",
+            "invented_data": True,
+        }
     now = time.time() if now is None else now
     assets = discovery.get("assets") if isinstance(discovery.get("assets"), list) else []
     stored = 0
@@ -351,8 +406,11 @@ def smart_home_actuation_blocked(target_id: str | None) -> bool:
         "nuki",
         "netatmo",
         "hue",
+        "philips_hue",
         "nanoleaf",
         "tapo",
         "fibaro",
         "samsung_tv",
+        "homebridge",
+        "hdhomerun",
     }

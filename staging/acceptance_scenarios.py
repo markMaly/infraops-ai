@@ -22,13 +22,27 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def _staging_auth_headers() -> dict:
+    token = (
+        os.environ.get("INFRAOPS_STAGING_TOKEN")
+        or os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN")
+        or ""
+    )
+    if isinstance(token, str) and len(token) >= 32:
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
 def _http_json(method, url, payload=None, timeout=5):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = dict(_staging_auth_headers())
+    if data is not None:
+        headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
         url,
         data=data,
         method=method,
-        headers={"Content-Type": "application/json"} if data else {},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

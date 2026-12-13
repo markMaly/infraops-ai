@@ -60,6 +60,57 @@ class UpgradeV238Tests(unittest.TestCase):
         self.assertIn("clear_csrf_cookie_header", patched)
         self.assertIn('"version":"2.38"', patched)
         self.assertIn("COOKIE_NAME", patched)
+        self.assertIn("permission_for_http", patched)
+        self.assertIn("path=self.path.split('?',1)[0]", patched)
+        self.assertIn("totp_code=", self.mod.AUTH_ROUTE_POST)
+
+    def test_intelligent_embed_includes_worker_helpers(self):
+        block = self.mod._intelligent_infrastructure_modules()
+        self.assertIn("def log_worker_failure", block)
+        self.assertIn("def live_payload_or_skip", block)
+        self.assertIn("class RfcSnmpV3Transport", block)
+        self.assertIn("class MikrotikRestTransport", block)
+        self.assertIn("def hybrid_advisory_execute", block)
+        self.assertIn("def capacity_predictions_report", block)
+        self.assertIn("def capacity_snapshot", block)
+        self.assertIn("def capacity_collect", block)
+        self.assertIn("/capacity-predictions", self.mod.V238_INTELLIGENT_GET)
+        self.assertNotIn("b\"ISv3\"", block)
+        self.assertNotIn("snmpv3_pack_get", block)
+        self.assertIn("def discovery_live_collectors", block)
+        self.assertIn("def change_impact", block)
+        # BUG-FR-043: RouterOS dispatch survives flatten.
+        self.assertIn("routeros_topology_dispatch", block)
+        # BUG-FR-052: capacity route must not default enabled=True.
+        capacity = self.mod.V238_INTELLIGENT_GET.split("/capacity-predictions", 1)[1]
+        self.assertIn("enabled=None", capacity)
+        self.assertNotIn("enabled=True\n", capacity)
+        self.assertNotIn("enabled=True\r", capacity)
+        # Flattened package imports become pass — top-level from resolver must be stripped.
+        for line in block.splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("from resolver.") or stripped.startswith("from ."):
+                self.fail(f"unflattened import remains: {stripped}")
+
+    def test_intelligent_routes_gate_on_handler_not_ui_string(self):
+        """UI JS contains '/hybrid-ai'; gating on that substring skipped Incident Center."""
+        text = (ROOT / "upgrades" / "upgrade-infraops-v238.py").read_text(encoding="utf-8")
+        gate_region = text[text.find("# F1/F2/F11"): text.find("# Re-embed JARVIS UI")]
+        self.assertIn("if self.path.split('?',1)[0]=='/hybrid-ai':", gate_region)
+        self.assertNotIn('if "/hybrid-ai" not in source:', gate_region)
+
+    def test_password_route_mirrors_login_body_gates(self):
+        self.assertIn("if self.path=='/auth/password':", self.mod.AUTH_ROUTE_POST)
+        self.assertIn("Transfer-Encoding", self.mod.AUTH_ROUTE_POST)
+        # Password change must not fall back to load_auth_config().username
+        password_section = self.mod.AUTH_ROUTE_POST.split("if self.path=='/auth/password':", 1)[1]
+        self.assertIn("session required", password_section)
+        self.assertNotIn("load_auth_config().username", password_section)
+        login_section = self.mod.AUTH_ROUTE_POST.split("if self.path=='/auth/login':", 1)[1].split(
+            "if self.path=='/auth/logout':", 1
+        )[0]
+        self.assertIn("session.get('session_ttl_seconds')", login_section)
+        self.assertNotIn("load_auth_config()", login_section)
 
 
 if __name__ == "__main__":

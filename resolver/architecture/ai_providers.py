@@ -73,7 +73,12 @@ class LocalInferenceProvider(AiInferenceProvider):
             evidence_class="hermetic",
             provider="local",
             requires_safety_validation=True,
-            metadata={"incident_id": incident.get("id"), "knowledge_keys": sorted((knowledge or {}).keys())},
+            metadata={
+                "available": False,
+                "stub": True,
+                "incident_id": incident.get("id"),
+                "knowledge_keys": sorted((knowledge or {}).keys()),
+            },
         )
 
 
@@ -91,7 +96,7 @@ class CloudInferenceProvider(AiInferenceProvider):
             evidence_class="hermetic",
             provider="cloud",
             requires_safety_validation=True,
-            metadata={"incident_id": incident.get("id")},
+            metadata={"available": False, "stub": True, "incident_id": incident.get("id")},
         )
 
 
@@ -109,7 +114,7 @@ class NullAiProvider(AiInferenceProvider):
             evidence_class="hermetic",
             provider="null",
             requires_safety_validation=True,
-            metadata={"incident_id": incident.get("id")},
+            metadata={"available": False, "stub": True, "incident_id": incident.get("id")},
         )
 
 
@@ -149,15 +154,17 @@ class OpenAICloudProvider(CloudInferenceProvider):
 
 @dataclass(frozen=True)
 class TransportCallableProvider:
-    """Thin adapter: existing resolver_ai local()/cloud() closures stay authoritative."""
+    """Thin adapter: resolver_ai local()/cloud() must accept the sanitized prompt (BUG-FR-021)."""
 
     name: str
     provider_kind: str
     transport_kind: str
-    call: Callable[[], str]
+    call: Callable[[str], str]
 
-    def invoke(self) -> str:
-        return self.call()
+    def invoke(self, prompt: str) -> str:
+        if not isinstance(prompt, str):
+            raise TypeError("provider_requires_sanitized_prompt_str")
+        return self.call(prompt)
 
 
 def normalize_local_provider(kind: str | None) -> str:
@@ -200,7 +207,7 @@ def provider_allows_transport(kind: str) -> bool:
     return kind not in ("null", "deterministic")
 
 
-def wrap_transport(name: str, provider_kind: str, call: Callable[[], str]) -> TransportCallableProvider:
+def wrap_transport(name: str, provider_kind: str, call: Callable[[str], str]) -> TransportCallableProvider:
     if name == "local":
         transport = "openai_compat_chat_completions"
     elif name == "cloud":
@@ -209,6 +216,8 @@ def wrap_transport(name: str, provider_kind: str, call: Callable[[], str]) -> Tr
         raise ValueError(f"unsupported_backend_name:{name}")
     if not provider_allows_transport(provider_kind):
         raise ValueError(f"provider_has_no_transport:{provider_kind}")
+    if not callable(call):
+        raise TypeError("provider_call_not_callable")
     return TransportCallableProvider(
         name=name,
         provider_kind=provider_kind,

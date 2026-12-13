@@ -167,6 +167,16 @@ def settle_recovery_reservation(db,incident,generation,phase,now):
             proof=db.execute("SELECT 1 FROM resolver_outcomes WHERE incident=? AND generation=? AND outcome='verified_repair' AND operation=?",(incident,generation,dispatch)).fetchone()
             next_state="awaiting_executor_ack" if proof else "quarantined"
         else:
+            # escalated / supersession: mid-write / ambiguous ownership stays quarantined.
+            # Clean verified terminals must release so a new generation can reserve the
+            # same target (recurrence) — not permanent quarantine after success.
+            if state in ("awaiting_executor_ack", "completed", "verified"):
+                db.execute(
+                    "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES (?,?,?,?,?,?)",
+                    (target,incident,generation,dispatch,"released_superseded",now),
+                )
+                db.execute("DELETE FROM recovery_reservations WHERE target=? AND dispatch=?",(target,dispatch))
+                continue
             next_state="quarantined"
         if state==next_state:
             continue

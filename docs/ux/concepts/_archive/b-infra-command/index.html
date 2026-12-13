@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en" data-concept="B" data-state="degraded">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>JARVIS Concept B — Infrastructure-first visual command center</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet"/>
+<style>
+:root {
+
+  --bg: #070b10; --surface: #0d141c; --ink: #e7eef7; --muted: #8fa0b5; --line: #1c2a3a;
+  --accent: #3de0c5; --accent-ink: #04201b; --accent-soft: color-mix(in oklab, var(--accent) 18%, transparent);
+  --ok: #3de0c5; --warn: #f0c24b; --crit: #ff5d6c; --synth-bg: #0a1620; --synth-ink: #9fd9cc;
+  --font-brand: "IBM Plex Sans", sans-serif; --font-ui: "IBM Plex Sans", sans-serif;
+
+  --radius: 14px;
+  --nav-h: 64px;
+  --safe-b: env(safe-area-inset-bottom, 0px);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font-ui);
+  color: var(--ink);
+  background: var(--bg);
+  min-height: 100%;
+}
+button, input { font: inherit; color: inherit; }
+a { color: var(--accent); }
+.synth {
+  position: sticky; top: 0; z-index: 50;
+  background: var(--synth-bg); color: var(--synth-ink);
+  text-align: center; font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+  padding: 6px 10px; border-bottom: 1px solid var(--line);
+}
+.app { max-width: 1120px; margin: 0 auto; padding: 0 16px 96px; }
+.top {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  padding: 18px 0 8px;
+}
+.brand {
+  font-family: var(--font-brand);
+  font-weight: 700; font-size: clamp(1.6rem, 3vw, 2.1rem);
+  letter-spacing: -0.03em; line-height: 1;
+}
+.brand span { color: var(--accent); }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.seg {
+  display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden;
+  background: var(--surface);
+}
+.seg button {
+  border: 0; background: transparent; padding: 8px 12px; cursor: pointer;
+}
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.icon-btn, .cta {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 999px;
+  padding: 8px 14px; cursor: pointer;
+}
+.cta.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+.cta.ghost { background: transparent; }
+.shell-desktop-nav { display: none; gap: 6px; flex-wrap: wrap; margin: 8px 0 18px; }
+.shell-desktop-nav button {
+  border: 0; background: transparent; color: var(--muted); padding: 8px 10px; cursor: pointer; border-radius: 8px;
+}
+.shell-desktop-nav button[aria-current="page"] { color: var(--ink); background: var(--accent-soft); font-weight: 600; }
+main { min-height: 60vh; }
+.panel { display: none; animation: rise .45s ease both; }
+.panel.active { display: block; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border-radius: 999px; font-weight: 600; font-size: .9rem;
+  border: 1px solid var(--line); background: var(--surface);
+}
+.status-pill i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: pulse 2s ease infinite; }
+.status-pill.healthy { color: var(--ok); }
+.status-pill.degraded { color: var(--warn); }
+.status-pill.critical { color: var(--crit); }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--line); font-size: 12px; font-weight: 600;
+}
+.chip.firing { color: var(--crit); border-color: color-mix(in oklab, var(--crit) 40%, var(--line)); }
+.chip.resolved { color: var(--ok); }
+.chip.remed { color: var(--accent); }
+.h1 { font-family: var(--font-brand); font-size: clamp(1.5rem, 3.2vw, 2.4rem); letter-spacing: -0.03em; margin: 8px 0; }
+.lede { color: var(--muted); max-width: 36rem; line-height: 1.5; }
+.grid-2 { display: grid; gap: 18px; }
+@media (min-width: 880px) {
+  .grid-2 { grid-template-columns: 1.2fr .8fr; align-items: start; }
+  .shell-desktop-nav { display: flex; }
+  .bottom-nav { display: none !important; }
+  body { padding-bottom: 0; }
+}
+.block {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); padding: 16px;
+}
+.block.interactive:hover { border-color: color-mix(in oklab, var(--accent) 45%, var(--line)); }
+.kicker { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.list button.row {
+  width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg);
+  border-radius: 12px; padding: 12px 14px; cursor: pointer; display: grid; gap: 6px;
+}
+.list button.row:hover { border-color: var(--accent); }
+.row-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.muted { color: var(--muted); }
+.chat { display: grid; gap: 10px; }
+.bubble {
+  max-width: 92%; padding: 12px 14px; border-radius: 16px; line-height: 1.45;
+  border: 1px solid var(--line);
+}
+.bubble.user { margin-left: auto; background: var(--accent-soft); border-color: transparent; }
+.bubble.assistant { background: var(--surface); }
+.composer { display: flex; gap: 8px; margin-top: 12px; }
+.composer input {
+  flex: 1; border-radius: 999px; border: 1px solid var(--line); background: var(--bg);
+  padding: 12px 16px;
+}
+.topo {
+  position: relative; height: 280px; border-radius: var(--radius);
+  border: 1px dashed color-mix(in oklab, var(--accent) 35%, var(--line));
+  background:
+    radial-gradient(circle at 20% 30%, color-mix(in oklab, var(--accent) 18%, transparent), transparent 42%),
+    radial-gradient(circle at 80% 70%, color-mix(in oklab, var(--ok) 12%, transparent), transparent 40%),
+    var(--bg);
+  overflow: hidden;
+}
+.topo svg { width: 100%; height: 100%; }
+.topo-node { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+.topo-node.bad { stroke: var(--crit); }
+.topo-node.warn { stroke: var(--warn); }
+.topo-label { fill: var(--ink); font-size: 11px; font-family: var(--font-ui); }
+.topo-edge { stroke: color-mix(in oklab, var(--ink) 25%, transparent); stroke-width: 1.5; }
+.bottom-nav {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+  display: grid; grid-template-columns: repeat(5, 1fr);
+  height: calc(var(--nav-h) + var(--safe-b));
+  padding: 6px 8px var(--safe-b);
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  backdrop-filter: blur(16px);
+  border-top: 1px solid var(--line);
+}
+.bottom-nav button {
+  border: 0; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer;
+  display: grid; place-items: center; gap: 2px;
+}
+.bottom-nav button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+.detail dl { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; margin: 12px 0; }
+.detail dt { color: var(--muted); }
+.evidence { margin: 0; padding-left: 18px; color: var(--muted); }
+.note { font-size: .85rem; color: var(--muted); margin-top: 18px; }
+.honesty { font-size: .8rem; color: var(--muted); border-left: 2px solid var(--line); padding-left: 10px; margin-top: 12px; }
+.filter-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 16px; }
+.filter-row button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+.filter-row button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.remed-strip {
+  margin-top: 12px; padding: 12px; border-radius: 12px;
+  background: color-mix(in oklab, var(--accent) 8%, var(--bg));
+  border: 1px solid color-mix(in oklab, var(--accent) 25%, var(--line));
+}
+
+body { background-image: linear-gradient(rgba(61,224,197,.04) 1px, transparent 1px),
+  linear-gradient(90deg, rgba(61,224,197,.04) 1px, transparent 1px),
+  radial-gradient(1000px 600px at 80% -20%, rgba(61,224,197,.12), transparent 50%), var(--bg);
+  background-size: 48px 48px, 48px 48px, auto, auto; }
+.brand span { font-family: "IBM Plex Mono", monospace; font-size: .55em; vertical-align: super; }
+
+</style>
+</head>
+<body class="concept-b">
+<div class="synth" role="status">SYNTHETIC TELEMETRY — prototype only · not live infrastructure · not production data</div>
+<div class="app">
+  <header class="top">
+    <div class="brand" aria-label="JARVIS">JARVIS <span>V2.38</span></div>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Infrastructure state (synthetic)">
+        <button type="button" data-state-set="healthy">Healthy</button>
+        <button type="button" data-state-set="degraded" aria-pressed="true">Degraded</button>
+        <button type="button" data-state-set="critical">Critical</button>
+      </div>
+    </div>
+  </header>
+  <p class="note" style="margin-top:0">Topology and status pulse own the home; AI stays a focused rail. · Deep slate + signal cyan · IBM Plex</p>
+  <nav class="shell-desktop-nav" aria-label="Primary">
+    <button type="button" data-nav="home" aria-current="page">Home</button>
+    <button type="button" data-nav="incidents">Incident Center</button>
+    <button type="button" data-nav="assistant">AI Assistant</button>
+    <button type="button" data-nav="topology">Topology</button>
+    <button type="button" data-nav="more">More</button>
+  </nav>
+  <main id="main">
+    <section class="panel active" id="view-home" data-view="home">
+    <p class="kicker">Visual command center</p>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <div class="status-pill degraded" data-bind="status"><i></i><span>Degraded</span></div>
+      <span class="muted">Infrastructure-first · synthetic pulse</span>
+    </div>
+    <h1 class="h1">Site posture</h1>
+    <p class="lede" data-bind="lede"></p>
+    <div class="topo" style="margin-top:14px" id="home-topo-slot" role="img" aria-label="Synthetic topology glance"></div>
+    <div class="block" style="margin-top:16px">
+      <div class="kicker">Critical firing · same Incident Center model</div>
+      <div data-bind="critical"></div>
+    </div>
+    <div class="grid-2" style="margin-top:18px">
+      <div class="block interactive">
+        <div class="kicker">Grafana firing exceptions</div>
+        <p data-bind="happened" style="margin:0"></p>
+        <ul class="list" data-bind="home-incidents" style="margin-top:10px"></ul>
+        <button type="button" class="cta primary" data-nav="incidents" style="margin-top:10px">Incident Center</button>
+      </div>
+      <div class="block">
+        <div class="kicker">JARVIS remediation</div>
+        <p data-bind="doing" style="margin:0"></p>
+        <p class="honesty" data-bind="grafana-health"></p>
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="cta" data-nav="assistant">Ask AI</button>
+        </div>
+      </div>
+    </div>
+    </section>
+    <section class="panel" id="view-incidents" data-view="incidents"></section>
+    <section class="panel" id="view-incident" data-view="incident"></section>
+    <section class="panel" id="view-assistant" data-view="assistant"></section>
+    <section class="panel" id="view-topology" data-view="topology"></section>
+    <section class="panel" id="view-more" data-view="more">
+      <p class="kicker">More</p>
+      <h1 class="h1">Operator tools</h1>
+      <p class="lede">Prototype stubs — Approvals, Automations, Monitoring, Settings. Mutations are not wired. UX-19: no second incident model here.</p>
+      <div class="grid-2" style="margin-top:16px">
+        <div class="block"><div class="kicker">Safety</div><strong>Emergency Stop</strong><p class="muted">Always reachable in product. Not armed in this synthetic demo.</p></div>
+        <div class="block"><div class="kicker">Observability honesty</div><strong>Grafana health ≠ infra health</strong><p class="muted">Platform reachability is separate from firing alerts and site posture.</p></div>
+      </div>
+    </section>
+  </main>
+</div>
+<nav class="bottom-nav" aria-label="Mobile primary">
+  <button type="button" data-nav="home" aria-current="page"><span>⌂</span>Home</button>
+  <button type="button" data-nav="incidents"><span>!</span>Incidents</button>
+  <button type="button" data-nav="topology"><span>◎</span>Topology</button>
+  <button type="button" data-nav="assistant"><span>✦</span>AI</button>
+  <button type="button" data-nav="more"><span>…</span>More</button>
+</nav>
+<script>
+const INCIDENTS = {'healthy': [{'id': 'inc-0988', 'title': 'DiskAlmostFull', 'severity': 'warning', 'grafana': 'resolved', 'remediation': 'verified', 'summary': 'Resolved in Grafana after cleanup. Kept for history in Incident Center.', 'evidence': ['Grafana state=resolved', 'Ended 08:12 Europe/Bratislava'], 'jarvis': 'Remediation verified earlier. No open work.'}], 'degraded': [{'id': 'inc-1042', 'title': 'WANLatencyHigh', 'severity': 'warning', 'grafana': 'firing', 'remediation': 'diagnosing', 'summary': 'Starlink RTT p95 elevated for 12 minutes.', 'evidence': ['Grafana state=firing', 'Probe starlink-wan rtt_p95=184ms', 'Baseline 42ms (7d)'], 'jarvis': 'Diagnosing uplink jitter. No automatic repair armed (mode: safe).'}, {'id': 'inc-1011', 'title': 'APClientSpike', 'severity': 'warning', 'grafana': 'resolved', 'remediation': 'idle', 'summary': 'Earlier Wi-Fi association spike — Grafana resolved.', 'evidence': ['Grafana state=resolved'], 'jarvis': 'No remediation active.'}], 'critical': [{'id': 'inc-1042', 'title': 'WANLatencyHigh', 'severity': 'warning', 'grafana': 'firing', 'remediation': 'diagnosing', 'summary': 'Starlink RTT p95 elevated for 12 minutes.', 'evidence': ['Grafana state=firing', 'Probe starlink-wan rtt_p95=184ms'], 'jarvis': 'Holding automatic failover — awaiting your approval.'}, {'id': 'inc-1107', 'title': 'CoreSwitchUnreachable', 'severity': 'critical', 'grafana': 'firing', 'remediation': 'planning', 'summary': 'CRS328 management plane not responding to SNMP/HTTPS.', 'evidence': ['Grafana state=firing', 'Last seen 09:41 Europe/Bratislava', 'CCR2004 uplink OK'], 'jarvis': 'Drafted reboot-of-mgmt-path plan. Waiting for approval.'}]};
+const TOPO = {'nodes': [('ccr', 'CCR2004', 'router'), ('crs', 'CRS328', 'switch'), ('star', 'Starlink', 'wan'), ('dns', 'Technitium', 'dns'), ('ap', 'Zyxel AP', 'wifi'), ('nuc', 'NUC', 'compute'), ('graf', 'Grafana', 'obs')], 'edges': [('star', 'ccr'), ('ccr', 'crs'), ('crs', 'ap'), ('crs', 'dns'), ('crs', 'nuc'), ('nuc', 'graf')]};
+const state = { view: 'home', health: 'degraded', incidentId: null, filter: 'firing' };
+
+function $(sel, root=document){ return root.querySelector(sel); }
+function $all(sel, root=document){ return [...root.querySelectorAll(sel)]; }
+function allIncidents(){ return INCIDENTS[state.health] || []; }
+function firing(){ return allIncidents().filter(i => i.grafana === 'firing'); }
+function criticalFiring(){ return firing().filter(i => /critical|fatal|p1/i.test(i.severity)); }
+
+function healthMeta(h){
+  // Infra health is independent of Grafana platform health (always "up" in this synthetic demo).
+  if(h==='healthy') return { label: 'Healthy', lede: 'Enrolled probes quiet and evidence present. JARVIS idle on repairs.', doing: 'Observing. Mode: safe.', grafanaPlatform: 'up' };
+  if(h==='critical') return { label: 'Critical', lede: 'Core switching plane needs you. JARVIS prepared a plan and is waiting.', doing: 'Planning recovery for CRS328 — approval required.', grafanaPlatform: 'up' };
+  return { label: 'Degraded', lede: 'Uplink latency is elevated. Site is reachable; experience may feel slow.', doing: 'Diagnosing Starlink jitter · no auto-repair armed.', grafanaPlatform: 'up' };
+}
+
+function chips(inc){
+  return `<span class="row-meta">
+    <span class="chip ${inc.grafana}">Grafana: ${inc.grafana}</span>
+    <span class="chip remed">Remediation: ${inc.remediation}</span>
+    <span class="chip">${inc.severity}</span>
+  </span>`;
+}
+
+function renderHome(){
+  const meta = healthMeta(state.health);
+  const open = firing();
+  const crit = criticalFiring();
+  const happened = open.length ? open.map(i=>i.title).join(' · ') : 'No Grafana firing alerts in synthetic evidence.';
+  const root = $('#view-home');
+  root.querySelector('[data-bind="status"]').className = 'status-pill ' + state.health;
+  root.querySelector('[data-bind="status"] span').textContent = meta.label;
+  root.querySelector('[data-bind="lede"]').textContent = meta.lede;
+  const hap = root.querySelector('[data-bind="happened"]');
+  if(hap) hap.textContent = happened;
+  const doing = root.querySelector('[data-bind="doing"]');
+  if(doing) doing.textContent = meta.doing;
+  const sc = root.querySelector('[data-bind="status-copy"]');
+  if(sc) sc.textContent = meta.label + ' — ' + meta.lede;
+  const gh = root.querySelector('[data-bind="grafana-health"]');
+  if(gh) gh.textContent = 'Grafana platform: ' + meta.grafanaPlatform + ' (synthetic) — not the same as infrastructure health or zero firing.';
+  const critHost = root.querySelector('[data-bind="critical"]');
+  if(critHost){
+    critHost.innerHTML = '';
+    if(!crit.length){
+      critHost.innerHTML = '<p class="muted" style="margin:0">No critical firing alerts.</p>';
+    } else {
+      const ul = document.createElement('ul'); ul.className = 'list';
+      crit.forEach(inc => {
+        const li = document.createElement('li');
+        const b = document.createElement('button');
+        b.type='button'; b.className='row';
+        b.innerHTML = `<strong>${inc.title}</strong>${chips(inc)}<span class="muted">Homepage critical · same Incident Center model</span>`;
+        b.onclick = () => openIncident(inc.id);
+        li.append(b); ul.append(li);
+      });
+      critHost.append(ul);
+    }
+  }
+  const list = root.querySelector('[data-bind="home-incidents"]');
+  if(list){
+    list.innerHTML = '';
+    const show = open.length ? open : [];
+    if(!show.length){ list.innerHTML = '<li class="muted">No firing synthetic incidents.</li>'; }
+    else show.forEach(inc => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.className = 'row'; b.type = 'button';
+      b.innerHTML = `<strong>${inc.title}</strong>${chips(inc)}`;
+      b.onclick = () => openIncident(inc.id);
+      li.append(b); list.append(li);
+    });
+  }
+  const slot = root.querySelector('#home-topo-slot');
+  if(slot){
+    const bad = new Set();
+    if(state.health!=='healthy') bad.add('star');
+    if(state.health==='critical') bad.add('crs');
+    const positions = {star:[60,45], ccr:[160,45], crs:[280,100], ap:[400,45], dns:[400,130], nuc:[280,180], graf:[160,180]};
+    let lines='', circles='';
+    TOPO.edges.forEach(([a,b])=>{const A=positions[a],B=positions[b]; if(!A||!B)return; lines += `<line class="topo-edge" x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}"/>`;});
+    TOPO.nodes.forEach(([id,label])=>{const p=positions[id]; if(!p)return; const cls=bad.has(id)?(id==='crs'?'bad':'warn'):''; circles += `<g><circle class="topo-node ${cls}" cx="${p[0]}" cy="${p[1]}" r="14"/><text class="topo-label" x="${p[0]}" y="${p[1]+28}" text-anchor="middle">${label}</text></g>`;});
+    slot.innerHTML = `<svg viewBox="0 0 480 220" preserveAspectRatio="xMidYMid meet">${lines}${circles}</svg>`;
+  }
+}
+
+function renderIncidents(){
+  const rows = allIncidents();
+  const filtered = state.filter==='all' ? rows : rows.filter(i => i.grafana === state.filter);
+  const root = $('#view-incidents');
+  root.innerHTML = `<p class="kicker">UX-19 · single model</p>
+    <h1 class="h1">Incident Center</h1>
+    <p class="lede">Grafana <strong>firing</strong> / <strong>resolved</strong> is authoritative for alert state. Remediation is a separate field on the same incident — not a second queue.</p>
+    <div class="filter-row" role="group" aria-label="Grafana state filter">
+      <button type="button" data-filter="firing">Firing</button>
+      <button type="button" data-filter="resolved">Resolved</button>
+      <button type="button" data-filter="all">All</button>
+    </div>
+    <ul class="list"></ul>
+    <p class="honesty" data-bind="grafana-health"></p>`;
+  root.querySelector('[data-bind="grafana-health"]').textContent = 'Grafana platform: ' + healthMeta(state.health).grafanaPlatform + ' (synthetic) ≠ infrastructure health.';
+  $all('[data-filter]', root).forEach(b => {
+    b.setAttribute('aria-pressed', String(b.getAttribute('data-filter')===state.filter));
+    b.onclick = () => { state.filter = b.getAttribute('data-filter'); renderIncidents(); };
+  });
+  const ul = root.querySelector('ul');
+  if(!filtered.length){ ul.innerHTML = '<li class="muted">No synthetic incidents in this filter.</li>'; return; }
+  filtered.forEach(inc => {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type='button'; b.className='row';
+    b.innerHTML = `<strong>${inc.title}</strong>${chips(inc)}<span>${inc.summary}</span>`;
+    b.onclick = () => openIncident(inc.id);
+    li.append(b); ul.append(li);
+  });
+}
+
+function openIncident(id){
+  state.incidentId = id;
+  const inc = allIncidents().find(x=>x.id===id) || (INCIDENTS.critical||[]).find(x=>x.id===id) || (INCIDENTS.degraded||[]).find(x=>x.id===id);
+  const root = $('#view-incident');
+  if(!inc){ root.innerHTML = '<p>Missing synthetic incident.</p>'; show('incident'); return; }
+  root.innerHTML = `
+    <button type="button" class="icon-btn" data-back-incidents>← Incident Center</button>
+    <p class="kicker">Incident detail · one model</p>
+    <h1 class="h1">${inc.title}</h1>
+    <p class="lede">${inc.summary}</p>
+    ${chips(inc)}
+    <div class="block detail" style="margin-top:14px">
+      <div class="kicker">Grafana alert</div>
+      <dl>
+        <dt>ID</dt><dd>${inc.id}</dd>
+        <dt>Grafana state</dt><dd><strong>${inc.grafana}</strong></dd>
+        <dt>Severity</dt><dd>${inc.severity}</dd>
+      </dl>
+      <div class="kicker">Evidence (synthetic)</div>
+      <ul class="evidence">${inc.evidence.map(e=>`<li>${e}</li>`).join('')}</ul>
+      <div class="remed-strip">
+        <div class="kicker">Remediation (separate from Grafana state)</div>
+        <p style="margin:0 0 8px"><span class="chip remed">JARVIS: ${inc.remediation}</span></p>
+        <p class="muted" style="margin:0">${inc.jarvis}</p>
+      </div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="cta primary" data-nav="assistant">Ask JARVIS</button>
+        <button type="button" class="cta ghost">Approve plan (demo)</button>
+      </div>
+    </div>`;
+  root.querySelector('[data-back-incidents]').onclick = () => show('incidents');
+  show('incident');
+}
+
+function renderAssistant(){
+  const meta = healthMeta(state.health);
+  const crit = criticalFiring();
+  const root = $('#view-assistant');
+  root.innerHTML = `
+    <p class="kicker">AI Assistant</p>
+    <h1 class="h1">Ask JARVIS</h1>
+    <p class="lede">Conversational operator — canned synthetic demos. Points at Incident Center IDs, not a second alert model.</p>
+    <div class="chat block" style="margin-top:14px">
+      <div class="bubble assistant"><strong>JARVIS</strong><div>Infra: <em>${meta.label}</em>. ${meta.doing} Critical firing: ${crit.length ? crit.map(c=>c.title).join(', ') : 'none'}.</div><div class="muted" style="margin-top:6px;font-size:12px">SYNTHETIC reply · Grafana platform ${meta.grafanaPlatform} ≠ infra health</div></div>
+      <div class="bubble user">What needs my attention?</div>
+      <div class="bubble assistant"><div>${meta.lede} Open Incident Center for Grafana firing/resolved and remediation strips.</div><div class="muted" style="margin-top:6px;font-size:12px">SYNTHETIC reply</div></div>
+      <form class="composer" id="chat-form">
+        <input name="q" placeholder="Ask about the site…" aria-label="Message" autocomplete="off"/>
+        <button class="cta primary" type="submit">Send</button>
+      </form>
+    </div>
+    <p class="honesty">Product path posts to /chat with real sessions — never invents live telemetry.</p>`;
+  $('#chat-form').onsubmit = (e) => {
+    e.preventDefault();
+    const input = e.target.q;
+    const text = (input.value||'').trim();
+    if(!text) return;
+    const chat = root.querySelector('.chat');
+    const u = document.createElement('div'); u.className='bubble user'; u.textContent=text;
+    const a = document.createElement('div'); a.className='bubble assistant';
+    a.innerHTML = `<div>Acknowledged (synthetic): “${text}”. I would open Incident Center for matching Grafana alerts.</div><div class="muted" style="margin-top:6px;font-size:12px">SYNTHETIC reply</div>`;
+    chat.insertBefore(u, e.target);
+    chat.insertBefore(a, e.target);
+    input.value='';
+  };
+}
+
+function renderTopology(){
+  const open = firing();
+  const bad = new Set();
+  if(state.health!=='healthy'){ bad.add('star'); }
+  if(state.health==='critical'){ bad.add('crs'); }
+  const positions = {
+    star:[70,50], ccr:[200,50], crs:[340,120], ap:[480,50], dns:[480,140], nuc:[340,220], graf:[200,220]
+  };
+  let lines='', circles='';
+  TOPO.edges.forEach(([a,b]) => {
+    const A=positions[a], B=positions[b];
+    if(!A||!B) return;
+    lines += `<line class="topo-edge" x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}"/>`;
+  });
+  TOPO.nodes.forEach(([id,label]) => {
+    const p=positions[id]; if(!p) return;
+    const cls = bad.has(id) ? (id==='crs'?'bad':'warn') : '';
+    circles += `<g><circle class="topo-node ${cls}" cx="${p[0]}" cy="${p[1]}" r="18"/><text class="topo-label" x="${p[0]}" y="${p[1]+36}" text-anchor="middle">${label}</text></g>`;
+  });
+  const root = $('#view-topology');
+  root.innerHTML = `
+    <p class="kicker">Topology</p>
+    <h1 class="h1">Site map</h1>
+    <p class="lede">Spatial orientation — synthetic graph. Grafana node = platform presence, not “site healthy.”</p>
+    <div class="topo" style="margin-top:14px" role="img" aria-label="Synthetic network topology">
+      <svg viewBox="0 0 560 280" preserveAspectRatio="xMidYMid meet">${lines}${circles}</svg>
+    </div>
+    <p class="note">${open.length? 'Highlighted nodes relate to Grafana firing alerts.' : 'No firing alerts — topology still requires evidence in product.'}</p>
+    <p class="honesty">Grafana health ≠ infra health. Empty product topology stays Undiscovered.</p>`;
+}
+
+function show(view){
+  state.view = view;
+  $all('.panel').forEach(p => p.classList.toggle('active', p.dataset.view===view));
+  $all('[data-nav]').forEach(b => {
+    const on = b.getAttribute('data-nav') === (view==='incident'?'incidents':view);
+    if(b.closest('.shell-desktop-nav') || b.closest('.bottom-nav')){
+      if(on) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current');
+    }
+  });
+  if(view==='home') renderHome();
+  if(view==='incidents') renderIncidents();
+  if(view==='assistant') renderAssistant();
+  if(view==='topology') renderTopology();
+  location.hash = view;
+}
+
+function setHealth(h){
+  state.health = h;
+  document.documentElement.dataset.state = h;
+  $all('[data-state-set]').forEach(b => b.setAttribute('aria-pressed', String(b.getAttribute('data-state-set')===h)));
+  if(state.view==='incident'){
+    const still = allIncidents().some(i=>i.id===state.incidentId);
+    if(still) openIncident(state.incidentId); else show('incidents');
+  } else show(state.view);
+}
+
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest('[data-nav]');
+  if(nav){ show(nav.getAttribute('data-nav')); return; }
+  const st = e.target.closest('[data-state-set]');
+  if(st){ setHealth(st.getAttribute('data-state-set')); }
+});
+
+const boot = (location.hash||'#home').slice(1);
+show(['home','incidents','assistant','topology','more'].includes(boot)?boot:'home');
+setHealth('degraded');
+</script>
+</body>
+</html>

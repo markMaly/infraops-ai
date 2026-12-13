@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 from resolver.wan_controller_helper import apply,observe,enable
 
@@ -112,14 +113,15 @@ class WanBoundaryTests(unittest.TestCase):
     def test_ssh_uses_fixed_config_and_strict_host_key(self):
         from unittest.mock import patch
         from resolver import wan_controller_helper as w
-        with patch.object(w.subprocess,"run",return_value=Mock(stdout=b"state")) as run:
+        from resolver.ssh_transport import SSHResult
+        ok=SSHResult(exit_code=0,stdout=b"state",stderr=b"",timed_out=False)
+        with patch("resolver.ssh_transport.run_ssh_alias",return_value=ok) as run:
             self.assertEqual(w.ssh(self.c,"read"),b"state")
-            args=run.call_args.args[0]
-            self.assertEqual(args[:3],["/usr/bin/ssh","-F","/etc/infraops/wan-ssh.conf"])
-            self.assertIn("StrictHostKeyChecking=yes",args)
-            self.assertEqual(args[-3:],["--","core","read"])
+            self.assertEqual(run.call_args.args[0],Path("/etc/infraops/wan-ssh.conf"))
+            self.assertEqual(run.call_args.args[1],"core")
+            self.assertEqual(run.call_args.args[2],"read")
             self.assertEqual(run.call_args.kwargs["timeout"],8)
-            run.return_value.stdout=b"x"*65537
+            run.return_value=SSHResult(exit_code=0,stdout=b"x"*65537,stderr=b"",timed_out=False)
             with self.assertRaises(ValueError):
                 w.ssh(self.c,"read")
     def test_expiring_acceptance_binds_exact_contract(self):

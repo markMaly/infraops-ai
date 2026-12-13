@@ -70,22 +70,25 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_01_overview_and_sidebar_workspaces(self):
         self._goto("home")
-        expect(self.page.locator("#navigation")).to_contain_text("Overview")
-        for label in (
-            "Infrastructure",
-            "Incidents",
-            "JARVIS AI",
-            "Automations",
-            "Integrations",
-            "Deployment",
-            "Settings",
-        ):
+        # Phase C lock: Domov primary + Domov/Infra/JARVIS/Opravy/Viac (+ desktop secondary).
+        # UX-FIX-01: primary PIC nav only (secondary under Viac).
+        expect(self.page.locator("#navigation")).to_contain_text("Domov")
+        for label in ("Infra", "Opravy", "JARVIS", "Viac"):
             expect(self.page.locator("#navigation")).to_contain_text(label)
-        expect(self.page.locator("#main")).to_contain_text("Operational")
+        # BUG-FR-006/011: mock fixtures include critical open incidents, so the hero
+        # must NOT claim Operational — agent reachability ≠ infrastructure health.
+        expect(self.page.locator("#main")).to_contain_text("infrastructure unhealthy")
+        expect(self.page.locator("#main")).to_contain_text("Infrastructure health")
+        # R4: capacity forecasts surface status/freshness honestly on Overview/PIC home.
+        expect(self.page.locator("#main")).to_contain_text("Capacity forecasts")
+        expect(self.page.locator("#main")).to_contain_text("QNAP volume growth")
+        expect(self.page.locator("#main")).to_contain_text("Personal Intelligence Center")
         self._shot("desktop-overview")
 
     def test_02_find_device_in_infrastructure(self):
         self._goto("infrastructure")
+        # Topology is primary; inventory is the secondary tab for device catalog.
+        self.page.get_by_role("button", name="Inventár").click()
         expect(self.page.locator("#main")).to_contain_text("MikroTik CCR2004")
         self.page.locator("#main .filter-bar input[type=search]").fill("Technitium")
         expect(self.page.locator("#main")).to_contain_text("Technitium DNS")
@@ -95,8 +98,13 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_03_find_incident_and_phase_rail(self):
         self._goto("incidents")
+        # UX-19 Incident Center (not legacy English phase-rail chrome).
+        expect(self.page.locator("#main")).to_contain_text("Incident Center")
         expect(self.page.locator("#main")).to_contain_text("WANLatencyHigh")
-        expect(self.page.locator("#main")).to_contain_text("resolving")
+        expect(self.page.locator("#main")).to_contain_text("V riešení")
+        expect(self.page.locator("#main")).to_contain_text("Remediácia")
+        # Alert vs remediation stay separated in copy.
+        expect(self.page.locator("#main")).to_contain_text("Grafana")
         self._shot("desktop-incidents")
 
     def test_04_jarvis_ai_control_modes(self):
@@ -117,9 +125,17 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         expect(self.page.locator("#main")).to_contain_text("Emergency")
         self._shot("desktop-automations")
 
+    def test_05a_monitoring_capacity_freshness(self):
+        self._goto("monitoring")
+        expect(self.page.locator("#main")).to_contain_text("Capacity forecasts")
+        expect(self.page.locator("#main")).to_contain_text("QNAP volume growth")
+        expect(self.page.locator("#main")).to_contain_text("freshness fresh")
+        self._shot("desktop-monitoring-capacity")
+
     def test_05b_infrastructure_topology_tab(self):
         self._goto("infrastructure")
-        self.page.get_by_role("button", name="Topology").click()
+        # Prefer the in-page Topology tab; nav also has a Topology button.
+        self.page.locator("#main").get_by_role("button", name="Topology").click()
         self.page.wait_for_timeout(500)
         body = self.page.locator("#main").inner_text().lower()
         self.assertTrue(
@@ -137,18 +153,28 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         self.page = self.context.new_page()
 
         def deny_session(route):
+            # Hermetic Access SSO deny (no live CF): matches access_sso_session_payload.
             route.fulfill(
                 status=401,
                 content_type="application/json",
-                body='{"authenticated":false,"error":"not authenticated"}',
+                body=(
+                    '{"authenticated":false,"sso":true,'
+                    '"identity_provider":"cloudflare_access",'
+                    '"error":"cloudflare_access_required"}'
+                ),
             )
 
         self.page.route("**/auth/session", deny_session)
         self.page.goto(f"{self.base}/#home", wait_until="domcontentloaded")
         self.page.wait_for_selector("#login-gate", state="visible", timeout=15000)
-        expect(self.page.locator("#login-gate")).to_contain_text("Sign in")
-        expect(self.page.locator("#login-user")).to_be_visible()
-        expect(self.page.locator("#login-pass")).to_be_visible()
+        # PIC defaults to SK; Access SSO copy is language-stable via "Cloudflare Access".
+        # Do not assert English password "Sign in" (Prihlásiť sa / SSO supersession).
+        gate = self.page.locator("#login-gate")
+        expect(gate).to_contain_text("Cloudflare Access")
+        expect(self.page.locator("#login-sso-note")).to_be_visible()
+        expect(self.page.locator("#login-submit")).to_be_disabled()
+        expect(self.page.locator("#login-user")).to_be_disabled()
+        expect(self.page.locator("#login-pass")).to_be_disabled()
         self._shot("desktop-login-gate")
         self.page.unroute("**/auth/session")
 
@@ -156,7 +182,8 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         self._goto("integrations")
         expect(self.page.locator("#main")).to_contain_text("Connection wizard")
         expect(self.page.locator("#main")).to_contain_text("Integrations")
-        expect(self.page.locator("#main")).to_contain_text("Test Connection")
+        expect(self.page.locator("#main")).to_contain_text("Test connection")
+        expect(self.page.locator("#main")).to_contain_text("Guided integration setup")
         self._shot("desktop-integrations")
 
     def test_07_deployment_center_authorized_path(self):

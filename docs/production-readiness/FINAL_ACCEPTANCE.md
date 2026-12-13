@@ -1,21 +1,25 @@
 # Final production acceptance
 
+> **SUPERSEDED (historical PR #3).** This file is Phase XXXIII / branch `fix/bug-201-202-forward-quarantine` (PR #3). It is **not** the V2.38 Exact for draft PR [#19](https://github.com/markMaly/infraops-ai/pull/19).  
+> Current identity: source `7381255` · pin `377bf65` · bind `9551a72` · Exact `sha256:f98a2ed9…`. CI rebuild `02dae700…` is **not** Exact (`exact_digest_match=false`).  
+> Authoritative: store `docs/pr19-v238-final-acceptance.md` · handover `docs/pr19-iac-final-07-handover.md`. Production remains **NO-GO**.
+
 **Release candidate status: NO-GO for production physical writes**  
 **Software RC status: Phase XXXIII hermetic CONDITIONAL GO (15/15) — STOP for human on NUC/physical/registry/merge**  
-**Phase XXXIII audited start HEAD: `7431d05e04d3effc31f5c05d80d55201bff822f1`** — see `PHASE33_STATUS.md`  
+**Phase XXXIII audited start HEAD: `7431d05e04d3effc31f5c05d80d55201bff822f1`** — see `docs/archive/phase-status/PHASE33_STATUS.md`  
 **Phase XXXIII software tip: `312ae719a60b214437f72898027eb7f9b818f682`**  
 **Phase XXXIII CI-green tip: `c9b729a46033115dff0d748f822b4e1e4f3c8fed` (15/15)**  
-**Phase XXXII audited start HEAD: `f9223667f38e9637f39d6e735c03615e029a437d`** — see `PHASE32_STATUS.md`  
-**Phase XXX audited start HEAD: `905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa`** — see `PHASE30_STATUS.md`  
-**Phase XXIX CI-green tip: `9d2b053c650164d8bd4f466de8fe18e4a82fb838`** — see `PHASE29_STATUS.md`  
-**Phase XXVIII CI-green tip: `f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6`** — see `PHASE28_STATUS.md`  
-**Phase XXVII CI-green tip: `00413717306a47876b792d8b2113addc435ad3d4`** — see `PHASE27_STATUS.md`  
+**Phase XXXII audited start HEAD: `f9223667f38e9637f39d6e735c03615e029a437d`** — see `docs/archive/phase-status/PHASE32_STATUS.md`  
+**Phase XXX audited start HEAD: `905bb43ca5fa4d82e4c2eb22d6871288de0ff5aa`** — see `docs/archive/phase-status/PHASE30_STATUS.md`  
+**Phase XXIX CI-green tip: `9d2b053c650164d8bd4f466de8fe18e4a82fb838`** — see `docs/archive/phase-status/PHASE29_STATUS.md`  
+**Phase XXVIII CI-green tip: `f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6`** — see `docs/archive/phase-status/PHASE28_STATUS.md`  
+**Phase XXVII CI-green tip: `00413717306a47876b792d8b2113addc435ad3d4`** — see `docs/archive/phase-status/PHASE27_STATUS.md`  
 **Phase XXVII audited start HEAD: `fd7f08d38f5aa7872d6804301a5f5f74b08adde4`**  
-**Phase XXVI CI-green tip: `6816fa98f6812b421ab929a7131b5ce1a1516ebb`** — see `PHASE26_STATUS.md`  
+**Phase XXVI CI-green tip: `6816fa98f6812b421ab929a7131b5ce1a1516ebb`** — see `docs/archive/phase-status/PHASE26_STATUS.md`  
 **Phase XXVI audited start HEAD: `743d63e63333624279a931287a9b5b15ae3d07f3`**  
-**Phase XXV CI-green tip: `743d63e63333624279a931287a9b5b15ae3d07f3`** — see `PHASE25_STATUS.md`  
+**Phase XXV CI-green tip: `743d63e63333624279a931287a9b5b15ae3d07f3`** — see `docs/archive/phase-status/PHASE25_STATUS.md`  
 **Phase XXV audited start HEAD: `e31ad2292a68969a9f636b09df1be8a57fa028e8`**  
-**Phase XXIV software tip: `e31ad2292a68969a9f636b09df1be8a57fa028e8`** — see `PHASE24_STATUS.md`  
+**Phase XXIV software tip: `e31ad2292a68969a9f636b09df1be8a57fa028e8`** — see `docs/archive/phase-status/PHASE24_STATUS.md`  
 **Phase XXI audited HEAD: `8efd01e17f49daf48fcc040dad6a00362809ac9e`**  
 **72h soak: procedure prepared only — not executed**  
 **Permanent staging environment: NOT REQUIRED (CI isolation retained)**  
@@ -32,7 +36,7 @@
 
 | Decision | Result | Evidence |
 |----------|--------|----------|
-| Tip `4c19850` mandatory CI | PASS | Resolver/staging/security/M6.9 smoke runs cited in `PHASE18_STATUS.md` |
+| Tip `4c19850` mandatory CI | PASS | Resolver/staging/security/M6.9 smoke runs cited in `docs/archive/phase-status/PHASE18_STATUS.md` |
 | Closure ack requires execution claim + journal | Fixed (software) | `close_incident` + `test_incident_closure_ack` |
 | observed_state dict / expected_state scalar | Documented + enforced | Phase XVII/XVIII contract |
 | NUC inventory schema 2 | Implemented (software) | `scripts/nuc_discovery.py` — results not fabricated |
@@ -94,7 +98,7 @@
 | PR6-AUD-009 Real backup/restore | Partial | Software pending isolated restore harness |
 | PR6-AUD-010 Real process crash | Partial | Unit crash shapes; container kill pending |
 | PR6-AUD-011 Jira recurrence | Partial | Generation binding done; E2E pending |
-| PR6-AUD-012 Docs | Updated | This file + PHASE6_STATUS |
+| PR6-AUD-012 Docs | Updated | This file + docs/archive/phase-status/PHASE6_STATUS.md |
 | PR6-AUD-013 No executor fail inject | Implemented | Harness induces failure |
 | PR6-AUD-014 Finalize checked | Implemented | Reconciliation if persist fails |
 | PR6-AUD-015 Transactional outcome | Implemented | Learning/Jira after finalize ok |

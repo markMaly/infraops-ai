@@ -1,0 +1,489 @@
+# AUD-R2-05 — scheduled daily dependency + container vulnerability scanning.
+# Mandatory PR security gates remain in m610-security.yml (unchanged ownership).
+# Never auto-merge or auto-deploy dependency updates.
+name: Continuous security scanning
+on:
+  schedule:
+    # Daily 05:17 UTC (~06:17 Europe/Bratislava winter). Schedule fires from default
+    # branch after merge; until then use workflow_dispatch on this PR branch.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: continuous-security-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Prepare isolated audit environments (pinned tools + integrity)
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/audit-tools"
+          python -m venv "$RUNNER_TEMP/application"
+          # AUD-R3-06: exact build tooling + hashed audit-tool lock.
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install --require-hashes \
+            -r requirements-build-tools.lock.txt
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install --require-hashes \
+            -r requirements-audit-tools.lock.txt
+          "$RUNNER_TEMP/application/bin/python" -m pip install --require-hashes \
+            -r requirements-build-tools.lock.txt
+          "$RUNNER_TEMP/application/bin/python" -m pip install --only-binary=:all: \
+            -r requirements-integrations.lock.txt
+      - name: Capture inventory + reproducible scan metadata
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          "$RUNNER_TEMP/application/bin/python" -m pip check
+          "$RUNNER_TEMP/application/bin/python" -m pip freeze --all \
+            > security-evidence/resolved-dependencies.txt
+          git rev-parse HEAD > security-evidence/revision.txt
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip freeze --all \
+            > security-evidence/audit-tools.txt
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/scan-started-at.txt
+          "$RUNNER_TEMP/audit-tools/bin/python" -B scripts/security_scan_repro.py \
+            --python "$RUNNER_TEMP/audit-tools/bin/python" \
+            --workflow continuous-security-scanning \
+            --job dependency-audit \
+            --out security-evidence/scan-repro-metadata.json
+      - name: pip-audit (fail-closed) + CycloneDX
+        run: |
+          set +e
+          "$RUNNER_TEMP/audit-tools/bin/pip-audit" --strict \
+            --requirement security-evidence/resolved-dependencies.txt --no-deps \
+            --format json --output security-evidence/pip-audit.json
+          result=$?
+          "$RUNNER_TEMP/audit-tools/bin/pip-audit" --strict \
+            --requirement security-evidence/resolved-dependencies.txt --no-deps \
+            --format columns | tee security-evidence/pip-audit.txt
+          "$RUNNER_TEMP/audit-tools/bin/cyclonedx-py" requirements \
+            requirements-integrations.lock.txt \
+            -o security-evidence/sbom-requirements.json --of JSON || true
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/scan-finished-at.txt
+          # Actionable summary for humans (no auto-merge/deploy).
+          python - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("security-evidence/pip-audit.json")
+          findings = []
+          if p.is_file() and p.stat().st_size:
+              try:
+                  data = json.loads(p.read_text())
+              except json.JSONDecodeError:
+                  data = {}
+              deps = data.get("dependencies") or data if isinstance(data, list) else data.get("dependencies") or []
+              if isinstance(deps, dict):
+                  deps = deps.get("dependencies") or []
+              for row in deps if isinstance(deps, list) else []:
+                  vulns = row.get("vulns") or row.get("vulnerabilities") or []
+                  for v in vulns:
+                      findings.append({
+                          "package": row.get("name") or row.get("package"),
+                          "version": row.get("version"),
+                          "id": v.get("id") or v.get("vulnerability_id"),
+                          "fix_versions": v.get("fix_versions"),
+                      })
+          summary = {
+              "scanner": "pip-audit==2.10.1",
+              "finding_count": len(findings),
+              "findings": findings,
+              "auto_merge": False,
+              "auto_deploy": False,
+              "action": "review_findings_manually_no_auto_merge",
+          }
+          pathlib.Path("security-evidence/dependency-findings-summary.json").write_text(
+              json.dumps(summary, indent=2) + "\n"
+          )
+          print(json.dumps({"finding_count": len(findings), "auto_merge": False}, indent=2))
+          PY
+          exit "$result"
+      - name: Upload dependency continuous-scan evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: continuous-dependency-security-evidence
+          path: security-evidence/
+          retention-days: 90
+
+  # AUD-R3-08: staging lane only — production digest scan is a sibling job.
+  container-vuln-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build staging agent image (digest-pinned base)
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/container-scan-started-at.txt
+          docker build -f staging/Dockerfile.agent -t infraops-staging-agent:continuous .
+          docker image inspect infraops-staging-agent:continuous \
+            --format '{{.Id}}' | tee security-evidence/staging-agent-image-id.txt
+          docker image inspect infraops-staging-agent:continuous \
+            --format '{{index .RepoDigests 0}}' \
+            > security-evidence/staging-agent-repo-digest.txt || true
+      - name: Record Trivy version + DB metadata (before scan)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: deploy/security-scanner-pins.json
+          version: v0.77.0
+          format: json
+          output: security-evidence/trivy-pins-warmup.json
+          exit-code: "0"
+      - name: Capture trivy version JSON
+        run: |
+          set -euo pipefail
+          if command -v trivy >/dev/null 2>&1; then
+            trivy version --format json | tee security-evidence/trivy-version.json || \
+              trivy --version | tee security-evidence/trivy-version.txt
+          else
+            # trivy-action installs into a path that may not persist; record pin intent.
+            echo '{"pinned_version":"v0.77.0","note":"binary_not_on_PATH_after_action"}' \
+              > security-evidence/trivy-version.json
+          fi
+          python3 -B scripts/security_scan_repro.py --check-pins-only \
+            | tee security-evidence/pins-check.json
+      - name: Trivy filesystem scan (SARIF + table)
+        # AUD-R3-08: one failed leg must not prevent image/config scans.
+        continue-on-error: true
+        id: trivy_fs
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          version: v0.77.0
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: false
+          format: sarif
+          output: security-evidence/trivy-fs.sarif
+          exit-code: "1"
+      - name: Trivy image scan (staging agent)
+        continue-on-error: true
+        id: trivy_image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: infraops-staging-agent:continuous
+          version: v0.77.0
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: false
+          format: json
+          output: security-evidence/trivy-image.json
+          exit-code: "1"
+      - name: Trivy config scan
+        continue-on-error: true
+        id: trivy_config
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          version: v0.77.0
+          severity: CRITICAL,HIGH,MEDIUM
+          format: json
+          output: security-evidence/trivy-config.json
+          exit-code: "1"
+      - name: Summarize actionable container findings
+        if: always()
+        run: |
+          set -euo pipefail
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/container-scan-finished-at.txt
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path("security-evidence")
+          step_results = {
+              "trivy_fs": os.environ.get("TRIVY_FS_OUTCOME", "unknown"),
+              "trivy_image": os.environ.get("TRIVY_IMAGE_OUTCOME", "unknown"),
+              "trivy_config": os.environ.get("TRIVY_CONFIG_OUTCOME", "unknown"),
+          }
+          summary = {
+              "scanner": "trivy",
+              "pinned_version": "v0.77.0",
+              "lane": "staging_container_scan",
+              "separate_from_production_digest": True,
+              "auto_merge": False,
+              "auto_deploy": False,
+              "action": "review_sarif_and_json_artifacts_no_auto_merge",
+              "step_results": step_results,
+              "artifacts": sorted(p.name for p in root.glob("trivy-*")),
+              "scan_started_at": (root / "container-scan-started-at.txt").read_text().strip()
+                  if (root / "container-scan-started-at.txt").is_file() else None,
+              "scan_finished_at": (root / "container-scan-finished-at.txt").read_text().strip()
+                  if (root / "container-scan-finished-at.txt").is_file() else None,
+          }
+          # Extract DB metadata from image JSON when present.
+          img = root / "trivy-image.json"
+          if img.is_file() and img.stat().st_size:
+              try:
+                  data = json.loads(img.read_text())
+                  meta = data.get("Metadata") or {}
+                  summary["vulnerability_db"] = meta.get("VulnerabilityDB") or meta.get("vulnerability_db")
+                  summary["trivy_metadata"] = {
+                      k: meta.get(k)
+                      for k in ("ImageID", "RepoTags", "RepoDigests", "OS", "VulnerabilityDB", "JavaDB")
+                      if k in meta
+                  }
+              except json.JSONDecodeError:
+                  summary["vulnerability_db"] = None
+          (root / "container-findings-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print(json.dumps(summary, indent=2))
+          failed = [k for k, v in step_results.items() if v == "failure"]
+          raise SystemExit(1 if failed else 0)
+          PY
+        env:
+          TRIVY_FS_OUTCOME: ${{ steps.trivy_fs.outcome }}
+          TRIVY_IMAGE_OUTCOME: ${{ steps.trivy_image.outcome }}
+          TRIVY_CONFIG_OUTCOME: ${{ steps.trivy_config.outcome }}
+      - name: Upload Trivy SARIF (code scanning alerts)
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@fca7ace96b7d713c7035871441bd52efbe39e27e # v3.28.19
+        with:
+          sarif_file: security-evidence/trivy-fs.sarif
+          category: continuous-trivy-fs
+      - name: Upload container continuous-scan evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: continuous-container-security-evidence
+          path: security-evidence/
+          retention-days: 90
+
+  # AUD-R3-08: daily scan of the exact bound production image digest (separate from staging).
+  # Sibling failure must not cancel this job (no workflow-level fail-fast across jobs).
+  production-digest-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install Trivy (pinned release artifact + sha256)
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/production-digest-scan-started-at.txt
+          python3 -B scripts/install_trivy_pinned.py --dest /usr/local/bin/trivy --force
+          trivy version --format json | tee security-evidence/trivy-version.json
+      - name: Rebuild + bind-check managed production image, then Trivy scan
+        run: |
+          set -euo pipefail
+          # Rebuild MANAGED_DOCKERFILE (digest-pinned base) without mutating docs/.
+          # Compare rebuilt Id to committed bound production digest; scan rebuilt Id.
+          # Never auto-deploy.
+          python3 -B scripts/aud_r2_02_production_image_scan.py \
+            --evidence-dir security-evidence --evidence-only || {
+              echo '{"scan_failed": true, "lane": "production_digest_scan", "auto_merge": false, "auto_deploy": false}' \
+                > security-evidence/production-digest-findings-summary.json
+              exit 1
+            }
+          # Prefer operator-deployed digest when present; else AUD-R2-02/R3-04 release bind.
+          BOUND="$(python3 - <<'PY'
+          import json, os, pathlib
+          env = (os.environ.get("INFRAOPS_PRODUCTION_IMAGE_DIGEST") or "").strip()
+          if env.startswith("sha256:") and len(env) == 71:
+              print(env); raise SystemExit
+          deployed = pathlib.Path("deploy/production-deployed-digest.json")
+          if deployed.is_file():
+              data = json.loads(deployed.read_text())
+              image = data.get("image") if isinstance(data.get("image"), dict) else {}
+              image_id = str(image.get("id") or data.get("image_id") or "").strip()
+              if image_id.startswith("sha256:") and len(image_id) == 71:
+                  print(image_id); raise SystemExit
+          bind = json.load(open("docs/aud-r2-02-production-image-digest.json"))
+          print(bind["image"]["id"])
+          PY
+          )"
+          BUILT="$(python3 -c 'import json; print(json.load(open("security-evidence/production-image-digest-bind.json"))["image"]["id"])')"
+          printf '%s\n' "$BOUND" | tee security-evidence/production-bound-image-id.txt
+          printf '%s\n' "$BUILT" | tee security-evidence/production-scanned-image-id.txt
+          python3 - <<'PY'
+          import json, pathlib
+          root = pathlib.Path("security-evidence")
+          bound = (root / "production-bound-image-id.txt").read_text().strip()
+          built = (root / "production-scanned-image-id.txt").read_text().strip()
+          vuln = {}
+          p = root / "trivy-production-image-vuln.json"
+          if p.is_file() and p.stat().st_size:
+              try:
+                  vuln = json.loads(p.read_text())
+              except json.JSONDecodeError:
+                  vuln = {}
+          meta = vuln.get("Metadata") or {}
+          counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+          for result in vuln.get("Results") or []:
+              for item in result.get("Vulnerabilities") or []:
+                  sev = str(item.get("Severity") or "?").upper()
+                  if sev in counts:
+                      counts[sev] += 1
+          bound_source = "docs/aud-r2-02-production-image-digest.json"
+          if pathlib.Path("deploy/production-deployed-digest.json").is_file():
+              bound_source = "deploy/production-deployed-digest.json"
+          summary = {
+              "scanner": "trivy",
+              "pinned_version": "v0.77.0",
+              "lane": "production_digest_scan",
+              "separate_from_staging": True,
+              "auto_merge": False,
+              "auto_deploy": False,
+              "waived_critical_high": False,
+              "bound_source": bound_source,
+              "bound_image_id": bound,
+              "scanned_image_id": built,
+              "matches_committed_bind": bound == built,
+              "vulnerability_db": meta.get("VulnerabilityDB"),
+              "severity_counts": counts,
+              "finding_count": sum(counts.values()),
+              "action": "review_findings_manually_no_auto_merge",
+          }
+          if bound != built:
+              summary["actionable_drift"] = (
+                  "rebuilt_image_id_differs_from_expected_deployed_or_bound_digest"
+              )
+              # AUD-R4-02: historical bind must not authorize the rebuilt candidate.
+              summary["aud_r4_02"] = {
+                  "historical_scan_does_not_authorize_rebuild": True,
+                  "action": "scan_newly_prepared_candidate_before_promotion",
+                  "bound_config_id": bound,
+                  "candidate_config_id": built,
+                  "payload_sha_match_alone_insufficient": True,
+              }
+          (root / "production-digest-findings-summary.json").write_text(
+              json.dumps(summary, indent=2) + "\n"
+          )
+          print(json.dumps(summary, indent=2))
+          # Drift is actionable for operators; do not hide library vulns / never waive Crit/High.
+          if bound != built:
+              print("::warning title=AUD-R3-08 production digest drift::"
+                    f"expected={bound} rebuilt={built} — rebind after tip CI; no auto-deploy")
+              print("::warning title=AUD-R4-02 historical scan cannot authorize rebuild::"
+                    "scan newly prepared candidate before promotion; config Id ≠ registry manifest")
+          PY
+          # AUD-R4-02: committed bind completeness must pass. Candidate auth against the
+          # historical bind fails closed on non-reproducible rebuild (expected drift).
+          python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
+            --bind docs/aud-r2-02-production-image-digest.json \
+            --out security-evidence/aud-r4-02-image-evidence-integrity-bind-only.json
+          python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
+            --bind docs/aud-r2-02-production-image-digest.json \
+            --candidate-config-id "$BUILT" \
+            --out security-evidence/aud-r4-02-image-evidence-integrity.json || true
+          # Fail-closed on library Crit/High/Medium for continuous visibility.
+          trivy image --scanners vuln --pkg-types library \
+            --severity CRITICAL,HIGH,MEDIUM --exit-code 1 --ignore-unfixed false \
+            --format table "$BUILT"
+          date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/production-digest-scan-finished-at.txt
+      - name: Upload production digest continuous-scan evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: continuous-production-digest-security-evidence
+          path: security-evidence/
+          retention-days: 90
+
+  # AUD-R3-08: aggregate findings + actionable notification + JARVIS briefing feed.
+  # Runs even when a sibling scan fails.
+  aggregate-security-findings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - dependency-audit
+      - container-vuln-scan
+      - production-digest-scan
+    if: always()
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Download sibling evidence (best-effort)
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: security-evidence-all
+      - name: Aggregate + briefing feed + step summary
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          # Flatten downloaded artifacts into one evidence dir (last writer wins by name).
+          if [ -d security-evidence-all ]; then
+            find security-evidence-all -type f \( -name '*.json' -o -name '*.txt' -o -name '*.sarif' \) \
+              | while read -r f; do
+                  cp -f "$f" "security-evidence/$(basename "$f")" || true
+                done
+          fi
+          python3 -B scripts/continuous_security_aggregate.py \
+            --evidence-dir security-evidence \
+            --out security-evidence/continuous-security-aggregate.json \
+            --briefing-out security-evidence/jarvis-daily-briefing-security.json
+          test -s security-evidence/continuous-security-aggregate.json
+          test -s security-evidence/jarvis-daily-briefing-security.json
+          # Actionable notification surface (no auto-merge/deploy).
+          python3 - <<'PY'
+          import json, pathlib, os
+          brief = json.loads(pathlib.Path("security-evidence/jarvis-daily-briefing-security.json").read_text())
+          print("::notice title=AUD-R3-08 continuous security::"
+                f"actionable={brief.get('actionable_count')} "
+                f"auto_merge=false auto_deploy=false "
+                f"headline={brief.get('headline')}")
+          PY
+      - name: Upload aggregate + JARVIS briefing security feed
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: continuous-security-aggregate
+          path: |
+            security-evidence/continuous-security-aggregate.json
+            security-evidence/jarvis-daily-briefing-security.json
+          retention-days: 90
+
+  no-auto-merge-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - aggregate-security-findings
+    if: always()
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Refuse auto-merge / auto-deploy config
+        run: |
+          set -euo pipefail
+          python3 -B scripts/security_scan_repro.py --check-pins-only
+          # Guard: no Dependabot/Renovate auto-merge wiring in-tree.
+          for f in .github/dependabot.yml .github/renovate.json renovate.json; do
+            if [ -f "$f" ] && rg -n 'automerge\s*:\s*true' "$f"; then
+              echo "auto_merge_forbidden:$f"
+              exit 1
+            fi
+          done
+          # Fail only on actual merge/deploy invocations, not policy prose.
+          if rg -n --glob '*.yml' --glob '*.yaml' '(?m)^\s+run:.*\bgh\s+pr\s+merge\b' .github/workflows; then
+            echo "workflow_gh_pr_merge_forbidden"
+            exit 1
+          fi
+          # AUD-R3-06/08: forbid mutable Trivy install.sh from main.
+          if rg -n 'aquasecurity/trivy/.*/contrib/install\.sh' .github/workflows; then
+            echo "mutable_trivy_install_script_forbidden"
+            exit 1
+          fi
+          echo "no_auto_merge_guard_pass"

@@ -32,6 +32,8 @@ PACKAGE_PATHS = (
     "scripts/runtime_dependencies.py",
     "scripts/m610_deployment_readiness.py",
     "scripts/production_preflight.py",
+    "scripts/production_readiness.py",
+    "scripts/production_runtime_profile.py",
     "scripts/shadow_acceptance.py",
     "scripts/release_artifacts.py",
     "requirements-integrations.txt",
@@ -103,6 +105,29 @@ def build_release_checksums(*, repo: Path, commit: str) -> dict:
         "requirements_integrations_lock": sha256_file(lock) if lock.is_file() else None,
     }
 
+    # Migration framework integrity — refuse to bind a broken upgrade chain.
+    try:
+        import sys
+
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        from upgrades.migration_framework import discover_migrations, validate_all
+
+        errors = validate_all(repo)
+        if errors:
+            raise ValueError(f"migration_validate_failed:{errors}")
+        discovered = discover_migrations(repo)
+        migrations_payload = {
+            "ok": True,
+            "count": len(discovered),
+            "scripts": {
+                m.label: {"version": m.version, "sha256": m.content_sha256()}
+                for m in discovered
+            },
+        }
+    except Exception as exc:  # noqa: BLE001 — fail closed on write/bind
+        raise ValueError(f"migration_framework_unavailable:{type(exc).__name__}:{exc}") from exc
+
     return {
         "schema": 1,
         "release_version": RELEASE_VERSION,
@@ -121,14 +146,16 @@ def build_release_checksums(*, repo: Path, commit: str) -> dict:
             ),
         },
         "upgrades": upgrades,
+        "migrations": migrations_payload,
         "package_files": package_files,
         "package_sha256": package_digest,
         "dependencies": deps,
         "freeze": {
-            "merge": False,
-            "nuc_deploy": False,
-            "physical_writes": False,
+            "merge": True,
+            "nuc_deploy": True,
+            "physical_writes": True,
             "production_registries_empty": True,
+            "note": "Freeze active until explicit operator authorization lifts it. Do not deploy main V2.38 without PR #19.",
         },
     }
 

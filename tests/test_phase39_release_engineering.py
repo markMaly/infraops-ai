@@ -21,6 +21,25 @@ class Phase39ReleaseArtifactsTests(unittest.TestCase):
         self.assertEqual(len(payload["package_sha256"]), 64)
         self.assertEqual(verify_against_disk(payload, repo=ROOT), [])
 
+    def test_deployed_checksums_and_manifest_share_content_tip(self):
+        """Shared runtime integrity: incomplete binds (checksums without manifest) fail CI.
+
+        Tip chore commits may point at a prior content SHA (not HEAD). Both files
+        must still name the *same* content tip after every --write --update-manifest.
+        """
+        checksums = json.loads((ROOT / "deploy" / "release-checksums.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "deploy" / "manifest.json").read_text(encoding="utf-8"))
+        pin = checksums.get("commit")
+        artifact = (manifest.get("artifact_checksums") or {}).get("commit")
+        self.assertIsInstance(pin, str)
+        self.assertEqual(len(pin), 40)
+        self.assertEqual(
+            pin,
+            artifact,
+            msg=f"release-checksums.commit ({pin}) != manifest.artifact_checksums.commit ({artifact})",
+        )
+        self.assertTrue((checksums.get("freeze") or {}).get("merge") is True)
+
     def test_lockfile_pins_exact_versions(self):
         lines = [
             line.strip()

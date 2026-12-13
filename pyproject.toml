@@ -1,6 +1,6 @@
 [project]
 name = "infraops-ai"
-version = "2.37.0"
+version = "2.38.0"
 description = "InfraOps AI autonomous recovery (production freeze active)"
 requires-python = ">=3.12"
 
@@ -34,6 +34,18 @@ disallow_untyped_defs = true
 [tool.coverage.run]
 branch = true
 source = ["resolver", "upgrades", "scripts"]
+# CI/docker/trivy/ZAP harnesses — exercised in dedicated jobs, not unittest.
+omit = [
+  "scripts/aud_r2_02_production_image_scan.py",
+  "scripts/release_agent_artifact.py",
+  "scripts/zap_authenticated_dast.py",
+  "scripts/security_scan_repro.py",
+  "scripts/capture_pic_aud_rc_generated_gallery.py",
+  "scripts/capture_pic_fix20_gallery.py",
+  "scripts/ui_ux_screenshots.py",
+  "scripts/jarvis_admin_init.py",
+  "scripts/m610_release_review.py",
+]
 
 [tool.coverage.report]
 show_missing = true

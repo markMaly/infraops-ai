@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "stream": "SEC-15",
+  "pr": 19,
+  "note": "Living Crit/High/Medium/Low register for CI gates. No secret values. Crit/High must be fixed and re-evidenced by production-image Trivy digest (CRITICAL=0 and HIGH=0) — never waived, never cleared by this register alone (AUD-R3-05). Never accepted via medium/low register. Agents must never waive Crit/High (AUD-R2-04/R3-05).",
+  "findings": [
+    {
+      "id": "AUD-R2-02-OS-CRIT-001",
+      "severity": "critical",
+      "title": "Production image OS CRITICAL CVE-2026-60002 openssh-client (required, unfixed)",
+      "status": "fixed",
+      "stream": "AUD-R2-02",
+      "cve": "CVE-2026-60002",
+      "evidence": "docs/aud-r2-02-production-image-digest.json",
+      "remediation": "Operator B+C landed: Paramiko typed transport in isolated recovery executor + agent diagnostics; openssh-client removed from MANAGED image. Trivy CRITICAL=0 (image sha256:102af8e3…; agent 6a600942…). Never reopen via OpenSSH fallback. DEP-02/R3-04 tip digest rebind pending bc-8a0889e5.",
+      "proposed_owner": "Operator / release owner (InfraOps prod image)",
+      "proposed_expires_at": "2026-03-13",
+      "operator_status": "RESOLVED_B_PLUS_C"
+    },
+    {
+      "id": "AUD-R2-02-OS-HIGH-001",
+      "severity": "high",
+      "title": "Production image OS HIGH inventory (47 findings on Debian trixie slim; cleared by Chainguard base)",
+      "status": "fixed",
+      "stream": "AUD-R2-02",
+      "evidence": "docs/aud-r2-02-production-image-digest.json",
+      "remediation": "SEC-15: migrated MANAGED_DOCKERFILE to digest-pinned Chainguard/Wolfi multi-stage (Paramiko 5.1.0 B+C preserved; OpenSSH never reinstalled; no sid mix). Trivy OS CRITICAL=0 HIGH=0 on rebound production image. Never waive; never reopen via Debian slim without re-evidence.",
+      "proposed_owner": "Operator / release owner",
+      "proposed_expires_at": "2026-03-13",
+      "operator_status": "RESOLVED_CHAINGUARD_BASE"
+    },
+    {
+      "id": "SEC15-ML-001",
+      "severity": "low",
+      "title": "Auth audit log is tamper-evident (hash chain) not FIPS HSM-backed",
+      "status": "accepted",
+      "stream": "SEC-13"
+    },
+    {
+      "id": "SEC15-ML-002",
+      "severity": "medium",
+      "title": "Cloudflare Zero Trust live config not mutated by CI",
+      "status": "accepted",
+      "stream": "SEC-14"
+    },
+    {
+      "id": "SEC15-ML-003",
+      "severity": "low",
+      "title": "Multi-user RBAC beyond admin/viewer/machine roles not required for RC",
+      "status": "accepted",
+      "stream": "SEC-14"
+    }
+  ]
+}

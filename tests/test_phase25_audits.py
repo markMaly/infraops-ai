@@ -279,8 +279,9 @@ class Phase25AuditTests(unittest.TestCase):
         self.assertEqual(result["claim_states"]["dns"], "resolved")
         self.assertNotEqual(result["claim_state"], "claimed")
         self.assertTrue(result["duplicate_blocked"])
-        self.assertEqual(result["dns_service_outage"]["mutation"], "stop")
-        self.assertEqual(result["dns_service_restore"]["mutation"], "start")
+        # AUD-RC-01 hermetic DNS peer: drop/resume queries (not process stop/start).
+        self.assertEqual(result["dns_service_outage"]["mutation"], "drop_queries")
+        self.assertEqual(result["dns_service_restore"]["mutation"], "resume_queries")
 
     def test_aud009_memory_never_authorizes(self):
         db = _private_db(self.base, "mem.sqlite")

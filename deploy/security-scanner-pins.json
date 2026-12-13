@@ -1,0 +1,187 @@
+{
+  "schema": 2,
+  "purpose": "AUD-R2-05/06 + AUD-R3-06/08 reproducible security scanner, image, and build-tool pins for PR #19",
+  "policy": {
+    "auto_merge_dependency_updates": false,
+    "auto_deploy_on_scan": false,
+    "mandatory_pr_security_gates": ".github/workflows/m610-security.yml",
+    "continuous_daily_scan": ".github/workflows/continuous-security-scan.yml",
+    "mutable_tags_forbidden_in_release_validation": true,
+    "mutable_remote_install_scripts_forbidden": true,
+    "require_artifact_integrity_verification": true,
+    "record_vulnerability_db_versions": true,
+    "failed_scan_must_not_block_sibling_scans": true,
+    "production_digest_scan_separate_from_staging": true,
+    "jarvis_daily_briefing_security_feed": "security-evidence/jarvis-daily-briefing-security.json"
+  },
+  "update_procedure": {
+    "title": "Deliberate security pin bump (operator-reviewed)",
+    "steps": [
+      "Choose new version/digest from upstream release notes + advisory review.",
+      "Update this file (scanners/images/build_tools) with exact versions, URLs, and sha256 digests.",
+      "Regenerate requirements-build-tools.lock.txt and/or requirements-audit-tools.lock.txt with --require-hashes.",
+      "Update MANAGED_DOCKERFILE / staging Dockerfile / workflow pins to match.",
+      "Rebuild production image, re-run Trivy, rebind docs/aud-r2-02-production-image-digest.json.",
+      "Record VulnerabilityDB UpdatedAt from trivy version/scan JSON in evidence artifacts.",
+      "Never curl|bash mutable install scripts; never auto-merge or auto-deploy the bump."
+    ]
+  },
+  "scanners": {
+    "pip-audit": {
+      "version": "2.10.1",
+      "install": "pip-audit==2.10.1",
+      "lockfile": "requirements-audit-tools.lock.txt"
+    },
+    "cyclonedx-bom": {
+      "version": "9.0.2",
+      "install": "cyclonedx-bom==9.0.2",
+      "cli": "cyclonedx-py",
+      "lockfile": "requirements-audit-tools.lock.txt"
+    },
+    "trivy": {
+      "version": "v0.77.0",
+      "action": "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25",
+      "action_tag": "v0.36.0",
+      "install_script_forbidden": "https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh",
+      "install_helper": "scripts/install_trivy_pinned.py",
+      "linux_amd64_tar": {
+        "filename": "trivy_0.77.0_Linux-64bit.tar.gz",
+        "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+        "checksums_url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt",
+        "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+      }
+    },
+    "gitleaks_action": {
+      "action": "gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7",
+      "action_tag": "v2.3.9"
+    },
+    "semgrep": {
+      "version": "1.110.0",
+      "image": "semgrep/semgrep:1.110.0@sha256:a147965cd455dd773f639b09c53b1428aa2d24f1c3459ca203a8ce84845e8f18"
+    },
+    "zap": {
+      "version": "2.16.1",
+      "image": "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab",
+      "note": "Versioned tag + digest; never use :stable/:weekly mutable tags in release validation"
+    },
+    "codeql_upload_sarif": {
+      "action": "github/codeql-action/upload-sarif@fca7ace96b7d713c7035871441bd52efbe39e27e",
+      "action_tag": "v3.28.19"
+    }
+  },
+  "build_tools": {
+    "lockfile": "requirements-build-tools.lock.txt",
+    "pip": {
+      "version": "26.2.0",
+      "wheel": "pip-26.2-py3-none-any.whl",
+      "sha256": "931c303696af6fa3417112103b1cad26890e5a07eccb5b99783700e33f2b8aad"
+    },
+    "setuptools": {
+      "version": "84.1.0",
+      "wheel": "setuptools-84.1.0-py3-none-any.whl",
+      "sha256": "5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9"
+    },
+    "wheel": {
+      "version": "0.48.0",
+      "wheel": "wheel-0.48.0-py3-none-any.whl",
+      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab",
+      "clears": ["CVE-2026-24049", "GHSA-8rrh-rw8j-w5fx"],
+      "note": "Bumped from 0.45.1 (HIGH) to match R3-04 clean production image wheel 0.48.0"
+    },
+    "packaging": {
+      "version": "26.4",
+      "wheel": "packaging-26.4-py3-none-any.whl",
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "note": "Transitive of wheel==0.48.0; required for --require-hashes lock closure"
+    }
+  },
+  "images": {
+    "chainguard_python": {
+      "ref": "cgr.dev/chainguard/python@sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d",
+      "tag": "latest",
+      "digest": "sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d",
+      "role": "production_managed_runtime",
+      "clears": ["SEC-15 OS HIGH on Debian trixie slim"],
+      "used_by": [
+        "scripts.runtime_dependencies.MANAGED_DOCKERFILE"
+      ],
+      "note": "SEC-15 winner; Paramiko B+C; no OpenSSH; USER 10001"
+    },
+    "chainguard_python_dev": {
+      "ref": "cgr.dev/chainguard/python@sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547",
+      "tag": "latest-dev",
+      "digest": "sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547",
+      "role": "production_managed_builder",
+      "used_by": [
+        "scripts.runtime_dependencies.MANAGED_DOCKERFILE"
+      ]
+    },
+    "python_slim": {
+      "ref": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+      "tag": "3.12-slim",
+      "digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+      "role": "historical_allowlist_and_staging",
+      "used_by": [
+        "scripts.runtime_dependencies historical allowlist",
+        "staging/Dockerfile.agent",
+        "staging/docker-compose.yml"
+      ]
+    },
+    "curl": {
+      "ref": "curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b",
+      "tag": "8.10.1",
+      "digest": "sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b"
+    },
+    "prometheus": {
+      "ref": "prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94",
+      "tag": "v2.54.1",
+      "digest": "sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94"
+    },
+    "grafana": {
+      "ref": "grafana/grafana:11.2.0@sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f",
+      "tag": "11.2.0",
+      "digest": "sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f"
+    },
+    "coredns": {
+      "ref": "coredns/coredns:1.11.3@sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e",
+      "tag": "1.11.3",
+      "digest": "sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e"
+    },
+    "wiremock": {
+      "ref": "wiremock/wiremock:3.9.1@sha256:8fe02bc3f9b63deb1454d41750dbaf081adf4b3e8c74fd8e31f790bee5647b88",
+      "tag": "3.9.1",
+      "digest": "sha256:8fe02bc3f9b63deb1454d41750dbaf081adf4b3e8c74fd8e31f790bee5647b88"
+    },
+    "nginx": {
+      "ref": "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+      "tag": "1.27-alpine",
+      "digest": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
+    },
+    "node_exporter": {
+      "ref": "prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706",
+      "tag": "v1.8.2",
+      "digest": "sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706"
+    }
+  },
+  "actions": {
+    "checkout": "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+    "setup_python": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+    "upload_artifact": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "download_artifact": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
+  },
+  "vulnerability_db_recording": {
+    "trivy_artifacts": [
+      "security-evidence/trivy-version.json",
+      "security-evidence/trivy-repro.json",
+      "security-evidence/scan-repro-metadata.json"
+    ],
+    "fields": [
+      "VulnerabilityDB.UpdatedAt",
+      "VulnerabilityDB.Version",
+      "JavaDB"
+    ],
+    "note": "Live UpdatedAt values come from each CI/run; do not invent offline."
+  },
+  "pin_recorded_at": "2026-12-13T14:40:00Z",
+  "pin_timezone_note": "Europe/Bratislava (UTC+1) at authoring"
+}

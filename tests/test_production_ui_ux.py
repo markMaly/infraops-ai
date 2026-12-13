@@ -14,16 +14,12 @@ MODULES_CSS = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="
 
 class ProductionUiUxTests(unittest.TestCase):
     def test_primary_workspaces_present(self):
-        for label in (
-            "Overview",
-            "Infrastructure",
-            "Incidents",
-            "JARVIS AI",
-            "Automations",
-            "Integrations",
-            "Deployment",
-            "Settings",
-        ):
+        for label in ("Domov", "Infra", "Opravy", "JARVIS", "Viac"):
+            self.assertIn(label, UI)
+        for label in ("Automatic Recovery", "Integrations", "Deployment", "Settings"):
+            self.assertIn(label, UI)
+        # Legacy contract strings still embedded for palette / aliases.
+        for label in ("Overview", "Incidents", "JARVIS AI", "Automations", "Infrastructure"):
             self.assertIn(label, UI)
 
     def test_mobile_and_desktop_nav_contracts(self):
@@ -114,6 +110,47 @@ class ProductionUiUxTests(unittest.TestCase):
         self.assertIn("device-card", MODULES_CSS)
         self.assertIn("/* __UX_OVERHAUL_JS__ */", UI)
         self.assertIn("/* __UX_OVERHAUL_CSS__ */", UI)
+        self.assertIn("/* __UX_OVERHAUL_JS_END__ */", UI)
+        self.assertIn("/* __UX_OVERHAUL_CSS_END__ */", UI)
+
+    def test_build_ui_markers_embed_module_bodies(self):
+        """R2: index.html overhaul block must match modules; build_ui is sole sync path."""
+        def _between(text: str, start: str, end: str) -> str:
+            _, rest = text.split(start, 1)
+            body, _ = rest.split(end, 1)
+            return body
+
+        # Re-read after possible prior build_ui mutations in this process.
+        ui = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        modules_js = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+        modules_css = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
+        embedded_js = _between(ui, "/* __UX_OVERHAUL_JS__ */", "/* __UX_OVERHAUL_JS_END__ */")
+        embedded_css = _between(ui, "/* __UX_OVERHAUL_CSS__ */", "/* __UX_OVERHAUL_CSS_END__ */")
+        self.assertEqual(embedded_js.strip(), modules_js.strip())
+        self.assertEqual(embedded_css.strip(), modules_css.strip())
+        self.assertIn("/* __UX_SEARCH_REBIND__ */", ui)
+        self.assertIn("/* __UX_SEARCH_REBIND_END__ */", ui)
+        self.assertIn("dataset.bound='1'", embedded_js)
+        self.assertIn("const PRIMARY_NAV=SIDEBAR_NAV;", ui)
+        # R8: legacy boot must not stack page-only search on overhaul enhanceSearch.
+        self.assertIn("if(!window.__jarvisChromeEnhanced)", ui)
+
+    def test_build_ui_roundtrip_is_idempotent(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "build_ui", ROOT / "scripts" / "build_ui.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # Stabilize once, then assert a second rebuild is byte-identical (R2).
+        mod.build()
+        once = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        mod.build()
+        twice = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(once, twice)
+        self.assertEqual(once.count("/* __UX_OVERHAUL_JS__ */"), 1)
+        self.assertEqual(once.count("/* __UX_OVERHAUL_CSS__ */"), 1)
 
     def test_settings_categories(self):
         for section in (

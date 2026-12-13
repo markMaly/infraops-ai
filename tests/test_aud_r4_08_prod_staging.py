@@ -1,0 +1,332 @@
+"""AUD-R4-08 / AUD-R5-03: Debian staging kept; prod-equivalent accept + fail diagnostics."""
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+
+
+def _exact_from_bind() -> tuple[str, str, str]:
+    """Authoritative Exact promote digests from the validated release bind."""
+    bind = json.loads(BIND_PATH.read_text(encoding="utf-8"))
+    image_id = str((bind.get("image") or {}).get("id") or "")
+    inputs = bind.get("build_inputs") or {}
+    agent = str(inputs.get("app_py_sha256") or "")
+    executor = str(inputs.get("executor_sha256") or "")
+    if not image_id.startswith("sha256:") or len(agent) != 64 or len(executor) != 64:
+        raise AssertionError(f"invalid_exact_bind:{image_id!r}:{agent!r}:{executor!r}")
+    return image_id, agent, executor
+
+
+# Isolated historical / synthetic fixtures — must NOT drive live Exact acceptance.
+HISTORICAL_SUPERSEDED_IMAGE = (
+    "sha256:3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc"
+)
+FIXTURE_AGENT = "a" * 64
+FIXTURE_EXECUTOR = "b" * 64
+
+
+class AudR408ProdStagingTests(unittest.TestCase):
+    def test_debian_staging_dockerfile_preserved(self):
+        text = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
+        self.assertIn("python:3.12-slim@", text)
+        self.assertIn("AUD-R4-08", text)
+        self.assertIn("USER 10001:10001", text)
+        self.assertNotIn("cgr.dev/chainguard", text)
+
+    def test_managed_recipe_is_chainguard(self):
+        text = (ROOT / "scripts" / "runtime_dependencies.py").read_text(encoding="utf-8")
+        self.assertIn("CHAINGUARD_PYTHON_IMAGE", text)
+        self.assertIn("cgr.dev/chainguard/python@", text)
+        self.assertIn("MANAGED_DOCKERFILE", text)
+
+    def test_accept_script_and_authoritative_digest(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        exact_id, _, _ = _exact_from_bind()
+        script = ROOT / "scripts" / "aud_r4_08_prod_staging_accept.py"
+        self.assertTrue(script.is_file())
+        text = script.read_text(encoding="utf-8")
+        self.assertEqual(accept.EXPECTED_IMAGE_ID, exact_id)
+        self.assertIn(exact_id.removeprefix("sha256:"), text)
+        self.assertNotIn(HISTORICAL_SUPERSEDED_IMAGE.removeprefix("sha256:"), text)
+        self.assertIn("tip_rebind", text)
+        self.assertIn("INFRAOPS_REQUIRE_AUD_R4_08_CI", text)
+        self.assertIn("AUD-R5-03", text)
+        self.assertIn("_failure_report", text)
+        self.assertIn("accept_marked_successful", text)
+
+    def test_digest_bind_matches_expected_payload(self):
+        exact_id, exact_agent, exact_executor = _exact_from_bind()
+        bind = json.loads(BIND_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(bind.get("image", {}).get("id"), exact_id)
+        self.assertEqual(
+            exact_id,
+            "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+        )
+        inputs = bind.get("build_inputs") or {}
+        self.assertEqual(inputs.get("app_py_sha256"), exact_agent)
+        self.assertEqual(
+            exact_agent,
+            "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a",
+        )
+        self.assertEqual(inputs.get("executor_sha256"), exact_executor)
+        self.assertEqual(
+            exact_executor,
+            "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+        )
+
+    def test_ci_job_wired(self):
+        text = (ROOT / ".github" / "workflows" / "staging-acceptance.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("prod-equivalent-accept:", text)
+        self.assertIn("aud_r4_08_prod_staging_accept.py", text)
+        self.assertIn("INFRAOPS_REQUIRE_AUD_R4_08_CI", text)
+        self.assertIn("if-no-files-found: error", text)
+        self.assertIn("AUD-R5-03", text)
+        self.assertIn("AUD-R6-05", text)
+        self.assertIn("--synthesize-ci-fallback", text)
+        self.assertIn("--record-ci-stage checkout", text)
+        self.assertIn("--record-ci-stage python_setup", text)
+        self.assertIn("--record-ci-stage dependency_install", text)
+        self.assertIn("Ensure accept diagnostics present", text)
+        self.assertNotIn("evidence_json_missing_after_accept_ci_fallback", text)
+        # Debian staging compose job remains (separate from prod-equivalent).
+        self.assertIn("\n  staging:\n", text)
+        self.assertIn("staging/docker-compose.yml", text)
+        self.assertIn("docker compose -f staging/docker-compose.yml build", text)
+
+    def test_sec_1012_includes_aud_r4_08(self):
+        from scripts import sec_1012_contracts as contracts
+
+        result = contracts.review()
+        self.assertEqual(result["status"], "PASS", msg=result.get("findings"))
+        codes = contracts.check_aud_r4_08_prod_staging()
+        self.assertEqual(codes, [])
+
+    def test_failure_report_always_writes_json_and_never_pass(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            stages = accept.StageTracker()
+            stages.begin("verify_agent_executor_shas")
+            report = accept._failure_report(
+                evidence_dir=evidence_dir,
+                stages=stages,
+                root_cause="agent_sha_drift:generated=aaa bind=bbb",
+                failed_stage="verify_agent_executor_shas",
+                tip_sha="deadbeef" * 5,
+                expected_image_id=HISTORICAL_SUPERSEDED_IMAGE,
+                actual_image_id="",
+                expected_agent_sha256=FIXTURE_AGENT,
+                actual_agent_sha256="c" * 64,
+                expected_executor_sha256=FIXTURE_EXECUTOR,
+                actual_executor_sha256=FIXTURE_EXECUTOR,
+                build_fingerprints={"dockerfile_sha256": "d" * 64},
+                redacted_logs="Authorization: Bearer super-secret-token-value-here",
+            )
+            path = evidence_dir / accept.EVIDENCE_NAME
+            self.assertTrue(path.is_file())
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["status"], "FAIL")
+            self.assertEqual(report["status"], "FAIL")
+            self.assertFalse(loaded["accept_marked_successful"])
+            self.assertEqual(loaded["failed_stage"], "verify_agent_executor_shas")
+            self.assertIn("agent_sha_drift", loaded["root_cause"])
+            self.assertEqual(loaded["expected_image_id"], HISTORICAL_SUPERSEDED_IMAGE)
+            self.assertEqual(loaded["expected_agent_sha256"], FIXTURE_AGENT)
+            self.assertEqual(loaded["actual_agent_sha256"], "c" * 64)
+            self.assertIn("dockerfile_sha256", loaded["build_fingerprints"])
+            self.assertEqual(loaded["checkout_sha"], "deadbeef" * 5)
+            self.assertGreaterEqual(loaded["failed_count"], 1)
+            self.assertGreaterEqual(loaded["skipped_count"], 1)
+            self.assertNotIn("super-secret-token-value-here", loaded["redacted_logs"])
+            log_path = evidence_dir / accept.LOG_NAME
+            self.assertTrue(log_path.is_file())
+
+    def test_write_evidence_demotes_pass_when_stages_failed(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            stages = accept.StageTracker()
+            stages.begin("probe_image_runtime")
+            stages.fail(note="euid_not_10001")
+            stages.skip_remaining()
+            bad = {
+                "audit": "AUD-R4-08",
+                "status": "PASS",
+                "stages": stages.as_dict(),
+                "accept_marked_successful": True,
+            }
+            accept._write_evidence(evidence_dir, bad)
+            loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(loaded["status"], "FAIL")
+
+    def test_agent_sha_drift_publishes_fail_evidence(self):
+        import sys
+
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        exact_id, exact_agent, exact_executor = _exact_from_bind()
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            fake_release = {
+                "agent": b"fake-agent",
+                "agent_sha256": "1" * 64,
+                "executor_sha256": exact_executor,
+            }
+            mod = mock.MagicMock()
+            mod.generate_release_agent_v238.return_value = fake_release
+            with mock.patch.dict(sys.modules, {"release_agent_artifact": mod}):
+                with mock.patch.object(
+                    accept,
+                    "_assert_debian_staging_preserved",
+                    return_value={"debian_staging_preserved": True},
+                ):
+                    with mock.patch.object(accept, "_git_checkout_sha", return_value="c" * 40):
+                        with mock.patch.object(
+                            accept,
+                            "_load_bind",
+                            return_value={
+                                "image": {"id": exact_id},
+                                "build_inputs": {
+                                    "app_py_sha256": exact_agent,
+                                    "executor_sha256": exact_executor,
+                                    "dockerfile_sha256": "d" * 64,
+                                    "requirements_sha256": "e" * 64,
+                                    "release_content_sha256": "f" * 64,
+                                },
+                                "tip_sha": "c" * 40,
+                            },
+                        ):
+                            report = accept.run_acceptance(
+                                evidence_dir=evidence_dir, allow_tip_rebind=True
+                            )
+            self.assertEqual(report["status"], "FAIL")
+            self.assertFalse(report["accept_marked_successful"])
+            self.assertEqual(report["failed_stage"], "verify_agent_executor_shas")
+            self.assertIn("agent_sha_drift", report["root_cause"])
+            loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(loaded["status"], "FAIL")
+            self.assertEqual(loaded["expected_agent_sha256"], exact_agent)
+            self.assertEqual(loaded["actual_agent_sha256"], "1" * 64)
+            self.assertGreaterEqual(loaded["executed_count"], 1)
+            self.assertGreaterEqual(loaded["failed_count"], 1)
+            self.assertGreaterEqual(loaded["skipped_count"], 1)
+
+    def test_progress_heartbeat_names_running_stage(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            stages = accept.StageTracker(progress_path=evidence_dir / accept.PROGRESS_NAME)
+            stages.begin("generate_release_agent")
+            progress = json.loads((evidence_dir / accept.PROGRESS_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(progress["current"], "generate_release_agent")
+            self.assertEqual(progress["status"]["generate_release_agent"], "running")
+
+    def test_synthesize_uses_progress_not_write_evidence(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            stages = accept.StageTracker(progress_path=evidence_dir / accept.PROGRESS_NAME)
+            stages.begin("build_managed_image")
+            report = accept.synthesize_ci_fallback(evidence_dir)
+            self.assertEqual(report["status"], "FAIL")
+            self.assertEqual(report["failed_stage"], "build_managed_image")
+            self.assertEqual(report["ci_stage_bucket"], "docker_build")
+            self.assertIn("harness_aborted_during:build_managed_image", report["root_cause"])
+            self.assertNotEqual(report["failed_stage"], "write_evidence")
+
+    def test_synthesize_preserves_existing_agent_sha_drift(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            prior = {
+                "status": "FAIL",
+                "failed_stage": "verify_agent_executor_shas",
+                "root_cause": "agent_sha_drift:generated=aaa bind=bbb",
+                "accept_marked_successful": False,
+                "checkout_sha": "c" * 40,
+            }
+            (evidence_dir / accept.EVIDENCE_NAME).write_text(
+                json.dumps(prior) + "\n", encoding="utf-8"
+            )
+            (evidence_dir / accept.PROGRESS_NAME).write_text(
+                json.dumps({"current": "write_evidence", "status": {"write_evidence": "running"}}),
+                encoding="utf-8",
+            )
+            report = accept.synthesize_ci_fallback(
+                evidence_dir,
+                step_outcomes={"checkout": "success", "python_setup": "success"},
+            )
+            self.assertEqual(report["failed_stage"], "verify_agent_executor_shas")
+            self.assertIn("agent_sha_drift", report["root_cause"])
+            self.assertTrue(report.get("primary_failure_preserved"))
+
+    def test_pre_harness_checkout_failure_wins(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            report = accept.synthesize_ci_fallback(
+                evidence_dir,
+                step_outcomes={
+                    "checkout": "failure",
+                    "python_setup": "skipped",
+                    "dependency_install": "skipped",
+                },
+                checkout_sha="d" * 40,
+            )
+            self.assertEqual(report["failed_stage"], "checkout")
+            self.assertEqual(report["ci_stage_bucket"], "checkout")
+            self.assertEqual(report["root_cause"], "ci_step_failed:checkout")
+            loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(loaded["failed_stage"], "checkout")
+
+    def test_record_ci_stage_does_not_overwrite_earlier_failure(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            accept.record_ci_stage(evidence_dir, "checkout", "failure", checkout_sha="e" * 40)
+            later = accept.record_ci_stage(evidence_dir, "python_setup", "failure")
+            self.assertEqual(later["failed_stage"], "checkout")
+            loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(loaded["failed_stage"], "checkout")
+
+    def test_synthesize_leaves_pass_untouched(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_dir = pathlib.Path(tmp)
+            prior = {"status": "PASS", "accept_marked_successful": True, "failed_stage": None}
+            (evidence_dir / accept.EVIDENCE_NAME).write_text(json.dumps(prior) + "\n", encoding="utf-8")
+            report = accept.synthesize_ci_fallback(evidence_dir)
+            self.assertEqual(report["status"], "PASS")
+            loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(loaded["status"], "PASS")
+
+    def test_infer_artifact_generation_from_progress(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        stage, cause = accept.infer_primary_failure(
+            progress={"current": "generate_release_agent", "status": {"generate_release_agent": "running"}},
+        )
+        self.assertEqual(stage, "generate_release_agent")
+        self.assertEqual(accept.ci_stage_bucket(stage), "artifact_generation")
+        self.assertIn("generate_release_agent", cause)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,6 +23,30 @@ class OrchestrationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             settle_recovery_reservation(db,"one",1,"escalated",200)
         self.assertEqual(self.reserve("two","b"*64),"quarantined")
+
+    def test_verified_ack_releases_on_escalate_supersession(self):
+        """Recurrence: clean awaiting_executor_ack must release on escalate/supersede."""
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO resolver_outcomes VALUES ('one',1,'verified_repair',?)",("a"*64,))
+            settle_recovery_reservation(db,"one",1,"resolved",200)
+            self.assertEqual(db.execute("SELECT state FROM recovery_reservations").fetchone()[0],"awaiting_executor_ack")
+            settle_recovery_reservation(db,"one",1,"escalated",210)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],0)
+            self.assertEqual(
+                db.execute("SELECT state FROM recovery_reservation_history ORDER BY seq DESC LIMIT 1").fetchone()[0],
+                "released_superseded",
+            )
+        self.assertEqual(self.reserve("two","b"*64),"claimed")
+
+    def test_completed_reservation_releases_on_escalate_supersession(self):
+        """Production claim path leaves state=completed; supersession must still free target."""
+        self.reserve()
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE recovery_reservations SET state='completed'")
+            settle_recovery_reservation(db,"one",1,"escalated",210)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_reservations").fetchone()[0],0)
+        self.assertEqual(self.reserve("two","b"*64),"claimed")
     def test_release_requires_verified_outcome(self):
         self.reserve()
         with sqlite3.connect(self.db) as db:

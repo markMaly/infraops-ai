@@ -249,16 +249,34 @@ class IncidentCorrelation:
 		}
 
 
-# Global instance
+# Global instance — legacy/low-level only.
+# API / UI / explanations MUST use
+# resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents
+# (request-local engine). Do not grow new HTTP callers on this singleton (R3).
 _correlation_engine = IncidentCorrelation()
 
 def correlation_engine() -> IncidentCorrelation:
-	"""Get the global incident correlation engine."""
+	"""Legacy process-global engine (tests / internal helpers only).
+
+	Deprecated for API surfaces — prefer correlate_open_incidents façade.
+	"""
+	import warnings
+	warnings.warn(
+		"correlation_engine() is legacy; use incident_correlation_facade.correlate_open_incidents",
+		DeprecationWarning,
+		stacklevel=2,
+	)
 	return _correlation_engine
 
 def find_correlated_incidents(incident_id: str, fingerprint: str, observation: str, 
 							  labels: Dict[str, str]) -> List[Dict[str, Any]]:
-	"""Find incidents correlated with the given incident."""
+	"""Legacy wrapper over the process-global engine (not the API entrypoint)."""
+	import warnings
+	warnings.warn(
+		"find_correlated_incidents() is legacy; use incident_correlation_facade.correlate_open_incidents",
+		DeprecationWarning,
+		stacklevel=2,
+	)
 	return _correlation_engine.find_correlations_for_incident(incident_id, fingerprint, observation, labels)
 
 
@@ -284,6 +302,7 @@ def active_incident_hypotheses(database, incident_id, generation, now=None):
             labels=json.loads(event).get('labels',{})
             if not isinstance(labels,dict):
                 continue
+            # Twin of domain.incident_labels.safe_correlation_labels (embed-safe; no package import).
             safe={k:v for k,v in labels.items() if k in ('service','instance','job') and isinstance(v,str) and len(v)<=128}
             key=f'{ident}:{gen}'
             engine.add_incident(key,fp,'',safe,stamp)

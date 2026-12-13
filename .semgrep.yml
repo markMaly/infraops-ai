@@ -1,0 +1,42 @@
+# Minimal Semgrep ruleset for SEC-12 (Python + Docker/Compose hygiene).
+# Findings are fail-closed in CI — do not weaken rules to force green builds.
+rules:
+  - id: infraops.no-hardcoded-aws-key
+    languages: [python, yaml, bash]
+    severity: ERROR
+    message: Possible AWS access key id literal (SEC-10).
+    patterns:
+      - pattern-regex: '\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'
+
+  - id: infraops.no-hardcoded-github-pat
+    languages: [python, yaml, bash]
+    severity: ERROR
+    message: Possible GitHub token literal (SEC-10).
+    patterns:
+      - pattern-regex: '\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b'
+
+  - id: infraops.no-hardcoded-openai-key
+    languages: [python, yaml, bash]
+    severity: ERROR
+    message: Possible OpenAI API key literal (SEC-10).
+    patterns:
+      - pattern-regex: '\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b'
+
+  - id: infraops.no-docker-sock-mount
+    languages: [yaml]
+    severity: ERROR
+    message: Unrestricted Docker control-socket mount is forbidden (SEC-11).
+    # Match bind targets only — not prose mentioning the socket name.
+    patterns:
+      - pattern-regex: '(?i)(/var)?/run/docker\.sock|docker\.sock:'
+    paths:
+      exclude:
+        - .semgrep.yml
+        - .github/workflows/**
+
+  - id: infraops.no-privileged-true
+    languages: [yaml]
+    severity: ERROR
+    message: "Compose privileged true is forbidden (SEC-11)."
+    patterns:
+      - pattern-regex: '(?m)^\s*privileged:\s*true\b'

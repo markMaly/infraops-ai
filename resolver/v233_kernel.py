@@ -321,21 +321,36 @@ class AutonomyGate:
 			}
 		}
 
-	def should_auto_execute(self, runbook: str, artifact: DecisionArtifact, strategy: Dict[str, Any]) -> Tuple[bool, str]:
-		"""
-		Determine if a strategy should execute automatically.
-		Checks: runbook is enabled, confidence >= threshold, Grafana not recovered.
-		Returns (should_auto, reason).
+	def should_auto_execute(self, runbook: str, artifact: DecisionArtifact, strategy: Dict[str, Any],
+							independent_authz: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+		"""SEC-08: model confidence alone never authorizes execution.
+
+		Independent non-model gates (E-Stop clear, enrollment, fencing, policy)
+		must be proven. Confidence remains a necessary soft check only.
 		"""
 		config = self.runbook_config.get(runbook)
 		if not config:
 			return False, f"Runbook {runbook} not in autonomy config"
 		if not config.get('auto_enabled', False):
 			return False, f"Runbook {runbook} not enabled for automatic execution"
+		authz = independent_authz if isinstance(independent_authz, dict) else {}
+		if authz.get('emergency_stop') is not False:
+			return False, "Independent authz: emergency_stop not clear; model confidence is not security authority"
+		if authz.get('enrollment_ok') is not True:
+			return False, "Independent authz: enrollment not proven; model confidence is not security authority"
+		if authz.get('fencing_ok') is not True:
+			return False, "Independent authz: fencing not proven; model confidence is not security authority"
+		if authz.get('policy_allows') is not True:
+			return False, "Independent authz: policy does not allow auto repair; model confidence is not security authority"
+		if config.get('requires_approval') is True and authz.get('operator_approved') is not True:
+			return False, "High-risk / approval-required runbook needs operator approval"
 		if artifact.confidence < config.get('confidence_threshold', 0.7):
 			return False, f"Confidence {artifact.confidence:.2f} below threshold {config.get('confidence_threshold', 0.7)}"
 
-		return True, f"Auto-execution approved: confidence {artifact.confidence:.2f}, strategy {strategy.get('name', '??')}"
+		return True, (
+			f"Independent authz ok; confidence {artifact.confidence:.2f}, "
+			f"strategy {strategy.get('name', '??')}"
+		)
 
 	def set_runbook_config(self, runbook: str, auto_enabled: bool = True, confidence_threshold: float = 0.7, requires_approval: bool = False):
 		"""Configure autonomy settings for a runbook with validation."""

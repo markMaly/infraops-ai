@@ -1,0 +1,19 @@
+# Gitleaks config for InfraOps AI (SEC-12). Reports must never echo secret values.
+title = "infraops-ai"
+
+[allowlist]
+description = "Benign fixtures and documentation placeholders"
+paths = [
+  '''tests/.*''',
+  '''docs/.*''',
+  '''staging/secrets/grafana_admin_password\.txt''',
+  '''staging/wiremock/.*''',
+  '''staging/wiremock-mikrotik/.*''',
+  '''\.gitleaks\.toml''',
+]
+regexes = [
+  '''staging-local-only-change-me''',
+  '''ci-fixture''',
+  '''SUPERSECRETTOKEN''',
+  '''sk-abcdefghijklmnopqrstuv''',
+]

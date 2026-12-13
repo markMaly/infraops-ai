@@ -5,3 +5,7 @@ cryptography==51.0.1
 paramiko==5.1.0
 dnspython==2.9.2
 argon2-cffi==25.1.0
+# BUG-FR-034: RFC SNMPv3 USM authPriv (engine discovery / auth / privacy / replay).
+pysnmp==7.1.36
+pysnmpcrypto==0.1.0
+pyasn1==0.6.5

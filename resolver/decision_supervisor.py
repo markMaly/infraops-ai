@@ -60,17 +60,32 @@ def arbitrate_recommendations(recommendations,policy=None):
             conflicts.append({"type":"resource_ownership_conflict","domain":key[0],"target":key[1],"agents":sorted(x for x in senders if x)})
     ranked=sorted(items,key=lambda i:(PRIORITY.get(i["risk"],4),0 if i["confidence"]=="supported_candidate" else 1,i["target"],i["action"]))
     selected=None
+    selected_source=None
+    # SEC-09: never select write recommendations from model/agent arbitration.
+    # Low-risk *advisory* (non-write) selection remains; writes need independent authz.
     if not emergency_stop and auto_mode in ("safe","full") and ranked:
-        candidate=ranked[0]
-        if candidate["risk"] in ("low","medium") and not any(c["type"] in ("conflicting_recommendations","resource_ownership_conflict","duplicate_recovery_requests") and c.get("target")==candidate["target"] for c in conflicts):
+        for candidate in ranked:
+            if candidate["requires_write"] is True:
+                continue
+            if candidate["risk"] not in ("low","medium"):
+                continue
+            if any(
+                c["type"] in ("conflicting_recommendations","resource_ownership_conflict","duplicate_recovery_requests")
+                and c.get("target")==candidate["target"]
+                for c in conflicts
+            ):
+                continue
             selected={**candidate,"selected":True}
+            selected_source=candidate
+            break
     return {
         "selected":selected,
-        "rejected":[{**i,"selected":False} for i in ranked if selected is None or i is not ranked[0]][:20],
+        "rejected":[{**i,"selected":False} for i in ranked if i is not selected_source][:20],
         "conflicts":conflicts[:20],
         "policy":{"emergency_stop":emergency_stop,"auto_mode":auto_mode},
         "execution_authorized":False,
         "authority":"none",
+        "writes_require_independent_authz":True,
     }
 
 def supervisor_safety_gate(decision):

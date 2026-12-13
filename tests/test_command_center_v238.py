@@ -12,21 +12,25 @@ MODULES_JS = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="ut
 
 class CommandCenterV238Tests(unittest.TestCase):
     def test_command_center_sections_present(self):
+        # UX-FIX-01: primary PIC nav + secondary under Viac (PIC_MORE_LINKS).
+        for label in ("Domov", "Opravy", "Infra", "JARVIS", "Viac"):
+            self.assertIn(label, MODULES_JS)
+            self.assertIn(label, UI)
         for label in (
-            "Overview",
-            "Incidents",
-            "Infrastructure",
-            "Topology",
-            "AI Assistant",
+            "Topológia",
             "Automatic Recovery",
             "Monitoring",
             "Smart Home",
             "Network",
             "Deployment",
             "Settings",
+            "PIC_MORE_LINKS",
+            "pic-shell",
         ):
             self.assertIn(label, MODULES_JS)
-            self.assertIn(label, UI)
+        # Static contract aliases retained for palette / legacy strings.
+        for label in ("Overview", "Incidents", "AI Assistant", "Infrastructure"):
+            self.assertTrue(label in MODULES_JS or label in UI, label)
 
     def test_global_search_palette_mode_stop_themes(self):
         self.assertIn("command-palette", UI)
@@ -70,6 +74,47 @@ class CommandCenterV238Tests(unittest.TestCase):
 
     def test_no_todo_markers(self):
         self.assertIsNone(re.search(r"\bTODO\b|\bFIXME\b", MODULES_JS))
+
+    def test_command_center_pages_are_strict_safe_declarations(self):
+        # ui/index.html enables 'use strict'; undeclared assignments empty #navigation.
+        for name in (
+            "topologyCommandPage",
+            "monitoringCommandPage",
+            "smarthomeCommandPage",
+            "networkCommandPage",
+            "jarvisControlPage",
+            "deploymentPage",
+        ):
+            self.assertIn(f"async function {name}", MODULES_JS)
+            self.assertNotIn(f"{name}=async function {name}", MODULES_JS)
+
+    def test_overview_locked_pic_homepage_consumes_brief_apis(self):
+        # Operator-locked PIC homepage — JI + UX-19 brief APIs stay distinct (no invented overnight wins).
+        for needle in (
+            "pic-home",
+            "Personal Intelligence Center",
+            "JARVIS Intelligence",
+            "Denný briefing",
+            "/homepage-incident-brief",
+            "/daily-briefing",
+            "/unified-infrastructure-context",
+            "/capacity-predictions",
+            "/hybrid-ai",
+            "Infrastructure health",
+            "Capacity forecasts",
+            "JI /daily-briefing",
+            "UX-19 /homepage-incident-brief",
+            "counts_trusted",
+            "nuly ≠ healthy all-clear",
+        ):
+            self.assertIn(needle, MODULES_JS)
+
+    def test_guided_integration_wizard_and_incident_explanations(self):
+        self.assertIn("Guided integration setup", MODULES_JS)
+        self.assertIn("connectionStatusLabel", MODULES_JS)
+        self.assertIn("explainIncidentClaims", MODULES_JS)
+        self.assertIn("Why JARVIS decided this", MODULES_JS)
+        self.assertIn("Test connection", MODULES_JS)
 
 
 if __name__ == "__main__":
