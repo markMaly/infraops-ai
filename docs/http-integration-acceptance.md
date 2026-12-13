@@ -11,10 +11,13 @@ Grafana events currently enter the resolver through normalized JSON files in /da
 | Persist batch | `write_inbox_batch` → JSON file only |
 | Execute | existing `resolver_ingest` → `incident_worker` |
 | In-runtime webhook | `POST /grafana-webhook` (alias `/grafana-alertmanager-webhook`) **before** CSRF/admin gate |
-| Auth | `Authorization: Bearer <INFRAOPS_GRAFANA_WEBHOOK_TOKEN>` (≥32 chars) |
-| Handler | `accept_grafana_webhook` → same normalize → inbox batch |
+| Auth | `Authorization: Bearer <INFRAOPS_GRAFANA_WEBHOOK_TOKEN>` (≥32, ≠ admin) + optional HMAC headers |
+| Host gate | `valid()` loopback Host **or** `JARVIS_WEBHOOK_TRUSTED_HOSTS` (SEC-16 F-02) |
+| Handler | `authorize_grafana_webhook_request` → `accept_grafana_webhook` → inbox batch |
 | Forbidden credentials | JARVIS session cookie; `INFRAOPS_INTEGRATION_ADMIN_TOKEN` as Grafana contact-point secret |
+| Access JWT | Webhooks **bypass** Cloudflare Access; interactive/public routes validate when `JARVIS_CF_ACCESS_*` set |
 | External `infraops-webhook` | Preserved optional contact-point; must still land JSON in the same inbox |
+| Edge manual | `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` (no live CF from agents) |
 
 ## Hermetic autonomous E2E (no NUC)
 

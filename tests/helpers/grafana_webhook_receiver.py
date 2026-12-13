@@ -5,7 +5,8 @@ autonomous E2E on PR #19. Does **not** add an admin-app webhook route.
 
 Contract (mirrors in-runtime POST /grafana-webhook):
   Authorization: Bearer <INFRAOPS_GRAFANA_WEBHOOK_TOKEN>
-  → accept_grafana_webhook / normalize → write_inbox_batch(INFRAOPS_INCIDENTS_INBOX)
+  Optional HMAC: X-InfraOps-Webhook-Timestamp + X-InfraOps-Webhook-Signature
+  → authorize_grafana_webhook_request → accept_grafana_webhook → inbox
   → existing resolver_ingest / incident_worker
 
 Never uses JARVIS session cookies or INFRAOPS_INTEGRATION_ADMIN_TOKEN.
@@ -23,9 +24,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 from resolver.grafana_incident_hooks import (
+    WEBHOOK_MAX_BYTES,
     WEBHOOK_PATH,
     WEBHOOK_PATH_ALIASES,
     accept_grafana_webhook,
+    authorize_grafana_webhook_request,
 )
 
 # Stable path — same as generated V2.38 runtime.
@@ -57,21 +60,17 @@ def start_hermetic_webhook_receiver(
     """Start loopback receiver that only writes AutoResolver inbox batches."""
     state = state or HermeticWebhookState(inbox=inbox, token=token)
     state.inbox.mkdir(parents=True, exist_ok=True)
+    prev_token = os.environ.get("INFRAOPS_GRAFANA_WEBHOOK_TOKEN")
+    os.environ["INFRAOPS_GRAFANA_WEBHOOK_TOKEN"] = state.token
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A003
             return
 
-        def _auth(self) -> bool:
-            auth = self.headers.get("Authorization") or ""
-            return auth == f"Bearer {state.token}"
-
         def do_POST(self) -> None:  # noqa: N802
             started = time.perf_counter()
             path = urlparse(self.path).path
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            hit: dict[str, Any] = {"path": path, "bytes": length, "ok": False}
+            hit: dict[str, Any] = {"path": path, "ok": False}
             if path not in WEBHOOK_PATH_ALIASES:
                 hit["status"] = 404
                 state.hits.append(hit)
@@ -79,7 +78,39 @@ def start_hermetic_webhook_receiver(
                 self.end_headers()
                 self.wfile.write(b'{"error":"not_found"}')
                 return
-            if not self._auth():
+            if self.headers.get("Transfer-Encoding") is not None:
+                hit["status"] = 400
+                state.hits.append(hit)
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":"transfer_encoding_forbidden"}')
+                return
+            lengths = self.headers.get_all("Content-Length") or []
+            if len(lengths) != 1 or not str(lengths[0]).isdigit():
+                hit["status"] = 400
+                state.hits.append(hit)
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":"content_length_required"}')
+                return
+            length = int(lengths[0])
+            hit["bytes"] = length
+            if not 0 <= length <= WEBHOOK_MAX_BYTES:
+                hit["status"] = 400
+                state.hits.append(hit)
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":"payload_size"}')
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            auth_vals = self.headers.get_all("Authorization") or []
+            if not authorize_grafana_webhook_request(
+                authorization_values=auth_vals,
+                raw_body=raw,
+                timestamp_header=self.headers.get("X-InfraOps-Webhook-Timestamp"),
+                signature_header=self.headers.get("X-InfraOps-Webhook-Signature"),
+                cookie_header=self.headers.get("Cookie"),
+            ):
                 state.auth_failures += 1
                 hit["status"] = 401
                 state.hits.append(hit)
@@ -152,6 +183,10 @@ def start_hermetic_webhook_receiver(
     def _stop() -> None:
         server.shutdown()
         server.server_close()
+        if prev_token is None:
+            os.environ.pop("INFRAOPS_GRAFANA_WEBHOOK_TOKEN", None)
+        else:
+            os.environ["INFRAOPS_GRAFANA_WEBHOOK_TOKEN"] = prev_token
 
     server.graceful_stop = _stop  # type: ignore[attr-defined]
     return state, server, base

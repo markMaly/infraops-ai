@@ -20,7 +20,8 @@ class GrafanaWebhookHttpInboxTests(unittest.TestCase):
     def test_auth_http_writes_inbox_via_hooks_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox = Path(tmp) / "incidents-inbox"
-            state, server, base = start_hermetic_webhook_receiver(inbox, token="secret-wh")
+            token = "secret-wh-http-inbox-test-token-32c"
+            state, server, base = start_hermetic_webhook_receiver(inbox, token=token)
             self.addCleanup(server.graceful_stop)
             url = base + HERMETIC_WEBHOOK_PATH
             payload = {
@@ -39,7 +40,7 @@ class GrafanaWebhookHttpInboxTests(unittest.TestCase):
                 data=json.dumps(payload).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
-                    "Authorization": "Bearer secret-wh",
+                    "Authorization": f"Bearer {token}",
                 },
                 method="POST",
             )
@@ -60,7 +61,9 @@ class GrafanaWebhookHttpInboxTests(unittest.TestCase):
 
     def test_rejects_missing_bearer(self):
         with tempfile.TemporaryDirectory() as tmp:
-            state, server, base = start_hermetic_webhook_receiver(tmp, token="secret-wh")
+            state, server, base = start_hermetic_webhook_receiver(
+                tmp, token="secret-wh-http-inbox-test-token-32c"
+            )
             self.addCleanup(server.graceful_stop)
             req = urllib.request.Request(
                 base + HERMETIC_WEBHOOK_PATH,

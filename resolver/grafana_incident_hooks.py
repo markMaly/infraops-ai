@@ -47,9 +47,40 @@ except Exception:  # pragma: no cover - flatten / missing sibling
 REQUIRED_EVENT_KEYS = ("id", "fingerprint", "status", "received", "labels")
 WEBHOOK_PATH = "/grafana-webhook"
 WEBHOOK_PATH_ALIASES = frozenset({WEBHOOK_PATH, "/grafana-alertmanager-webhook"})
+WEBHOOK_MAX_BYTES = 1_048_576
+WEBHOOK_REPLAY_SKEW_SECONDS = 300
+# Attacker-controlled annotation/label keys that must never drive recovery/policy.
+FORBIDDEN_INSTRUCTION_KEYS = frozenset(
+    {
+        "recovery_instruction",
+        "recovery_instructions",
+        "execute_recovery",
+        "auto_execute",
+        "auto_approve",
+        "policy_override",
+        "bypass_policy",
+        "emergency_stop",
+        "force_recovery",
+        "runbook_override",
+        "mutation_authorized",
+        "write_authorization",
+        "authority",
+        "automatic_replay",
+    }
+)
 _ISO8601_STARTS = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"  # 2024-01-01T12:00:00…
 )
+
+
+def _strip_forbidden_instruction_keys(mapping: dict[str, str]) -> dict[str, str]:
+    """Drop keys that look like recovery/policy instructions (SEC-07)."""
+    out: dict[str, str] = {}
+    for key, value in mapping.items():
+        if key.lower().replace("-", "_") in FORBIDDEN_INSTRUCTION_KEYS:
+            continue
+        out[key] = value
+    return out
 
 
 def incidents_inbox_path(override: str | Path | None = None) -> Path:
@@ -266,9 +297,22 @@ def normalize_alertmanager_webhook(
         if not isinstance(raw, dict):
             continue
         labels = raw.get("labels") if isinstance(raw.get("labels"), dict) else {}
-        clean_labels = sanitize_mapping(labels, max_keys=128, max_len=4096)
+        clean_labels = _strip_forbidden_instruction_keys(
+            sanitize_mapping(labels, max_keys=128, max_len=4096)
+        )
         annotations_raw = raw.get("annotations") if isinstance(raw.get("annotations"), dict) else {}
-        clean_annotations = sanitize_mapping(annotations_raw, max_keys=64, max_len=500)
+        clean_annotations = _strip_forbidden_instruction_keys(
+            sanitize_mapping(annotations_raw, max_keys=64, max_len=500)
+        )
+        # SEC-07: never carry forged recovery claims from payload into inbox events.
+        for banned in (
+            "recovery_execution_identity",
+            "recovery_instruction",
+            "auto_execute",
+            "policy_override",
+            "write_authorization",
+        ):
+            raw.pop(banned, None)
         status_raw = str(raw.get("status") or payload.get("status") or "").lower()
         if status_raw not in ("firing", "resolved"):
             continue
@@ -420,11 +464,133 @@ def grafana_webhook_token_authorized(authorization_values: list[str] | None) -> 
     token = os.environ.get("INFRAOPS_GRAFANA_WEBHOOK_TOKEN") or ""
     if len(token) < 32:
         return False
+    admin = os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN") or ""
+    # SEC-07: dedicated M2M webhook secret must not equal interactive admin Bearer.
+    if admin and hmac.compare_digest(token.encode(), admin.encode()):
+        return False
     supplied = list(authorization_values or [])
     if len(supplied) != 1:
         return False
     expected = ("Bearer " + token).encode()
     return hmac.compare_digest(supplied[0].encode(), expected)
+
+
+def grafana_webhook_hmac_required() -> bool:
+    secret = os.environ.get("INFRAOPS_GRAFANA_WEBHOOK_HMAC_SECRET") or ""
+    if len(secret) >= 32:
+        return True
+    return (os.environ.get("INFRAOPS_GRAFANA_WEBHOOK_REQUIRE_HMAC") or "").strip() == "1"
+
+
+def grafana_webhook_signature_valid(
+    *,
+    raw_body: bytes,
+    timestamp_header: str | None,
+    signature_header: str | None,
+    now: float | None = None,
+) -> bool:
+    """HMAC-SHA256 over ``{timestamp}.{body}`` (SEC-07 signatures + replay skew)."""
+    secret = os.environ.get("INFRAOPS_GRAFANA_WEBHOOK_HMAC_SECRET") or ""
+    if len(secret) < 32:
+        return False
+    if not timestamp_header or not signature_header:
+        return False
+    ts_raw = str(timestamp_header).strip()
+    if not ts_raw.isdigit():
+        return False
+    ts = int(ts_raw)
+    now_ts = time.time() if now is None else float(now)
+    if abs(now_ts - ts) > WEBHOOK_REPLAY_SKEW_SECONDS:
+        return False
+    sig = str(signature_header).strip()
+    if sig.lower().startswith("v1="):
+        sig = sig[3:]
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", sig):
+        return False
+    material = f"{ts}.".encode("ascii") + (raw_body or b"")
+    expected = hmac.new(secret.encode("utf-8"), material, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.lower(), sig.lower())
+
+
+def authorize_grafana_webhook_request(
+    *,
+    authorization_values: list[str] | None,
+    raw_body: bytes,
+    timestamp_header: str | None = None,
+    signature_header: str | None = None,
+    cookie_header: str | None = None,
+    now: float | None = None,
+) -> bool:
+    """Machine auth for webhook ingress — Bearer (+ optional HMAC). No cookies."""
+    if cookie_header and str(cookie_header).strip():
+        # Interactive session cookies must never authorize M2M webhooks.
+        return False
+    if not grafana_webhook_token_authorized(authorization_values):
+        return False
+    if grafana_webhook_hmac_required():
+        return grafana_webhook_signature_valid(
+            raw_body=raw_body,
+            timestamp_header=timestamp_header,
+            signature_header=signature_header,
+            now=now,
+        )
+    return True
+
+
+def _idempotency_dir(inbox: Path) -> Path:
+    return inbox / ".webhook-seen"
+
+
+def _event_idempotency_key(event: dict[str, Any]) -> str:
+    identity = event.get("event_identity") or event.get("id") or ""
+    material = f"{identity}|{event.get('status')}|{event.get('fingerprint')}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def claim_webhook_event_identities(
+    events: list[dict[str, Any]],
+    *,
+    inbox: str | Path | None = None,
+    now: float | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Replay/idempotency ledger — skip already-seen event identities (SEC-07)."""
+    root = incidents_inbox_path(inbox)
+    seen_root = _idempotency_dir(root)
+    try:
+        seen_root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return events, []
+    now_ts = time.time() if now is None else float(now)
+    fresh: list[dict[str, Any]] = []
+    duplicates: list[str] = []
+    ttl = float(os.environ.get("INFRAOPS_WEBHOOK_IDEMPOTENCY_TTL_SECONDS") or "86400")
+    ttl = max(60.0, min(ttl, 7 * 86400.0))
+    for event in events:
+        key = _event_idempotency_key(event)
+        marker = seen_root / f"{key}.seen"
+        try:
+            if marker.is_file():
+                age = now_ts - marker.stat().st_mtime
+                if age <= ttl:
+                    duplicates.append(key)
+                    continue
+        except OSError:
+            pass
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, str(now_ts).encode("ascii"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            fresh.append(event)
+        except FileExistsError:
+            duplicates.append(key)
+        except OSError:
+            # Fail open to accept on ledger errors would enable replay storms;
+            # fail closed by skipping write is safer than unbounded inbox growth.
+            duplicates.append(key)
+    return fresh, duplicates
 
 
 def accept_grafana_webhook(
@@ -445,11 +611,28 @@ def accept_grafana_webhook(
             "path": "hooks→inbox",
             "invented_data": False,
             "authority": "none",
+            "recovery_authorized_by_webhook": False,
         }
-    dest = write_inbox_batch(events, inbox=inbox)
+    fresh, duplicates = claim_webhook_event_identities(events, inbox=inbox, now=received)
+    if not fresh:
+        return {
+            "ok": True,
+            "accepted": 0,
+            "duplicate": True,
+            "duplicates": len(duplicates),
+            "status": 202,
+            "parallel_db": False,
+            "parallel_executor": False,
+            "path": "hooks→inbox",
+            "invented_data": False,
+            "authority": "none",
+            "recovery_authorized_by_webhook": False,
+        }
+    dest = write_inbox_batch(fresh, inbox=inbox)
     return {
         "ok": True,
-        "accepted": len(events),
+        "accepted": len(fresh),
+        "duplicates": len(duplicates),
         "status": 202,
         "inbox_batch": dest.name,
         "inbox_dir": str(dest.parent),
@@ -458,6 +641,7 @@ def accept_grafana_webhook(
         "path": "hooks→inbox",
         "invented_data": False,
         "authority": "none",
+        "recovery_authorized_by_webhook": False,
     }
 
 
@@ -488,12 +672,18 @@ def intelligence_extension_points() -> dict[str, Any]:
             "admin browser POST with JARVIS session as Grafana webhook",
             "INFRAOPS_INTEGRATION_ADMIN_TOKEN as Grafana contact-point credential",
         ],
-        # In-runtime POST uses dedicated webhook Bearer — not admin/session CSRF gate.
+        # In-runtime POST uses dedicated webhook Bearer (+ optional HMAC) — not admin/session.
         "webhook_http_path": WEBHOOK_PATH,
         "webhook_http_in_runtime": True,
-        "webhook_auth": "Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN (>=32; ≠ admin token)",
+        "webhook_auth": "Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN (>=32; ≠ admin) + optional HMAC",
+        "webhook_hmac_headers": [
+            "X-InfraOps-Webhook-Timestamp",
+            "X-InfraOps-Webhook-Signature",
+        ],
         "webhook_accept": "accept_grafana_webhook",
-        "webhook_ingress": "POST /grafana-webhook → normalize → write_inbox_batch → resolver_ingest",
+        "webhook_authorize": "authorize_grafana_webhook_request",
+        "webhook_ingress": "POST /grafana-webhook → authorize → normalize → idempotency → inbox",
+        "webhook_cannot_authorize_recovery": True,
         "inbox_path_env": "INFRAOPS_INCIDENTS_INBOX",
         "inbox_path_default": "/data/incidents-inbox",
         "normalize": "normalize_alertmanager_webhook",

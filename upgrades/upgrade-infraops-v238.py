@@ -66,15 +66,25 @@ def _load(name):
     return flatten_module(path.read_text(encoding="utf-8"))
 
 
+# SEC-16 F-02: early Access JWT gate for interactive/public routes (webhooks excluded).
+ORIGIN_ACCESS_GET = '''
+        if 'origin_access_gate' in globals() and not origin_access_gate(path=self.path,headers_get=self.headers,host_valid=self.valid(),client_address=self.client_address):
+            return self.respond(401,json.dumps({'error':'cloudflare_access_required','hint':'Cf-Access-Jwt-Assertion'}))
+'''
+
 AUTH_ROUTE_POST = '''
-        # UX-19: Grafana Alertmanager webhook — dedicated token, before CSRF/admin gate.
-        # Preserves inbox hooks: accept_grafana_webhook → write_inbox_batch → resolver_ingest.
+        # SEC-16 F-02: Access JWT at origin for interactive POSTs (webhook path bypasses below).
+        if 'origin_access_gate' in globals() and not origin_access_gate(path=self.path,headers_get=self.headers,host_valid=self.valid(),client_address=self.client_address):
+            return self.respond(401,json.dumps({'error':'cloudflare_access_required','hint':'Cf-Access-Jwt-Assertion'}))
+        # UX-19 / SEC-07: Grafana Alertmanager webhook — dedicated M2M auth before CSRF/admin.
+        # Bypass Cloudflare Access interactive gate; never trust session cookies or admin Bearer.
+        # Preserves inbox hooks: authorize → accept_grafana_webhook → write_inbox_batch → resolver_ingest.
         if self.path.split('?',1)[0] in ('/grafana-webhook','/grafana-alertmanager-webhook'):
             try:
-                auth_vals=self.headers.get_all('Authorization') or []
-                authorized=grafana_webhook_token_authorized(auth_vals) if 'grafana_webhook_token_authorized' in globals() else False
-                if not authorized:
-                    return self.respond(401,json.dumps({'error':'unauthorized','hint':'Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN'}))
+                # SEC-06/F-02: Host gate — valid() loopback OR JARVIS_WEBHOOK_TRUSTED_HOSTS.
+                host_ok=webhook_host_authorized(self.headers.get('Host'),host_valid=self.valid()) if 'webhook_host_authorized' in globals() else self.valid()
+                if not host_ok:
+                    return self.respond(403,json.dumps({'error':'webhook_host_forbidden'}))
                 if self.headers.get('Transfer-Encoding') is not None:
                     return self.respond(400,json.dumps({'error':'transfer_encoding_forbidden'}))
                 lengths=self.headers.get_all('Content-Length') or []
@@ -84,6 +94,20 @@ AUTH_ROUTE_POST = '''
                 if not 0<=size<=1048576:
                     return self.respond(400,json.dumps({'error':'payload_size'}))
                 raw=self.rfile.read(size) if size else b'{}'
+                auth_vals=self.headers.get_all('Authorization') or []
+                authorized=False
+                if 'authorize_grafana_webhook_request' in globals():
+                    authorized=authorize_grafana_webhook_request(
+                        authorization_values=auth_vals,
+                        raw_body=raw,
+                        timestamp_header=self.headers.get('X-InfraOps-Webhook-Timestamp'),
+                        signature_header=self.headers.get('X-InfraOps-Webhook-Signature'),
+                        cookie_header=self.headers.get('Cookie'),
+                    )
+                elif 'grafana_webhook_token_authorized' in globals():
+                    authorized=grafana_webhook_token_authorized(auth_vals)
+                if not authorized:
+                    return self.respond(401,json.dumps({'error':'unauthorized','hint':'Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN (+ HMAC when configured)'}))
                 try:
                     body=json.loads(raw.decode('utf-8') or '{}')
                 except Exception:
@@ -565,15 +589,30 @@ def _intelligent_infrastructure_modules() -> str:
 
 
 def patch_agent(source: str) -> str:
-    # Embed auth module before Handler class.
+    # Embed auth + Access origin check before Handler class (SEC-06/07).
+    access_block = _load("cloudflare_access")
     auth_block = _load("admin_browser_auth")
     infra_block = _intelligent_infrastructure_modules()
     if "def application_admin_authorized(" in source and "COOKIE_NAME" not in source:
         start = source.index("class Handler(")
-        source = source[:start] + "\n" + auth_block + "\n" + infra_block + "\n" + source[start:]
+        source = (
+            source[:start]
+            + "\n"
+            + access_block
+            + "\n"
+            + auth_block
+            + "\n"
+            + infra_block
+            + "\n"
+            + source[start:]
+        )
     elif "def ensure_hybrid_ai_schema(" not in source and "class Handler(" in source:
         start = source.index("class Handler(")
         source = source[:start] + "\n" + infra_block + "\n" + source[start:]
+    elif "def cloudflare_access_authorized(" not in source and "COOKIE_NAME" in source and "class Handler(" in source:
+        # Idempotent re-entry: inject Access module ahead of Handler if auth already present.
+        start = source.index("class Handler(")
+        source = source[:start] + "\n" + access_block + "\n" + source[start:]
 
     # Replace Bearer-only gate with session OR Bearer.
     old_gate = """    def application_admin_authorized(self):
@@ -582,6 +621,9 @@ def patch_agent(source: str) -> str:
         supplied=self.headers.get_all('Authorization') or []
         return self.valid() and len(admin)>=32 and len(supplied)==1 and hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())"""
     new_gate = """    def application_admin_authorized(self):
+        # SEC-06: when JARVIS_CF_ACCESS_* set, require Access JWT at origin (interactive only).
+        if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):
+            return False
         return application_admin_authorized(
             host_valid=self.valid(),
             authorization_values=self.headers.get_all('Authorization') or [],
@@ -600,7 +642,7 @@ def patch_agent(source: str) -> str:
         source = once_if_present(
             source,
             "def application_admin_authorized(self):\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
-            "def application_admin_authorized(self):\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+            "def application_admin_authorized(self):\n        if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):\n            return False\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
         )
 
     # Extend respond() to accept optional Set-Cookie headers.
@@ -628,6 +670,21 @@ def patch_agent(source: str) -> str:
             "def respond(self,code,body='{}',content='application/json; charset=utf-8'):\n        body=body.encode();self.send_response(code);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)",
             "def respond(self,code,body='{}',content='application/json; charset=utf-8',headers=None):\n        body=body.encode();self.send_response(code);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));\n        for item in (headers or []):\n            self.send_header(item[0],item[1])\n        self.end_headers();self.wfile.write(body)",
         )
+
+    # SEC-16 F-02: Access JWT gate at the start of do_GET (covers /ready + public shell).
+    if "origin_access_gate(path=self.path" not in source:
+        source = once_if_present(
+            source,
+            "    def do_GET(self):",
+            "    def do_GET(self):" + ORIGIN_ACCESS_GET,
+        )
+        # If READY_ROUTE already sits immediately after do_GET, insert Access before it.
+        if "origin_access_gate(path=self.path" not in source:
+            source = once_if_present(
+                source,
+                "    def do_GET(self):\n        if self.path.split('?',1)[0]=='/ready':",
+                "    def do_GET(self):" + ORIGIN_ACCESS_GET + "        if self.path.split('?',1)[0]=='/ready':",
+            )
 
     # Public auth session GET + login page.
     source = once_if_present(
