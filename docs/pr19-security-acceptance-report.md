@@ -230,7 +230,8 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 |------|--------|
 | 2026-12-13 13:35–14:55 | Iterative consolidator folds → Crit/High **GO** @ `93631fc` |
 | 2026-12-13 ~14:55–15:17 | Tip re-attests through `3a25e27` (CoreDNS NNP Medium scoped); **GO holds** |
-| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19 as `86f34d6`; Library mirror synced; Crit/High still **zero** |
+| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19; Library mirror synced; Crit/High still **zero** |
+| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); AUD-05 report in-tree on tip; Crit/High still **zero**; **GO holds**; GitHub retrieval verified |
 
 ---
 
@@ -240,4 +241,3 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 |----------|---------|
 | `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
-| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); rebind AUD-05 report tip as `26d6b1b`; Crit/High still **zero**; **GO holds**; push for GitHub retrieval |
