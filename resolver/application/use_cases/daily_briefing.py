@@ -222,6 +222,7 @@ def daily_infrastructure_briefing(
             "preferred_wan": wan_block.get("preferred_wan"),
             "failover_wan": wan_block.get("failover_wan"),
             "overwrites_multiwan_v10": False,
+            "feature": "JI-06",
         },
         "control_plane": {
             "ok": control_block.get("ok"),
@@ -271,6 +272,128 @@ def daily_infrastructure_briefing(
     }
 
 
+def _call_panel(module: str, name: str, *args, **kwargs):
+    fn = globals().get(name)
+    if not callable(fn):
+        try:
+            import importlib
+
+            fn = getattr(importlib.import_module(module), name)
+        except Exception:
+            return None
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        return None
+
+
+def _extend_briefing_panels(
+    brief: dict[str, Any],
+    *,
+    database: str | None = None,
+    capacity: dict | None = None,
+    twin: dict | None = None,
+    recommendations: dict | None = None,
+) -> dict[str, Any]:
+    """Attach JI-04/05/09/10 panels onto the existing JI-14 briefing (no new APIs)."""
+    structured = brief.setdefault("structured", {})
+    packs = brief.get("evidence_packs") if isinstance(brief.get("evidence_packs"), dict) else None
+
+    # JI-04 RCA slim views from shared packs.
+    rca_rows = []
+    if packs:
+        for pack in packs.get("packs") or []:
+            if not isinstance(pack, dict):
+                continue
+            slim = _call_panel(
+                "resolver.incident_evidence_pack", "evidence_pack_for_rca_context", pack
+            )
+            if isinstance(slim, dict):
+                rca_rows.append(slim)
+    structured["rca"] = {
+        "feature": "JI-04",
+        "count": len(rca_rows),
+        "items": rca_rows[:25],
+        "grafana_resolved_is_not_verification": True,
+        "authority": "none",
+    }
+
+    # JI-05 predictive / capacity — evidence-gated; never invent confidence.
+    if capacity is None and database:
+        capacity = _call_panel(
+            "resolver.application.use_cases.capacity_predictions",
+            "capacity_predictions_report",
+            database,
+        )
+    if isinstance(capacity, dict):
+        structured["predictive"] = {
+            "feature": "JI-05",
+            "enabled": capacity.get("enabled"),
+            "forecasts": capacity.get("forecasts") or [],
+            "stale_count": capacity.get("stale_count"),
+            "invented_data": False,
+            "authority": "none",
+        }
+    else:
+        structured["predictive"] = {
+            "feature": "JI-05",
+            "status": "unavailable",
+            "forecasts": [],
+            "invented_data": False,
+            "authority": "none",
+        }
+
+    # JI-10 twin blast-radius briefing (existing twin_brief).
+    if twin is None and database:
+        twin = _call_panel(
+            "resolver.application.use_cases.digital_twin_brief",
+            "twin_brief",
+            database=database,
+        )
+    if isinstance(twin, dict):
+        structured["twin"] = {
+            "feature": "JI-10",
+            "ok": twin.get("ok"),
+            "claims": twin.get("claims") or [],
+            "physical_writes": False,
+            "authority": "none",
+        }
+    else:
+        structured["twin"] = {
+            "feature": "JI-10",
+            "status": "unavailable",
+            "claims": [],
+            "authority": "none",
+        }
+
+    # JI-09 personalized recommendations — never execution authorization.
+    if recommendations is None and database:
+        recommendations = _call_panel(
+            "resolver.personalized_awareness",
+            "personalized_awareness_snapshot",
+            database,
+        )
+    if isinstance(recommendations, dict):
+        structured["recommendations"] = {
+            "feature": "JI-09",
+            "confirmed": recommendations.get("confirmed") or [],
+            "planned": recommendations.get("planned") or [],
+            "execution_authorization": False,
+            "authority": "none",
+        }
+    else:
+        structured["recommendations"] = {
+            "feature": "JI-09",
+            "status": "unavailable",
+            "execution_authorization": False,
+            "authority": "none",
+        }
+
+    brief["features_extended"] = ["JI-04", "JI-05", "JI-06", "JI-09", "JI-10"]
+    brief["parallel_authorities"] = False
+    return brief
+
+
 def homepage_daily_brief(
     *,
     incidents: list | None = None,
@@ -283,6 +406,10 @@ def homepage_daily_brief(
     wan_enrollment: list | None = None,
     multiwan_snapshot: dict | None = None,
     repairs: list | None = None,
+    database: str | None = None,
+    capacity: dict | None = None,
+    twin: dict | None = None,
+    recommendations: dict | None = None,
 ) -> dict[str, Any]:
     """JI-14 homepage-facing structured daily briefing (API only; no UI edits)."""
     brief = daily_infrastructure_briefing(
@@ -297,6 +424,13 @@ def homepage_daily_brief(
         wan_enrollment=wan_enrollment,
         multiwan_snapshot=multiwan_snapshot,
         repairs=repairs,
+    )
+    brief = _extend_briefing_panels(
+        brief,
+        database=database,
+        capacity=capacity,
+        twin=twin,
+        recommendations=recommendations,
     )
     brief["consumer"] = "homepage"
     brief["feature"] = "JI-14"

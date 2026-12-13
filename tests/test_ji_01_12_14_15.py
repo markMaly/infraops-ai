@@ -201,6 +201,7 @@ class JiFacadesTests(unittest.TestCase):
             "/daily-briefing",
             "/hybrid-ai-optimization",
             "/cascade-protection",
+            "/wan-policy-brief",
             "/incident-evidence-packs",
         ):
             self.assertIn(route, upgrade)

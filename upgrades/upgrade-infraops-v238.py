@@ -299,10 +299,34 @@ V238_INTELLIGENT_GET = '''
                         wan=wan_snapshot(DB)
                 except Exception:
                     wan=None
-                brief=homepage_daily_brief(incidents=rows,wan=wan,ready=ready,resolver=resolver) if 'homepage_daily_brief' in globals() else {'ok':False,'authority':'none','invented_data':False,'feature':'JI-14'}
+                brief=homepage_daily_brief(incidents=rows,wan=wan,ready=ready,resolver=resolver,database=DB) if 'homepage_daily_brief' in globals() else {'ok':False,'authority':'none','invented_data':False,'feature':'JI-14'}
                 return self.respond(200,json.dumps(brief,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'ok':False,'error':'daily_briefing_unavailable','authority':'none','invented_data':False,'feature':'JI-14'}))
+        if self.path.split('?',1)[0]=='/wan-policy-brief':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # JI-06: existing wan_policy_brief — advisory only; no Multi-WAN V10 overwrite.
+                wan=None
+                multi=None
+                try:
+                    if 'wan_snapshot' in globals() and __import__('os').environ.get('INFRAOPS_WAN_HEALTH_ENABLED')=='1':
+                        wan=wan_snapshot(DB)
+                except Exception:
+                    wan=None
+                try:
+                    if 'multiwan_snapshot' in globals() and __import__('os').environ.get('INFRAOPS_MULTIWAN_INTEL_ENABLED')=='1':
+                        multi=multiwan_snapshot(DB)
+                except Exception:
+                    multi=None
+                brief=wan_policy_brief(probes=wan,multiwan_snapshot=multi) if 'wan_policy_brief' in globals() else {'ok':False,'authority':'none','overwrites_multiwan_v10':False,'feature':'JI-06'}
+                if isinstance(brief,dict):
+                    brief.setdefault('feature','JI-06')
+                    brief.setdefault('overwrites_multiwan_v10',False)
+                return self.respond(200,json.dumps(brief,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'error':'wan_policy_brief_unavailable','authority':'none','overwrites_multiwan_v10':False,'feature':'JI-06'}))
         if self.path.split('?',1)[0]=='/hybrid-ai-optimization':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -438,6 +462,12 @@ V238_INTELLIGENT_POST = '''
                     management_verified=body.get('management_verified') is True,
                     http_status_ok=body.get('http_status_ok') is True,
                     evidence_packs=packs if isinstance(packs,dict) else None,
+                    plan_id=body.get('plan_id') if isinstance(body.get('plan_id'),str) else None,
+                    expected_probes=body.get('expected_probes') if isinstance(body.get('expected_probes'),list) else None,
+                    observed_probes=body.get('observed_probes') if isinstance(body.get('observed_probes'),dict) else None,
+                    diagnostic_enrollment=body.get('diagnostic_enrollment') if isinstance(body.get('diagnostic_enrollment'),list) else None,
+                    diagnostic_incident=body.get('diagnostic_incident') if isinstance(body.get('diagnostic_incident'),dict) else None,
+                    diagnostic_evidence=body.get('diagnostic_evidence') if isinstance(body.get('diagnostic_evidence'),dict) else None,
                 ) if 'cascade_protection_precheck' in globals() else {'ok':False,'allowed':False,'authority':'none','feature':'JI-15'}
                 return self.respond(200,json.dumps(result,default=str))
             except Exception:

@@ -273,9 +273,13 @@ def unified_infrastructure_context(
             ):
                 unknown_cap += 1
 
+    # JI-02/03/07/08 — extend this façade; never fork parallel memory/drift/anomaly stores.
+    intelligence = _attach_intelligence_panels(database=database, now=now, claims=claims)
+
     return {
         "ok": True,
         "feature": "JI-01",
+        "features_extended": ["JI-02", "JI-03", "JI-07", "JI-08"],
         "sites": site_rows,
         "required_sites": list(required),
         "missing_sites": missing_sites,
@@ -286,6 +290,7 @@ def unified_infrastructure_context(
         "catalog": catalog,
         "malachov": malachov,
         "evidence_packs": evidence_packs if isinstance(evidence_packs, dict) else None,
+        "intelligence": intelligence,
         "claims": claims,
         "provenance": provenance,
         "unknown_capability_count": unknown_cap,
@@ -296,4 +301,121 @@ def unified_infrastructure_context(
         "parallel_db": False,
         "ji_contract": JI_CONTRACT,
         "observed_at": now,
+    }
+
+
+def _attach_intelligence_panels(
+    *,
+    database: str | None,
+    now: float,
+    claims: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compose existing engines into JI-01 — auditor-safe (no new authorities)."""
+    memory = None
+    drift = None
+    anomalies = None
+    if database:
+        memory = _call(
+            "resolver.operational_memory_advanced",
+            "operational_memory_advanced_snapshot",
+            database,
+            now,
+        )
+        if isinstance(memory, dict):
+            claims.append(
+                {
+                    "kind": "confirmed",
+                    "text": "Operational memory panel attached (never authorizes writes).",
+                    "source": "operational_memory_advanced",
+                }
+            )
+            provenance_ok = memory.get("authorizes_physical_execution") is not True
+            if not provenance_ok:
+                memory = {
+                    **memory,
+                    "authorizes_physical_execution": False,
+                    "authority": "none",
+                }
+        else:
+            memory = {
+                "status": "unavailable",
+                "authority": "none",
+                "authorizes_physical_execution": False,
+            }
+
+        drift_rows = _call(
+            "resolver.config_drift", "config_drift_history", database, None, 0, None
+        )
+        if isinstance(drift_rows, list):
+            drift = {
+                "events": drift_rows[:50],
+                "count": len(drift_rows),
+                "full_config_overwrite": False,
+                "authority": "none",
+            }
+            claims.append(
+                {
+                    "kind": "confirmed",
+                    "text": f"Config drift history rows: {len(drift_rows)} (property-level only).",
+                    "source": "config_drift",
+                }
+            )
+        else:
+            drift = {"events": [], "count": 0, "status": "unavailable", "authority": "none"}
+
+        anomalies = _call(
+            "resolver.hidden_problem_detection", "hidden_problem_snapshot", database, now
+        )
+        if isinstance(anomalies, dict):
+            claims.append(
+                {
+                    "kind": "confirmed",
+                    "text": "Hidden-problem / anomaly panel attached (fabricated=false).",
+                    "source": "hidden_problem_detection",
+                }
+            )
+            anomalies = {
+                **anomalies,
+                "fabricated": False if anomalies.get("fabricated") is not True else True,
+                "authority": "none",
+            }
+        else:
+            anomalies = {
+                "problems": [],
+                "status": "unavailable",
+                "fabricated": False,
+                "authority": "none",
+            }
+    else:
+        memory = {"status": "unavailable", "authority": "none", "authorizes_physical_execution": False}
+        drift = {"events": [], "count": 0, "status": "unavailable", "authority": "none"}
+        anomalies = {
+            "problems": [],
+            "status": "unavailable",
+            "fabricated": False,
+            "authority": "none",
+        }
+
+    learning = {
+        "feature": "JI-03",
+        "automatic_retraining": False,
+        "expands_permissions": False,
+        "authorizes_physical_execution": False,
+        "secrets_in_memory": False,
+        "note": "Learning records outcomes only; never expands enrollment/fencing/stop gates.",
+        "authority": "none",
+    }
+    claims.append(
+        {
+            "kind": "confirmed",
+            "text": "Learning policy: never expands permissions; no secrets in AI memory.",
+            "source": "continuous_learning",
+        }
+    )
+    return {
+        "memory": memory,  # JI-02
+        "learning_policy": learning,  # JI-03
+        "config_drift": drift,  # JI-07
+        "anomalies": anomalies,  # JI-08
+        "parallel_authorities": False,
     }

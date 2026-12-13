@@ -42,6 +42,12 @@ def cascade_protection_precheck(
     management_verified: bool | None = None,
     http_status_ok: bool | None = None,
     evidence_packs: dict[str, Any] | None = None,
+    plan_id: str | None = None,
+    expected_probes: list[str] | None = None,
+    observed_probes: dict[str, Any] | None = None,
+    diagnostic_enrollment: list | None = None,
+    diagnostic_incident: dict[str, Any] | None = None,
+    diagnostic_evidence: dict[str, Any] | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """Fail-closed precheck for cascade-sensitive recovery planning."""
@@ -218,15 +224,84 @@ def cascade_protection_precheck(
                 )
                 break
 
+    # JI-13 continuous verification — reuse recovery_verification (no parallel verifier).
+    verification = None
+    if plan_id or expected_probes is not None or observed_probes is not None:
+        verification = _call(
+            "resolver.application.use_cases.recovery_verification",
+            "verify_recovery_outcome",
+            plan_id=plan_id,
+            expected_probes=expected_probes,
+            observed_probes=observed_probes,
+            emergency_stop=emergency_stop or unified_stop_active,
+        )
+        if isinstance(verification, dict):
+            claims.append(
+                {
+                    "kind": "confirmed",
+                    "text": (
+                        "Independent recovery verification attached "
+                        f"(verified={verification.get('verified')})."
+                    ),
+                    "source": "recovery_verification",
+                }
+            )
+            if verification.get("verified") is not True:
+                blocks.append(
+                    {
+                        "code": "verification_incomplete",
+                        "detail": verification.get("reason") or "probe_evidence_incomplete",
+                    }
+                )
+            if http_status_ok is True and verification.get("verified") is not True:
+                blocks.append(
+                    {
+                        "code": "http_200_insufficient",
+                        "detail": "HTTP 200 alone cannot clear continuous verification.",
+                    }
+                )
+
+    # JI-11 diagnostic planner — reuse diagnostic_workflow_selection when enrolled.
+    diagnostic = None
+    if diagnostic_enrollment is not None and diagnostic_incident is not None:
+        diagnostic = _call(
+            "resolver.diagnostic_workflow_selection",
+            "select_diagnostic_workflow",
+            diagnostic_enrollment,
+            diagnostic_incident,
+            diagnostic_evidence or {},
+        )
+        if isinstance(diagnostic, dict):
+            claims.append(
+                {
+                    "kind": "confirmed",
+                    "text": (
+                        "Diagnostic workflow selection attached "
+                        f"(mode={diagnostic.get('mode') or 'unknown'})."
+                    ),
+                    "source": "diagnostic_workflow_selection",
+                }
+            )
+            if emergency_stop or unified_stop_active:
+                diagnostic = {
+                    **diagnostic,
+                    "halted": True,
+                    "halt_reason": "emergency_stop",
+                    "authority": "none",
+                }
+
     allowed = not blocks
     return {
         "ok": True,
         "feature": "JI-15",
+        "features_extended": ["JI-11", "JI-13"],
         "allowed": allowed,
         "blocked": not allowed,
         "blocks": blocks,
         "claims": claims,
         "impact": impact,
+        "verification": verification,
+        "diagnostic": diagnostic,
         "recovery_recommendation": (
             "proceed_with_independent_verification" if allowed else "halt_cascade_sensitive_actions"
         ),
@@ -237,6 +312,7 @@ def cascade_protection_precheck(
         "invented_data": False,
         "physical_writes": False,
         "parallel_db": False,
+        "parallel_authorities": False,
         "ji_contract": "ux19_ji_shared_v1",
         "observed_at": now,
     }

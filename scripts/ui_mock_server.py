@@ -382,6 +382,16 @@ FIXTURES = {
         "invented_data": False,
         "ji_contract": "ux19_ji_shared_v1",
     },
+    "/wan-policy-brief": {
+        "ok": True,
+        "feature": "JI-06",
+        "active_wan": None,
+        "preferred_wan": "starlink",
+        "failover_wan": "teltonika",
+        "overwrites_multiwan_v10": False,
+        "authority": "none",
+        "invented_data": False,
+    },
 }
 
 # Mutable chat transcripts for hermetic UI acceptance (session_id -> [[role, text], ...]).

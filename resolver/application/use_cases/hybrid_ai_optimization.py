@@ -187,9 +187,26 @@ def hybrid_ai_optimization(
             "authority": "none",
         }
 
+    # JI-03 learning policy rides the hybrid façade — never expands permissions.
+    learning_policy = {
+        "feature": "JI-03",
+        "automatic_retraining": False,
+        "expands_permissions": False,
+        "secrets_in_memory": False,
+        "authority": "none",
+    }
+    claims.append(
+        {
+            "kind": "confirmed",
+            "text": "Learning never expands permissions; hybrid optimization cannot grant writes.",
+            "source": "continuous_learning",
+        }
+    )
+
     return {
         "ok": True,
         "feature": "JI-12",
+        "features_extended": ["JI-03"],
         "engine_available": True,
         "snapshot": {
             "selection": selection,
@@ -204,6 +221,7 @@ def hybrid_ai_optimization(
         "cloud_down": cloud_down,
         "local_down": local_down,
         "budget_blocked": budget_blocked,
+        "learning_policy": learning_policy,
         "claims": claims,
         "runtime_policy": policy,
         "execution_bypass": False,
@@ -214,5 +232,6 @@ def hybrid_ai_optimization(
         "physical_writes": False,
         "budget_authority": "hybrid_ai_token_usage",
         "dual_budget_fork": False,
+        "parallel_authorities": False,
         "observed_at": now,
     }
