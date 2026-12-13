@@ -971,7 +971,7 @@ def patch_agent(source: str) -> str:
         "                    return self.respond(401,json.dumps({'authenticated':False,'error':'access_identity_not_enrolled','sso':True,'identity_provider':'cloudflare_access'}))\n"
         "                secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'\n"
         "                ttl=int(session.get('session_ttl_seconds') or 0)\n"
-        "                body={'authenticated':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'identity_provider':'cloudflare_access','sso':True,'email':sso.get('email'),'mfa':True}\n"
+        "                body={'authenticated':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'identity_provider':'cloudflare_access','sso':True,'email':sso.get('email'),'mfa':bool(sso.get('mfa')),'mfa_status':sso.get('mfa_status') or 'unknown','mfa_evidenced':bool(sso.get('mfa_evidenced')),'mfa_policy_required':bool(sso.get('mfa_policy_required')),'auth_verified':bool(sso.get('auth_verified',True)),'token_kind':sso.get('token_kind') or 'user','display_name':sso.get('display_name')}\n"
         "                if sso.get('access_logout_url'): body['access_logout_url']=sso.get('access_logout_url')\n"
         "                return self.respond(200,json.dumps(body),headers=[('Set-Cookie',session_cookie_header(session['session_id'],max_age=ttl,secure=secure)),('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=ttl,secure=secure))])\n"
         "            try:\n"

@@ -10,12 +10,17 @@ When configured, interactive/public routes must present a valid
 stay on dedicated Bearer/HMAC auth (SEC-07).
 
 Never trusts ``X-Forwarded-*``, ``X-Real-IP``, or ``CF-Connecting-IP`` for auth.
+
+AUD-R4-04: JWKS fetch is single-flight, rate-bounded, negatively caches unknown
+kids, limits token/header size, and fails closed (invalid JWTs must not cause
+unlimited external JWKS requests).
 """
 from __future__ import annotations
 
 import base64
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -33,8 +38,28 @@ except Exception:  # pragma: no cover - import probed in tests
     padding = None  # type: ignore[assignment]
     RSAPublicNumbers = None  # type: ignore[assignment]
 
-_JWKS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "keys": {}, "team": ""}
+_JWKS_STATE_LOCK = threading.RLock()
+_JWKS_FETCH_LOCK = threading.Lock()  # single-flight network refresh
+_JWKS_FETCH_SEM = threading.Semaphore(1)  # concurrency limit (1 in-flight fetch)
+
+_JWKS_CACHE: dict[str, Any] = {
+    "fetched_at": 0.0,
+    "last_fetch_at": 0.0,
+    "keys": {},
+    "team": "",
+    "negative_kids": {},  # kid -> expires_at (float)
+}
 _JWKS_TTL_SECONDS = 3600
+_JWKS_MIN_FETCH_INTERVAL_SECONDS = 15.0
+_JWKS_NEGATIVE_KID_TTL_SECONDS = 120.0
+_JWKS_NEGATIVE_KID_MAX = 256
+_JWKS_TIMEOUT_SECONDS = 3.0
+_JWKS_MAX_BODY_BYTES = 65536
+MAX_ACCESS_JWT_CHARS = 8192
+MAX_ACCESS_KID_CHARS = 128
+_MAX_ACCESS_JWT_CHARS = MAX_ACCESS_JWT_CHARS  # backward-compatible alias
+_MAX_ACCESS_KID_CHARS = MAX_ACCESS_KID_CHARS
+
 ACCESS_JWT_HEADER = "Cf-Access-Jwt-Assertion"
 _PRODUCTION_DEPLOYMENTS = frozenset({"production", "prod", "release"})
 
@@ -100,26 +125,71 @@ def _jwks_url(team: str) -> str:
     return f"https://{team}.cloudflareaccess.com/cdn-cgi/access/certs"
 
 
-def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = False) -> dict[str, Any]:
-    """Fetch/cache Cloudflare Access JWKS for ``team`` (no secrets logged)."""
-    now = time.time() if now is None else float(now)
-    if (
-        not force
-        and _JWKS_CACHE.get("team") == team
-        and isinstance(_JWKS_CACHE.get("keys"), dict)
-        and now - float(_JWKS_CACHE.get("fetched_at") or 0) < _JWKS_TTL_SECONDS
-    ):
-        return _JWKS_CACHE["keys"]  # type: ignore[return-value]
+def _prune_negative_kids(now: float) -> None:
+    neg = _JWKS_CACHE.get("negative_kids")
+    if not isinstance(neg, dict):
+        _JWKS_CACHE["negative_kids"] = {}
+        return
+    expired = [kid for kid, exp in neg.items() if float(exp) <= now]
+    for kid in expired:
+        neg.pop(kid, None)
+    # Bound memory: drop oldest expirations first if over cap.
+    if len(neg) > _JWKS_NEGATIVE_KID_MAX:
+        ordered = sorted(neg.items(), key=lambda item: float(item[1]))
+        for kid, _ in ordered[: len(neg) - _JWKS_NEGATIVE_KID_MAX]:
+            neg.pop(kid, None)
+
+
+def _negative_kid_cached(team: str, kid: str, now: float) -> bool:
+    with _JWKS_STATE_LOCK:
+        if _JWKS_CACHE.get("team") != team:
+            return False
+        _prune_negative_kids(now)
+        neg = _JWKS_CACHE.get("negative_kids") or {}
+        exp = neg.get(kid)
+        return exp is not None and float(exp) > now
+
+
+def _remember_negative_kid(team: str, kid: str, now: float) -> None:
+    with _JWKS_STATE_LOCK:
+        if _JWKS_CACHE.get("team") and _JWKS_CACHE.get("team") != team:
+            # Team changed — reset negative map.
+            _JWKS_CACHE["negative_kids"] = {}
+        _JWKS_CACHE.setdefault("negative_kids", {})
+        _prune_negative_kids(now)
+        _JWKS_CACHE["negative_kids"][kid] = now + _JWKS_NEGATIVE_KID_TTL_SECONDS
+
+
+def _cache_keys_if_fresh(team: str, now: float) -> dict[str, Any] | None:
+    """Return a copy of cached JWKS when team matches and TTL is still valid."""
+    with _JWKS_STATE_LOCK:
+        keys = _JWKS_CACHE.get("keys")
+        if (
+            _JWKS_CACHE.get("team") == team
+            and isinstance(keys, dict)
+            and keys
+            and now - float(_JWKS_CACHE.get("fetched_at") or 0) < _JWKS_TTL_SECONDS
+        ):
+            return dict(keys)
+        return None
+
+
+def _fetch_jwks_network(team: str) -> dict[str, Any]:
+    """Network JWKS fetch with bounded timeout and body size (no secrets logged)."""
+    if not team or not isinstance(team, str) or len(team) > 128:
+        raise RuntimeError("access_jwks_team_invalid")
     req = urllib.request.Request(
         _jwks_url(team),
         headers={"Accept": "application/json", "User-Agent": "infraops-jarvis-access-origin/1"},
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            raw = resp.read(65536)
+        with urllib.request.urlopen(req, timeout=_JWKS_TIMEOUT_SECONDS) as resp:
+            raw = resp.read(_JWKS_MAX_BODY_BYTES + 1)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise RuntimeError("access_jwks_unavailable") from exc
+    if len(raw) > _JWKS_MAX_BODY_BYTES:
+        raise RuntimeError("access_jwks_too_large")
     try:
         payload = json.loads(raw.decode("utf-8"))
     except Exception as exc:
@@ -129,21 +199,109 @@ def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = Fals
         if not isinstance(item, dict):
             continue
         kid = item.get("kid")
-        if isinstance(kid, str) and kid and item.get("kty") == "RSA":
+        if (
+            isinstance(kid, str)
+            and kid
+            and len(kid) <= _MAX_ACCESS_KID_CHARS
+            and item.get("kty") == "RSA"
+        ):
             keys[kid] = item
     if not keys:
         raise RuntimeError("access_jwks_empty")
-    _JWKS_CACHE["team"] = team
-    _JWKS_CACHE["keys"] = keys
-    _JWKS_CACHE["fetched_at"] = now
     return keys
 
 
+def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = False) -> dict[str, Any]:
+    """Fetch/cache Cloudflare Access JWKS for ``team`` (no secrets logged).
+
+    AUD-R4-04 controls:
+    - single-flight refresh (one network fetch at a time)
+    - bounded fetch frequency (min interval)
+    - concurrency limit (semaphore)
+    - bounded timeout + response size
+    - fail closed when refresh cannot proceed and no usable cache exists
+    """
+    now = time.time() if now is None else float(now)
+    if not force:
+        cached = _cache_keys_if_fresh(team, now)
+        if cached is not None:
+            return cached
+
+    # Single-flight: only one thread performs network refresh.
+    with _JWKS_FETCH_LOCK:
+        # Re-check after lock — another thread may have refreshed.
+        if not force:
+            cached = _cache_keys_if_fresh(team, now)
+            if cached is not None:
+                return cached
+
+        with _JWKS_STATE_LOCK:
+            last_fetch = float(_JWKS_CACHE.get("last_fetch_at") or 0)
+            have_team_keys = (
+                _JWKS_CACHE.get("team") == team
+                and isinstance(_JWKS_CACHE.get("keys"), dict)
+                and bool(_JWKS_CACHE.get("keys"))
+            )
+            rate_limited = (now - last_fetch) < _JWKS_MIN_FETCH_INTERVAL_SECONDS and last_fetch > 0
+
+        if rate_limited:
+            # Bounded frequency: never stampede CF on invalid/unknown tokens.
+            # Forced refresh (unknown-kid path) must not pretend the kid is absent —
+            # raise so callers fail closed *without* writing a negative-kid entry.
+            if force:
+                raise RuntimeError("access_jwks_rate_limited")
+            if have_team_keys:
+                with _JWKS_STATE_LOCK:
+                    return dict(_JWKS_CACHE["keys"])
+            raise RuntimeError("access_jwks_rate_limited")
+
+        if not _JWKS_FETCH_SEM.acquire(blocking=False):
+            if force:
+                raise RuntimeError("access_jwks_busy")
+            if have_team_keys:
+                with _JWKS_STATE_LOCK:
+                    return dict(_JWKS_CACHE["keys"])
+            raise RuntimeError("access_jwks_busy")
+
+        try:
+            # Mark attempt time before network I/O so concurrent waiters see rate limit.
+            with _JWKS_STATE_LOCK:
+                _JWKS_CACHE["last_fetch_at"] = now
+            keys = _fetch_jwks_network(team)
+            with _JWKS_STATE_LOCK:
+                _JWKS_CACHE["team"] = team
+                _JWKS_CACHE["keys"] = keys
+                _JWKS_CACHE["fetched_at"] = now
+                _JWKS_CACHE["last_fetch_at"] = now
+                neg = _JWKS_CACHE.setdefault("negative_kids", {})
+                if isinstance(neg, dict):
+                    for kid in list(neg):
+                        if kid in keys:
+                            neg.pop(kid, None)
+                return dict(keys)
+        except Exception:
+            # Safe rotation: keep serving prior keys when a refresh fails mid-rotation.
+            with _JWKS_STATE_LOCK:
+                if (
+                    _JWKS_CACHE.get("team") == team
+                    and isinstance(_JWKS_CACHE.get("keys"), dict)
+                    and _JWKS_CACHE.get("keys")
+                    and not force
+                ):
+                    return dict(_JWKS_CACHE["keys"])
+            raise
+        finally:
+            _JWKS_FETCH_SEM.release()
+
+
 def reset_access_jwks_cache() -> None:
-    """Test helper — clear cached JWKS."""
-    _JWKS_CACHE["fetched_at"] = 0.0
-    _JWKS_CACHE["keys"] = {}
-    _JWKS_CACHE["team"] = ""
+    """Test helper — clear cached JWKS and negative-kid map."""
+    with _JWKS_STATE_LOCK:
+        _JWKS_CACHE["fetched_at"] = 0.0
+        _JWKS_CACHE["last_fetch_at"] = 0.0
+        _JWKS_CACHE["keys"] = {}
+        _JWKS_CACHE["team"] = ""
+        _JWKS_CACHE["negative_kids"] = {}
 
 
 def _aud_matches(claim_aud: Any, expected: str) -> bool:
@@ -173,7 +331,12 @@ def verify_access_jwt(
         raise ValueError("cryptography_unavailable")
     if not isinstance(token, str) or token.count(".") != 2:
         raise ValueError("access_jwt_malformed")
+    if len(token) > _MAX_ACCESS_JWT_CHARS:
+        raise ValueError("access_jwt_too_large")
     header_b64, payload_b64, sig_b64 = token.split(".")
+    # Bound each segment before decode (header/payload abuse).
+    if max(len(header_b64), len(payload_b64), len(sig_b64)) > _MAX_ACCESS_JWT_CHARS:
+        raise ValueError("access_jwt_too_large")
     try:
         header = json.loads(_b64url_decode(header_b64))
         claims = json.loads(_b64url_decode(payload_b64))
@@ -185,23 +348,36 @@ def verify_access_jwt(
     if header.get("alg") != "RS256":
         raise ValueError("access_jwt_alg")
     kid = header.get("kid")
-    if not isinstance(kid, str) or not kid:
+    if not isinstance(kid, str) or not kid or len(kid) > _MAX_ACCESS_KID_CHARS:
         raise ValueError("access_jwt_kid")
-    keys = jwks if jwks is not None else fetch_access_jwks(team, now=now)
-    jwk = keys.get(kid)
-    if not isinstance(jwk, dict):
-        # One refresh on unknown kid.
-        keys = fetch_access_jwks(team, now=now, force=True)
+    now_ts = time.time() if now is None else float(now)
+    if jwks is not None:
+        keys = jwks
+        jwk = keys.get(kid) if isinstance(keys, dict) else None
+        if not isinstance(jwk, dict):
+            raise ValueError("access_jwt_unknown_kid")
+    else:
+        keys = fetch_access_jwks(team, now=now_ts)
         jwk = keys.get(kid)
-    if not isinstance(jwk, dict):
-        raise ValueError("access_jwt_unknown_kid")
+        if not isinstance(jwk, dict):
+            # Unknown kid: one controlled refresh unless negatively cached / rate-limited.
+            if _negative_kid_cached(team, kid, now_ts):
+                raise ValueError("access_jwt_unknown_kid")
+            try:
+                keys = fetch_access_jwks(team, now=now_ts, force=True)
+            except RuntimeError as exc:
+                # Fail closed — do not retry unboundedly on invalid tokens.
+                raise ValueError("access_jwt_unknown_kid") from exc
+            jwk = keys.get(kid)
+            if not isinstance(jwk, dict):
+                _remember_negative_kid(team, kid, now_ts)
+                raise ValueError("access_jwt_unknown_kid")
     public = _load_rsa_public(jwk)
     signed = f"{header_b64}.{payload_b64}".encode("ascii")
     try:
         public.verify(signature, signed, padding.PKCS1v15(), hashes.SHA256())
     except Exception as exc:
         raise ValueError("access_jwt_signature") from exc
-    now_ts = time.time() if now is None else float(now)
     exp = claims.get("exp")
     nbf = claims.get("nbf")
     if type(exp) not in (int, float) or now_ts >= float(exp) + 30:
@@ -241,12 +417,16 @@ def cloudflare_access_authorized(
         token = headers_get.get(ACCESS_JWT_HEADER) or headers_get.get(ACCESS_JWT_HEADER.lower())
     if not token or not isinstance(token, str):
         return False
+    if len(token) > _MAX_ACCESS_JWT_CHARS:
+        return False
     # Multiple assertion headers → reject (header smuggling).
     if hasattr(headers_get, "get_all"):
         values = headers_get.get_all(ACCESS_JWT_HEADER) or []
         if len(values) != 1:
             return False
         token = values[0]
+        if not isinstance(token, str) or len(token) > _MAX_ACCESS_JWT_CHARS:
+            return False
     try:
         verify_access_jwt(token.strip(), team=team, audience=aud, now=now, jwks=jwks)
         return True
@@ -321,10 +501,11 @@ def access_identity_for_rate_limit(
     now: float | None = None,
     jwks: dict[str, Any] | None = None,
 ) -> str | None:
-    """Prefer Access JWT subject/email for login lockout behind cloudflared (SEC-06).
+    """Prefer Access JWT subject for login lockout behind cloudflared (SEC-06).
 
-    Never uses ``X-Forwarded-For`` / ``CF-Connecting-IP``. Falls back to TCP peer
-    when Access is unset or JWT missing/invalid.
+    Prefers immutable ``sub`` over email/common_name. Never uses
+    ``X-Forwarded-For`` / ``CF-Connecting-IP``. Falls back to TCP peer when
+    Access is unset or JWT missing/invalid.
     """
     if not access_enforced():
         return fallback
@@ -339,7 +520,7 @@ def access_identity_for_rate_limit(
         if len(values) != 1:
             return fallback
         token = values[0]
-    if not token or not isinstance(token, str):
+    if not token or not isinstance(token, str) or len(token) > _MAX_ACCESS_JWT_CHARS:
         return fallback
     try:
         claims = verify_access_jwt(
@@ -347,7 +528,11 @@ def access_identity_for_rate_limit(
         )
     except Exception:
         return fallback
-    for key in ("email", "common_name", "sub"):
+    # Prefer immutable issuer-bound subject.
+    sub = claims.get("sub")
+    if isinstance(sub, str) and sub.strip():
+        return f"cfaccess:sub:{sub.strip()[:160]}"
+    for key in ("email", "common_name"):
         value = claims.get(key)
         if isinstance(value, str) and value.strip():
             return f"cfaccess:{value.strip()[:180]}"

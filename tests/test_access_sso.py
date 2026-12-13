@@ -75,6 +75,7 @@ class AccessSsoTests(unittest.TestCase):
             "JARVIS_CF_ACCESS_SSO",
             "JARVIS_CF_ACCESS_ROLE_MAP",
             "JARVIS_CF_ACCESS_ENROLLMENT_FILE",
+            "JARVIS_CF_ACCESS_MFA_REQUIRED",
             "JARVIS_BROWSER_PASSWORD_AUTH",
             "INFRAOPS_DEPLOYMENT",
             "INFRAOPS_ENV",
@@ -123,7 +124,136 @@ class AccessSsoTests(unittest.TestCase):
         self.assertIsNotNone(identity)
         self.assertEqual(identity.kind, "access")
         self.assertEqual(identity.role, ROLE_OPERATOR)
-        self.assertEqual(identity.username, "ops@example.com")
+        # AUD-R4-06: session username prefers immutable sub over email.
+        self.assertEqual(identity.username, "sub:sub-ops")
+
+    def test_mfa_not_true_from_jwt_validity_alone(self):
+        team, aud = self._enable_access()
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "admin@example.com:admin"
+        jwks, token, _ = _make_token(aud=aud, team=team)
+        headers = {access.ACCESS_JWT_HEADER: token}
+        payload = sso.access_sso_session_payload(headers, jwks=jwks)
+        self.assertTrue(payload["authenticated"])
+        self.assertTrue(payload["auth_verified"])
+        self.assertFalse(payload["mfa"])
+        self.assertEqual(payload["mfa_status"], sso.MFA_STATUS_VERIFIED_AUTH)
+
+    def test_mfa_policy_required_without_evidence(self):
+        team, aud = self._enable_access()
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "admin@example.com:admin"
+        os.environ["JARVIS_CF_ACCESS_MFA_REQUIRED"] = "1"
+        jwks, token, _ = _make_token(aud=aud, team=team)
+        headers = {access.ACCESS_JWT_HEADER: token}
+        payload = sso.access_sso_session_payload(headers, jwks=jwks)
+        self.assertFalse(payload["mfa"])
+        self.assertEqual(payload["mfa_status"], sso.MFA_STATUS_POLICY_REQUIRED)
+        self.assertTrue(payload["mfa_policy_required"])
+
+    def test_mfa_evidenced_from_amr(self):
+        team, aud = self._enable_access()
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "admin@example.com:admin"
+        jwks, token, key = _make_token(aud=aud, team=team)
+        # Rebuild token with amr evidence.
+        header_b64, payload_b64, _ = token.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64 + "=="))
+        claims["amr"] = ["pwd", "mfa"]
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        def _b64url(data: bytes) -> str:
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+        new_payload = _b64url(json.dumps(claims, separators=(",", ":")).encode())
+        signed = f"{header_b64}.{new_payload}".encode("ascii")
+        sig = key.sign(signed, padding.PKCS1v15(), hashes.SHA256())
+        token2 = f"{header_b64}.{new_payload}.{_b64url(sig)}"
+        headers = {access.ACCESS_JWT_HEADER: token2}
+        payload = sso.access_sso_session_payload(headers, jwks=jwks)
+        self.assertTrue(payload["mfa"])
+        self.assertEqual(payload["mfa_status"], sso.MFA_STATUS_EVIDENCED)
+        self.assertTrue(payload["mfa_evidenced"])
+
+    def test_conflicting_role_mappings_rejected(self):
+        team, aud = self._enable_access()
+        # Same person: email→admin, sub→viewer — ambiguous privilege → deny.
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = (
+            "admin@example.com:admin,sub:access-sub-admin:viewer"
+        )
+        jwks, token, _ = _make_token(
+            aud=aud, team=team, email="admin@example.com", sub="access-sub-admin"
+        )
+        headers = {access.ACCESS_JWT_HEADER: token}
+        self.assertIsNone(sso.resolve_access_sso_identity(headers, jwks=jwks))
+        payload = sso.access_sso_session_payload(headers, jwks=jwks)
+        self.assertFalse(payload["authenticated"])
+        self.assertEqual(payload["error"], "access_role_mapping_conflict")
+
+    def test_explicit_admin_enrollment_preserved(self):
+        team, aud = self._enable_access()
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = (
+            "admin@example.com:admin,sub:access-sub-admin:admin"
+        )
+        jwks, token, _ = _make_token(
+            aud=aud, team=team, email="admin@example.com", sub="access-sub-admin"
+        )
+        headers = {access.ACCESS_JWT_HEADER: token}
+        identity = sso.resolve_access_sso_identity(headers, jwks=jwks)
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity.role, ROLE_ADMIN)
+
+    def test_service_token_requires_cn_or_sub_enrollment(self):
+        team, aud = self._enable_access()
+        # Email enrollment must not authorize a service token without email.
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "admin@example.com:admin"
+        jwks, token, key = _make_token(aud=aud, team=team, email="", sub="svc-sub-1")
+        header_b64, payload_b64, _ = token.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64 + "=="))
+        claims.pop("email", None)
+        claims["common_name"] = "svc-client-id"
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        def _b64url(data: bytes) -> str:
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+        new_payload = _b64url(json.dumps(claims, separators=(",", ":")).encode())
+        signed = f"{header_b64}.{new_payload}".encode("ascii")
+        sig = key.sign(signed, padding.PKCS1v15(), hashes.SHA256())
+        token2 = f"{header_b64}.{new_payload}.{_b64url(sig)}"
+        headers = {access.ACCESS_JWT_HEADER: token2}
+        self.assertTrue(sso.is_access_service_token(
+            json.loads(base64.urlsafe_b64decode(new_payload + "=="))
+        ))
+        self.assertIsNone(sso.resolve_access_sso_identity(headers, jwks=jwks))
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "cn:svc-client-id:operator"
+        sso.reset_access_enrollment_cache()
+        identity = sso.resolve_access_sso_identity(headers, jwks=jwks)
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity.role, ROLE_OPERATOR)
+        self.assertTrue(identity.username.startswith("sub:"))
+
+    def test_revocation_and_identity_change(self):
+        team, aud = self._enable_access()
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "sub:stable-sub:admin"
+        jwks, token, _ = _make_token(
+            aud=aud, team=team, email="old@example.com", sub="stable-sub"
+        )
+        headers = {access.ACCESS_JWT_HEADER: token}
+        self.assertEqual(
+            sso.resolve_access_sso_identity(headers, jwks=jwks).role, ROLE_ADMIN
+        )
+        # Email change keeps sub enrollment.
+        jwks2, token2, _ = _make_token(
+            aud=aud, team=team, email="new@example.com", sub="stable-sub"
+        )
+        headers2 = {access.ACCESS_JWT_HEADER: token2}
+        self.assertEqual(
+            sso.resolve_access_sso_identity(headers2, jwks=jwks2).role, ROLE_ADMIN
+        )
+        # Revoke enrollment → deny.
+        os.environ["JARVIS_CF_ACCESS_ROLE_MAP"] = "other@example.com:admin"
+        sso.reset_access_enrollment_cache()
+        self.assertIsNone(sso.resolve_access_sso_identity(headers2, jwks=jwks2))
 
     def test_unknown_identity_denied_never_auto_admin(self):
         team, aud = self._enable_access()
@@ -336,6 +466,10 @@ class AccessSsoTests(unittest.TestCase):
         self.assertIn("sso_required", patched)
         self.assertIn("Invalid credentials.", patched)
         self.assertIn("access_logout_url", patched)
+        # AUD-R4-05: Access SSO session must not hardcode mfa from JWT validity.
+        self.assertIn("bool(sso.get('mfa'))", patched)
+        self.assertIn("mfa_status", patched)
+        self.assertIn("cloudflare_access", patched)
         # No public forgot/reset recovery routes (comments may mention denial).
         self.assertNotIn("if self.path=='/auth/forgot'", patched)
         self.assertNotIn("if self.path=='/auth/reset'", patched)

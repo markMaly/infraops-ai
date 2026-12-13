@@ -162,8 +162,81 @@ class CloudflareAccessOriginTests(unittest.TestCase):
         ident = access.access_identity_for_rate_limit(
             headers, fallback="127.0.0.1", jwks=jwks
         )
+        # Prefer immutable sub when present; fixture has email only → email fallback.
         self.assertTrue(ident.startswith("cfaccess:"))
         self.assertIn("operator@example.com", ident)
+
+    def test_jwt_too_large_rejected(self):
+        team, aud = "example", "aud-uuid-1"
+        os.environ["JARVIS_CF_ACCESS_TEAM"] = team
+        os.environ["JARVIS_CF_ACCESS_AUD"] = aud
+        jwks, token = _make_rsa_jwk_and_token(aud=aud, team=team)
+        huge = token + ("x" * (access.MAX_ACCESS_JWT_CHARS + 10))
+        # Malformed after padding — size check fires first on authorize path.
+        self.assertFalse(
+            access.cloudflare_access_authorized(
+                {access.ACCESS_JWT_HEADER: "a." + ("b" * access.MAX_ACCESS_JWT_CHARS) + ".c"},
+                jwks=jwks,
+            )
+        )
+        with self.assertRaises(ValueError):
+            access.verify_access_jwt(huge[: access.MAX_ACCESS_JWT_CHARS + 1], team=team, audience=aud, jwks=jwks)
+
+    def test_unknown_kid_negative_cache_bounds_fetches(self):
+        team, aud = "example", "aud-uuid-1"
+        os.environ["JARVIS_CF_ACCESS_TEAM"] = team
+        os.environ["JARVIS_CF_ACCESS_AUD"] = aud
+        jwks, token = _make_rsa_jwk_and_token(aud=aud, team=team)
+        # Seed cache with known keys (no matching kid for forged header).
+        # last_fetch_at in the past so the first unknown-kid force refresh is allowed.
+        access._JWKS_CACHE["team"] = team
+        access._JWKS_CACHE["keys"] = jwks
+        access._JWKS_CACHE["fetched_at"] = time.time()
+        access._JWKS_CACHE["last_fetch_at"] = time.time() - 120
+        # Build token with unknown kid but valid structure from a different key material.
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from cryptography.hazmat.backends import default_backend
+        import base64
+        import json as _json
+
+        def _b64url(data: bytes) -> str:
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+        key = rsa.generate_private_key(65537, 2048, default_backend())
+        header = {"alg": "RS256", "kid": "missing-kid-xyz"}
+        claims = {
+            "aud": aud,
+            "iss": f"https://{team}.cloudflareaccess.com",
+            "exp": int(time.time()) + 600,
+            "iat": int(time.time()),
+            "email": "x@example.com",
+            "sub": "x",
+        }
+        h = _b64url(_json.dumps(header, separators=(",", ":")).encode())
+        p = _b64url(_json.dumps(claims, separators=(",", ":")).encode())
+        sig = key.sign(f"{h}.{p}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        bad = f"{h}.{p}.{_b64url(sig)}"
+
+        calls = {"n": 0}
+        real_fetch = access._fetch_jwks_network
+
+        def _count_fetch(team_name):
+            calls["n"] += 1
+            return dict(jwks)
+
+        with mock.patch.object(access, "_fetch_jwks_network", side_effect=_count_fetch):
+            # First unknown kid → one force refresh, then negative cache.
+            with self.assertRaises(ValueError):
+                access.verify_access_jwt(bad, team=team, audience=aud)
+            first = calls["n"]
+            self.assertGreaterEqual(first, 1)
+            # Subsequent unknowns for same kid must not hit network again while negatively cached.
+            for _ in range(5):
+                with self.assertRaises(ValueError):
+                    access.verify_access_jwt(bad, team=team, audience=aud)
+            self.assertEqual(calls["n"], first)
 
 
 if __name__ == "__main__":

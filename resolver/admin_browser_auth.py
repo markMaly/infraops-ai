@@ -58,9 +58,10 @@ try:
         verify_access_claims,
         enrolled_role_for_claims,
         access_display_identity,
+        access_session_username,
     )
 except ImportError:  # pragma: no cover - flattened embed already defines symbols
-    pass
+    access_session_username = None  # type: ignore[assignment,misc]
 
 _LOCK = threading.RLock()
 _HASHER = None
@@ -1192,7 +1193,11 @@ def bootstrap_access_sso_session(
     role = enrolled_role_for_claims(claims)
     if not role:
         return None
-    username = access_display_identity(claims)
+    # AUD-R4-06: bind session to immutable issuer-bound subject when available.
+    if callable(access_session_username):
+        username = access_session_username(claims)
+    else:
+        username = access_display_identity(claims)
     cfg = config or load_auth_config()
     session = create_session(username, role=role, remote=remote, config=cfg)
     audit(
