@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""AUD-R2-02: build managed production image, Trivy-scan, emit CycloneDX + digest bind.
+"""AUD-R2-02 / AUD-R3-04: build managed production image, Trivy-scan, emit CycloneDX + digest bind.
 
-Uses scripts.runtime_dependencies.MANAGED_DOCKERFILE + requirements-integrations.lock.txt
-+ source/app.py (reproducible tip baseline). Does not overwrite docs/sec-12-cyclonedx-sbom.json.
+AUD-R3-04: image payload is the **exact** release agent generated through the supported
+upgrade chain (not tip ``source/app.py``). Dockerfile recipe remains
+``scripts.runtime_dependencies.MANAGED_DOCKERFILE`` + ``requirements-integrations.lock.txt``
+(coordinate OS-vuln / privilege lanes — this script does not alter the recipe).
+
+Does not overwrite docs/sec-12-cyclonedx-sbom.json.
 """
 from __future__ import annotations
 
@@ -22,6 +26,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # Fixed binaries for subprocess argv — do not pass env-tainted paths (Semgrep).
 DOCKER = "/usr/bin/docker"
 TRIVY = "trivy"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from release_agent_artifact import (  # noqa: E402
+    generate_release_agent_v238,
+    nuc_upgrade_compatibility,
+    promotion_guarantees,
+)
 
 
 def _docker_bin() -> str:
@@ -51,7 +62,7 @@ def _managed_dockerfile() -> str:
     return MANAGED_DOCKERFILE
 
 
-def build_image(work: Path, tip_short: str) -> tuple[str, str]:
+def build_image(work: Path, tip_short: str, agent: bytes) -> tuple[str, str]:
     ctx = work / "context"
     ctx.mkdir(parents=True, exist_ok=True)
     dockerfile = _managed_dockerfile()
@@ -59,11 +70,11 @@ def build_image(work: Path, tip_short: str) -> tuple[str, str]:
     (ctx / "requirements.txt").write_bytes(
         (ROOT / "requirements-integrations.lock.txt").read_bytes()
     )
-    (ctx / "app.py").write_bytes((ROOT / "source" / "app.py").read_bytes())
+    (ctx / "app.py").write_bytes(agent)
     for name in ("Dockerfile", "requirements.txt", "app.py"):
         (ctx / name).chmod(0o644)
     iid = work / "runtime-image.id"
-    tag = f"infraops-ai-agent:aud-r2-02-{tip_short}"
+    tag = f"infraops-ai-agent:aud-r3-04-{tip_short}"
     _run([_docker_bin(), "build", "--iidfile", str(iid), "-t", tag, str(ctx)], timeout=1800)
     image_id = iid.read_text(encoding="utf-8").strip()
     if not image_id.startswith("sha256:") or len(image_id) != 71:
@@ -75,20 +86,23 @@ def trivy_image(image_id: str, *extra: str, timeout: int = 900) -> None:
     _run([_trivy_bin(), "image", *extra, image_id], timeout=timeout)
 
 
-def smoke_nonroot(image_id: str) -> dict:
+def smoke_nonroot(image_id: str, agent_sha256: str) -> dict:
     common = [
         _docker_bin(), "run", "--rm", "--network", "none", "--read-only",
         "--tmpfs", "/tmp:rw,mode=1777,size=16m",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--entrypoint", "python",
     ]
+    # Mirror prepare_agent: prove embedded /app/app.py matches generated release SHA.
+    check = (
+        "import cryptography,paramiko,dns.resolver,sqlite3,os,hashlib,pathlib; "
+        "p=pathlib.Path('/app/app.py'); data=p.read_bytes(); "
+        f"assert hashlib.sha256(data).hexdigest()=={agent_sha256!r}, 'agent_sha_mismatch'; "
+        "compile(data, str(p), 'exec'); "
+        "print('nonroot_smoke_ok', os.geteuid(), hashlib.sha256(data).hexdigest()[:12])"
+    )
     nonroot = _run(
-        [
-            *common, "--user", "65534:65534", image_id,
-            "-B", "-c",
-            "import cryptography,paramiko,dns.resolver,sqlite3,os; "
-            "print('nonroot_smoke_ok', os.geteuid())",
-        ],
+        [*common, "--user", "65534:65534", image_id, "-B", "-c", check],
         timeout=120,
     )
     default = _run(
@@ -102,6 +116,7 @@ def smoke_nonroot(image_id: str) -> dict:
         "nonroot_stdout": nonroot.stdout.strip(),
         "default_stdout": default.stdout.strip(),
         "default_euid": 0 if "default_euid 0" in default.stdout else None,
+        "embedded_agent_sha256_verified": agent_sha256,
     }
 
 
@@ -160,23 +175,29 @@ def write_bind(
     sbom_path: Path,
     evidence_dir: Path,
     base_digest: str,
+    release: dict,
+    nuc_compat: dict,
+    promotion: dict,
 ) -> Path:
     img = json.loads(
         _run([_docker_bin(), "image", "inspect", image_id, "--format", "{{json .}}"]).stdout
     )
     dockerfile = _managed_dockerfile().encode()
     lock = (ROOT / "requirements-integrations.lock.txt").read_bytes()
-    app = (ROOT / "source" / "app.py").read_bytes()
+    baseline = (ROOT / "source" / "app.py").read_bytes()
     sbom_sha = hashlib.sha256(sbom_path.read_bytes()).hexdigest()
     trivy_ver = _run([_trivy_bin(), "--version"]).stdout.splitlines()[0]
     bind = {
-        "audit": "AUD-R2-02",
+        "audit": "AUD-R3-04",
+        "prior_audit": "AUD-R2-02",
         "timezone_note": "Europe/Bratislava",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tip_sha": tip,
+        "source_sha": tip,
         "image": {
             "id": image_id,
             "tag": tag,
+            "digest": image_id,
             "config_user": (img.get("Config") or {}).get("User") or "",
             "size_bytes": img.get("Size"),
             "created": img.get("Created"),
@@ -191,16 +212,25 @@ def write_bind(
         "build_inputs": {
             "dockerfile": "scripts.runtime_dependencies.MANAGED_DOCKERFILE",
             "dockerfile_sha256": hashlib.sha256(dockerfile).hexdigest(),
+            "dockerfile_ownership_note": (
+                "Recipe owned with OS-vuln (R3-01) / privilege (R3-02); "
+                "AUD-R3-04 only swaps app payload to generated release agent"
+            ),
             "requirements": "requirements-integrations.lock.txt",
             "requirements_sha256": hashlib.sha256(lock).hexdigest(),
-            "app_py": "source/app.py",
-            "app_py_sha256": hashlib.sha256(app).hexdigest(),
+            "app_py": "generated_upgrade_chain_v238",
+            "app_py_sha256": release["agent_sha256"],
+            "executor_sha256": release["executor_sha256"],
+            "baseline_source_app_py_sha256": hashlib.sha256(baseline).hexdigest(),
             "app_py_note": (
-                "Tip baseline source/app.py for reproducible OS+pip layer scan; "
-                "NUC deploy copies upgraded generated app.py into the same "
-                "MANAGED_DOCKERFILE recipe (OS+pip layers identical when lock matches)."
+                "Exact release agent via supported upgrade chain ending at "
+                "upgrade-infraops-v238.py — NOT tip source/app.py. "
+                "Matches prepare_agent payload provenance on NUC deploy."
             ),
+            "provenance": release["provenance"],
         },
+        "promotion": promotion,
+        "nuc_compatibility": nuc_compat,
         "trivy": {
             "version": trivy_ver,
             "scanners": ["vuln"],
@@ -217,12 +247,25 @@ def write_bind(
                 (json.loads(sbom_path.read_text(encoding="utf-8")).get("components") or [])
             ),
         },
+        "ci": {
+            "workflow": ".github/workflows/m610-security.yml",
+            "job": "trivy-production-image",
+            "scan_script": "scripts/aud_r2_02_production_image_scan.py",
+            "artifact_helper": "scripts/release_agent_artifact.py",
+            "binds": [
+                "docs/aud-r2-02-production-image-digest.json",
+                "docs/aud-r2-02-production-image-sbom.json",
+                "security-evidence/sbom-production-image.json",
+                "security-evidence/production-image-digest-bind.json",
+            ],
+        },
         "least_privilege": {
             "image_USER_directive": "absent (Config.User empty → root)",
             "default_euid_observed": smoke.get("default_euid"),
             "smoke_nonroot_uid": 65534,
             "smoke_result": smoke.get("nonroot_stdout"),
             "default_result": smoke.get("default_stdout"),
+            "embedded_agent_sha256_verified": smoke.get("embedded_agent_sha256_verified"),
             "smoke_flags": [
                 "--network none",
                 "--read-only",
@@ -232,7 +275,8 @@ def write_bind(
             ],
             "production_compose_root_uid": (
                 "configure_runtime requires agent user in {0,0:0,root}; "
-                "INFRAOPS_AGENT_DATABASE_UID=0 for SQLite ownership — residual Low–Med"
+                "INFRAOPS_AGENT_DATABASE_UID=0 for SQLite ownership — residual Low–Med "
+                "(R3-02 privilege lane owns remediation)"
             ),
         },
         "path_coordination": {
@@ -288,9 +332,15 @@ def main() -> int:
 
     tip = _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).stdout.strip()
     tip_short = tip[:7]
-    work = Path(tempfile.mkdtemp(prefix="aud-r2-02-prod-image."))
+    release = generate_release_agent_v238()
+    # Documented production NUC baseline for PR #19 is V2.37 (handover RC); tip latest=2.38.
+    nuc_compat = nuc_upgrade_compatibility(
+        os.environ.get("INFRAOPS_NUC_INSTALLED_VERSION", "2.37")
+    )
+    promotion = promotion_guarantees()
+    work = Path(tempfile.mkdtemp(prefix="aud-r3-04-prod-image."))
     try:
-        image_id, tag = build_image(work, tip_short)
+        image_id, tag = build_image(work, tip_short, release["agent"])
         # Resolve base digest from image history / local inspect best-effort.
         base_digest = (
             "docker.io/library/python:3.12-slim@"
@@ -327,7 +377,7 @@ def main() -> int:
         trivy_image(image_id, "--format", "cyclonedx", "--output", str(sbom_docs))
         shutil.copyfile(sbom_docs, evidence / "sbom-production-image.json")
 
-        smoke = smoke_nonroot(image_id)
+        smoke = smoke_nonroot(image_id, release["agent_sha256"])
         summary = summarize_vulns(vuln_json)
         bind_path = write_bind(
             tip=tip,
@@ -338,6 +388,9 @@ def main() -> int:
             sbom_path=sbom_docs,
             evidence_dir=evidence,
             base_digest=base_digest,
+            release=release,
+            nuc_compat=nuc_compat,
+            promotion=promotion,
         )
 
         lib_med = 0
@@ -351,13 +404,21 @@ def main() -> int:
 
         report = {
             "status": "PASS",
+            "audit": "AUD-R3-04",
             "tip_sha": tip,
+            "source_sha": tip,
+            "agent_sha256": release["agent_sha256"],
+            "executor_sha256": release["executor_sha256"],
             "image_id": image_id,
+            "image_digest": image_id,
             "tag": tag,
             "sbom": str(sbom_docs),
+            "sbom_sha256": hashlib.sha256(sbom_docs.read_bytes()).hexdigest(),
             "digest_bind": str(bind_path),
             "library_critical_high_medium": lib_med,
             "os_critical_high": summary["critical_high_os_count"],
+            "nuc_compatible": nuc_compat.get("compatible"),
+            "promotion_checks_pass": promotion.get("all_checks_pass"),
             "smoke": smoke,
         }
         failures: list[str] = []
@@ -373,6 +434,10 @@ def main() -> int:
             failures.append("unexpected_default_uid")
         if "nonroot_smoke_ok" not in (smoke.get("nonroot_stdout") or ""):
             failures.append("nonroot_smoke_failed")
+        if not nuc_compat.get("compatible"):
+            failures.append("nuc_upgrade_incompatible")
+        if not promotion.get("all_checks_pass"):
+            failures.append("promotion_contract_incomplete")
         if failures:
             report["status"] = "FAIL"
             report["failures"] = failures

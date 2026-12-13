@@ -189,11 +189,12 @@ jobs:
           path: security-evidence/
           retention-days: 30
 
-  # AUD-R2-02: exact managed production image (OS + app deps). Distinct from fs/config
-  # job above, from continuous staging image scan, and from docs/sec-12-cyclonedx-sbom.json.
+  # AUD-R2-02 / AUD-R3-04: exact managed production image (OS + app deps) built from
+  # the upgrade-chain generated release agent (not tip source/app.py). Distinct from
+  # fs/config job above, continuous staging image scan, and docs/sec-12-cyclonedx-sbom.json.
   trivy-production-image:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -207,18 +208,33 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
             | sudo sh -s -- -b /usr/local/bin v0.77.0
           trivy --version
-      - name: Build + scan managed production image (AUD-R2-02)
+      - name: Build + scan exact generated release agent image (AUD-R3-04)
         run: |
           set -euo pipefail
           mkdir -p security-evidence docs
           # Fail-closed on python-pkg CRITICAL/HIGH/MEDIUM. OS Crit/High are
           # bound into docs/aud-r2-02-production-image-digest.json as residuals
           # (do not waive library findings; OS CRITICAL tracked for openssh-client).
+          # Payload = generated V2.38 agent via supported upgrade chain.
           python3 -B scripts/aud_r2_02_production_image_scan.py \
             --evidence-dir security-evidence
           test -s docs/aud-r2-02-production-image-sbom.json
           test -s docs/aud-r2-02-production-image-digest.json
           test -s security-evidence/sbom-production-image.json
+          python3 - <<'PY'
+          import json, sys
+          bind = json.load(open("docs/aud-r2-02-production-image-digest.json"))
+          assert bind.get("audit") == "AUD-R3-04", bind.get("audit")
+          assert bind["build_inputs"]["app_py"] == "generated_upgrade_chain_v238"
+          assert bind["build_inputs"]["provenance"]["kind"] == "generated_upgrade_chain"
+          assert bind["promotion"]["all_checks_pass"] is True
+          assert bind["nuc_compatibility"]["compatible"] is True
+          assert str(bind["image"]["id"]).startswith("sha256:")
+          assert len(bind["build_inputs"]["app_py_sha256"]) == 64
+          assert len(bind["sbom"]["sha256"]) == 64
+          assert bind["tip_sha"] == bind["source_sha"]
+          print("aud_r3_04_bind_ok", bind["image"]["id"], bind["build_inputs"]["app_py_sha256"][:12])
+          PY
           IMAGE_ID="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["id"])')"
           # Use --flag=value form: a bare "false" is parsed as a second image target
           # ("multiple targets cannot be specified") and breaks the library gate.

@@ -37,6 +37,7 @@ source = ["resolver", "upgrades", "scripts"]
 # CI/docker/trivy/ZAP harnesses — exercised in dedicated jobs, not unittest.
 omit = [
   "scripts/aud_r2_02_production_image_scan.py",
+  "scripts/release_agent_artifact.py",
   "scripts/zap_authenticated_dast.py",
   "scripts/security_scan_repro.py",
   "scripts/capture_pic_aud_rc_generated_gallery.py",

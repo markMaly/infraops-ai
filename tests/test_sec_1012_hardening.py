@@ -96,7 +96,12 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertTrue(sbom.is_file(), "missing image CycloneDX SBOM")
         self.assertTrue(digest.is_file(), "missing image digest bind")
         payload = json.loads(digest.read_text(encoding="utf-8"))
-        self.assertEqual(payload.get("audit"), "AUD-R2-02")
+        # AUD-R3-04 supersedes baseline source/app.py scan; keep path coordination.
+        self.assertEqual(payload.get("audit"), "AUD-R3-04")
+        self.assertEqual(
+            payload.get("build_inputs", {}).get("app_py"),
+            "generated_upgrade_chain_v238",
+        )
         self.assertTrue(str(payload.get("image", {}).get("id", "")).startswith("sha256:"))
         self.assertEqual(
             payload.get("path_coordination", {}).get("do_not_overwrite"),
