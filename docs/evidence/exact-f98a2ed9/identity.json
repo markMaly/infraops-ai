@@ -162,8 +162,13 @@
     "exact_image_rebuild": false
   },
   "tar_not_in_git": {
-    "reason": "37 MiB deployable image bytes are out of git by policy. Identity metadata and checksums are in this directory. Full tar is published as a GitHub prerelease asset if the upload succeeds; otherwise it remains Agent-Store-only and this identity pack is the GitHub-inspectable evidence.",
+    "reason": "37 MiB deployable image bytes are out of git by policy. Identity metadata and checksums are in this directory.",
     "filename": "infraops-f98a2ed9.tar.gz",
-    "bytes": 36866833
+    "bytes": 36866833,
+    "github_prerelease_tag": "evidence-exact-f98a2ed9",
+    "github_prerelease_url": "https://github.com/markMaly/infraops-ai/releases/tag/evidence-exact-f98a2ed9",
+    "github_asset_url": "https://github.com/markMaly/infraops-ai/releases/download/evidence-exact-f98a2ed9/infraops-f98a2ed9.tar.gz",
+    "github_asset_digest": "sha256:9950e9fc45691add0552ea1119c4873f70d9537ccc93e787d74bb0641d53e2be",
+    "github_asset_note": "Prerelease evidence only. Not a product version. Not for deploy."
   }
 }
