@@ -475,7 +475,37 @@ jobs:
           assert r['docker']['built'] is True, r
           assert r['docker']['image_id'] != r['exact_image_frozen']
           assert r['production_go'] is False
+          assert r.get('satisfies_prod_container_e2e') is False
           print('v2381_remount_evidence_ok', r['docker']['image_id'][:19])
+          PY
+      - name: Mandatory production-container E2E (real agent_main HTTP)
+        env:
+          PYTHONPATH: 'tests:.'
+          OPENAI_MODEL: gpt-test
+          INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E: '1'
+        run: |
+          set -euo pipefail
+          # Reuses infraops-ai:2.38.1-remount from the previous step; launches real
+          # agent_main + executor under production security profile (not import-safe).
+          PYTHONPATH=tests:. python3 -B scripts/v2381_prod_container_e2e.py \
+            --evidence-dir docs/v2381/evidence \
+            --skip-build
+          test -s docs/v2381/evidence/v2381-prod-container-e2e-evidence.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('docs/v2381/evidence/v2381-prod-container-e2e-evidence.json'))
+          assert r.get('skipped') is False, r
+          assert r.get('import_safe_only') is False, r
+          assert r.get('check_import_safe_substituted') is False, r
+          assert r.get('real_http_server') is True, r
+          assert r.get('real_agent_main') is True, r
+          assert r.get('overwrites_f98a2ed9') is False, r
+          assert r.get('production_go') is False, r
+          assert r.get('error') in (None, ''), r
+          launch=r['checks']['agent_main_launch']
+          assert launch.get('check_import_safe') is False, launch
+          assert 'agent_main' in ' '.join(launch.get('argv') or []), launch
+          print('v2381_prod_container_e2e_ok', r.get('image_id','')[:19])
           PY
       - name: Package-native process E2E + FIX-101 parity/security
         env:

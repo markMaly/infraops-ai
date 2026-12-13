@@ -173,6 +173,7 @@ def check_remount_helpers() -> list[str]:
         "scripts/v2381_package_remount.py",
         "scripts/v2381_namespace_collision_gates.py",
         "scripts/v2381_materialize_runtime.py",
+        "scripts/v2381_prod_container_e2e.py",
         "upgrades/upgrade-infraops-v2381.py",
         "resolver/bootstrap/agent_main.py",
         "resolver/bootstrap/executor_main.py",
@@ -186,6 +187,28 @@ def check_remount_helpers() -> list[str]:
     ):
         if not (ROOT / rel).is_file():
             errors.append(f"artifact_missing:{rel}")
+    # Mandatory real agent_main container E2E must remain wired in CI (not import-safe only).
+    prod_e2e = (ROOT / "scripts" / "v2381_prod_container_e2e.py").read_text(encoding="utf-8")
+    if "INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E" not in prod_e2e:
+        errors.append("prod_container_e2e_missing_require_env_contract")
+    if "real_http_server" not in prod_e2e or "real_agent_main" not in prod_e2e:
+        errors.append("prod_container_e2e_missing_real_server_evidence_flags")
+    if "check_import_safe\": False" not in prod_e2e and "check_import_safe': False" not in prod_e2e:
+        errors.append("prod_container_e2e_missing_explicit_non_import_safe_launch")
+    if "resolver.bootstrap.agent_main" not in prod_e2e:
+        errors.append("prod_container_e2e_missing_agent_main")
+    # The E2E argv must not pass --check-import-safe for the production launch.
+    if "agent_main\",\n                    \"--check-import-safe\"" in prod_e2e or (
+        "agent_main', '--check-import-safe'" in prod_e2e
+    ):
+        errors.append("prod_container_e2e_launches_import_safe_instead_of_http")
+    wf = (ROOT / ".github" / "workflows" / "resolver-tests.yml").read_text(encoding="utf-8")
+    if "v2381_prod_container_e2e.py" not in wf:
+        errors.append("ci_missing_prod_container_e2e_script_invocation")
+    if "INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E" not in wf:
+        errors.append("ci_missing_prod_container_e2e_require_env")
+    if "v2381-prod-container-e2e-evidence.json" not in wf:
+        errors.append("ci_missing_prod_container_e2e_evidence_assert")
     # Placeholder UI must not remain the production Handler body.
     handler = (ROOT / "resolver" / "bootstrap" / "agent_handler.py").read_text(encoding="utf-8")
     if "accepted_shadow" in handler or "Package-native agent {" in handler:

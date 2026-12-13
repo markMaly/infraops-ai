@@ -50,6 +50,7 @@ omit = [
   "scripts/v2381_architecture_gates.py",
   "scripts/v2381_namespace_collision_gates.py",
   "scripts/v2381_remount_image_evidence.py",
+  "scripts/v2381_prod_container_e2e.py",
   "scripts/install_trivy_pinned.py",
   "scripts/aud_r4_08_prod_staging_accept.py",
   "upgrades/upgrade-infraops-cloudflare-read.py",

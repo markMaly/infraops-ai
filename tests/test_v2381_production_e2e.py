@@ -15,7 +15,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 import urllib.error
@@ -52,19 +51,12 @@ def _seed_db(path: Path) -> None:
 
 class V2381PackageNativeHttpE2E(unittest.TestCase):
     def test_real_http_health_ready_workers_migrations(self):
-        """Full-runtime remount E2E via Handler only (no agent_main worker storm).
+        """Process E2E via real ``agent_main`` (Handler serve + startup), not import-safe.
 
-        Exact health payload is ``{"status":"ok","version":"2.38.1"}`` — package-native
-        stub fields (``package_native``, embedded ``workers``) are intentionally absent.
+        Full-runtime ``/health`` is ``{"status":"ok","version":"2.38.1"}`` (no stub
+        ``package_native`` field). Docker production-container evidence is mandatory
+        separately via ``scripts/v2381_prod_container_e2e.py``.
         """
-        from http.server import ThreadingHTTPServer
-
-        from resolver.bootstrap import agent_handler as ah
-        from resolver.bootstrap.runtime_loader import (
-            ensure_runtime_materialized,
-            reset_runtime_caches,
-        )
-
         port = _free_port()
         with tempfile.TemporaryDirectory(prefix="v2381-e2e-") as tmp:
             tmp_path = Path(tmp)
@@ -74,31 +66,48 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                 os.environ.get("INFRAOPS_V2381_RUNTIME_DIR")
                 or (ROOT / "build" / "v2381-runtime")
             )
-            os.environ["INFRAOPS_V2381_RUNTIME_DIR"] = str(runtime)
-            os.environ["INFRAOPS_AGENT_STOP_DATABASE"] = str(db)
-            os.environ["INFRAOPS_AGENT_DATABASE"] = str(db)
-            os.environ["INFRAOPS_ALLOW_PHYSICAL_WRITES"] = "0"
-            os.environ["INFRAOPS_OPERATING_MODE"] = "shadow"
-            os.environ["INFRAOPS_AGENT_DATABASE_UID"] = str(os.getuid())
-            os.environ["INFRAOPS_AGENT_HTTP_PORT"] = str(port)
-            reset_runtime_caches()
-            ensure_runtime_materialized(runtime)
-            # Drop module-level Handler cache so DB env is picked up.
-            ah._WRAPPED = None  # noqa: SLF001
-            handler = ah.resolve_handler()
-            httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PYTHONPATH": str(ROOT),
+                    "JARVIS_HTTP_BIND": "127.0.0.1",
+                    "INFRAOPS_AGENT_HTTP_PORT": str(port),
+                    "INFRAOPS_AGENT_STOP_DATABASE": str(db),
+                    "INFRAOPS_AGENT_DATABASE": str(db),
+                    "INFRAOPS_ALLOW_PHYSICAL_WRITES": "0",
+                    "INFRAOPS_OPERATING_MODE": "shadow",
+                    "INFRAOPS_AGENT_DATABASE_UID": str(os.getuid()),
+                    "INFRAOPS_V2381_RUNTIME_DIR": str(runtime),
+                    "OPENAI_MODEL": env.get("OPENAI_MODEL") or "gpt-test",
+                }
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-m", "resolver.bootstrap.agent_main"],
+                cwd=str(ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
             try:
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{port}/health", timeout=3
-                ) as resp:
-                    body = json.loads(resp.read().decode())
-                self.assertEqual(body.get("status"), "ok")
-                self.assertEqual(body.get("version"), "2.38.1")
-                # Full runtime health is intentionally minimal (not the stub package_native shape).
+                deadline = time.time() + 45
+                body = None
+                while time.time() < deadline:
+                    try:
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}/health", timeout=1
+                        ) as resp:
+                            body = json.loads(resp.read().decode())
+                            break
+                    except Exception:
+                        if proc.poll() is not None:
+                            out = proc.stdout.read() if proc.stdout else ""
+                            self.fail(f"agent_main exited early: {proc.returncode}\n{out}")
+                        time.sleep(0.2)
+                self.assertIsNotNone(body)
+                self.assertEqual(body["status"], "ok")
+                self.assertEqual(body["version"], "2.38.1")
                 self.assertNotIn("package_native", body)
-                # /ready public probe (auth_required detail OK under E-Stop).
                 try:
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/ready", timeout=2
@@ -108,7 +117,14 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     ready = json.loads(exc.read().decode())
                 self.assertIn("ready", ready)
                 self.assertEqual(ready.get("version"), "2.38.1")
-                # CF enrollment endpoint responds (fail-closed without Access config).
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/", timeout=3
+                    ) as resp:
+                        html = resp.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as exc:
+                    html = exc.read().decode("utf-8", errors="replace")
+                self.assertGreater(len(html), 50)
                 try:
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/v1/cloudflare/enrollment", timeout=2
@@ -122,7 +138,14 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     or "enrollment" in json.dumps(cf).lower(),
                     cf,
                 )
-                # Fixture migrations / baseline tables present.
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/metrics/workers", timeout=2
+                    ) as resp:
+                        mw_code = resp.status
+                except urllib.error.HTTPError as exc:
+                    mw_code = exc.code
+                self.assertNotEqual(mw_code, 200)
                 with sqlite3.connect(str(db)) as conn:
                     tables = {
                         r[0]
@@ -130,12 +153,20 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                             "SELECT name FROM sqlite_master WHERE type='table'"
                         )
                     }
+                    estop = conn.execute(
+                        "SELECT value FROM settings WHERE key='emergency_stop'"
+                    ).fetchone()
                 self.assertTrue(
                     "resolver_heartbeat" in tables or "settings" in tables,
                     tables,
                 )
+                self.assertTrue(estop is None or estop[0] in ("1", "true", "True"))
             finally:
-                httpd.shutdown()
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
 
 class V2381ExecutorAclE2E(unittest.TestCase):
@@ -297,7 +328,8 @@ class V2381RemountImageE2E(unittest.TestCase):
                     "stderr_tail": build.stderr[-2000:],
                 }
                 self.assertEqual(build.returncode, 0, build.stderr[-2000:])
-                # Run import-safe preflight inside image (no DB mounted).
+                # Import-safe smoke only — production HTTP E2E is mandatory via
+                # scripts/v2381_prod_container_e2e.py (CI INFRAOPS_REQUIRE_…).
                 run = subprocess.run(
                     [
                         "docker",
@@ -314,13 +346,35 @@ class V2381RemountImageE2E(unittest.TestCase):
                     text=True,
                     timeout=120,
                 )
-                evidence["image_run_health"] = {
+                evidence["image_import_safe_smoke"] = {
                     "returncode": run.returncode,
                     "stdout": run.stdout[-1000:],
                     "stderr": run.stderr[-1000:],
+                    "satisfies_prod_container_e2e": False,
                 }
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                if (os.environ.get("INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E") or "").strip() in (
+                    "1",
+                    "true",
+                    "TRUE",
+                ):
+                    prod_ev = ROOT / "docs" / "v2381" / "evidence" / "v2381-prod-container-e2e-evidence.json"
+                    self.assertTrue(
+                        prod_ev.is_file(),
+                        "mandatory prod-container E2E evidence missing — "
+                        "run scripts/v2381_prod_container_e2e.py",
+                    )
+                    payload = json.loads(prod_ev.read_text(encoding="utf-8"))
+                    self.assertTrue(payload.get("real_agent_main"))
+                    self.assertTrue(payload.get("real_http_server"))
+                    self.assertFalse(payload.get("import_safe_only"))
             else:
+                if (os.environ.get("INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E") or "").strip() in (
+                    "1",
+                    "true",
+                    "TRUE",
+                ):
+                    self.fail("docker unavailable but INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E=1")
                 self.skipTest("docker unavailable in this environment — CI must build image")
 
             # Always write local evidence artifact path for operators.
