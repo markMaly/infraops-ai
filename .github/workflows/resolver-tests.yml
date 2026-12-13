@@ -218,35 +218,54 @@ jobs:
           if-no-files-found: ignore
 
   ui-acceptance-gallery:
-    # Independent UI acceptance: main vs PR #19 hermetic screenshots (SIMULATED fixtures).
-    # Artifact is the durable evidence link for draft PR review — not Cursor-store-only paths.
+    # RC-05: main vs PR #19 screenshots against REAL generated V2.38 apps
+    # (upgrade-chain embed of ui/index.html) in isolated staging-class runtimes.
+    # Not mock-only. Artifact is the durable PR evidence link (not store-only).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Fetch main for baseline UI archive
+      - name: Fetch main for baseline generated-app UI
         run: |
           set -euo pipefail
           git fetch --no-tags origin main:refs/remotes/origin/main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Playwright deps
+      - name: Prepare generated-app fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+      - name: Install Playwright + auth deps
         run: |
           set -euo pipefail
           pip install -r requirements-ui-e2e.txt
+          pip install -r requirements-integrations.lock.txt
           python -m playwright install --with-deps chromium
-      - name: Capture main vs PR #19 UI gallery
+      - name: Capture main vs PR #19 generated V2.38 gallery
         env:
           INFRAOPS_UI_GALLERY: '${{ runner.temp }}/pr19-ui-acceptance-gallery'
           INFRAOPS_UI_MAIN_REF: 'origin/main'
+          OPENAI_MODEL: 'gpt-test'
           PYTHONPATH: 'tests:.:scripts'
         run: |
           set -euo pipefail
           python -B scripts/capture_ui_acceptance_gallery.py
           test -f "${INFRAOPS_UI_GALLERY}/manifest.json"
-          test "$(find "${INFRAOPS_UI_GALLERY}" -name '*.png' | wc -l)" -ge 40
+          test "$(find "${INFRAOPS_UI_GALLERY}" -name '*.png' | wc -l)" -ge 80
+          python -B -c "
+          import json, pathlib
+          m=json.loads(pathlib.Path('${INFRAOPS_UI_GALLERY}/manifest.json').read_text())
+          assert m.get('provenance',{}).get('mock_server') is False, m.get('provenance')
+          assert 'generated' in (m.get('data_label') or '').lower(), m.get('data_label')
+          print('gallery-ok', m.get('tip'), 'viewports', list((m.get('viewports') or {})))
+          "
       - if: always()
         uses: actions/upload-artifact@v4
         with:
