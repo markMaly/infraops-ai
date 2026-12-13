@@ -32,9 +32,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
-# FINAL-RC Exact bind (AUD-R3-04 / AUD-R4-02). Prefer live digest bind JSON when present.
+# Exact promote fallback (AUD-R3-04 / AUD-R4-02 / R5-01 rebind @ 6ca36ed).
+# Authoritative source is BIND_PATH when present; this constant must match that bind.
+# CI rebuild Ids (tip_rebind) are NOT Exact promote digests — never greenwash them.
 EXPECTED_IMAGE_ID = (
-    "sha256:3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc"
+    "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154"
 )
 EVIDENCE_NAME = "aud-r4-08-prod-staging-evidence.json"
 LOG_NAME = "aud-r4-08-prod-staging-redacted.log"

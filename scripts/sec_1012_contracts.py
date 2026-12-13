@@ -55,7 +55,6 @@ def check_aud_r4_08_prod_staging() -> list[str]:
     text = script.read_text(encoding="utf-8")
     for needle, code in (
         ("EXPECTED_IMAGE_ID", "aud_r4_08_missing_expected_image_id"),
-        ("3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc", "aud_r4_08_missing_authoritative_digest"),
         ("tip_rebind", "aud_r4_08_missing_tip_rebind_path"),
         ("INFRAOPS_REQUIRE_AUD_R4_08_CI", "aud_r4_08_missing_ci_require_flag"),
         ("_hermetic_access_sso", "aud_r4_08_missing_access_sso_hermetic"),
@@ -88,6 +87,26 @@ def check_aud_r4_08_prod_staging() -> list[str]:
     bind = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
     if not bind.is_file():
         errors.append("aud_r4_08_digest_bind_missing")
+        return errors
+    # Authoritative Exact promote Id lives in the digest bind; script fallback must match.
+    try:
+        bind_data = json.loads(bind.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        errors.append("aud_r4_08_digest_bind_unparseable")
+        return errors
+    exact_id = str((bind_data.get("image") or {}).get("id") or "")
+    exact_hex = exact_id.removeprefix("sha256:")
+    if len(exact_hex) != 64:
+        errors.append("aud_r4_08_digest_bind_missing_image_id")
+    elif exact_hex not in text:
+        errors.append("aud_r4_08_missing_authoritative_digest")
+    # Superseded Exact pins must not remain as the script's EXPECTED_IMAGE_ID.
+    for stale in (
+        "3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc",
+        "0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
+    ):
+        if stale in text and stale != exact_hex:
+            errors.append(f"aud_r4_08_stale_expected_digest:{stale[:12]}")
     return errors
 
 

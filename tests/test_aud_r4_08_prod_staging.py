@@ -8,11 +8,27 @@ import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-EXPECTED = (
+BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+
+
+def _exact_from_bind() -> tuple[str, str, str]:
+    """Authoritative Exact promote digests from the validated release bind."""
+    bind = json.loads(BIND_PATH.read_text(encoding="utf-8"))
+    image_id = str((bind.get("image") or {}).get("id") or "")
+    inputs = bind.get("build_inputs") or {}
+    agent = str(inputs.get("app_py_sha256") or "")
+    executor = str(inputs.get("executor_sha256") or "")
+    if not image_id.startswith("sha256:") or len(agent) != 64 or len(executor) != 64:
+        raise AssertionError(f"invalid_exact_bind:{image_id!r}:{agent!r}:{executor!r}")
+    return image_id, agent, executor
+
+
+# Isolated historical / synthetic fixtures — must NOT drive live Exact acceptance.
+HISTORICAL_SUPERSEDED_IMAGE = (
     "sha256:3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc"
 )
-BIND_AGENT = "be6e5bdfd66ee049298a34d0820bb3075ae18c9eda7c7fc714cc732590416da2"
-BIND_EXECUTOR = "bcc3459222b7abeddd7a46f68e7fe7bd1048a23963d222925b7377ce2613ab99"
+FIXTURE_AGENT = "a" * 64
+FIXTURE_EXECUTOR = "b" * 64
 
 
 class AudR408ProdStagingTests(unittest.TestCase):
@@ -30,10 +46,15 @@ class AudR408ProdStagingTests(unittest.TestCase):
         self.assertIn("MANAGED_DOCKERFILE", text)
 
     def test_accept_script_and_authoritative_digest(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        exact_id, _, _ = _exact_from_bind()
         script = ROOT / "scripts" / "aud_r4_08_prod_staging_accept.py"
         self.assertTrue(script.is_file())
         text = script.read_text(encoding="utf-8")
-        self.assertIn(EXPECTED.removeprefix("sha256:"), text)
+        self.assertEqual(accept.EXPECTED_IMAGE_ID, exact_id)
+        self.assertIn(exact_id.removeprefix("sha256:"), text)
+        self.assertNotIn(HISTORICAL_SUPERSEDED_IMAGE.removeprefix("sha256:"), text)
         self.assertIn("tip_rebind", text)
         self.assertIn("INFRAOPS_REQUIRE_AUD_R4_08_CI", text)
         self.assertIn("AUD-R5-03", text)
@@ -41,13 +62,24 @@ class AudR408ProdStagingTests(unittest.TestCase):
         self.assertIn("accept_marked_successful", text)
 
     def test_digest_bind_matches_expected_payload(self):
-        bind = json.loads(
-            (ROOT / "docs" / "aud-r2-02-production-image-digest.json").read_text(encoding="utf-8")
+        exact_id, exact_agent, exact_executor = _exact_from_bind()
+        bind = json.loads(BIND_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(bind.get("image", {}).get("id"), exact_id)
+        self.assertEqual(
+            exact_id,
+            "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
         )
-        self.assertEqual(bind.get("image", {}).get("id"), EXPECTED)
         inputs = bind.get("build_inputs") or {}
-        self.assertEqual(inputs.get("app_py_sha256"), BIND_AGENT)
-        self.assertEqual(inputs.get("executor_sha256"), BIND_EXECUTOR)
+        self.assertEqual(inputs.get("app_py_sha256"), exact_agent)
+        self.assertEqual(
+            exact_agent,
+            "e8df365e91bd0c9dabd6c44a8a4c4012e8950f7d4448186cded623609737babc",
+        )
+        self.assertEqual(inputs.get("executor_sha256"), exact_executor)
+        self.assertEqual(
+            exact_executor,
+            "bcc3459222b7abeddd7a46f68e7fe7bd1048a23963d222925b7377ce2613ab99",
+        )
 
     def test_ci_job_wired(self):
         text = (ROOT / ".github" / "workflows" / "staging-acceptance.yml").read_text(
@@ -85,13 +117,13 @@ class AudR408ProdStagingTests(unittest.TestCase):
                 root_cause="agent_sha_drift:generated=aaa bind=bbb",
                 failed_stage="verify_agent_executor_shas",
                 tip_sha="deadbeef" * 5,
-                expected_image_id=EXPECTED,
+                expected_image_id=HISTORICAL_SUPERSEDED_IMAGE,
                 actual_image_id="",
-                expected_agent_sha256=BIND_AGENT,
-                actual_agent_sha256="a" * 64,
-                expected_executor_sha256=BIND_EXECUTOR,
-                actual_executor_sha256=BIND_EXECUTOR,
-                build_fingerprints={"dockerfile_sha256": "c" * 64},
+                expected_agent_sha256=FIXTURE_AGENT,
+                actual_agent_sha256="c" * 64,
+                expected_executor_sha256=FIXTURE_EXECUTOR,
+                actual_executor_sha256=FIXTURE_EXECUTOR,
+                build_fingerprints={"dockerfile_sha256": "d" * 64},
                 redacted_logs="Authorization: Bearer super-secret-token-value-here",
             )
             path = evidence_dir / accept.EVIDENCE_NAME
@@ -102,9 +134,9 @@ class AudR408ProdStagingTests(unittest.TestCase):
             self.assertFalse(loaded["accept_marked_successful"])
             self.assertEqual(loaded["failed_stage"], "verify_agent_executor_shas")
             self.assertIn("agent_sha_drift", loaded["root_cause"])
-            self.assertEqual(loaded["expected_image_id"], EXPECTED)
-            self.assertEqual(loaded["expected_agent_sha256"], BIND_AGENT)
-            self.assertEqual(loaded["actual_agent_sha256"], "a" * 64)
+            self.assertEqual(loaded["expected_image_id"], HISTORICAL_SUPERSEDED_IMAGE)
+            self.assertEqual(loaded["expected_agent_sha256"], FIXTURE_AGENT)
+            self.assertEqual(loaded["actual_agent_sha256"], "c" * 64)
             self.assertIn("dockerfile_sha256", loaded["build_fingerprints"])
             self.assertEqual(loaded["checkout_sha"], "deadbeef" * 5)
             self.assertGreaterEqual(loaded["failed_count"], 1)
@@ -137,12 +169,13 @@ class AudR408ProdStagingTests(unittest.TestCase):
 
         from scripts import aud_r4_08_prod_staging_accept as accept
 
+        exact_id, exact_agent, exact_executor = _exact_from_bind()
         with tempfile.TemporaryDirectory() as tmp:
             evidence_dir = pathlib.Path(tmp)
             fake_release = {
                 "agent": b"fake-agent",
                 "agent_sha256": "1" * 64,
-                "executor_sha256": BIND_EXECUTOR,
+                "executor_sha256": exact_executor,
             }
             mod = mock.MagicMock()
             mod.generate_release_agent_v238.return_value = fake_release
@@ -157,10 +190,10 @@ class AudR408ProdStagingTests(unittest.TestCase):
                             accept,
                             "_load_bind",
                             return_value={
-                                "image": {"id": EXPECTED},
+                                "image": {"id": exact_id},
                                 "build_inputs": {
-                                    "app_py_sha256": BIND_AGENT,
-                                    "executor_sha256": BIND_EXECUTOR,
+                                    "app_py_sha256": exact_agent,
+                                    "executor_sha256": exact_executor,
                                     "dockerfile_sha256": "d" * 64,
                                     "requirements_sha256": "e" * 64,
                                     "release_content_sha256": "f" * 64,
@@ -177,7 +210,7 @@ class AudR408ProdStagingTests(unittest.TestCase):
             self.assertIn("agent_sha_drift", report["root_cause"])
             loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
             self.assertEqual(loaded["status"], "FAIL")
-            self.assertEqual(loaded["expected_agent_sha256"], BIND_AGENT)
+            self.assertEqual(loaded["expected_agent_sha256"], exact_agent)
             self.assertEqual(loaded["actual_agent_sha256"], "1" * 64)
             self.assertGreaterEqual(loaded["executed_count"], 1)
             self.assertGreaterEqual(loaded["failed_count"], 1)
