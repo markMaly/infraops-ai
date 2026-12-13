@@ -9,6 +9,14 @@ Outputs under INFRAOPS_UI_GALLERY (default: ./artifacts/pr19-ui-acceptance-galle
   pr19/{vp}/*.png
   manifest.json
 
+Honesty contract:
+  - Playwright green / PNG gallery is baseline evidence, not operator visual acceptance.
+  - auth_proof + login-gate fail-closed must stay hard (BUG-FR-050/051).
+  - After PIC redesign lands, future acceptance captures must target the locked
+    Personal Intelligence Center look (homepage + Incident Center), not the
+    rejected multi-panel dashboard. Operator-locked mockups live in the project
+    store under media/ux-direction/.
+
 Auth/collectors/runtime defects are owned by the residual sibling — this job only
 bootstraps a local admin password so Playwright can exercise authenticated pages.
 No NUC / physical writes.
