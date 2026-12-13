@@ -68,6 +68,11 @@ class Sec1012ContractTests(unittest.TestCase):
             "sec_1012_contracts",
         ):
             self.assertIn(needle, text.lower())
+        # AUD-R2-01: public /health ZAP and authenticated DAST stay separate jobs.
+        self.assertIn("zap-isolated-rc:", text)
+        self.assertIn("zap-baseline.py -t http://zap-agent:8090/health", text)
+        self.assertIn("zap-authenticated-dast:", text)
+        self.assertIn("scripts/zap_authenticated_dast.py", text)
         # SHA-pinned actions
         self.assertRegex(text, r"actions/checkout@[0-9a-f]{40}")
         self.assertRegex(text, r"gitleaks/gitleaks-action@[0-9a-f]{40}")

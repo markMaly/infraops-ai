@@ -103,6 +103,8 @@ def check_security_workflow() -> list[str]:
         ("aud_r2_02_production_image_scan.py", "ci_missing_aud_r2_02_image_scan"),
         ("aud-r2-02-production-image-sbom.json", "ci_missing_aud_r2_02_image_sbom_path"),
         ("zap", "ci_missing_zap"),
+        ("zap-authenticated-dast", "ci_missing_zap_authenticated_dast"),
+        ("zap_authenticated_dast.py", "ci_missing_zap_authenticated_dast_script"),
         ("m610_source_security.py", "ci_missing_source_security"),
         ("sec_1012_contracts.py", "ci_missing_contracts"),
         ("pip-audit==2.10.1", "ci_missing_pip_audit_version_pin"),
@@ -114,6 +116,13 @@ def check_security_workflow() -> list[str]:
     # AUD-R2-02 path split: never repurpose SEC-12 requirements SBOM for image SBOM.
     if "trivy-production-image" in text and "docs/aud-r2-02-production-image-sbom.json" not in text:
         errors.append("ci_image_sbom_path_collision_risk")
+    # AUD-R2-01: public /health baseline must remain a separate job from authenticated DAST.
+    if "zap-isolated-rc:" not in text:
+        errors.append("ci_missing_zap_isolated_rc_job")
+    if "zap-baseline.py -t http://zap-agent:8090/health" not in text:
+        errors.append("ci_zap_isolated_health_target_missing")
+    if "zap-authenticated-dast:" not in text:
+        errors.append("ci_missing_zap_authenticated_dast_job")
     # Prefer SHA-pinned actions for high-risk supply chain.
     unpinned = []
     for line in text.splitlines():

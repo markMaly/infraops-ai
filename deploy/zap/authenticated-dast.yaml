@@ -1,0 +1,101 @@
+# OWASP ZAP Automation Framework — authenticated DAST against isolated generated RC.
+# Never point at production. Host-network target must be loopback (Handler.valid()).
+# Requestor headers must be a YAML list of "Name: value" strings (ZAP AF constraint).
+env:
+  contexts:
+    - name: jarvis-rc-admin
+      urls:
+        - http://127.0.0.1:8090
+      includePaths:
+        - http://127.0.0.1:8090.*
+      excludePaths:
+        - http://127.0.0.1:8090/sw.js
+      authentication:
+        method: "manual"
+      sessionManagement:
+        method: "cookie"
+        parameters:
+          cookieNames: "jarvis_admin_session,jarvis_csrf"
+  parameters:
+    # Requestor connection drops on residual app bugs must not suppress reports;
+    # CI gate still requires non-empty HTML/JSON evidence from the script.
+    failOnError: false
+    failOnWarning: false
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      maxAlertsPerRule: 10
+      scanOnlyInScope: true
+  - type: requestor
+    parameters: {}
+    requests:
+      - url: http://127.0.0.1:8090/
+        method: GET
+        name: public-spa
+      - url: http://127.0.0.1:8090/health
+        method: GET
+        name: public-health
+      - url: http://127.0.0.1:8090/auth/session
+        method: GET
+        name: auth-session-anonymous
+      - url: http://127.0.0.1:8090/ready
+        method: GET
+        name: ready-probe
+      - url: http://127.0.0.1:8090/offline.html
+        method: GET
+        name: offline-shell
+      - url: http://127.0.0.1:8090/grafana-webhook
+        method: POST
+        name: webhook-no-auth
+        data: '{"status":"firing","alerts":[]}'
+        headers:
+          - "Content-Type: application/json"
+      - url: http://127.0.0.1:8090/grafana-alertmanager-webhook
+        method: POST
+        name: webhook-am-no-auth
+        data: '{"status":"firing","alerts":[]}'
+        headers:
+          - "Content-Type: application/json"
+      - url: http://127.0.0.1:8090/budget
+        method: GET
+        name: privileged-budget-no-auth
+      - url: http://127.0.0.1:8090/integrations
+        method: GET
+        name: privileged-integrations-no-auth
+      - url: http://127.0.0.1:8090/operator-config
+        method: GET
+        name: privileged-operator-config-no-auth
+      - url: http://127.0.0.1:8090/incident-center
+        method: GET
+        name: privileged-incident-center-no-auth
+      - url: http://127.0.0.1:8090/emergency-stop
+        method: POST
+        name: privileged-estop-no-auth
+        data: '{}'
+        headers:
+          - "Content-Type: application/json"
+      # AUTH_REQUESTS_INJECTED_BY_SCRIPT
+  - type: spider
+    parameters:
+      context: jarvis-rc-admin
+      url: http://127.0.0.1:8090/
+      maxDuration: 3
+      maxDepth: 3
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+  - type: report
+    parameters:
+      template: traditional-html
+      reportDir: /zap/wrk
+      reportFile: zap-authenticated-dast
+      reportTitle: "JARVIS authenticated DAST (isolated RC)"
+      reportDescription: "AUD-R2-01 — admin UI / session / APIs / webhooks; never production"
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: zap-authenticated-dast
+      reportTitle: "JARVIS authenticated DAST (isolated RC)"
