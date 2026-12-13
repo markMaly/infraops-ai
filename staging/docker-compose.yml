@@ -151,14 +151,18 @@ services:
   app-target:
     <<: [*security_baseline, *resource_baseline]
     image: nginx:1.27-alpine
-    # Official nginx needs master as root unless custom; keep caps dropped + RO rootfs.
+    # Official entrypoint chowns /var/cache/nginx as root; with cap_drop ALL that
+    # fails (Operation not permitted) and the container exits. Run as the image
+    # nginx user and start the binary directly; tmpfs is pre-owned for uid 101.
+    user: "101:101"
+    entrypoint: ["nginx", "-g", "daemon off;"]
     cap_add:
       - NET_BIND_SERVICE
     tmpfs:
-      - /var/cache/nginx:size=16m,mode=1777
-      - /var/run:size=8m,mode=1777
-      - /var/log/nginx:size=8m,mode=1777
-      - /tmp:size=8m,mode=1777
+      - /var/cache/nginx:size=16m,uid=101,gid=101,mode=0755
+      - /var/run:size=8m,uid=101,gid=101,mode=0755
+      - /var/log/nginx:size=8m,uid=101,gid=101,mode=0755
+      - /tmp:size=8m,uid=101,gid=101,mode=1777
     networks:
       staging:
         ipv4_address: 10.89.0.20

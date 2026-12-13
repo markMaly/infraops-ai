@@ -45,6 +45,12 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertIsNone(re.search(r"(?m)^\s*ports:\s*$", recovery))
         agent = contracts._service_block(text, "agent")
         self.assertIn("127.0.0.1:8090:8090", agent)
+        # AUD-01: nginx entrypoint chown fails under cap_drop ALL; stay non-root.
+        app_target = contracts._service_block(text, "app-target")
+        self.assertIn('user: "101:101"', app_target)
+        self.assertIn('entrypoint: ["nginx", "-g", "daemon off;"]', app_target)
+        self.assertIn("NET_BIND_SERVICE", app_target)
+        self.assertIn("uid=101,gid=101", app_target)
 
     def test_security_workflow_wires_scanners(self):
         text = (ROOT / ".github" / "workflows" / "m610-security.yml").read_text(encoding="utf-8")

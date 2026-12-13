@@ -107,9 +107,18 @@ jobs:
           # CoreDNS and WireMock images are minimal — probe from the agent container.
           for svc in agent dns1 dns2 jira-mock app-target recovery-target; do
             cid=$(docker compose -f staging/docker-compose.yml ps -q "$svc")
-            test -n "$cid"
-            state=$(docker inspect -f '{{.State.Running}}' "$cid")
-            test "$state" = "true"
+            if [[ -z "$cid" ]]; then
+              echo "$svc: missing container id"
+              docker compose -f staging/docker-compose.yml ps -a
+              exit 1
+            fi
+            state=$(docker inspect -f '{{.State.Status}} running={{.State.Running}} exit={{.State.ExitCode}} err={{.State.Error}}' "$cid")
+            running=$(docker inspect -f '{{.State.Running}}' "$cid")
+            if [[ "$running" != "true" ]]; then
+              echo "$svc: not running ($state)"
+              docker compose -f staging/docker-compose.yml logs --no-color --tail=80 "$svc" || true
+              exit 1
+            fi
             echo "$svc running"
           done
           docker compose -f staging/docker-compose.yml exec -T agent python - <<'PY'
