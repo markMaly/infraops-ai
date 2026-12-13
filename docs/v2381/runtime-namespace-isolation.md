@@ -23,7 +23,12 @@ isolated packages per feature.
    `scripts/v2381_namespace_collision_gates.py`.
 3. **Security kickoff duplicates** — body-identical or hard-fail.
 4. **`assert_runtime_namespace_safety()`** — hermetic proof over the materialized
-   runtime directory (see `resolver.bootstrap.runtime_loader`).
+   runtime directory (see `resolver.bootstrap.runtime_loader`). FIX-118 pins reviewed
+   divergent symbols to semantic AST hashes in
+   `docs/v2381/namespace-collision-classifications.json` (name-only allowlists are
+   not sufficient). PROFILES remains divergent in the flatten tip (Wi-Fi frozenset
+   last-wins); `resolver.integration_profiles` and `resolver.personal_automation`
+   preserve both semantics under package remount.
 
 Intentional tip shadows remain allowlisted in the collision gate (documented in
 `docs/v2381/namespace-audit.json`).

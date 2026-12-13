@@ -523,6 +523,9 @@ def main(argv=None) -> int:
             "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
             "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
             "-e", "OPENAI_MODEL=gpt-test",
+            # Writable admin session/state under /data (package Access JWKS_FILE path).
+            "-e", "JARVIS_ADMIN_SESSION_DB=/data/jarvis-admin-sessions.sqlite3",
+            "-e", "JARVIS_ADMIN_STATE_FILE=/data/jarvis-admin-auth.json",
             "-e", f"JARVIS_CF_ACCESS_TEAM={team}",
             "-e", f"JARVIS_CF_ACCESS_AUD={aud}",
             "-e", "JARVIS_CF_ACCESS_JWKS_FILE=/run/jwks/certs.json",

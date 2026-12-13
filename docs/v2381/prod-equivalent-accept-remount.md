@@ -30,7 +30,7 @@ The gate should grow an explicit remount mode that:
 
 Until that mode exists, `prod-equivalent-accept` red on remount PRs is a **known non-GO signal for Exact cutover**, not a license to retag Exact. Production remains **NO-GO**; no NUC apply.
 
-## FIX-107…117 remount acceptance (PR #27)
+## FIX-107…120 remount acceptance (PR #27)
 
 Mandatory `scripts/v2381_prod_container_e2e.py` now requires:
 
@@ -41,9 +41,10 @@ Mandatory `scripts/v2381_prod_container_e2e.py` now requires:
 - Root-owned propose.sock + POSIX ACL; agent mounts sock dir **read-only**; restart + unauthorized peer
 - Isolated SQLite copies for configured vs misconfigured Cloudflare instances
 - Strict collision classification (`docs/v2381/namespace-collision-classifications.json`); unknown divergent fails CI; all three qualified connectors
+- FIX-118: reviewed collisions pinned to semantic AST hashes; hash drift fails CI; PROFILES proven via package modules
 - Exact E-Stop RPC JSON `{"error":"emergency_stop_or_quarantine"}`; mock mutation adapter never invoked
 - Live mock Grafana/Prometheus/MikroTik inventory collection (not seed-only)
-- Remount Playwright suite (`tests/test_v2381_remount_playwright.py`)
+- Remount Playwright suite (`tests/test_v2381_remount_playwright.py`) with FIX-119 strict auth roles and FIX-120 functional nav/settings/mobile
 - Immutable remount image evidence (`image_id` ≠ Exact); `production_go` stays false
 
 ## Related

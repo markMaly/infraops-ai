@@ -243,6 +243,7 @@ class RuntimeNamespaceSafety(unittest.TestCase):
         # FIX-110: both artifacts audited (functions/classes/constants/imports/globals).
         self.assertTrue(evidence.get("executor_symbols_analyzed"))
         self.assertTrue(evidence.get("unknown_divergent_fails_ci"))
+        self.assertTrue(evidence.get("reviewed_hash_pins_required"))
         self.assertEqual(evidence.get("soft"), [])
         self.assertEqual(len(evidence.get("qualified_connect") or []), 3)
         self.assertGreater(evidence["agent_audit"]["function_count"], 0)
@@ -254,6 +255,68 @@ class RuntimeNamespaceSafety(unittest.TestCase):
         classes = {row.get("classification") for row in evidence["classifications"]}
         self.assertIn("body_identical_reviewed", classes)
         self.assertNotIn("unknown_divergent", classes)
+        self.assertNotIn("reviewed_hash_drift", classes)
+        self.assertNotIn("reviewed_missing_hash_pin", classes)
+        # FIX-118: reviewed/tip-shadow rows carry pinned semantic hashes.
+        pinned_rows = [
+            row
+            for row in evidence["classifications"]
+            if row.get("classification") in ("tip_shadow_reviewed", "reviewed_divergent")
+            and row.get("kind") in ("functions", "constants", "mutable_globals", "cross_category")
+        ]
+        self.assertTrue(pinned_rows)
+        for row in pinned_rows:
+            if row.get("kind") == "cross_category":
+                self.assertTrue(row.get("semantic_hashes_by_category"))
+            else:
+                self.assertTrue(row.get("semantic_hashes"))
+
+
+class ProfilesCollisionSemantics(unittest.TestCase):
+    """FIX-118: divergent PROFILES — prove integration + Wi-Fi both remain correct."""
+
+    @classmethod
+    def setUpClass(cls):
+        _ensure_runtime()
+
+    def test_package_modules_preserve_both_profiles(self):
+        from resolver.integration_profiles import PROFILES as integration_profiles
+        from resolver.integration_profiles import validate_profile
+        from resolver.personal_automation import PROFILES as wifi_profiles
+        from resolver.personal_automation import apply_infrastructure_profile
+
+        self.assertIsInstance(integration_profiles, dict)
+        self.assertIn("jira", integration_profiles)
+        self.assertIn("fibaro", integration_profiles)
+        validated = validate_profile(
+            "jira",
+            "https://example.atlassian.net/",
+            {"email": "ops@example.com", "token": "x" * 20, "project": "OPS"},
+        )
+        self.assertEqual(validated["project"], "OPS")
+
+        self.assertIsInstance(wifi_profiles, frozenset)
+        self.assertIn("normal_home", wifi_profiles)
+        self.assertIn("gaming", wifi_profiles)
+        applied = apply_infrastructure_profile("normal_home", {"monitoring_frequency": "normal"})
+        self.assertEqual(applied["profile"], "normal_home")
+        self.assertFalse(applied["critical_monitoring_disabled"])
+        self.assertFalse(applied["emergency_stop_bypassed"])
+
+    def test_flatten_tip_last_wins_is_wifi_but_packages_remain(self):
+        from resolver.bootstrap.runtime_loader import load_agent_runtime, reset_runtime_caches
+        from resolver.integration_profiles import PROFILES as integration_profiles
+        from resolver.personal_automation import PROFILES as wifi_profiles
+
+        reset_runtime_caches()
+        mod = load_agent_runtime()
+        tip = getattr(mod, "PROFILES")
+        # Flatten collision last-wins is the Wi-Fi frozenset — not an approval by name alone.
+        self.assertIsInstance(tip, frozenset)
+        self.assertEqual(tip, wifi_profiles)
+        self.assertNotEqual(type(tip), type(integration_profiles))
+        self.assertIn("jira", integration_profiles)
+        self.assertNotIn("jira", tip)
 
 
 class RealHttpParitySmoke(unittest.TestCase):

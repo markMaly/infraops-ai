@@ -72,6 +72,8 @@ _CLASSIFICATION = (
     "security_divergent",
     "tip_shadow_reviewed",
     "reviewed_divergent",
+    "reviewed_hash_drift",
+    "reviewed_missing_hash_pin",
     "body_identical_reviewed",
     "unknown_divergent",
     "cross_category",
@@ -133,6 +135,44 @@ def _load_module(name: str, file_path: Path) -> ModuleType:
     return mod
 
 
+def _rebind_package_access(mod: ModuleType) -> None:
+    """Prefer package CF Access / SSO (JWKS_FILE lab override) over flatten embeds.
+
+    Flatten tip artifacts predate ``JARVIS_CF_ACCESS_JWKS_FILE``. Remount E2E and
+    Playwright rely on that lab override; rebind package implementations into the
+    loaded flatten module so Access JWT verification stays fail-closed but
+    CI-testable without live Cloudflare.
+    """
+    from resolver import access_sso as sso
+    from resolver import cloudflare_access as ca
+
+    mapping = {
+        "fetch_access_jwks": ca.fetch_access_jwks,
+        "verify_access_jwt": ca.verify_access_jwt,
+        "cloudflare_access_authorized": ca.cloudflare_access_authorized,
+        "origin_access_gate": ca.origin_access_gate,
+        "origin_access_deny_reason": ca.origin_access_deny_reason,
+        "access_enforced": ca.access_enforced,
+        "access_required": ca.access_required,
+        "access_misconfigured": ca.access_misconfigured,
+        "access_sso_session_payload": sso.access_sso_session_payload,
+        "verify_access_claims": sso.verify_access_claims,
+        "extract_access_jwt": sso.extract_access_jwt,
+        "enrolled_role_for_claims": sso.enrolled_role_for_claims,
+        "load_access_enrollment_map": sso.load_access_enrollment_map,
+        "matched_enrollment_roles": sso.matched_enrollment_roles,
+        "access_session_username": sso.access_session_username,
+        "access_display_identity": sso.access_display_identity,
+        "classify_access_mfa": sso.classify_access_mfa,
+        "is_access_service_token": sso.is_access_service_token,
+        "enrollment_roles_conflict": sso.enrollment_roles_conflict,
+        "access_logout_url": sso.access_logout_url,
+    }
+    for name, fn in mapping.items():
+        if hasattr(mod, name):
+            setattr(mod, name, fn)
+
+
 def load_agent_runtime(*, materialize_if_missing: bool = True) -> ModuleType:
     global _AGENT
     with _LOCK:
@@ -143,6 +183,7 @@ def load_agent_runtime(*, materialize_if_missing: bool = True) -> ModuleType:
         if not app.is_file():
             raise RuntimeError("runtime_app_missing:" + str(directory))
         _AGENT = _load_module(AGENT_MODULE_NAME, app)
+        _rebind_package_access(_AGENT)
         return _AGENT
 
 
@@ -341,6 +382,44 @@ def _audit_artifact(source: str, *, label: str) -> dict:
     }
 
 
+def _pin_hashes(registry: dict, label: str, kind: str, name: str) -> set[str] | None:
+    """Return pinned semantic hashes for kind:name, or None if unpinned."""
+    pins = ((registry.get("semantic_pins") or {}).get(label) or {}).get(f"{kind}:{name}")
+    if not isinstance(pins, dict):
+        return None
+    raw = pins.get("semantic_hashes")
+    if not isinstance(raw, list) or not raw:
+        return None
+    return {str(h) for h in raw}
+
+
+def _apply_reviewed_pin(
+    *,
+    entry: dict,
+    errors: list[str],
+    label: str,
+    kind: str,
+    name: str,
+    sem: set[str],
+    registry: dict,
+    reviewed_class: str,
+) -> str:
+    """FIX-118: reviewed/tip-shadow approval requires exact semantic AST hash pin match."""
+    expected = _pin_hashes(registry, label, kind, name)
+    entry["semantic_hashes"] = sorted(sem)
+    if expected is None:
+        entry["classification"] = "reviewed_missing_hash_pin"
+        errors.append(f"reviewed_missing_hash_pin:{label}:{kind}:{name}")
+        return entry["classification"]
+    if sem != expected:
+        entry["classification"] = "reviewed_hash_drift"
+        entry["expected_semantic_hashes"] = sorted(expected)
+        errors.append(f"reviewed_hash_drift:{label}:{kind}:{name}")
+        return entry["classification"]
+    entry["classification"] = reviewed_class
+    return reviewed_class
+
+
 def _classify_multi_defs(
     *,
     label: str,
@@ -350,7 +429,7 @@ def _classify_multi_defs(
     classifications: list[dict],
     registry: dict,
 ) -> None:
-    """FIX-113: every duplicate must be classified; unknown divergent → hard fail."""
+    """FIX-113/118: classify every duplicate; unknown/hash-drift → hard fail."""
     tip = set(registry.get("tip_shadow_functions") or list(_CHAIN_TIP_SHADOWS))
     reviewed_fn = set((registry.get("reviewed_divergent_functions") or {}).get(label) or [])
     reviewed_const = set((registry.get("reviewed_divergent_constants") or {}).get(label) or [])
@@ -387,7 +466,16 @@ def _classify_multi_defs(
                     errors.append(f"security_divergent:{label}:{name}")
                 continue
             if label == "agent" and name in tip and kind == "functions":
-                entry["classification"] = "tip_shadow_reviewed"
+                _apply_reviewed_pin(
+                    entry=entry,
+                    errors=errors,
+                    label=label,
+                    kind=kind,
+                    name=name,
+                    sem=sem,
+                    registry=registry,
+                    reviewed_class="tip_shadow_reviewed",
+                )
                 classifications.append(entry)
                 continue
             if identical:
@@ -395,11 +483,29 @@ def _classify_multi_defs(
                 classifications.append(entry)
                 continue
             if kind == "functions" and name in reviewed_fn:
-                entry["classification"] = "reviewed_divergent"
+                _apply_reviewed_pin(
+                    entry=entry,
+                    errors=errors,
+                    label=label,
+                    kind=kind,
+                    name=name,
+                    sem=sem,
+                    registry=registry,
+                    reviewed_class="reviewed_divergent",
+                )
                 classifications.append(entry)
                 continue
             if kind == "constants" and name in reviewed_const:
-                entry["classification"] = "reviewed_divergent"
+                _apply_reviewed_pin(
+                    entry=entry,
+                    errors=errors,
+                    label=label,
+                    kind=kind,
+                    name=name,
+                    sem=sem,
+                    registry=registry,
+                    reviewed_class="reviewed_divergent",
+                )
                 classifications.append(entry)
                 continue
             entry["classification"] = "unknown_divergent"
@@ -512,7 +618,25 @@ def _audit_imports_and_cross_category(
             "categories": cats,
         }
         if name in reviewed_cross:
-            entry["classification"] = "reviewed_divergent"
+            # FIX-118: each participating category must be hash-pinned.
+            pin_ok = True
+            pinned: dict[str, list[str]] = {}
+            for cat in cats:
+                copies = buckets.get(cat, {}).get(name) or []
+                sem = {_semantic_body_hash(n) for n in copies}
+                expected = _pin_hashes(registry, label, cat, name)
+                pinned[cat] = sorted(sem)
+                if expected is None:
+                    pin_ok = False
+                    errors.append(f"reviewed_missing_hash_pin:{label}:{cat}:{name}")
+                elif sem != expected:
+                    pin_ok = False
+                    errors.append(f"reviewed_hash_drift:{label}:{cat}:{name}")
+            entry["semantic_hashes_by_category"] = pinned
+            if pin_ok:
+                entry["classification"] = "reviewed_divergent"
+            else:
+                entry["classification"] = "reviewed_hash_drift"
             classifications.append(entry)
             continue
         entry["classification"] = "cross_category"
@@ -573,6 +697,8 @@ def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
     registry = _load_collision_registry()
     if not registry:
         raise RuntimeError("namespace_collision_classifications_missing")
+    if not isinstance(registry.get("semantic_pins"), dict) or not registry["semantic_pins"]:
+        raise RuntimeError("namespace_collision_semantic_pins_missing")
     agent_src = (path / "app.py").read_text(encoding="utf-8")
     exec_src = (path / "executor.py").read_text(encoding="utf-8")
     agent_audit = _audit_artifact(agent_src, label="agent")
@@ -695,6 +821,7 @@ def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
         "executor_audit": _public(exec_audit),
         "executor_symbols_analyzed": True,
         "unknown_divergent_fails_ci": True,
+        "reviewed_hash_pins_required": True,  # FIX-118
         "soft": [],  # FIX-113: no soft-only inventory for unknown collisions
         "errors": errors,
         "ok": not errors,

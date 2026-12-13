@@ -1,6 +1,6 @@
 {
   "version": "2.38.1",
-  "policy": "Every duplicate symbol must be classified. Unknown divergent collisions fail CI (FIX-113).",
+  "policy": "Every duplicate symbol must be classified. Divergent reviewed symbols are pinned to semantic AST hashes (FIX-118); hash drift or name-only approval fails CI. Unknown divergent fails CI (FIX-113).",
   "tip_shadow_functions": [
     "_ingest",
     "alert_evidence",
@@ -40,12 +40,152 @@
   "reviewed_import_package_roots": [
     "urllib"
   ],
+  "semantic_pins": {
+    "agent": {
+      "functions:sanitize_mapping": {
+        "semantic_hashes": [
+          "42506323155458d0e998f02056d146efaa05493e0f20b80b213f8753bf201098",
+          "91caa3defe5c3364382eb6ff2c743b5e17b4b04c759a40bd678046c7506bd2ae"
+        ],
+        "rationale": "Conditional tip refresh beside Grafana alert helpers."
+      },
+      "functions:sanitize_text": {
+        "semantic_hashes": [
+          "0f0ac56a44d45df463e5afd8a15d4fee2c69d7404a34c650dd0da1975a1c53e1",
+          "66d20dc93b9d6bce1c058b67bfe80183923517362afda09c91c7b5104e39ad77"
+        ],
+        "rationale": "Conditional tip refresh beside Grafana alert helpers."
+      },
+      "functions:_ingest": {
+        "semantic_hashes": [
+          "ee22c8af1c0797987147927ea872bb7276708317079b793599fabb4ecd89030b",
+          "f6a9548d9ba4849d7bc1cd9f76c410abc1ec3f73c229c211b2cf6b885cceb8f9"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:alert_evidence": {
+        "semantic_hashes": [
+          "8694d4f91331e817d2b84cf2a9b490df3607d85d70ea2cc48b4a6dd0c8a19b6e",
+          "e9adf4ef40f1ebd072b330b4526d92febefeff1cb58cfa940aef2f344309bc2a"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:device_rpc": {
+        "semantic_hashes": [
+          "5080329cf40b6efa0d7528454248f54291b90b156bd55438acb079029fbd9630",
+          "65f72249fbde6428701ce2d081422137e3e8e2d5d7db96dd8b015684ea192f00"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:healing_worker": {
+        "semantic_hashes": [
+          "331bb96f12dcac5bb60143d6020c2a060c78c0a3a220b5f28feafcf0bee91f74",
+          "7e11f79ed4d371192e18719f3a35de9245478ac4d0337237b8617ddec47911c9"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:incident_worker": {
+        "semantic_hashes": [
+          "ad64e1bc6ec3379e07b2739169717465d234e17543b22d6e8a785494ca471fee",
+          "bf73cd714fd6fbc81f43cadd016ed98c1d2bf3b446da9ade8ba02f5e08528df1"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:incidents_list": {
+        "semantic_hashes": [
+          "906bead57d91d30c2069514f96a28dcafe01fc984d652c59f563b4852aa069a1",
+          "9dd1b88f670e2fa2446dd2b6593079f872472984b1c4b69ddb3b1e7ec1ccde2a"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:km_context": {
+        "semantic_hashes": [
+          "a8df197dc7972cc4b034b230dfc212eaa0d2f082afb3428972fc7e8f878a2fce",
+          "b47c9a838965f81445de6aad7ec607f9d33fe8f02fd6202105f171a47af31d52"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "functions:locate_host": {
+        "semantic_hashes": [
+          "0ded905785cc07966bfc1707a360c7044e964dbcae634da8493efda8cc7f07ce",
+          "b4ba616801ebc966634f184d5019351edce6e105d3dfb3401baed9113af7884e"
+        ],
+        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+      },
+      "constants:LOCAL_TZ": {
+        "semantic_hashes": [
+          "757185a7b3c1d6baaf37af6bb1dff952b9c96448248234567c0bfd5e2fd272f2",
+          "9bf11b9f24f8005ca78152de3df4994f1b15e22bfac44363b79857f7525241b5"
+        ],
+        "rationale": "Conditional timezone tip residual."
+      },
+      "constants:PROFILES": {
+        "semantic_hashes": [
+          "441f6f82016a83615bd1f6b838c595eb4302bb5c21ac765cd2e36da8f1abcb64",
+          "c08f420fec61f2f6c2501de19f352616539f33a2f1bb038b4aa1da5bb6225aa3"
+        ],
+        "rationale": "Integration dict then Wi-Fi frozenset last-wins in flatten; package modules keep both."
+      },
+      "constants:SHA256": {
+        "semantic_hashes": [
+          "41b18fc3fc02e747bbf26284cf6c51e301d7e7cb639140413e0692cb80058178",
+          "6381a21df884c37c312dd73417566b9cab3c0d70ac67a801d5556a16fbafd74a"
+        ],
+        "rationale": "Repeated hashlib.sha256 tip embeds."
+      },
+      "constants:_ARGON2_IMPORT_ERROR": {
+        "semantic_hashes": [
+          "6e19c11d3c2cde1fd666374d19914acfe6204d94edbd905aa9a31ec7757d9a59",
+          "92b77191388753f2622ae9ffc7db24a12de262216c2e66e41451dd3321385882"
+        ],
+        "rationale": "Conditional argon2 import residual."
+      },
+      "constants:_ID": {
+        "semantic_hashes": [
+          "75fb40adc050b9e1c207e541171deb64701fd5db6a5d5458bf003bf0b1475997",
+          "9f88d7e5f63a9008c0a8e64273b3c82526ae1c214e4d17150d5c2e9e211e440a",
+          "c692c2e3c54527207fe7d8e73e0e7e1a8b39649e777e6df422280be090d2b5ab"
+        ],
+        "rationale": "Repeated id regex tip embeds."
+      },
+      "constants:_LOG": {
+        "semantic_hashes": [
+          "2cdfd3b98630078d2c551ac34ae12812511fa47bac0c671bac172232514cf514",
+          "80ef14171afe3f17d9b35e21da41e3fd8d8abf639d405d9b960d9c8a99612fc6",
+          "8db874e274861518fc69b95a04c4638d5ab20f1ee21391d1c5f068596d45efcc"
+        ],
+        "rationale": "Repeated logger tip embeds."
+      },
+      "functions:access_session_username": {
+        "semantic_hashes": [
+          "fbf826e4037e84e5c78f6d8af7820eb4744c863005be8822c9c91b4c28fcdbe8"
+        ],
+        "rationale": "Cross-category: function definition(s)."
+      },
+      "mutable_globals:access_session_username": {
+        "semantic_hashes": [
+          "80b46c7dc51d376f227effddd7184ea8c3e449bf47c6e7b0f178020d7acdfdbb"
+        ],
+        "rationale": "Cross-category alias assignment."
+      }
+    },
+    "executor": {
+      "constants:SHA256": {
+        "semantic_hashes": [
+          "41b18fc3fc02e747bbf26284cf6c51e301d7e7cb639140413e0692cb80058178",
+          "6381a21df884c37c312dd73417566b9cab3c0d70ac67a801d5556a16fbafd74a"
+        ],
+        "rationale": "Repeated hashlib.sha256 tip embeds."
+      }
+    }
+  },
   "notes": {
+    "semantic_pins": "FIX-118: approval requires matching semantic AST hash sets, not symbol names alone.",
     "sanitize_*": "Conditional tip refresh beside unconditional helpers in Grafana alert embed.",
     "SHA256/_ID/_LOG": "Repeated hashlib/id/log tip embeds across upgrade chain slices.",
-    "PROFILES": "Distinct operator integration vs Wi-Fi profile maps (intentional last-wins).",
+    "PROFILES": "Flatten last-wins is Wi-Fi frozenset; resolver.integration_profiles and resolver.personal_automation keep both semantics.",
     "LOCAL_TZ/_ARGON2_IMPORT_ERROR": "Conditional import/timezone tip residuals.",
-    "access_session_username": "Function plus later module-level alias assignment.",
-    "urllib": "Repeated import urllib.request/parse rebinds the same package root — not an alias conflict."
+    "access_session_username": "Function plus later module-level alias assignment \u2014 both pinned.",
+    "urllib": "Repeated import urllib.request/parse rebinds the same package root \u2014 not an alias conflict."
   }
 }

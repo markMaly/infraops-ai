@@ -1,8 +1,9 @@
-"""FIX-116 — Playwright browser E2E for V2.38.1 remount JARVIS (authenticated).
+"""FIX-116/119/120 — Playwright browser E2E for V2.38.1 remount JARVIS.
 
-Covers login/session bootstrap, dashboard rendering, navigation, settings, API
-calls, JavaScript console errors, and mobile layout. Requires
-``INFRAOPS_PLAYWRIGHT=1`` and Chromium (CI job installs deps).
+FIX-119: strict auth acceptance (authenticated=true + expected role).
+FIX-120: page-specific navigation, settings interactions, API/JS checks, mobile overflow.
+
+Requires ``INFRAOPS_PLAYWRIGHT=1`` and Chromium (CI job installs deps).
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _make_jwt(team: str, aud: str) -> tuple[dict, str]:
+def _make_jwt(team: str, aud: str, *, email: str, sub: str) -> tuple[dict, str]:
     from cryptography.hazmat.backends import default_backend
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -64,14 +65,31 @@ def _make_jwt(team: str, aud: str) -> tuple[dict, str]:
         "iss": f"https://{team}.cloudflareaccess.com",
         "exp": now + 600,
         "iat": now,
-        "email": "operator@example.com",
-        "sub": "v2381-playwright",
+        "email": email,
+        "sub": sub,
     }
     h = _b64url(json.dumps(header, separators=(",", ":")).encode())
     p = _b64url(json.dumps(claims, separators=(",", ":")).encode())
     signed = f"{h}.{p}".encode("ascii")
     sig = key.sign(signed, padding.PKCS1v15(), hashes.SHA256())
     return {"keys": [jwk]}, f"{h}.{p}.{_b64url(sig)}"
+
+
+def _severe_console(errors: list[str]) -> list[str]:
+    """Ignore expected lab noise (favicon, degraded upstream 503/403, SW 401)."""
+    out: list[str] = []
+    for err in errors:
+        low = err.lower()
+        if "favicon" in low:
+            continue
+        if "failed to load resource" in low and any(
+            code in low for code in ("503", "403", "401", "404")
+        ):
+            continue
+        if "bad http response code (401)" in low:
+            continue
+        out.append(err)
+    return out
 
 
 @unittest.skipUnless(
@@ -100,10 +118,47 @@ class V2381RemountPlaywrightTests(unittest.TestCase):
         with sqlite3.connect(str(db)) as conn:
             conn.executescript(fixture.read_text(encoding="utf-8"))
         team, aud = "v2381-pw", "aud-v2381-pw"
-        jwks, token = _make_jwt(team, aud)
+        # Shared JWKS: mint admin JWT first, then re-sign viewer with same key material
+        # by regenerating once and writing both tokens from two keypairs is wrong for
+        # one JWKS file — use one keypair and two claim sets.
+        from cryptography.hazmat.backends import default_backend
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048, backend=default_backend())
+        pub = key.public_key().public_numbers()
+
+        def _int_b64(n: int) -> str:
+            length = (n.bit_length() + 7) // 8
+            return _b64url(n.to_bytes(length, "big"))
+
+        kid = "v2381-pw-kid"
+        jwk = {"kty": "RSA", "kid": kid, "n": _int_b64(pub.n), "e": _int_b64(pub.e), "alg": "RS256"}
+
+        def _token(email: str, sub: str) -> str:
+            now = int(time.time())
+            header = {"alg": "RS256", "kid": kid}
+            claims = {
+                "aud": aud,
+                "iss": f"https://{team}.cloudflareaccess.com",
+                "exp": now + 600,
+                "iat": now,
+                "email": email,
+                "sub": sub,
+            }
+            h = _b64url(json.dumps(header, separators=(",", ":")).encode())
+            p = _b64url(json.dumps(claims, separators=(",", ":")).encode())
+            signed = f"{h}.{p}".encode("ascii")
+            sig = key.sign(signed, padding.PKCS1v15(), hashes.SHA256())
+            return f"{h}.{p}.{_b64url(sig)}"
+
+        jwks = {"keys": [jwk]}
+        cls.admin_token = _token("operator@example.com", "v2381-playwright")
+        cls.viewer_token = _token("viewer@example.com", "v2381-viewer")
         jwks_path = tmp / "certs.json"
         jwks_path.write_text(json.dumps(jwks), encoding="utf-8")
-        cls.token = token
+        session_db = tmp / "jarvis-admin-sessions.sqlite3"
+        state_file = tmp / "jarvis-admin-auth.json"
         cls.port = _free_port()
         env = os.environ.copy()
         env.update(
@@ -119,11 +174,18 @@ class V2381RemountPlaywrightTests(unittest.TestCase):
                 "INFRAOPS_AGENT_DATABASE_UID": str(os.getuid()),
                 "INFRAOPS_V2381_RUNTIME_DIR": str(runtime),
                 "OPENAI_MODEL": "gpt-test",
+                "JARVIS_ADMIN_SESSION_DB": str(session_db),
+                "JARVIS_ADMIN_STATE_FILE": str(state_file),
                 "JARVIS_CF_ACCESS_TEAM": team,
                 "JARVIS_CF_ACCESS_AUD": aud,
                 "JARVIS_CF_ACCESS_JWKS_FILE": str(jwks_path),
                 "JARVIS_CF_ACCESS_SSO": "1",
-                "JARVIS_CF_ACCESS_ROLE_MAP": "operator@example.com:admin,sub:v2381-playwright:admin",
+                "JARVIS_CF_ACCESS_ROLE_MAP": (
+                    "operator@example.com:admin,"
+                    "viewer@example.com:viewer,"
+                    "sub:v2381-playwright:admin,"
+                    "sub:v2381-viewer:viewer"
+                ),
             }
         )
         cls.proc = subprocess.Popen(
@@ -167,92 +229,254 @@ class V2381RemountPlaywrightTests(unittest.TestCase):
                 cls.proc.kill()
             cls._tmp.cleanup()
 
-    def setUp(self):
-        self.console_errors: list[str] = []
-        self.context = self.browser.new_context(
-            viewport={"width": 1280, "height": 900},
-            color_scheme="dark",
-            extra_http_headers={"Cf-Access-Jwt-Assertion": self.token},
-        )
-        self.page = self.context.new_page()
-        self.page.on(
+    def _new_context(self, *, token: str | None, mobile: bool = False):
+        kwargs: dict = {
+            "color_scheme": "dark",
+        }
+        if mobile:
+            kwargs.update(
+                {
+                    "viewport": {"width": 390, "height": 844},
+                    "is_mobile": True,
+                    "has_touch": True,
+                }
+            )
+        else:
+            kwargs["viewport"] = {"width": 1280, "height": 900}
+        if token:
+            kwargs["extra_http_headers"] = {"Cf-Access-Jwt-Assertion": token}
+        context = self.browser.new_context(**kwargs)
+        page = context.new_page()
+        errors: list[str] = []
+        page.on(
             "console",
-            lambda msg: self.console_errors.append(msg.text)
-            if msg.type == "error"
-            else None,
+            lambda msg: errors.append(msg.text) if msg.type == "error" else None,
         )
-        self.page.on("pageerror", lambda exc: self.console_errors.append(str(exc)))
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        return context, page, errors
 
-    def tearDown(self):
-        self.context.close()
-
-    def _shot(self, name: str):
+    def _shot(self, page, name: str):
         path = SHOT_DIR / f"{name}.png"
-        self.page.screenshot(path=str(path), full_page=False)
+        page.screenshot(path=str(path), full_page=False)
         self.assertGreater(path.stat().st_size, 800)
 
-    def test_01_authenticated_login_and_dashboard(self):
-        # Access SSO session bootstrap.
-        sess = self.page.request.get(f"{self.base}/auth/session")
-        self.assertEqual(sess.status, 200)
-        body = sess.json()
-        self.assertTrue(body.get("authenticated") or body.get("sso") or "csrf" in body or body.get("error") in (None, ""))
-        self.page.goto(f"{self.base}/", wait_until="domcontentloaded")
-        self.page.wait_for_timeout(800)
-        content = self.page.content()
-        self.assertIn("JARVIS", content)
-        self.assertIn("data-theme", content)
-        expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
-        self._shot("desktop-dashboard")
-        # No JS console errors on initial render.
-        severe = [e for e in self.console_errors if "favicon" not in e.lower()]
-        self.assertEqual(severe, [], severe)
+    def _assert_strict_session(self, body: dict, *, authenticated: bool, role: str | None):
+        """FIX-119: require explicit authenticated=true and role; never treat missing error as success."""
+        self.assertIn("authenticated", body)
+        self.assertIs(body.get("authenticated"), authenticated)
+        if authenticated:
+            self.assertIn("role", body)
+            self.assertEqual(body.get("role"), role)
+            # Success is authenticated+role — missing/empty error alone is not acceptance.
+            self.assertIs(body["authenticated"], True)
+            self.assertEqual(body["role"], role)
+        else:
+            self.assertIs(body["authenticated"], False)
+            self.assertNotEqual(body.get("role"), "admin")
 
-    def test_02_navigation_settings_and_api(self):
-        self.page.goto(f"{self.base}/", wait_until="domcontentloaded")
-        self.page.wait_for_timeout(500)
-        # Hash navigation used by JARVIS SPA.
-        for route in ("#home", "#settings", "#infrastructure", "#jarvis"):
-            self.page.evaluate(f"window.location.hash = '{route.lstrip('#')}'")
-            self.page.wait_for_timeout(400)
-            self.assertIn("JARVIS", self.page.content())
-        # Authenticated API interactions.
-        health = self.page.request.get(f"{self.base}/health")
-        self.assertEqual(health.status, 200)
-        self.assertEqual(health.json().get("version"), "2.38.1")
-        inv = self.page.request.get(f"{self.base}/health/inventory")
-        self.assertIn(inv.status, (200, 503))
-        payload = inv.json()
-        self.assertIn("sources", payload)
-        ready = self.page.request.get(f"{self.base}/ready")
-        self.assertIn(ready.status, (200, 503))
-        self._shot("desktop-settings-nav")
+    def test_01_auth_anonymous_viewer_admin(self):
+        # Anonymous — no Access JWT.
+        anon_ctx, anon_page, _ = self._new_context(token=None)
+        try:
+            sess = anon_page.request.get(f"{self.base}/auth/session")
+            self.assertIn(sess.status, (200, 401, 403))
+            ctype = (sess.headers.get("content-type") or "").lower()
+            self.assertIn("json", ctype)
+            body = sess.json()
+            # FIX-119: denial or authenticated=false — never treat missing error as success.
+            self.assertNotEqual(body.get("authenticated"), True)
+            self.assertNotEqual(body.get("role"), "admin")
+            if sess.status == 200:
+                self._assert_strict_session(body, authenticated=False, role=None)
+            else:
+                self.assertIn(
+                    body.get("error"),
+                    (
+                        "cloudflare_access_required",
+                        "cloudflare_access_misconfigured",
+                        "unauthorized",
+                        "access_identity_not_enrolled",
+                    ),
+                )
+            workers = anon_page.request.get(f"{self.base}/metrics/workers")
+            self.assertNotEqual(workers.status, 200)
+        finally:
+            anon_ctx.close()
 
-    def test_03_mobile_layout_and_console(self):
-        mobile = self.browser.new_context(
-            viewport={"width": 390, "height": 844},
-            is_mobile=True,
-            has_touch=True,
-            color_scheme="dark",
-            extra_http_headers={"Cf-Access-Jwt-Assertion": self.token},
-        )
-        page = mobile.new_page()
-        errors: list[str] = []
-        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
-        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        # Authenticated non-admin (viewer).
+        viewer_ctx, viewer_page, _ = self._new_context(token=self.viewer_token)
+        try:
+            sess = viewer_page.request.get(f"{self.base}/auth/session")
+            self.assertEqual(sess.status, 200)
+            body = sess.json()
+            self._assert_strict_session(body, authenticated=True, role="viewer")
+            self.assertNotEqual(body.get("role"), "admin")
+            # Viewer is enrolled but must not be treated as administrator.
+            self.assertEqual(body["role"], "viewer")
+        finally:
+            viewer_ctx.close()
+
+        # Authenticated administrator.
+        admin_ctx, admin_page, errors = self._new_context(token=self.admin_token)
+        try:
+            sess = admin_page.request.get(f"{self.base}/auth/session")
+            self.assertEqual(sess.status, 200)
+            body = sess.json()
+            self._assert_strict_session(body, authenticated=True, role="admin")
+            admin_page.goto(f"{self.base}/", wait_until="domcontentloaded")
+            admin_page.wait_for_timeout(800)
+            expect(admin_page.locator("html")).to_have_attribute("data-theme", "dark")
+            self.assertIn("JARVIS", admin_page.content())
+            self._shot(admin_page, "desktop-dashboard")
+            self.assertEqual(_severe_console(errors), [], _severe_console(errors))
+        finally:
+            admin_ctx.close()
+
+    def test_02_functional_navigation_settings_api(self):
+        """FIX-120: page-specific visible components + settings interactions + API/JS."""
+        context, page, errors = self._new_context(token=self.admin_token)
+        api_statuses: dict[str, int] = {}
+        try:
+            page.goto(f"{self.base}/", wait_until="domcontentloaded")
+            page.wait_for_timeout(600)
+            main = page.locator("#main")
+            expect(main).to_be_visible()
+
+            def _navigate(route: str) -> None:
+                page.evaluate(
+                    """(name) => {
+                      if (typeof navigate === 'function') { navigate(name); return; }
+                      location.hash = name;
+                    }""",
+                    route,
+                )
+                page.wait_for_timeout(700)
+
+            # Page-specific visible components (not just generic JARVIS chrome).
+            _navigate("home")
+            expect(main.locator("h1").first).to_be_visible(timeout=8000)
+            self.assertGreater(len(main.locator("h1").first.inner_text().strip()), 0)
+            expect(page.locator('[data-page="home"]').first).to_be_visible()
+            self._shot(page, "desktop-home")
+
+            _navigate("infrastructure")
+            expect(main.get_by_role("heading", name="Infrastructure").first).to_be_visible(
+                timeout=8000
+            )
+            self._shot(page, "desktop-infrastructure")
+
+            _navigate("jarvis")
+            expect(main.locator("h1").first).to_be_visible(timeout=8000)
+            jarvis_h = main.locator("h1").first.inner_text()
+            self.assertTrue(
+                "jarvis" in jarvis_h.lower() or "JARVIS" in jarvis_h,
+                jarvis_h,
+            )
+            self._shot(page, "desktop-jarvis")
+
+            _navigate("settings")
+            expect(main.get_by_role("heading", name="Settings").first).to_be_visible(timeout=8000)
+            expect(page.locator("text=Save my preferences").first).to_be_visible()
+            self._shot(page, "desktop-settings")
+
+            # Settings interactions on this isolated fixture context.
+            name_input = main.locator('label:has-text("Display name") input').first
+            expect(name_input).to_be_visible()
+            name_input.fill("Playwright Operator")
+            workspace = main.locator('label:has-text("Workspace label") input').first
+            workspace.fill("V2381-PW")
+            density = main.locator('label:has-text("Layout density") select').first
+            density.select_option("compact")
+            page.locator("text=Save my preferences").first.click()
+            page.wait_for_timeout(600)
+            # Preferences persisted in this browser fixture.
+            stored = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('infraops.workspace.v1') || '{}')"
+            )
+            self.assertEqual(stored.get("name"), "Playwright Operator")
+            self.assertEqual(stored.get("workspace"), "V2381-PW")
+            self.assertEqual(stored.get("density"), "compact")
+            # Accent control in settings chrome when visible; density already exercised.
+            accent = page.locator("#accent")
+            if accent.count() and accent.is_visible():
+                accent.select_option("sky")
+                page.wait_for_timeout(300)
+                expect(page.locator("html")).to_have_attribute("data-accent", "sky")
+
+            # Authenticated API responses across tested pages' supporting endpoints.
+            for path in ("/health", "/health/inventory", "/ready", "/auth/session", "/policy"):
+                resp = page.request.get(f"{self.base}{path}")
+                api_statuses[path] = resp.status
+                if path == "/health":
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.json().get("version"), "2.38.1")
+                elif path == "/auth/session":
+                    self.assertEqual(resp.status, 200)
+                    body = resp.json()
+                    self.assertIs(body.get("authenticated"), True)
+                    self.assertEqual(body.get("role"), "admin")
+                elif path == "/policy":
+                    self.assertIn(resp.status, (200, 401, 403, 503))
+                else:
+                    self.assertIn(resp.status, (200, 503))
+            evidence = {
+                "api_statuses": api_statuses,
+                "console_errors": _severe_console(errors),
+            }
+            (SHOT_DIR / "api-js-evidence.json").write_text(
+                json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
+            )
+            self.assertEqual(_severe_console(errors), [], _severe_console(errors))
+            self._shot(page, "desktop-settings-saved")
+        finally:
+            context.close()
+
+    def test_03_mobile_layout_overflow_and_usability(self):
+        """FIX-120: mobile viewport — no horizontal overflow; usable nav/settings."""
+        context, page, errors = self._new_context(token=self.admin_token, mobile=True)
         try:
             page.goto(f"{self.base}/", wait_until="domcontentloaded")
             page.wait_for_timeout(800)
-            self.assertIn("JARVIS", page.content())
-            # Mobile viewport meta present.
             self.assertIn("viewport", page.content().lower())
-            path = SHOT_DIR / "mobile-dashboard.png"
-            page.screenshot(path=str(path), full_page=False)
-            self.assertGreater(path.stat().st_size, 800)
-            severe = [e for e in errors if "favicon" not in e.lower()]
-            self.assertEqual(severe, [], severe)
+            # Horizontal overflow must not exceed viewport.
+            metrics = page.evaluate(
+                """() => ({
+                  clientWidth: document.documentElement.clientWidth,
+                  scrollWidth: document.documentElement.scrollWidth,
+                  bodyScrollWidth: document.body ? document.body.scrollWidth : 0
+                })"""
+            )
+            self.assertLessEqual(
+                metrics["scrollWidth"],
+                metrics["clientWidth"] + 1,
+                f"horizontal overflow: {metrics}",
+            )
+            self.assertLessEqual(
+                metrics["bodyScrollWidth"],
+                metrics["clientWidth"] + 1,
+                f"body horizontal overflow: {metrics}",
+            )
+            # Mobile navigation remains usable via SPA navigate (menu may be CSS-gated).
+            page.evaluate(
+                """() => {
+                  if (typeof navigate === 'function') navigate('settings');
+                  else location.hash = 'settings';
+                }"""
+            )
+            page.wait_for_timeout(700)
+            expect(page.locator("#main").get_by_role("heading", name="Settings").first).to_be_visible(
+                timeout=8000
+            )
+            expect(page.locator("text=Save my preferences").first).to_be_visible()
+            save = page.locator("text=Save my preferences").first
+            box = save.bounding_box()
+            self.assertIsNotNone(box)
+            self.assertLessEqual(box["x"] + box["width"], metrics["clientWidth"] + 1)
+            self._shot(page, "mobile-settings")
+            self._shot(page, "mobile-dashboard")
+            self.assertEqual(_severe_console(errors), [], _severe_console(errors))
         finally:
-            mobile.close()
+            context.close()
 
 
 if __name__ == "__main__":

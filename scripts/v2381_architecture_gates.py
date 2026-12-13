@@ -291,6 +291,45 @@ def check_remount_helpers() -> list[str]:
         errors.append("runtime_loader_missing_conditional_top_level_audit")
     if not (ROOT / "docs" / "v2381" / "namespace-collision-classifications.json").is_file():
         errors.append("namespace_collision_classifications_missing")
+    try:
+        import json as _json
+
+        coll = _json.loads(
+            (ROOT / "docs" / "v2381" / "namespace-collision-classifications.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        pins = coll.get("semantic_pins") or {}
+        if not isinstance(pins, dict) or not pins.get("agent"):
+            errors.append("namespace_collision_semantic_pins_missing")
+        profiles_pin = ((pins.get("agent") or {}).get("constants:PROFILES") or {}).get(
+            "semantic_hashes"
+        )
+        if not isinstance(profiles_pin, list) or len(profiles_pin) < 2:
+            errors.append("namespace_collision_profiles_pin_incomplete")
+    except Exception as exc:  # noqa: BLE001 — gate must surface parse failures
+        errors.append(f"namespace_collision_registry_unreadable:{exc}")
+    if "reviewed_hash_drift" not in loader or "_apply_reviewed_pin" not in loader:
+        errors.append("runtime_loader_missing_fix118_hash_pins")
+    if "reviewed_hash_pins_required" not in loader:
+        errors.append("runtime_loader_missing_reviewed_hash_pins_required_flag")
+    if "_rebind_package_access" not in loader or "JARVIS_CF_ACCESS_JWKS_FILE" not in loader:
+        errors.append("runtime_loader_missing_package_access_rebind")
+    pw = (ROOT / "tests" / "test_v2381_remount_playwright.py").read_text(encoding="utf-8")
+    if "body.get(\"authenticated\") or body.get(\"sso\")" in pw:
+        errors.append("playwright_permissive_auth_assert_present")
+    if 'error") in (None, "")' in pw or 'error") in (None, \'\')' in pw:
+        errors.append("playwright_permissive_missing_error_assert_present")
+    for needle, err in (
+        ("_assert_strict_session", "playwright_missing_strict_auth_acceptance"),
+        ("role=\"admin\"", "playwright_missing_admin_role_assert"),
+        ("viewer_token", "playwright_missing_viewer_coverage"),
+        ("token=None", "playwright_missing_anonymous_coverage"),
+        ("scrollWidth", "playwright_missing_mobile_overflow_check"),
+        ("Save my preferences", "playwright_missing_settings_interaction"),
+    ):
+        if needle not in pw:
+            errors.append(err)
     for needle in (
         "emergency_stop_or_quarantine",
         "mutation-adapter-invoked",
