@@ -240,6 +240,13 @@ class RuntimeNamespaceSafety(unittest.TestCase):
         self.assertEqual(evidence["executor_module"], EXECUTOR_MODULE_NAME)
         self.assertNotEqual(AGENT_MODULE_NAME, EXECUTOR_MODULE_NAME)
         self.assertNotIn("app", (AGENT_MODULE_NAME, EXECUTOR_MODULE_NAME))
+        # FIX-110: both artifacts audited (functions/classes/constants/imports/globals).
+        self.assertTrue(evidence.get("executor_symbols_analyzed"))
+        self.assertGreater(evidence["agent_audit"]["function_count"], 0)
+        self.assertGreater(evidence["executor_audit"]["function_count"], 0)
+        self.assertGreater(evidence["agent_audit"]["import_count"], 0)
+        self.assertIn("multi_def_functions", evidence["executor_audit"])
+        self.assertIn("mutable_globals", evidence["executor_audit"])
 
 
 class RealHttpParitySmoke(unittest.TestCase):
@@ -266,8 +273,10 @@ class RealHttpParitySmoke(unittest.TestCase):
                 body = json.loads(resp.read().decode())
             self.assertIn("status", body)
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8", errors="replace")
-            self.assertGreater(len(html), 50)
+            for marker in ("JARVIS", "data-theme=", "/manifest.webmanifest"):
+                self.assertIn(marker, html)
             # Direct-origin unauthenticated sensitive path should not be 200 OK empty success.
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics/workers", timeout=3) as resp:

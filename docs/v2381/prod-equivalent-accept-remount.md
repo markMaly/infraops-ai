@@ -30,6 +30,18 @@ The gate should grow an explicit remount mode that:
 
 Until that mode exists, `prod-equivalent-accept` red on remount PRs is a **known non-GO signal for Exact cutover**, not a license to retag Exact. Production remains **NO-GO**; no NUC apply.
 
+## FIX-107…112 remount acceptance (PR #27)
+
+Mandatory `scripts/v2381_prod_container_e2e.py` now requires:
+
+- Authenticated monitoring HTTP **200** + Prometheus schema; Grafana `/health/inventory` schema
+- Functional JARVIS UI markers/assets/API (not response length)
+- Canonical E-Stop in `resolver_settings` **and** filesystem marker (missing ≠ pass)
+- Full agent+executor namespace audit via `assert_runtime_namespace_safety`
+- Root-owned propose.sock + POSIX ACL; agent mounts sock dir **read-only**; restart + unauthorized peer
+- Isolated SQLite copies for configured vs misconfigured Cloudflare instances
+- Immutable remount image evidence (`image_id` ≠ Exact); `production_go` stays false
+
 ## Related
 
 - Store GO/NO-GO: Project `docs/v2381/production-go-nogo.md`

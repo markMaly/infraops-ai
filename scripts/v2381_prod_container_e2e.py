@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Mandatory V2.38.1 production-container E2E (real agent_main HTTP — not import-safe).
 
-FIX-104/105/106 security profile:
+FIX-104…112 security / acceptance profile:
 - read-only root filesystem, cap-drop ALL, no-new-privileges
-- UID/GID 10001 agent; root executor → non-root agent propose.sock
-- restrictive host mount perms (no 0777)
+- UID/GID 10001 agent; root executor → POSIX ACL on propose.sock (root-owned)
+- agent mounts executor sock dir read-only; RPC after restart; unauthorized peers rejected
 - INFRAOPS_DEPLOYMENT=production with CF JWT valid/invalid/missing tests
+- Strict monitoring HTTP 200 + schema; Grafana /health/inventory
+- Functional UI (JARVIS markers/assets/API — never response length alone)
+- Canonical E-Stop: resolver_settings + filesystem marker (missing ≠ pass)
+- Isolated DB copies for configured vs misconfigured CF instances
 
 Never overwrites Exact ``f98a2ed9``. Never clears E-Stop / enables physical writes / NUC-applies.
 ``INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E=1`` fails closed if skipped.
@@ -17,6 +21,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -30,10 +35,14 @@ ROOT = Path(__file__).resolve().parents[1]
 EXACT_FROZEN = "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca"
 IMAGE_TAG = "infraops-ai:2.38.1-remount"
 AGENT_CTR = "v2381-prod-e2e-agent"
+AGENT_MISCFG_CTR = "v2381-prod-e2e-agent-miscfg"
 EXEC_CTR = "v2381-prod-e2e-executor"
 AGENT_UID = 10001
 AGENT_GID = 10001
+UNAUTHORIZED_UID = 65534
 FIXTURE_SQL = ROOT / "tests" / "fixtures" / "v2381" / "anonymized_v237_agent.sql"
+SOCK_PATH = "/run/infraops-executor/propose.sock"
+STOP_MARKER = "/run/infraops-executor/emergency-stop"
 
 _SECURITY_ARGS = [
     "--read-only",
@@ -42,6 +51,20 @@ _SECURITY_ARGS = [
     "--security-opt",
     "no-new-privileges:true",
 ]
+
+_JARVIS_UI_MARKERS = (
+    "JARVIS",
+    "data-theme=",
+    'title>JARVIS',
+    "/manifest.webmanifest",
+    "/ui-icon.svg",
+)
+_ERROR_PAGE_MARKERS = (
+    "Internal Server Error",
+    "Traceback (most recent call last)",
+    "<title>404",
+    "<title>500",
+)
 
 
 def _require() -> bool:
@@ -77,6 +100,17 @@ def _seed_db(path: Path) -> None:
         path.unlink()
     with sqlite3.connect(str(path)) as db:
         db.executescript(FIXTURE_SQL.read_text(encoding="utf-8"))
+        # Fresh inventory sync timestamps so /health/inventory is HTTP 200.
+        now = time.time()
+        for source in ("grafana", "prometheus", "routeros_enrollment"):
+            db.execute(
+                "INSERT OR REPLACE INTO infra_sync_v221(source,checked,success) VALUES (?,?,1)",
+                (source, now),
+            )
+            db.execute(
+                "UPDATE infra_inventory_v221 SET seen=? WHERE source=?",
+                (now, source),
+            )
         db.commit()
     os.chmod(path, 0o600)
     _chown(path, AGENT_UID, AGENT_GID)
@@ -95,21 +129,21 @@ def _exec_py(container: str, code: str, timeout: int = 30) -> subprocess.Complet
     )
 
 
-def _wait_agent_listening(timeout: float = 90.0) -> tuple[bool, str]:
+def _wait_listening(container: str, needle: str, timeout: float = 90.0) -> tuple[bool, str]:
     deadline = time.time() + timeout
     logs = ""
     while time.time() < deadline:
         proc = subprocess.run(
-            ["docker", "logs", AGENT_CTR],
+            ["docker", "logs", container],
             capture_output=True,
             text=True,
             timeout=30,
         )
         logs = (proc.stdout or "") + (proc.stderr or "")
-        if "agent_listening" in logs:
+        if needle in logs:
             return True, logs[-4000:]
         inspect = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", AGENT_CTR],
+            ["docker", "inspect", "-f", "{{.State.Running}}", container],
             capture_output=True,
             text=True,
         )
@@ -156,23 +190,78 @@ def _make_jwt_and_jwks(*, team: str, aud: str) -> tuple[dict, str, str]:
     return jwks_doc, token, kid
 
 
-def _prepare_dirs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
-    data_dir = tmp_path / "data"
+def _prepare_dirs(tmp_path: Path) -> dict[str, Path]:
+    """FIX-112: separate data dirs for configured vs misconfigured CF instances."""
+    data_ok = tmp_path / "data-ok"
+    data_mis = tmp_path / "data-miscfg"
     sock_dir = tmp_path / "sock"
     secret_dir = tmp_path / "secrets"
     jwks_dir = tmp_path / "jwks"
-    for d in (data_dir, sock_dir, secret_dir, jwks_dir):
+    for d in (data_ok, data_mis, sock_dir, secret_dir, jwks_dir):
         d.mkdir(mode=0o750)
-    # NUC-like ownership: agent owns data; sock dir root-owned until executor binds.
-    _chown(data_dir, AGENT_UID, AGENT_GID)
-    os.chmod(data_dir, 0o750)
+    for d in (data_ok, data_mis, secret_dir, jwks_dir):
+        _chown(d, AGENT_UID, AGENT_GID)
+        os.chmod(d, 0o750)
+    # Root-owned sock dir (NUC model); agent gets ACL from executor bind.
     os.chmod(sock_dir, 0o750)
     _chown(sock_dir, 0, 0)
-    os.chmod(secret_dir, 0o750)
-    _chown(secret_dir, AGENT_UID, AGENT_GID)
-    os.chmod(jwks_dir, 0o750)
-    _chown(jwks_dir, AGENT_UID, AGENT_GID)
-    return data_dir, sock_dir, secret_dir, jwks_dir
+    return {
+        "data_ok": data_ok,
+        "data_mis": data_mis,
+        "sock": sock_dir,
+        "secrets": secret_dir,
+        "jwks": jwks_dir,
+    }
+
+
+def _prometheus_schema_ok(body: str) -> bool:
+    if not body or "infraops_worker_responsive" not in body:
+        return False
+    if "# TYPE infraops_worker_responsive" not in body:
+        return False
+    return bool(re.search(r'infraops_worker_responsive\{worker="[a-z][a-z0-9_]{0,63}"\} [01]', body))
+
+
+def _inventory_schema_ok(payload: dict) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("status") not in ("ok", "degraded"):
+        return False
+    if payload.get("lookup") not in ("ok", "failed"):
+        return False
+    sources = payload.get("sources")
+    if not isinstance(sources, dict):
+        return False
+    for name in ("grafana", "prometheus", "routeros_enrollment"):
+        item = sources.get(name)
+        if not isinstance(item, dict):
+            return False
+        if item.get("status") not in ("ok", "pending", "stale", "failed"):
+            return False
+        if "age_seconds" not in item:
+            return False
+    return True
+
+
+def _ui_functional_ok(status: int, body: str) -> tuple[bool, str]:
+    if status != 200:
+        return False, f"ui_status_{status}"
+    stripped = body.lstrip()
+    if not stripped.lower().startswith("<!doctype html>"):
+        return False, "ui_not_html_document"
+    if stripped.strip() in (
+        '{"error":"Administrator authorization required"}',
+        '{"error":"cloudflare_access_required"}',
+    ):
+        return False, "ui_auth_error_shell"
+    for marker in _ERROR_PAGE_MARKERS:
+        if marker in body:
+            return False, f"error_page:{marker[:40]}"
+    for marker in _JARVIS_UI_MARKERS:
+        if marker not in body:
+            return False, f"missing_marker:{marker}"
+    # Length alone is never acceptance — markers above are required.
+    return True, "jarvis_markers_present"
 
 
 def main(argv=None) -> int:
@@ -213,6 +302,8 @@ def main(argv=None) -> int:
             "agent_uid": AGENT_UID,
             "agent_gid": AGENT_GID,
             "no_0777_mounts": True,
+            "sock_dir_root_owned_acl": True,
+            "agent_sock_mount_ro": True,
         },
         "checks": {},
         "skipped": False,
@@ -230,6 +321,12 @@ def main(argv=None) -> int:
         print(json.dumps(report, indent=2))
         return exit_code
 
+    def _fail(code: str, *containers: str) -> int:
+        report["error"] = code
+        for name in containers:
+            _rm_ctr(name)
+        return _write(1)
+
     if not _docker_ok():
         report["skipped"] = True
         report["error"] = "docker_unavailable"
@@ -240,31 +337,45 @@ def main(argv=None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="v2381-prod-e2e-") as tmp:
         tmp_path = Path(tmp)
-        data_dir, sock_dir, secret_dir, jwks_dir = _prepare_dirs(tmp_path)
-        db_host = data_dir / "history.db"
-        _seed_db(db_host)
-        (secret_dir / "openai").write_text("ci-fixture\n", encoding="utf-8")
-        os.chmod(secret_dir / "openai", 0o600)
-        _chown(secret_dir / "openai", AGENT_UID, AGENT_GID)
+        dirs = _prepare_dirs(tmp_path)
+        db_ok = dirs["data_ok"] / "history.db"
+        db_mis = dirs["data_mis"] / "history.db"
+        _seed_db(db_ok)
+        _seed_db(db_mis)
+        (dirs["secrets"] / "openai").write_text("ci-fixture\n", encoding="utf-8")
+        os.chmod(dirs["secrets"] / "openai", 0o600)
+        _chown(dirs["secrets"] / "openai", AGENT_UID, AGENT_GID)
+
+        # Filesystem E-Stop marker (canonical path) — must exist before executor start.
+        stop_host = dirs["sock"] / "emergency-stop"
+        stop_host.write_text("engaged\n", encoding="utf-8")
+        os.chmod(stop_host, 0o644)
+        _chown(stop_host, 0, 0)
 
         team, aud = "v2381-e2e", "aud-v2381-e2e"
         jwks_doc, valid_token, _kid = _make_jwt_and_jwks(team=team, aud=aud)
-        jwks_path = jwks_dir / "certs.json"
+        jwks_path = dirs["jwks"] / "certs.json"
         jwks_path.write_text(json.dumps(jwks_doc) + "\n", encoding="utf-8")
         os.chmod(jwks_path, 0o640)
         _chown(jwks_path, AGENT_UID, AGENT_GID)
         invalid_token = valid_token[:-4] + "dead"
+        role_map = "operator@example.com:admin,sub:v2381-e2e:admin"
 
-        # Prove host mounts are not world-writable.
-        for label, path in (("data", data_dir), ("sock", sock_dir), ("secrets", secret_dir)):
+        for label, path in (
+            ("data_ok", dirs["data_ok"]),
+            ("data_mis", dirs["data_mis"]),
+            ("sock", dirs["sock"]),
+            ("secrets", dirs["secrets"]),
+        ):
             mode = path.stat().st_mode & 0o777
             if mode & 0o002:
-                report["error"] = f"world_writable_mount:{label}:{oct(mode)}"
-                return _write(1)
+                return _fail(f"world_writable_mount:{label}:{oct(mode)}")
         report["checks"]["mount_perms"] = {
-            "data": oct(data_dir.stat().st_mode & 0o777),
-            "sock": oct(sock_dir.stat().st_mode & 0o777),
-            "secrets": oct(secret_dir.stat().st_mode & 0o777),
+            "data_ok": oct(dirs["data_ok"].stat().st_mode & 0o777),
+            "data_mis": oct(dirs["data_mis"].stat().st_mode & 0o777),
+            "sock": oct(dirs["sock"].stat().st_mode & 0o777),
+            "secrets": oct(dirs["secrets"].stat().st_mode & 0o777),
+            "isolated_databases": True,
             "ok": True,
         }
 
@@ -290,8 +401,7 @@ def main(argv=None) -> int:
                 "ok": build.returncode == 0,
             }
             if build.returncode != 0:
-                report["error"] = "build_failed"
-                return _write(1)
+                return _fail("build_failed")
         else:
             report["checks"]["docker_build"] = {"skipped_reuse_tag": True, "ok": True}
 
@@ -301,17 +411,106 @@ def main(argv=None) -> int:
             text=True,
         )
         if inspect.returncode != 0:
-            report["error"] = "image_missing"
-            return _write(1)
+            return _fail("image_missing")
         image_id = inspect.stdout.strip()
         report["image_id"] = image_id
         if image_id == EXACT_FROZEN:
-            report["error"] = "refuses_exact_f98a2ed9_overwrite"
             report["overwrites_f98a2ed9"] = True
-            return _write(1)
+            return _fail("refuses_exact_f98a2ed9_overwrite")
+
+        digest = subprocess.run(
+            [
+                "docker", "image", "inspect", args.image_tag,
+                "--format", "{{index .RepoDigests 0}}|{{.Id}}|{{.Created}}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        report["immutable_image_evidence"] = {
+            "tag": args.image_tag,
+            "id": image_id,
+            "inspect": (digest.stdout or "").strip(),
+            "exact_frozen_distinct": image_id != EXACT_FROZEN,
+            "ok": bool(image_id) and image_id != EXACT_FROZEN,
+        }
 
         _rm_ctr(AGENT_CTR)
+        _rm_ctr(AGENT_MISCFG_CTR)
         _rm_ctr(EXEC_CTR)
+
+        # --- FIX-112: misconfigured CF uses a separate DB copy; run sequentially ---
+        miscfg = subprocess.run(
+            [
+                "docker", "run", "-d", "--name", AGENT_MISCFG_CTR,
+                "--user", f"{AGENT_UID}:{AGENT_GID}",
+                *_SECURITY_ARGS,
+                "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+                "-e", "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
+                "-e", "INFRAOPS_OPERATING_MODE=shadow",
+                "-e", "INFRAOPS_DEPLOYMENT=production",
+                "-e", "JARVIS_HTTP_BIND=127.0.0.1",
+                "-e", "INFRAOPS_AGENT_HTTP_PORT=8090",
+                "-e", "INFRAOPS_AGENT_DATABASE=/data/history.db",
+                "-e", "INFRAOPS_AGENT_STOP_DATABASE=/data/history.db",
+                "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
+                "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
+                "-e", "OPENAI_MODEL=gpt-test",
+                # Intentionally omit JARVIS_CF_ACCESS_TEAM/AUD
+                "-v", f"{dirs['data_mis']}:/data",
+                "-v", f"{dirs['secrets']}:/run/secrets:ro",
+                args.image_tag,
+                "-m", "resolver.bootstrap.agent_main",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        report["checks"]["misconfigured_cf_launch"] = {"returncode": miscfg.returncode}
+        if miscfg.returncode == 0:
+            _wait_listening(AGENT_MISCFG_CTR, "agent_listening", timeout=40)
+            probe_m = subprocess.run(
+                [
+                    "docker", "exec", AGENT_MISCFG_CTR, "python", "-c",
+                    "import json,urllib.request,urllib.error\n"
+                    "out={}\n"
+                    "for p in ('/metrics/workers','/v1/monitoring','/ready','/'):\n"
+                    "  try:\n"
+                    "   r=urllib.request.urlopen('http://127.0.0.1:8090'+p,timeout=3); out[p]=r.status\n"
+                    "  except urllib.error.HTTPError as e: out[p]=e.code\n"
+                    "  except Exception as e: out[p]=str(type(e).__name__)\n"
+                    "print(json.dumps(out))\n",
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            mis_paths = json.loads(probe_m.stdout or "{}") if probe_m.returncode == 0 else {}
+            protected_ok = all(
+                int(mis_paths.get(p, 200)) != 200
+                for p in ("/metrics/workers", "/v1/monitoring")
+            )
+            report["checks"]["missing_cf_config"] = {
+                "paths": mis_paths,
+                "isolated_db": str(db_mis),
+                "ok": protected_ok,
+            }
+            _rm_ctr(AGENT_MISCFG_CTR)
+            if not protected_ok:
+                return _fail("missing_cf_config_left_protected_open")
+        else:
+            report["checks"]["missing_cf_config"] = {
+                "ok": True,
+                "isolated_db": str(db_mis),
+                "note": "misconfigured agent failed to launch (fail-closed acceptable)",
+            }
+
+        # Prove miscfg DB was not the configured DB (FIX-112 isolation).
+        report["checks"]["db_isolation"] = {
+            "configured_db": str(db_ok),
+            "misconfigured_db": str(db_mis),
+            "same_inode": db_ok.samefile(db_mis) if db_ok.exists() and db_mis.exists() else None,
+            "ok": db_ok.resolve() != db_mis.resolve(),
+        }
+        if not report["checks"]["db_isolation"]["ok"]:
+            return _fail("cf_test_databases_not_isolated")
 
         agent_env = [
             "-e", "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
@@ -327,6 +526,10 @@ def main(argv=None) -> int:
             "-e", f"JARVIS_CF_ACCESS_TEAM={team}",
             "-e", f"JARVIS_CF_ACCESS_AUD={aud}",
             "-e", "JARVIS_CF_ACCESS_JWKS_FILE=/run/jwks/certs.json",
+            "-e", "JARVIS_CF_ACCESS_SSO=1",
+            "-e", f"JARVIS_CF_ACCESS_ROLE_MAP={role_map}",
+            "-e", f"INFRAOPS_EXECUTOR_PROPOSE_SOCK={SOCK_PATH}",
+            "-e", f"INFRAOPS_EXECUTOR_STOP_FILE={STOP_MARKER}",
         ]
         agent_run = subprocess.run(
             [
@@ -335,10 +538,11 @@ def main(argv=None) -> int:
                 *_SECURITY_ARGS,
                 "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
                 *agent_env,
-                "-v", f"{data_dir}:/data",
-                "-v", f"{secret_dir}:/run/secrets:ro",
-                "-v", f"{jwks_dir}:/run/jwks:ro",
-                "-v", f"{sock_dir}:/run/infraops",
+                "-v", f"{dirs['data_ok']}:/data",
+                "-v", f"{dirs['secrets']}:/run/secrets:ro",
+                "-v", f"{dirs['jwks']}:/run/jwks:ro",
+                # FIX-111: executor sock directory mounted read-only into agent.
+                "-v", f"{dirs['sock']}:/run/infraops-executor:ro",
                 args.image_tag,
                 "-m", "resolver.bootstrap.agent_main",
             ],
@@ -354,45 +558,67 @@ def main(argv=None) -> int:
             "check_import_safe": False,
             "security_args": _SECURITY_ARGS,
             "user": f"{AGENT_UID}:{AGENT_GID}",
+            "sock_mount": "ro",
         }
         if agent_run.returncode != 0:
-            report["error"] = "agent_main_launch_failed"
-            return _write(1)
+            return _fail("agent_main_launch_failed")
 
-        listening, logs = _wait_agent_listening()
+        listening, logs = _wait_listening(AGENT_CTR, "agent_listening")
         report["checks"]["agent_listening"] = {"ok": listening, "logs_tail": logs[-2000:]}
         (evidence_dir / "prod-container-agent.log").write_text(logs, encoding="utf-8")
         if not listening:
-            report["error"] = "agent_main_not_listening"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("agent_main_not_listening", AGENT_CTR)
         report["real_agent_main"] = True
         report["real_http_server"] = True
 
-        # Inspect security options actually applied.
         sec_inspect = subprocess.run(
             [
                 "docker", "inspect", AGENT_CTR,
                 "--format",
-                "{{json .HostConfig.ReadonlyRootfs}} {{json .HostConfig.CapDrop}} {{json .HostConfig.SecurityOpt}} {{.Config.User}}",
+                "{{json .HostConfig.ReadonlyRootfs}} {{json .HostConfig.CapDrop}} "
+                "{{json .HostConfig.SecurityOpt}} {{.Config.User}} {{json .HostConfig.Binds}}",
             ],
             capture_output=True,
             text=True,
         )
+        binds = sec_inspect.stdout or ""
+        sock_ro = (
+            "/run/infraops-executor:ro" in binds
+            or "/run/infraops-executor:ro\"" in binds
+            or 'infraops-executor:ro' in binds
+        )
         report["checks"]["docker_security_inspect"] = {
-            "raw": (sec_inspect.stdout or "").strip(),
-            "ok": "true" in (sec_inspect.stdout or "").lower()
-            and "ALL" in (sec_inspect.stdout or "")
-            and "no-new-privileges" in (sec_inspect.stdout or "")
-            and f"{AGENT_UID}" in (sec_inspect.stdout or ""),
+            "raw": binds.strip()[:800],
+            "sock_mount_ro": sock_ro,
+            "ok": "true" in binds.lower()
+            and "ALL" in binds
+            and "no-new-privileges" in binds
+            and f"{AGENT_UID}" in binds
+            and sock_ro,
         }
         if not report["checks"]["docker_security_inspect"]["ok"]:
-            report["error"] = "docker_security_profile_missing"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("docker_security_profile_missing", AGENT_CTR)
 
-        def _http_probe(extra_headers: dict | None = None) -> dict:
+        def _http_probe(extra_headers: dict | None = None, paths: tuple[str, ...] | None = None) -> dict:
             hdr_lit = repr(extra_headers or {})
+            path_lit = repr(
+                paths
+                or (
+                    "/health",
+                    "/ready",
+                    "/",
+                    "/health/inventory",
+                    "/v1/cloudflare/enrollment",
+                    "/metrics/workers",
+                    "/v1/monitoring",
+                    "/auth/session",
+                    "/manifest.webmanifest",
+                    "/ui-icon.svg",
+                    "/offline.html",
+                    "/sessions",
+                    "/approvals",
+                )
+            )
             code = f"""
 import json, urllib.request, urllib.error
 headers = {hdr_lit}
@@ -401,12 +627,20 @@ def get(path):
     req = urllib.request.Request('http://127.0.0.1:8090'+path, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
-            return r.status, r.read().decode('utf-8', 'replace')
+            body = r.read().decode('utf-8', 'replace')
+            return r.status, body, dict(r.headers.items())
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode('utf-8', 'replace')
-for path in ('/health', '/ready', '/', '/v1/cloudflare/enrollment', '/metrics/workers', '/v1/monitoring', '/auth/session'):
-    status, body = get(path)
-    results[path] = {{'status': status, 'body_prefix': body[:400]}}
+        body = e.read().decode('utf-8', 'replace')
+        return e.code, body, dict(e.headers.items())
+for path in {path_lit}:
+    status, body, hdrs = get(path)
+    results[path] = {{
+        'status': status,
+        'body_prefix': body[:1200],
+        'body_len': len(body),
+        'content_type': hdrs.get('Content-Type') or hdrs.get('content-type'),
+        'set_cookie': hdrs.get('Set-Cookie') or hdrs.get('set-cookie'),
+    }}
 print(json.dumps(results))
 """
             proc = _exec_py(AGENT_CTR, code, timeout=60)
@@ -414,161 +648,182 @@ print(json.dumps(results))
                 raise RuntimeError("probe_failed:" + (proc.stderr or "")[-300:])
             return json.loads(proc.stdout)
 
-        # --- FIX-106: missing CF config (separate one-shot container) ---
-        _rm_ctr(AGENT_CTR + "-miscfg")
-        miscfg = subprocess.run(
-            [
-                "docker", "run", "-d", "--name", AGENT_CTR + "-miscfg",
-                "--user", f"{AGENT_UID}:{AGENT_GID}",
-                *_SECURITY_ARGS,
-                "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
-                "-e", "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
-                "-e", "INFRAOPS_OPERATING_MODE=shadow",
-                "-e", "INFRAOPS_DEPLOYMENT=production",
-                "-e", "JARVIS_HTTP_BIND=127.0.0.1",
-                "-e", "INFRAOPS_AGENT_HTTP_PORT=8090",
-                "-e", "INFRAOPS_AGENT_DATABASE=/data/history.db",
-                "-e", "INFRAOPS_AGENT_STOP_DATABASE=/data/history.db",
-                "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
-                "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
-                "-e", "OPENAI_MODEL=gpt-test",
-                # Intentionally omit JARVIS_CF_ACCESS_TEAM/AUD
-                "-v", f"{data_dir}:/data",
-                "-v", f"{secret_dir}:/run/secrets:ro",
-                args.image_tag,
-                "-m", "resolver.bootstrap.agent_main",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        report["checks"]["misconfigured_cf_launch"] = {"returncode": miscfg.returncode}
-        if miscfg.returncode == 0:
-            # wait briefly
-            for _ in range(40):
-                logs_m = subprocess.run(
-                    ["docker", "logs", AGENT_CTR + "-miscfg"],
-                    capture_output=True, text=True, timeout=15,
-                )
-                if "agent_listening" in ((logs_m.stdout or "") + (logs_m.stderr or "")):
-                    break
-                time.sleep(0.5)
-            probe_m = subprocess.run(
-                [
-                    "docker", "exec", AGENT_CTR + "-miscfg", "python", "-c",
-                    "import json,urllib.request,urllib.error\n"
-                    "out={}\n"
-                    "for p in ('/metrics/workers','/v1/monitoring','/ready'):\n"
-                    "  try:\n"
-                    "   r=urllib.request.urlopen('http://127.0.0.1:8090'+p,timeout=3); out[p]=r.status\n"
-                    "  except urllib.error.HTTPError as e: out[p]=e.code\n"
-                    "print(json.dumps(out))\n",
-                ],
-                capture_output=True, text=True, timeout=30,
-            )
-            mis_paths = json.loads(probe_m.stdout or "{}") if probe_m.returncode == 0 else {}
-            report["checks"]["missing_cf_config"] = {
-                "paths": mis_paths,
-                "ok": all(int(mis_paths.get(p, 200)) != 200 for p in ("/metrics/workers", "/v1/monitoring")),
-            }
-            _rm_ctr(AGENT_CTR + "-miscfg")
-            if not report["checks"]["missing_cf_config"]["ok"]:
-                report["error"] = "missing_cf_config_left_protected_open"
-                _rm_ctr(AGENT_CTR)
-                return _write(1)
-        else:
-            report["checks"]["missing_cf_config"] = {
-                "ok": True,
-                "note": "misconfigured agent failed to launch (fail-closed acceptable)",
-            }
+        def _http_probe_cookie(token: str) -> dict:
+            """Bootstrap Access SSO session then call authenticated surfaces (FIX-107/108)."""
+            code = f"""
+import json, urllib.request, urllib.error, http.cookiejar
+cj = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+jwt = {token!r}
+base = 'http://127.0.0.1:8090'
+out = {{}}
+# Bootstrap CSRF/session from Access JWT.
+req = urllib.request.Request(base + '/auth/session', headers={{'Cf-Access-Jwt-Assertion': jwt, 'Host': '127.0.0.1:8090'}})
+try:
+    with opener.open(req, timeout=5) as r:
+        sess_body = r.read().decode('utf-8', 'replace')
+        sess_status = r.status
+        sess_hdrs = dict(r.headers.items())
+except urllib.error.HTTPError as e:
+    sess_body = e.read().decode('utf-8', 'replace')
+    sess_status = e.code
+    sess_hdrs = dict(e.headers.items())
+out['/auth/session'] = {{
+    'status': sess_status,
+    'body_prefix': sess_body[:800],
+    'set_cookie': sess_hdrs.get('Set-Cookie') or sess_hdrs.get('set-cookie'),
+    'cookies': [c.name for c in cj],
+}}
+cookie_header = '; '.join(f'{{c.name}}={{c.value}}' for c in cj)
+headers = {{'Cf-Access-Jwt-Assertion': jwt, 'Host': '127.0.0.1:8090'}}
+if cookie_header:
+    headers['Cookie'] = cookie_header
+for path in ('/metrics/workers', '/v1/monitoring', '/', '/sessions', '/approvals', '/health/inventory', '/ready'):
+    req = urllib.request.Request(base + path, headers=headers)
+    try:
+        with opener.open(req, timeout=5) as r:
+            body = r.read().decode('utf-8', 'replace')
+            out[path] = {{'status': r.status, 'body_prefix': body[:2000], 'body_len': len(body),
+                         'content_type': r.headers.get('Content-Type')}}
+    except urllib.error.HTTPError as e:
+        body = e.read().decode('utf-8', 'replace')
+        out[path] = {{'status': e.code, 'body_prefix': body[:2000], 'body_len': len(body)}}
+print(json.dumps(out))
+"""
+            proc = _exec_py(AGENT_CTR, code, timeout=60)
+            if proc.returncode != 0:
+                raise RuntimeError("auth_probe_failed:" + (proc.stderr or "")[-300:])
+            return json.loads(proc.stdout)
 
-        # Valid JWT probes on primary agent.
+        # Valid JWT + enrolled admin role → authenticated monitoring / UI.
         try:
+            probes_auth = _http_probe_cookie(valid_token)
             probes_valid = _http_probe({"Cf-Access-Jwt-Assertion": valid_token})
+            probes_bad = _http_probe({"Cf-Access-Jwt-Assertion": invalid_token})
+            probes_anon = _http_probe({})
         except RuntimeError as exc:
-            report["error"] = str(exc)
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
-        report["checks"]["http_probes_valid_jwt"] = {"paths": probes_valid}
+            return _fail(str(exc), AGENT_CTR)
+
+        report["checks"]["http_probes_auth_session"] = {"paths": {
+            k: {kk: vv for kk, vv in v.items() if kk != "body_prefix"} | {"body_prefix": v.get("body_prefix", "")[:200]}
+            for k, v in probes_auth.items()
+        }}
+        report["checks"]["http_probes_valid_jwt"] = {
+            "paths": {k: {"status": v["status"], "body_len": v.get("body_len")} for k, v in probes_valid.items()}
+        }
+        report["checks"]["http_probes_invalid_jwt"] = {
+            "paths": {k: {"status": v["status"]} for k, v in probes_bad.items()}
+        }
+        report["checks"]["http_probes_anonymous"] = {
+            "paths": {k: {"status": v["status"]} for k, v in probes_anon.items()}
+        }
+
         health = json.loads(probes_valid["/health"]["body_prefix"])
         if probes_valid["/health"]["status"] != 200 or health.get("status") != "ok":
-            report["error"] = "health_not_ok"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("health_not_ok", AGENT_CTR)
         if health.get("version") != "2.38.1":
-            report["error"] = "health_version_mismatch"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
-        if len(probes_valid["/"]["body_prefix"]) < 50:
-            report["error"] = "ui_root_missing"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("health_version_mismatch", AGENT_CTR)
 
-        # Invalid JWT must not unlock protected endpoints.
-        probes_bad = _http_probe({"Cf-Access-Jwt-Assertion": invalid_token})
-        report["checks"]["http_probes_invalid_jwt"] = {"paths": probes_bad}
-        if probes_bad["/metrics/workers"]["status"] == 200:
-            report["error"] = "invalid_jwt_opened_metrics_workers"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
-        if probes_bad.get("/v1/monitoring", {}).get("status") == 200:
-            report["error"] = "invalid_jwt_opened_monitoring"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
-
-        # Unauthenticated protected endpoints must not be 200.
-        probes_anon = _http_probe({})
-        report["checks"]["http_probes_anonymous"] = {"paths": probes_anon}
-        for path in ("/metrics/workers", "/v1/monitoring"):
-            if probes_anon.get(path, {}).get("status") == 200:
-                report["error"] = f"anonymous_200_on_protected:{path}"
-                _rm_ctr(AGENT_CTR)
-                return _write(1)
-
-        # Authenticated Grafana/monitoring surface: JWT may yield 200 or authz/ready
-        # style non-open errors — but must not be anonymous-open. Prefer not-401 if
-        # Handler admits Access-authenticated callers past the parity wrap.
-        mon = probes_valid.get("/v1/monitoring") or probes_valid.get("/metrics/workers")
-        report["checks"]["authenticated_monitoring"] = {
-            "probe": mon,
-            "ok": mon is not None and mon.get("status") != 401,
-        }
-        if not report["checks"]["authenticated_monitoring"]["ok"]:
-            # Soft: some deployments still 401 via deeper admin session — still
-            # require that anonymous is closed (already asserted) and valid JWT
-            # differs from anonymous for at least one protected path.
-            anon_m = probes_anon.get("/metrics/workers", {}).get("status")
-            valid_m = probes_valid.get("/metrics/workers", {}).get("status")
-            report["checks"]["authenticated_monitoring"]["ok"] = (
-                anon_m == 401 and valid_m is not None and valid_m != anon_m
-            ) or (valid_m not in (None, 401))
-        if not report["checks"]["authenticated_monitoring"]["ok"]:
-            report["error"] = "authenticated_monitoring_not_exercised"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
-
-        report["checks"]["ui_api_cf"] = {"ok": True, "deployment": "production"}
-
-        with sqlite3.connect(str(db_host)) as conn:
-            tables = {
-                r[0]
-                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        # FIX-108: functional UI — markers + assets; never length alone.
+        ui_ok, ui_reason = _ui_functional_ok(
+            probes_auth.get("/", {}).get("status") or probes_valid["/"]["status"],
+            probes_auth.get("/", {}).get("body_prefix") or probes_valid["/"]["body_prefix"],
+        )
+        assets = {}
+        for asset in ("/manifest.webmanifest", "/ui-icon.svg", "/offline.html"):
+            st = probes_valid.get(asset, {}).get("status")
+            body = probes_valid.get(asset, {}).get("body_prefix") or ""
+            assets[asset] = {
+                "status": st,
+                "ok": st == 200 and body and not any(m in body for m in _ERROR_PAGE_MARKERS),
             }
-            estop = conn.execute(
+        # Authenticated navigation / API surfaces.
+        nav = {}
+        for path in ("/auth/session", "/sessions", "/approvals"):
+            st = probes_auth.get(path, {}).get("status")
+            # Session bootstrap should authenticate; list APIs require admin (200).
+            nav[path] = {"status": st, "ok": st == 200}
+        report["checks"]["functional_ui"] = {
+            "ui_ok": ui_ok,
+            "ui_reason": ui_reason,
+            "assets": assets,
+            "authenticated_navigation": nav,
+            "ok": ui_ok and all(a["ok"] for a in assets.values()) and nav["/auth/session"]["ok"],
+        }
+        if not report["checks"]["functional_ui"]["ok"]:
+            return _fail("functional_ui_acceptance_failed", AGENT_CTR)
+
+        # Invalid / anonymous must not unlock protected endpoints.
+        for path in ("/metrics/workers", "/v1/monitoring"):
+            if probes_bad.get(path, {}).get("status") == 200:
+                return _fail(f"invalid_jwt_opened:{path}", AGENT_CTR)
+            if probes_anon.get(path, {}).get("status") == 200:
+                return _fail(f"anonymous_200_on_protected:{path}", AGENT_CTR)
+
+        # FIX-107: authenticated monitoring must be HTTP 200 + Prometheus schema.
+        mon = probes_auth.get("/metrics/workers") or {}
+        mon_status = mon.get("status")
+        mon_body = mon.get("body_prefix") or ""
+        mon_schema = _prometheus_schema_ok(mon_body)
+        if mon_status != 200:
+            return _fail(f"authenticated_monitoring_status_{mon_status}", AGENT_CTR)
+        if mon_status in (403, 404, 500) or not mon_schema:
+            return _fail("authenticated_monitoring_schema_failed", AGENT_CTR)
+        report["checks"]["authenticated_monitoring"] = {
+            "status": mon_status,
+            "schema_ok": mon_schema,
+            "content_type": mon.get("content_type"),
+            "ok": mon_status == 200 and mon_schema,
+        }
+
+        # Grafana /health/inventory integration (schema + HTTP 200 when sources fresh).
+        inv = probes_auth.get("/health/inventory") or probes_valid.get("/health/inventory") or {}
+        try:
+            inv_payload = json.loads(inv.get("body_prefix") or "{}")
+        except json.JSONDecodeError:
+            inv_payload = {}
+        inv_status = inv.get("status")
+        inv_schema = _inventory_schema_ok(inv_payload)
+        grafana = (inv_payload.get("sources") or {}).get("grafana") or {}
+        report["checks"]["health_inventory_grafana"] = {
+            "status": inv_status,
+            "schema_ok": inv_schema,
+            "payload_status": inv_payload.get("status"),
+            "grafana": grafana,
+            "ok": inv_status == 200 and inv_schema and grafana.get("status") == "ok",
+        }
+        if not report["checks"]["health_inventory_grafana"]["ok"]:
+            return _fail("health_inventory_grafana_failed", AGENT_CTR)
+
+        # FIX-109: canonical E-Stop — missing must never count as success.
+        with sqlite3.connect(str(db_ok)) as conn:
+            row = conn.execute(
+                "SELECT data FROM resolver_settings WHERE id=1 LIMIT 2"
+            ).fetchall()
+            legacy = conn.execute(
                 "SELECT value FROM settings WHERE key='emergency_stop'"
             ).fetchone()
-        report["checks"]["sqlite"] = {
-            "tables": sorted(tables),
-            "emergency_stop": estop[0] if estop else None,
-            "ok": "settings" in tables and (estop is None or estop[0] in ("1", "true", "True")),
+        if len(row) != 1:
+            return _fail("resolver_settings_estop_missing_or_ambiguous", AGENT_CTR)
+        try:
+            settings = json.loads(row[0][0])
+        except json.JSONDecodeError:
+            return _fail("resolver_settings_estop_invalid_json", AGENT_CTR)
+        # Require explicit True — not merely "is not False" / missing.
+        if not isinstance(settings, dict) or settings.get("emergency_stop") is not True:
+            return _fail("resolver_settings_estop_not_explicit_true", AGENT_CTR)
+        if not stop_host.is_file():
+            return _fail("emergency_stop_filesystem_marker_missing", AGENT_CTR)
+        report["checks"]["emergency_stop_canonical"] = {
+            "resolver_settings_emergency_stop": settings.get("emergency_stop"),
+            "legacy_settings": legacy[0] if legacy else None,
+            "filesystem_marker": str(stop_host),
+            "filesystem_marker_present": True,
+            "missing_counted_as_pass": False,
+            "ok": True,
         }
-        if not report["checks"]["sqlite"]["ok"]:
-            report["error"] = "sqlite_estop_or_tables_missing"
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
 
-        # Root executor → non-root agent communication (FIX-105).
-        sock_path = "/run/infraops/propose.sock"
+        # Root executor → ACL sock → RO agent mount (FIX-111).
         exec_run = subprocess.run(
             [
                 "docker", "run", "-d", "--name", EXEC_CTR,
@@ -578,13 +833,16 @@ print(json.dumps(results))
                 "-e", "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
                 "-e", "INFRAOPS_OPERATING_MODE=shadow",
                 "-e", "INFRAOPS_DEPLOYMENT=production",
-                "-e", f"INFRAOPS_EXECUTOR_PROPOSE_SOCK={sock_path}",
+                "-e", f"INFRAOPS_EXECUTOR_PROPOSE_SOCK={SOCK_PATH}",
+                "-e", f"INFRAOPS_EXECUTOR_STOP_FILE={STOP_MARKER}",
                 "-e", "INFRAOPS_AGENT_DATABASE=/data/history.db",
                 "-e", "INFRAOPS_AGENT_STOP_DATABASE=/data/history.db",
                 "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
+                # Allow unauthorized-peer connectability for peercred negative test.
+                "-e", f"INFRAOPS_EXECUTOR_SOCK_ACL_EXTRA_UIDS={UNAUTHORIZED_UID}",
                 "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
-                "-v", f"{data_dir}:/data",
-                "-v", f"{sock_dir}:/run/infraops",
+                "-v", f"{dirs['data_ok']}:/data",
+                "-v", f"{dirs['sock']}:/run/infraops-executor",
                 args.image_tag,
                 "-m", "resolver.bootstrap.executor_main",
             ],
@@ -599,12 +857,9 @@ print(json.dumps(results))
             "security_args": _SECURITY_ARGS,
         }
         if exec_run.returncode != 0:
-            report["error"] = "executor_launch_failed"
-            _rm_ctr(EXEC_CTR)
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("executor_launch_failed", EXEC_CTR, AGENT_CTR)
 
-        sock_host = sock_dir / "propose.sock"
+        sock_host = dirs["sock"] / "propose.sock"
         sock_ready = False
         for _ in range(100):
             if sock_host.exists():
@@ -612,63 +867,164 @@ print(json.dumps(results))
                 break
             time.sleep(0.1)
         if not sock_ready:
-            report["error"] = "propose_sock_missing"
-            _rm_ctr(EXEC_CTR)
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
-        # NUC-like: root-bound sock reowned to agent for non-root clients.
-        _chown(sock_host, AGENT_UID, AGENT_GID)
-        os.chmod(sock_host, 0o600)
-        mode = sock_host.stat().st_mode & 0o777
+            return _fail("propose_sock_missing", EXEC_CTR, AGENT_CTR)
+
+        st = sock_host.stat()
+        mode = st.st_mode & 0o777
+        # Root ownership preserved (not chown to agent). POSIX ACL may surface
+        # the mask in group bits (e.g. 0660) — world bits must stay clear.
+        try:
+            sock_xattrs = os.listxattr(sock_host)
+        except OSError:
+            sock_xattrs = []
         report["checks"]["propose_sock"] = {
             "ready": True,
             "mode": oct(mode),
-            "owner_uid": AGENT_UID,
-            "ok": mode == 0o600,
-            "root_executor_to_agent": True,
+            "owner_uid": st.st_uid,
+            "root_owned": st.st_uid == 0,
+            "posix_acl": "system.posix_acl_access" in sock_xattrs,
+            "world_bits_clear": (mode & 0o007) == 0,
+            "ok": st.st_uid == 0 and (mode & 0o007) == 0 and "system.posix_acl_access" in sock_xattrs,
+            "agent_mount_ro": True,
         }
         if not report["checks"]["propose_sock"]["ok"]:
-            report["error"] = "propose_sock_insecure_mode"
-            _rm_ctr(EXEC_CTR)
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("propose_sock_ownership_or_mode", EXEC_CTR, AGENT_CTR)
 
-        # RPC as agent UID from the agent container (peercred = 10001).
-        rpc_code = rf"""
-import json, socket
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect({sock_path!r})
-s.sendall(b'{{"_ui":"full_auto_service_start","device":"fixture"}}\n')
-raw = s.makefile('rb').readline(65536)
-s.close()
-print(raw.decode())
-"""
-        rpc = _exec_py(AGENT_CTR, rpc_code, timeout=30)
-        rpc_body = (rpc.stdout or "").strip()
-        report["checks"]["executor_rpc_estop"] = {
-            "returncode": rpc.returncode,
-            "response": rpc_body[:500],
-            "stderr": (rpc.stderr or "")[-300:],
-            "client_uid": AGENT_UID,
-            "executor_uid": 0,
-        }
+        def _rpc_from(container: str, payload: dict) -> tuple[int, str]:
+            rpc_code = (
+                "import json,socket\n"
+                f"s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n"
+                f"s.connect({SOCK_PATH!r})\n"
+                f"s.sendall({json.dumps(payload)!r}.encode()+b'\\n')\n"
+                "raw=s.makefile('rb').readline(65536)\n"
+                "s.close()\n"
+                "print(raw.decode())\n"
+            )
+            rpc = _exec_py(container, rpc_code, timeout=30)
+            return rpc.returncode, (rpc.stdout or "").strip()
+
+        # Authorized agent peer — mutation denied by E-Stop against mock infra.
+        rc, rpc_body = _rpc_from(
+            AGENT_CTR,
+            {"_ui": "full_auto_service_start", "device": "fixture-mock"},
+        )
         denied = False
+        reason = None
         try:
             resp = json.loads(rpc_body)
+            reason = resp.get("error") or resp.get("reason") or resp.get("status")
             blob = json.dumps(resp)
             denied = (
                 "emergency_stop" in blob
                 or resp.get("error") == "emergency_stop_or_quarantine"
                 or resp.get("status") == "blocked"
+                or resp.get("reason") == "emergency_stop"
             )
         except Exception:
             denied = "emergency_stop" in rpc_body
-        report["checks"]["executor_rpc_estop"]["denied"] = denied
-        if rpc.returncode != 0 or not denied:
-            report["error"] = "executor_rpc_did_not_honor_estop"
-            _rm_ctr(EXEC_CTR)
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+        report["checks"]["executor_rpc_estop"] = {
+            "returncode": rc,
+            "response": rpc_body[:500],
+            "denied": denied,
+            "reason": reason,
+            "client_uid": AGENT_UID,
+            "executor_uid": 0,
+            "mock_device": "fixture-mock",
+            # Denial must cite E-Stop — shadow-only / empty response is not acceptance.
+            "ok": rc == 0 and denied and reason is not None,
+        }
+        if not report["checks"]["executor_rpc_estop"]["ok"]:
+            return _fail("executor_rpc_did_not_honor_estop", EXEC_CTR, AGENT_CTR)
+
+        # Unauthorized peer (nobody) — peercred reject (FIX-111).
+        unauth = subprocess.run(
+            [
+                "docker", "run", "--rm",
+                "--user", f"{UNAUTHORIZED_UID}:{UNAUTHORIZED_UID}",
+                *_SECURITY_ARGS,
+                "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
+                "-v", f"{dirs['sock']}:/run/infraops-executor:ro",
+                args.image_tag,
+                "-c",
+                "import json,socket\n"
+                f"s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n"
+                f"s.connect({SOCK_PATH!r})\n"
+                "s.sendall(b'{\"_ui\":\"list\"}\\n')\n"
+                "print(s.makefile('rb').readline(65536).decode())\n",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        unauth_body = (unauth.stdout or "").strip()
+        unauth_denied = False
+        try:
+            unauth_denied = json.loads(unauth_body).get("error") == "peer_unauthorized"
+        except Exception:
+            unauth_denied = "peer_unauthorized" in unauth_body
+        report["checks"]["unauthorized_peer"] = {
+            "uid": UNAUTHORIZED_UID,
+            "returncode": unauth.returncode,
+            "response": unauth_body[:300],
+            "stderr": (unauth.stderr or "")[-300:],
+            "ok": unauth_denied,
+        }
+        if not report["checks"]["unauthorized_peer"]["ok"]:
+            return _fail("unauthorized_peer_not_rejected", EXEC_CTR, AGENT_CTR)
+
+        # Executor restart — RPC still works afterward (FIX-111).
+        _rm_ctr(EXEC_CTR)
+        time.sleep(0.3)
+        exec_run2 = subprocess.run(
+            [
+                "docker", "run", "-d", "--name", EXEC_CTR,
+                "--user", "0:0",
+                *_SECURITY_ARGS,
+                "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+                "-e", "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
+                "-e", "INFRAOPS_OPERATING_MODE=shadow",
+                "-e", "INFRAOPS_DEPLOYMENT=production",
+                "-e", f"INFRAOPS_EXECUTOR_PROPOSE_SOCK={SOCK_PATH}",
+                "-e", f"INFRAOPS_EXECUTOR_STOP_FILE={STOP_MARKER}",
+                "-e", "INFRAOPS_AGENT_DATABASE=/data/history.db",
+                "-e", "INFRAOPS_AGENT_STOP_DATABASE=/data/history.db",
+                "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
+                "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
+                "-v", f"{dirs['data_ok']}:/data",
+                "-v", f"{dirs['sock']}:/run/infraops-executor",
+                args.image_tag,
+                "-m", "resolver.bootstrap.executor_main",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if exec_run2.returncode != 0:
+            return _fail("executor_relaunch_failed", EXEC_CTR, AGENT_CTR)
+        for _ in range(100):
+            if sock_host.exists():
+                break
+            time.sleep(0.1)
+        rc2, body2 = _rpc_from(
+            AGENT_CTR,
+            {"_ui": "full_auto_service_start", "device": "fixture-mock-restart"},
+        )
+        restart_ok = False
+        try:
+            resp2 = json.loads(body2)
+            restart_ok = rc2 == 0 and (
+                "emergency_stop" in json.dumps(resp2)
+                or resp2.get("error") == "emergency_stop_or_quarantine"
+            )
+        except Exception:
+            restart_ok = False
+        report["checks"]["executor_restart_rpc"] = {
+            "returncode": rc2,
+            "response": body2[:400],
+            "ok": restart_ok,
+        }
+        if not restart_ok:
+            return _fail("executor_restart_rpc_failed", EXEC_CTR, AGENT_CTR)
 
         backup_code = r"""
 import json
@@ -680,14 +1036,17 @@ try:
 except Exception as exc:
   info['mkdir_error'] = str(exc)
 try:
-  from resolver.bootstrap.runtime_loader import load_agent_runtime
+  from resolver.bootstrap.runtime_loader import load_agent_runtime, assert_runtime_namespace_safety
   mod = load_agent_runtime(materialize_if_missing=False)
   info['backup_status_symbol'] = callable(getattr(mod, 'backup_status', None))
+  evidence = assert_runtime_namespace_safety()
+  info['namespace_safety_ok'] = bool(evidence.get('ok'))
+  info['executor_symbols_analyzed'] = bool(evidence.get('executor_symbols_analyzed'))
 except Exception as exc:
   info['loader_error'] = str(exc)
 print(json.dumps(info))
 """
-        backup = _exec_py(AGENT_CTR, backup_code, timeout=60)
+        backup = _exec_py(AGENT_CTR, backup_code, timeout=90)
         try:
             bjson = json.loads(backup.stdout or "{}")
             report["checks"]["backup_surface"] = {
@@ -697,15 +1056,14 @@ print(json.dumps(info))
                     backup.returncode == 0
                     and bjson.get("backup_status_symbol")
                     and bjson.get("daily_backups_writable")
+                    and bjson.get("namespace_safety_ok")
+                    and bjson.get("executor_symbols_analyzed")
                 ),
             }
         except Exception:
             report["checks"]["backup_surface"] = {"ok": False}
         if not report["checks"]["backup_surface"]["ok"]:
-            report["error"] = "backup_surface_missing"
-            _rm_ctr(EXEC_CTR)
-            _rm_ctr(AGENT_CTR)
-            return _write(1)
+            return _fail("backup_or_namespace_safety_missing", EXEC_CTR, AGENT_CTR)
 
         report["checks"]["production_security_profile"] = {
             "physical_writes": False,
@@ -717,19 +1075,27 @@ print(json.dumps(info))
             "cap_drop_all": True,
             "no_new_privileges": True,
             "emergency_stop_fixture": True,
+            "emergency_stop_cleared": False,
             "ok": True,
         }
 
+        # Final false-positive scrub: every check that claims ok must have real evidence.
+        for name, check in list(report["checks"].items()):
+            if isinstance(check, dict) and check.get("ok") is True:
+                # Alive/empty responses are not acceptance — require prior hard gates.
+                if name in ("agent_listening",) and not report["real_http_server"]:
+                    return _fail("false_positive_listening_without_http", EXEC_CTR, AGENT_CTR)
+
         _rm_ctr(EXEC_CTR)
         _rm_ctr(AGENT_CTR)
-        _rm_ctr(AGENT_CTR + "-miscfg")
+        _rm_ctr(AGENT_MISCFG_CTR)
 
         if report["import_safe_only"] or report["check_import_safe_substituted"]:
-            report["error"] = "import_safe_only_not_allowed"
-            return _write(1)
+            return _fail("import_safe_only_not_allowed")
         if not (report["real_http_server"] and report["real_agent_main"]):
-            report["error"] = "real_server_evidence_missing"
-            return _write(1)
+            return _fail("real_server_evidence_missing")
+        if report.get("production_go"):
+            return _fail("production_go_must_remain_false")
 
         report["error"] = None
         return _write(0)

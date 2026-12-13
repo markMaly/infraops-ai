@@ -250,6 +250,36 @@ def check_remount_helpers() -> list[str]:
             break
     if "JARVIS_CF_ACCESS" not in prod_e2e or "invalid" not in prod_e2e.lower():
         errors.append("prod_container_e2e_missing_cf_jwt_negative_path")
+    # FIX-107…112 contracts — no false-positive soft passes.
+    for needle in (
+        "health/inventory",
+        "infraops_worker_responsive",
+        "resolver_settings",
+        "emergency_stop_filesystem_marker_missing",
+        "peer_unauthorized",
+        "/run/infraops-executor:ro",
+        "data-miscfg",
+        "data-ok",
+        "JARVIS",
+        "executor_symbols_analyzed",
+        "immutable_image_evidence",
+    ):
+        if needle not in prod_e2e:
+            errors.append(f"prod_container_e2e_missing_fix107_112:{needle}")
+    if 'body_prefix"]) < 50' in prod_e2e or 'len(probes_valid["/"]' in prod_e2e:
+        errors.append("prod_container_e2e_still_uses_response_length_as_ui_proof")
+    if "estop is None or" in prod_e2e:
+        errors.append("prod_container_e2e_missing_estop_still_counts_as_pass")
+    loader = (ROOT / "resolver" / "bootstrap" / "runtime_loader.py").read_text(encoding="utf-8")
+    if "executor_symbols_analyzed" not in loader:
+        errors.append("runtime_loader_missing_executor_symbol_audit")
+    if "_audit_artifact" not in loader:
+        errors.append("runtime_loader_missing_full_artifact_audit")
+    executor_main = (ROOT / "resolver" / "bootstrap" / "executor_main.py").read_text(encoding="utf-8")
+    if "apply_propose_sock_acl" not in executor_main:
+        errors.append("executor_main_missing_posix_acl_helper")
+    if "system.posix_acl_access" not in executor_main:
+        errors.append("executor_main_missing_posix_acl_xattr")
     return errors
 
 

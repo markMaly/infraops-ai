@@ -121,10 +121,29 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/", timeout=3
                     ) as resp:
+                        self.assertEqual(resp.status, 200)
                         html = resp.read().decode("utf-8", errors="replace")
                 except urllib.error.HTTPError as exc:
                     html = exc.read().decode("utf-8", errors="replace")
-                self.assertGreater(len(html), 50)
+                    self.fail(f"ui_root_http_{exc.code}")
+                # FIX-108: functional markers — never response length alone.
+                for marker in ("JARVIS", "data-theme=", "/manifest.webmanifest", "/ui-icon.svg"):
+                    self.assertIn(marker, html)
+                # Error-page detection: reject bare JSON/auth shells, not SPA source strings.
+                self.assertTrue(html.lstrip().lower().startswith("<!doctype html>"))
+                self.assertNotIn("Traceback (most recent call last)", html)
+                self.assertNotEqual(html.strip(), '{"error":"Administrator authorization required"}')
+                self.assertNotIn("<title>500", html)
+                self.assertNotIn("<title>404", html)
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/manifest.webmanifest", timeout=2
+                    ) as resp:
+                        self.assertEqual(resp.status, 200)
+                        manifest = resp.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as exc:
+                    self.fail(f"manifest_http_{exc.code}")
+                self.assertTrue(manifest.strip())
                 try:
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/v1/cloudflare/enrollment", timeout=2
@@ -145,7 +164,22 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                         mw_code = resp.status
                 except urllib.error.HTTPError as exc:
                     mw_code = exc.code
+                # Unauthenticated monitoring must not be 200 (FIX-107).
                 self.assertNotEqual(mw_code, 200)
+                self.assertNotIn(mw_code, (404,))  # endpoint must exist
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/health/inventory", timeout=3
+                    ) as resp:
+                        inv_code = resp.status
+                        inv = json.loads(resp.read().decode())
+                except urllib.error.HTTPError as exc:
+                    inv_code = exc.code
+                    inv = json.loads(exc.read().decode())
+                self.assertIn(inv_code, (200, 503))
+                self.assertIn(inv.get("status"), ("ok", "degraded"))
+                self.assertIn("sources", inv)
+                self.assertIn("grafana", inv.get("sources") or {})
                 with sqlite3.connect(str(db)) as conn:
                     tables = {
                         r[0]
@@ -156,11 +190,15 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     estop = conn.execute(
                         "SELECT value FROM settings WHERE key='emergency_stop'"
                     ).fetchone()
-                self.assertTrue(
-                    "resolver_heartbeat" in tables or "settings" in tables,
-                    tables,
-                )
-                self.assertTrue(estop is None or estop[0] in ("1", "true", "True"))
+                    rows = conn.execute(
+                        "SELECT data FROM resolver_settings WHERE id=1 LIMIT 2"
+                    ).fetchall()
+                self.assertIn("resolver_settings", tables)
+                self.assertEqual(len(rows), 1)
+                settings = json.loads(rows[0][0])
+                # FIX-109: missing E-Stop must never count as success.
+                self.assertIs(settings.get("emergency_stop"), True)
+                self.assertEqual(estop[0], "1")
             finally:
                 proc.terminate()
                 try:
