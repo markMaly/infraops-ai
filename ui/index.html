@@ -554,7 +554,18 @@ async function request(path,body,token){
  try{
   const r=await fetch(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error',headers,signal:controller.signal,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
   if(r.status===401||r.status===403){
-   if(!publicPath&&!token){authReady=false;showLogin('Session expired. Sign in again.',location.hash);throw Error('Administrator session required.');}
+   if(!publicPath&&!token){
+    // BUG-FR-050: route 403 ≠ session death — re-check /auth/session before login gate.
+    let stillAuth=false;
+    try{
+     const sr=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
+     const sd=await sr.json().catch(()=>({}));
+     stillAuth=!!(sr.ok&&sd.authenticated);
+     if(stillAuth){jarvisUser=sd.username||jarvisUser;jarvisCsrf=sd.csrf||jarvisCsrf;authReady=true;}
+    }catch(_e){stillAuth=false;}
+    if(!stillAuth){authReady=false;showLogin('Session expired. Sign in again.',location.hash);throw Error('Administrator session required.');}
+    throw Error('Administrator authorization required.');
+   }
    throw Error('Administrator authorization required.');
   }
   let d;try{d=await r.json();}catch(e){throw Error('The server returned an unreadable response.');}
@@ -993,17 +1004,18 @@ function honestCount(rows,predicate){
  return rows.filter(predicate).length;
 }
 const DEVICE_CATALOG=[
- {id:'ccr2004',name:'MikroTik CCR2004',category:'Router',location:'Core',network:'LAN/WAN',healthKey:'wan',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
- {id:'crs310',name:'MikroTik CRS310',category:'Switch',location:'Core',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
- {id:'crs328',name:'MikroTik CRS328',category:'Switch',location:'Access',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'enrolled'},
+ // BUG-FR-055: static catalog is never "Remediation eligible" — catalog_only until live enroll.
+ {id:'ccr2004',name:'MikroTik CCR2004',category:'Router',location:'Core',network:'LAN/WAN',healthKey:'wan',ops:['network'],integrations:['mikrotik'],remediation:'catalog_only'},
+ {id:'crs310',name:'MikroTik CRS310',category:'Switch',location:'Core',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'catalog_only'},
+ {id:'crs328',name:'MikroTik CRS328',category:'Switch',location:'Access',network:'LAN',healthKey:'topology',ops:['network'],integrations:['mikrotik'],remediation:'catalog_only'},
  {id:'starlink',name:'Starlink',category:'WAN',location:'Uplink',network:'WAN',healthKey:'wan',ops:['network'],integrations:['starlink'],remediation:'observe'},
  {id:'teltonika',name:'Teltonika 5G',category:'WAN',location:'Uplink',network:'WAN',healthKey:'wan',ops:['network'],integrations:['teltonika'],remediation:'observe'},
- {id:'technitium',name:'Technitium DNS',category:'DNS',location:'Services',network:'LAN',healthKey:'dns',ops:['dns'],integrations:['technitium'],remediation:'enrolled'},
+ {id:'technitium',name:'Technitium DNS',category:'DNS',location:'Services',network:'LAN',healthKey:'dns',ops:['dns'],integrations:['technitium'],remediation:'catalog_only'},
  {id:'zyxel',name:'Zyxel access points',category:'Wi-Fi',location:'Access',network:'WLAN',healthKey:'wifi',ops:['network'],integrations:['zyxel'],remediation:'observe'},
  {id:'qnap',name:'QNAP',category:'Storage',location:'Services',network:'LAN',healthKey:'nas',ops:['storage'],integrations:['qnap'],remediation:'observe'},
- {id:'nuc',name:'Ubuntu NUC',category:'Compute',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'enrolled'},
+ {id:'nuc',name:'Ubuntu NUC',category:'Compute',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'catalog_only'},
  {id:'rpi',name:'Raspberry Pi',category:'Compute',location:'Edge',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['ssh'],remediation:'observe'},
- {id:'docker',name:'Docker',category:'Runtime',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['docker'],remediation:'enrolled'},
+ {id:'docker',name:'Docker',category:'Runtime',location:'Core',network:'LAN',healthKey:'platform',ops:['ubuntu'],integrations:['docker'],remediation:'catalog_only'},
  {id:'fibaro',name:'Fibaro HC3',category:'Smart Home',location:'Home',network:'LAN',healthKey:'smarthome',ops:['overview'],integrations:['fibaro'],remediation:'observe'},
  {id:'hue',name:'Philips Hue',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['hue'],remediation:'observe'},
  {id:'nanoleaf',name:'Nanoleaf',category:'Smart Home',location:'Home',network:'WLAN',healthKey:'smarthome',ops:['overview'],integrations:['nanoleaf'],remediation:'observe'},
@@ -1293,12 +1305,17 @@ homePage=async function homePage(root){
  // BUG-FR-006: API/agent reachability ≠ infrastructure health ≠ evidence availability.
  const agentReachable=values[0]!=null&&values[0]?.status==='ok';
  const agentEvidence=values[0]==null?'missing':(values[0]?.status?'available':'unknown');
+ // BUG-FR-053: empty incidents + reachable agent ≠ healthy without topology/WAN/device evidence.
+ const topoNodes=Array.isArray(topology?.nodes)?topology.nodes.length:0;
+ const wan=values[5];
+ const wanEvidence=!!(wan&&(Array.isArray(wan)?wan.length:(wan.probes||wan.status||wan.ok!=null)));
+ const hasInfraEvidence=topoNodes>0||wanEvidence||!!(ready&&(ready.enrolled_devices||ready.device_count||ready.inventory_count));
  const infraHealth=(!incidentsOk||values[0]==null)?'unknown'
-  :(critCount>0?'unhealthy':(openCount>0?'degraded':(agentReachable?'healthy':'unknown')));
+  :(critCount>0?'unhealthy':(openCount>0?'degraded':(agentReachable&&hasInfraEvidence?'healthy':'unknown')));
  const heroLede=agentEvidence==='missing'
   ?'Agent health evidence unavailable — infrastructure state unknown.'
   :(agentReachable
-   ?(infraHealth==='healthy'?t('operational'):(infraHealth==='degraded'?'Agent reachable; infrastructure degraded.':'Agent reachable; infrastructure unhealthy.'))
+   ?(infraHealth==='healthy'?t('operational'):(infraHealth==='degraded'?'Agent reachable; infrastructure degraded.':(infraHealth==='unknown'?'Agent reachable; infrastructure health needs topology/WAN/device evidence.':'Agent reachable; infrastructure unhealthy.')))
    :'Application status unavailable.');
  hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',heroLede,'lede'));
  const attention=[];
@@ -1327,9 +1344,11 @@ homePage=async function homePage(root){
  const healthAnswer=infraHealth==='unknown'
   ?(agentEvidence==='missing'
    ?'Unknown — health evidence unavailable. Agent reachability and infrastructure health are separate.'
-   :'Unknown — incident or agent evidence incomplete; not reported as healthy.')
+   :(agentReachable&&!hasInfraEvidence
+    ?'Unknown — agent reachable and no open incidents, but topology/WAN/device evidence is missing; not reported as healthy.'
+    :'Unknown — incident or agent evidence incomplete; not reported as healthy.'))
   :(infraHealth==='healthy'
-   ?'Yes — agent reachable and no open incidents in evidence.'
+   ?'Yes — agent reachable, no open incidents, and topology/WAN/device evidence is present.'
    :(infraHealth==='degraded'
     ?'Degraded — agent reachable with open incidents (not equivalent to healthy).'
     :'No — critical incidents indicate unhealthy infrastructure.'));
@@ -1394,7 +1413,21 @@ homePage=async function homePage(root){
  }
  grid.append(metricCard('AI providers',resolver?.settings?.ai_mode||hybrid?.selection?.mode||(resolver==null?'Unavailable':'not reported'),{action:()=>navigate('jarvis',{tab:'control'}),actionLabel:'JARVIS control'}));
  grid.append(metricCard('Pending approvals',metricOrUnavailable(opsOk,pendingCount),{action:()=>navigate('approvals'),actionLabel:'Approvals'}));
- grid.append(metricCard('WAN connectivity',values[5]?(Array.isArray(values[5])||values[5].probes?'Evidence loaded':'Evidence loaded'):'Unavailable',{action:()=>navigate('internet'),actionLabel:'WAN'}));
+ {
+  // BUG-FR-054: never claim "Evidence loaded" for empty []/{} WAN payloads.
+  const wan=values[5];
+  let wanLabel='Unavailable';
+  if(wan==null)wanLabel='Unavailable';
+  else if(Array.isArray(wan))wanLabel=wan.length?(wan.length+' probe'+(wan.length===1?'':'s')):'No WAN probes';
+  else if(typeof wan==='object'){
+   if(Array.isArray(wan.probes))wanLabel=wan.probes.length?(wan.probes.length+' probe'+(wan.probes.length===1?'':'s')):'No WAN probes';
+   else if(wan.status)wanLabel=String(wan.status);
+   else if(wan.ok===true)wanLabel='OK';
+   else if(wan.ok===false)wanLabel='Degraded';
+   else wanLabel='Evidence incomplete';
+  }
+  grid.append(metricCard('WAN connectivity',wanLabel,{action:()=>navigate('internet'),actionLabel:'WAN'}));
+ }
  grid.append(metricCard('Deployment / agent',ver||'Unavailable',{hint:sha?('SHA '+String(sha).slice(0,12)): (ready?.unified_stop_active?'Unified stop active':'Agent health from /ready + /health'),action:()=>navigate('deployment'),actionLabel:'Deployment'}));
  {
   const topoLabel=topology==null?'Undiscovered':((topology.nodes||[]).length+' nodes · '+(topology.edges||[]).length+' links');
@@ -1559,10 +1592,17 @@ infrastructurePage=async function infrastructurePage(root){
     c.type='button';
     if(focus===d.id)c.style.borderColor='var(--accent)';
     const evidence=d.source==='live'?'Live':d.source==='topology'?'In topology':'Catalog';
+    // BUG-FR-055: static/catalog_only never badges as Remediation eligible.
+    const remLabel=d.source==='live'&&d.remediation==='enrolled'
+     ?'Remediation eligible'
+     :(d.remediation==='catalog_only'||d.source==='static'||live.mode==='static_fallback'
+      ?'Catalog only'
+      :'Observe only');
+    const remTone=d.source==='live'&&d.remediation==='enrolled'?'healthy':'unknown';
     c.append(
      el('div',d.name,'metric'),
      el('small',`${d.category} · ${d.location} · ${d.network}`),
-     statusBadge(d.remediation==='enrolled'?'Remediation eligible':'Observe only',d.remediation==='enrolled'?'healthy':'unknown'),
+     statusBadge(remLabel,remTone),
      statusBadge(evidence,d.source==='live'?'healthy':d.source==='topology'?'warning':'unknown')
     );
     c.addEventListener('click',()=>showDeviceDetail(root,d));

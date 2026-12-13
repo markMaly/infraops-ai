@@ -106,6 +106,11 @@ class HermeticInjectHonestyTests(unittest.TestCase):
             self.assertTrue(merged["invented_data"])
             catalog = discovery_catalog()
             self.assertIn(catalog["collector_status"], ("injected", "partial", "ok"))
+            # BUG-FR-041/042: inject must mark catalog invented_data — never false-green.
+            self.assertTrue(
+                catalog.get("invented_data") is True,
+                msg=f"catalog invented_data must be True under inject: {catalog!r}",
+            )
 
 
 @unittest.skipUnless(shutil.which("snmpd") and shutil.which("snmpget"), "Net-SNMP required")
@@ -489,6 +494,9 @@ class BugFr036039ProtocolHonestyTests(unittest.TestCase):
 
         self.assertEqual(speed_mbps_from_if_mib(if_high_speed="1000", if_speed_bps="1000000000"), 1000.0)
         self.assertEqual(speed_mbps_from_if_mib(if_high_speed=None, if_speed_bps="1000000000"), 1000.0)
+        # BUG-FR-040: ifHighSpeed=0 falls back to ifSpeed.
+        self.assertEqual(speed_mbps_from_if_mib(if_high_speed=0, if_speed_bps=100_000_000), 100.0)
+        self.assertEqual(speed_mbps_from_if_mib(if_high_speed="0", if_speed_bps="100000000"), 100.0)
         self.assertEqual(parse_link_speed_mbps("1Gbps"), 1000.0)
         self.assertEqual(parse_link_speed_mbps("100Mbps"), 100.0)
 

@@ -201,16 +201,20 @@ V238_INTELLIGENT_GET = '''
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
             try:
-                enabled=True
+                # BUG-FR-052: default OFF — defer to capacity_predictions_report / env gate
+                # (INFRAOPS_CAPACITY_ENABLED=1). Never force enabled=True when settings missing.
+                enabled=None
                 try:
                     if 'resolver_settings' in globals():
-                        enabled=bool((resolver_settings() or {}).get('capacity_predictions_enabled',True))
+                        settings=(resolver_settings() or {})
+                        if 'capacity_predictions_enabled' in settings:
+                            enabled=bool(settings.get('capacity_predictions_enabled'))
                 except Exception:
-                    enabled=True
-                report=capacity_predictions_report(DB,enabled=enabled) if 'capacity_predictions_report' in globals() else {'forecasts':[],'authority':'none','invented_data':False}
+                    enabled=None
+                report=capacity_predictions_report(DB,enabled=enabled) if 'capacity_predictions_report' in globals() else {'forecasts':[],'authority':'none','invented_data':False,'enabled':False}
                 return self.respond(200,json.dumps(report,default=str))
             except Exception:
-                return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[]}))
+                return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[],'enabled':False}))
 '''
 
 V238_INTELLIGENT_POST = '''
@@ -276,6 +280,8 @@ def _intelligent_infrastructure_modules() -> str:
         "worker_diagnostics",
         "worker_inputs",
         "network_protocol_transports",
+        # BUG-FR-043: RouterOS CLI dispatch must survive flatten (not inert pass).
+        "routeros_topology_read",
         "network_collectors",
         "change_impact",
         "architecture/ai_providers",

@@ -461,10 +461,13 @@ def _collect_routeros_cli(
 ) -> dict[str, Any]:
     now = time.time()
     if dispatch is None:
-        try:
-            from resolver.routeros_topology_read import routeros_topology_dispatch as dispatch
-        except Exception:
-            dispatch = None
+        # Prefer flatten-safe globals (V2.38 embed); package import when available.
+        dispatch = globals().get("routeros_topology_dispatch")
+        if dispatch is None:
+            try:
+                from resolver.routeros_topology_read import routeros_topology_dispatch as dispatch
+            except Exception:
+                dispatch = None
     if dispatch is None:
         return {
             "ok": True,
@@ -472,7 +475,8 @@ def _collect_routeros_cli(
             "device_id": target.device_id,
             "site": target.site,
             "status": "not_configured",
-            "reason": "routeros_cli_dispatch_unavailable",
+            # BUG-FR-043: honest when flatten stripped the package import.
+            "reason": "not_embedded_in_v238_runtime",
             "live_production_evidence": False,
             "authority": "none",
             "physical_writes": False,
@@ -520,10 +524,12 @@ def _collect_zyxel_nebula(
     """Read-only Zyxel Nebula reuse — never invents clients; no physical writes."""
     now = time.time()
     if snapshot_fn is None:
-        try:
-            from resolver.production_adapter_runtime import collect_zyxel as snapshot_fn
-        except Exception:
-            snapshot_fn = None
+        snapshot_fn = globals().get("collect_zyxel")
+        if snapshot_fn is None:
+            try:
+                from resolver.production_adapter_runtime import collect_zyxel as snapshot_fn
+            except Exception:
+                snapshot_fn = None
     if snapshot_fn is None:
         return {
             "ok": True,
@@ -531,7 +537,8 @@ def _collect_zyxel_nebula(
             "device_id": target.device_id,
             "site": target.site,
             "status": "not_configured",
-            "reason": "zyxel_adapter_unavailable",
+            # BUG-FR-043: honest when flatten stripped the package import.
+            "reason": "not_embedded_in_v238_runtime",
             "live_production_evidence": False,
             "authority": "none",
             "physical_writes": False,
@@ -669,8 +676,9 @@ def collect_snmp_inventory(
             futs[pool.submit(_collect_snmp_target, target, transport=transport)] = target
         for fut in as_completed(futs):
             devices.append(fut.result())
+    # BUG-FR-044: fleet status is the worst device outcome, not the best peer.
     statuses = {_status_rank(str(d.get("status"))) for d in devices}
-    best = max(statuses) if statuses else 0
+    worst = min(statuses) if statuses else 0
     status_name = {
         6: "verified",
         5: "ok",
@@ -679,8 +687,8 @@ def collect_snmp_inventory(
         2: "degraded",
         1: "unavailable",
         0: "not_configured",
-    }.get(best, "unavailable")
-    live = any(_is_live_evidence(d) for d in devices)
+    }.get(worst, "unavailable")
+    live = bool(devices) and all(_is_live_evidence(d) for d in devices)
     return {
         "ok": True,
         "collector": "snmp",
@@ -832,18 +840,19 @@ def collect_arp_table(
                         }
                     )
 
-    live = any(_is_live_evidence(b) for b in collected)
-    statuses = [str(b.get("status")) for b in collected]
-    if any(s == "verified" for s in statuses):
-        status = "verified"
-    elif any(s in ("ok", "reachable") for s in statuses):
-        status = "ok"
-    elif any(s == "degraded" for s in statuses):
-        status = "degraded"
-    elif collected:
-        status = "unavailable"
-    else:
-        status = "not_configured"
+    # BUG-FR-044: aggregate ARP/fleet status from the worst device, not the best.
+    live = bool(collected) and all(_is_live_evidence(b) for b in collected)
+    ranks = {_status_rank(str(b.get("status"))) for b in collected}
+    worst = min(ranks) if ranks else 0
+    status = {
+        6: "verified",
+        5: "ok",
+        4: "reachable",
+        3: "configured",
+        2: "degraded",
+        1: "unavailable",
+        0: "not_configured",
+    }.get(worst, "unavailable" if collected else "not_configured")
     stamp = time.time()
     for obs in observations:
         obs.setdefault("observed_at", stamp)

@@ -111,6 +111,22 @@ def discovery_catalog() -> dict[str, Any]:
         if isinstance(collectors, dict)
         else "not_configured"
     )
+    # BUG-FR-041: never hardcode invented_data=False when collectors are inject/synthetic.
+    invented = False
+    if isinstance(collectors, dict) and collectors.get("invented_data") is True:
+        invented = True
+    status_l = str(status or "").lower()
+    if status_l in ("injected", "inject", "partial") or status_l.startswith("inject"):
+        invented = True
+    if isinstance(live, dict):
+        for row in live.values():
+            if isinstance(row, dict) and (
+                row.get("invented_data") is True
+                or str(row.get("status") or "").lower() in ("injected", "inject")
+                or str(row.get("source") or "").startswith("TEST_INJECT")
+            ):
+                invented = True
+                break
     return {
         "schema": 1,
         "feature": "F2",
@@ -120,7 +136,7 @@ def discovery_catalog() -> dict[str, Any]:
         "targets": [dict(row) for row in DISCOVERY_TARGETS],
         "device_classes": sorted(DEVICE_CLASSES),
         "authority": "none",
-        "invented_data": False,
+        "invented_data": invented,
         "live_collectors": live,
         "collector_status": status,
     }

@@ -122,6 +122,8 @@ class BugFr028039GeneratedRuntimeTests(unittest.TestCase):
         self.assertEqual(fn(if_speed_bps=100_000_000), 100.0)
         self.assertEqual(fn(if_high_speed=10, if_speed_bps=1_000_000_000), 10.0)
         self.assertIsNone(fn(if_high_speed=None, if_speed_bps=None))
+        # BUG-FR-040
+        self.assertEqual(fn(if_high_speed=0, if_speed_bps=100_000_000), 100.0)
 
     def test_fr028_mtu_not_aliased_as_speed_in_embed(self):
         # IF-MIB collector path must keep mtu separate from speed_mbps wording.

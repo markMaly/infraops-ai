@@ -224,14 +224,21 @@ def _is_snmp_exception_value(val: Any) -> str | None:
 
 
 def speed_mbps_from_if_mib(*, if_high_speed: Any = None, if_speed_bps: Any = None) -> float | None:
-    """BUG-FR-037: single explicit unit Mbps (prefer ifHighSpeed; else ifSpeed/1e6)."""
+    """BUG-FR-037: single explicit unit Mbps (prefer ifHighSpeed; else ifSpeed/1e6).
+
+    BUG-FR-040: ifHighSpeed=0 means unknown / not populated (RFC 2863) — fall back
+    to ifSpeed rather than reporting 0 Mbps as a verified link rate.
+    """
     for raw in (if_high_speed,):
         if raw is None or raw == "":
             continue
         try:
-            return float(str(raw).strip())
+            high = float(str(raw).strip())
         except (TypeError, ValueError):
             continue
+        if high > 0:
+            return high
+        # high == 0 → fall through to ifSpeed
     if if_speed_bps is None or if_speed_bps == "":
         return None
     try:

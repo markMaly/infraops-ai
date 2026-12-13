@@ -74,6 +74,13 @@ class UpgradeV238Tests(unittest.TestCase):
         self.assertNotIn("snmpv3_pack_get", block)
         self.assertIn("def discovery_live_collectors", block)
         self.assertIn("def change_impact", block)
+        # BUG-FR-043: RouterOS dispatch survives flatten.
+        self.assertIn("routeros_topology_dispatch", block)
+        # BUG-FR-052: capacity route must not default enabled=True.
+        capacity = self.mod.V238_INTELLIGENT_GET.split("/capacity-predictions", 1)[1]
+        self.assertIn("enabled=None", capacity)
+        self.assertNotIn("enabled=True\n", capacity)
+        self.assertNotIn("enabled=True\r", capacity)
         # Flattened package imports become pass — top-level from resolver must be stripped.
         for line in block.splitlines():
             stripped = line.lstrip()
