@@ -137,6 +137,10 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
             "scripts/aud_r2_02_production_image_scan.py",
             "scripts/security_scan_repro.py",
             "scripts/release_agent_artifact.py",
+            "scripts/v2381_architecture_gates.py",
+            "scripts/v2381_remount_image_evidence.py",
+            "scripts/capture_ui_acceptance_gallery.py",
+            "scripts/aud_r4_08_prod_staging_accept.py",
         ):
             self.assertIn(path, block)
 

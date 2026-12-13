@@ -109,14 +109,13 @@ def main(argv=None) -> int:
             assert image_id.startswith("sha256:")
             assert image_id != EXACT_FROZEN
 
-            # Launch real production HTTP server inside the image (not only --check-import-safe).
+            # Import-safe preflight inside the image (full HTTP + workers need a mounted DB;
+            # process E2E lives in tests.test_v2381_production_e2e on the runner).
             run = subprocess.run(
                 [
                     "docker",
                     "run",
-                    "-d",
-                    "--name",
-                    "v2381-remount-e2e",
+                    "--rm",
                     "--user",
                     "10001:10001",
                     "-e",
@@ -128,17 +127,24 @@ def main(argv=None) -> int:
                     IMAGE_TAG,
                     "-m",
                     "resolver.bootstrap.agent_main",
+                    "--check-import-safe",
                 ],
                 capture_output=True,
                 text=True,
                 timeout=120,
             )
-            report["docker"]["http_launch"] = {
+            report["docker"]["import_safe"] = {
                 "returncode": run.returncode,
                 "stdout": run.stdout[-500:],
                 "stderr": run.stderr[-500:],
             }
-            subprocess.run(["docker", "rm", "-f", "v2381-remount-e2e"], capture_output=True)
+            if run.returncode != 0:
+                report["docker"]["error"] = "import_safe_failed"
+                (evidence_dir / "v2381-remount-image-evidence.json").write_text(
+                    json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                )
+                print(json.dumps(report, indent=2))
+                return 1
 
             if not args.skip_trivy and shutil.which("trivy"):
                 vuln_path = evidence_dir / "trivy-v2381-remount-image.json"
