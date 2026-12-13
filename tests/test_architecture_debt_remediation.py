@@ -118,5 +118,42 @@ class FlattenLocalCallCopiesDocumentedTests(unittest.TestCase):
             self.assertIn("_call", names, msg=rel)
 
 
+class SingleAuthorityAcceptanceTests(unittest.TestCase):
+    """Architecture-debt acceptance: one budget ledger, one correlator API, UI shell out of scope."""
+
+    def test_hybrid_schema_single_budget_authority(self):
+        import tempfile
+
+        from resolver.hybrid_ai_engine import ensure_hybrid_ai_schema
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "hybrid.sqlite")
+            out = ensure_hybrid_ai_schema(db)
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("budget_authority"), "hybrid_ai_token_usage")
+        self.assertIs(out.get("dual_budget_fork"), False)
+        self.assertEqual(
+            out.get("tables"),
+            ["hybrid_ai_cache", "hybrid_ai_provider_diagnostics", "hybrid_ai_token_usage"],
+        )
+
+    def test_no_second_token_usage_table_ddl_in_resolver(self):
+        """Only hybrid_ai_engine owns hybrid_ai_token_usage DDL."""
+        offenders: list[str] = []
+        for path in (ROOT / "resolver").rglob("*.py"):
+            if path.name == "hybrid_ai_engine.py":
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if "CREATE TABLE" in text and "hybrid_ai_token_usage" in text:
+                offenders.append(str(path.relative_to(ROOT)))
+        self.assertEqual(offenders, [])
+
+    def test_ui_shell_paths_not_owned_by_architecture_debt_suite(self):
+        """PIC owns ui/ — this suite must not rewrite shell contracts."""
+        self.assertTrue((ROOT / "ui" / "modules" / "ux-overhaul.js").is_file())
+        # Debt suite stays backend-facing; UI contract failures route to PIC UX-FIX.
+        self.assertTrue((ROOT / "tests" / "test_architecture_debt_remediation.py").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

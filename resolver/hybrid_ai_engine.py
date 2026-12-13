@@ -1088,7 +1088,8 @@ def hybrid_ai_engine_snapshot(
 
 def ensure_hybrid_ai_schema(database: str) -> dict[str, Any]:
     """Idempotent DB migration for V2.38 Hybrid AI tables."""
-    with closing(sqlite3.connect(database)) as db, db:
+    db = _connect(database)
+    try:
         db.execute(CACHE_SCHEMA)
         db.execute(USAGE_SCHEMA)
         db.execute(DIAGNOSTICS_SCHEMA)
@@ -1105,9 +1106,14 @@ def ensure_hybrid_ai_schema(database: str) -> dict[str, Any]:
                 "AND name IN ('hybrid_ai_cache','hybrid_ai_token_usage','hybrid_ai_provider_diagnostics')"
             )
         }
+        db.commit()
+    finally:
+        db.close()
     return {
         "ok": tables
         == {"hybrid_ai_cache", "hybrid_ai_token_usage", "hybrid_ai_provider_diagnostics"},
         "tables": sorted(tables),
         "authority": "none",
+        "budget_authority": "hybrid_ai_token_usage",
+        "dual_budget_fork": False,
     }

@@ -282,6 +282,8 @@ class CenterFacadeTests(unittest.TestCase):
         ):
             brief = homepage_incident_brief([])
         self.assertFalse(brief["invented_data"])
+        self.assertFalse(brief.get("grafana_unavailable_means_healthy"))
+        self.assertFalse(brief.get("zero_alerts_assumed"))
         self.assertEqual(brief["briefing"]["evidence"], "empty")
         self.assertEqual(brief["banner"]["tone"], "healthy")
 
@@ -301,8 +303,11 @@ class CenterFacadeTests(unittest.TestCase):
         ):
             brief = homepage_incident_brief([])
         self.assertFalse(brief["invented_data"])
+        self.assertFalse(brief.get("grafana_unavailable_means_healthy"))
+        self.assertFalse(brief.get("zero_alerts_assumed"))
         self.assertEqual(brief["briefing"]["evidence"], "grafana_visibility_degraded")
         self.assertNotEqual(brief["banner"]["tone"], "healthy")
+        self.assertIn(brief["banner"]["tone"], ("warn", "unknown", "critical"))
 
     def test_center_snapshot_parallel_flags(self):
         snap = incident_center_snapshot([_case()])
