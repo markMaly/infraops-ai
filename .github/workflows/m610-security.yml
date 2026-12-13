@@ -125,7 +125,9 @@ jobs:
           format: table
 
   zap-isolated-rc:
-    # OWASP ZAP against isolated staging surface only — never production.
+    # OWASP ZAP against isolated staging *public* surface only — never production.
+    # Target /health (always 200 in staging). / and /ready may be 401/503 without
+    # Bearer / full worker readiness; those are not the public probe surface.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -137,11 +139,13 @@ jobs:
           docker build -f staging/Dockerfile.agent -t infraops-staging-agent:sec12 .
       - name: Run agent on internal network
         run: |
+          set -euo pipefail
           docker network create --internal infraops-zap-net
           docker run -d --name zap-agent --network infraops-zap-net \
             --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --user 10001:10001 --pids-limit 256 --memory 512m \
             -e INFRAOPS_STAGING=1 \
+            -e INFRAOPS_DEPLOYMENT=staging \
             -e INFRAOPS_STAGING_BIND=0.0.0.0 \
             -e INFRAOPS_STAGING_PORT=8090 \
             -e INFRAOPS_STAGING_DATA=/var/lib/infraops \
@@ -155,22 +159,34 @@ jobs:
             --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:size=32m,mode=1777 \
             --entrypoint sleep curlimages/curl:8.10.1 infinity
-          for i in $(seq 1 30); do
-            if docker exec zap-proxy curl -fsS "http://zap-agent:8090/ready" >/dev/null; then
-              echo "agent ready"
+          ready=0
+          for i in $(seq 1 45); do
+            if docker exec zap-proxy curl -fsS "http://zap-agent:8090/health" >/dev/null; then
+              echo "agent health ok (attempt $i)"
+              ready=1
               break
             fi
             sleep 2
           done
-          docker exec zap-proxy curl -fsS "http://zap-agent:8090/ready" | head -c 200
+          test "$ready" = "1"
+          docker exec zap-proxy curl -fsS "http://zap-agent:8090/health" | head -c 300
+          echo
       - name: OWASP ZAP baseline (isolated network, no prod)
         run: |
+          set -euo pipefail
+          # ZAP container user (zap) must write reports under /zap/wrk; runner-owned
+          # dirs cause AccessDeniedException and a missing report (false FAIL).
           mkdir -p zap-out
+          chmod 777 zap-out
+          # Scan the public probe (/health → 200). Root path returns 401 without Bearer
+          # (SEC-05 fail-closed) and is not the isolated public surface under test.
+          # -I ignores WARN-only; FAIL alerts still fail the job (no suppress-to-green).
           docker run --rm --network infraops-zap-net \
             -v "$PWD/zap-out:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t http://zap-agent:8090 -r zap-baseline.html -I
-          test -f zap-out/zap-baseline.html
+            zap-baseline.py -t http://zap-agent:8090/health -r zap-baseline.html -J zap-baseline.json -I
+          test -s zap-out/zap-baseline.html
+          test -s zap-out/zap-baseline.json
       - name: Upload ZAP evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
