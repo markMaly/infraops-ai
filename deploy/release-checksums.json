@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "49fad31c7895163b1c3c6115c25ece4665e43a3c",
+  "commit": "1dbb281d2fe4f98a0c56b79fc6162fddd0813068",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-49fad31c7895 49fad31c7895163b1c3c6115c25ece4665e43a3c -m \"InfraOps AI RC 2.38 49fad31c7895163b1c3c6115c25ece4665e43a3c\""
+    "tag_instruction": "git tag -s rc-2.38-1dbb281d2fe4 1dbb281d2fe4f98a0c56b79fc6162fddd0813068 -m \"InfraOps AI RC 2.38 1dbb281d2fe4f98a0c56b79fc6162fddd0813068\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -91,8 +91,8 @@
       "version": "2.37"
     },
     "upgrades/upgrade-infraops-v238.py": {
-      "sha256": "b3e3f234698f55d85a35df6d5aac1531c046290a6016a199f50ac1965839524e",
-      "bytes": 46235,
+      "sha256": "926ac9495fa207c62aa5b3d14e98c7c269cd2eaf1e61979170164f5772c4ffe3",
+      "bytes": 50098,
       "version": "2.38"
     }
   },
@@ -166,13 +166,13 @@
       },
       "upgrade-infraops-v238.py": {
         "version": 238,
-        "sha256": "b3e3f234698f55d85a35df6d5aac1531c046290a6016a199f50ac1965839524e"
+        "sha256": "926ac9495fa207c62aa5b3d14e98c7c269cd2eaf1e61979170164f5772c4ffe3"
       }
     }
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "6e153709dca89feea6498b087412dd8503d11073e79a2981202ce480060ff130",
+      "sha256": "55bcfde99bb0965f91dca2235b46c641ac4984ac0e65fc237d04aa5e091656f8",
       "bytes": 2687
     },
     "deploy/install.sh": {
@@ -240,7 +240,7 @@
       "bytes": 371
     }
   },
-  "package_sha256": "c1a76ee42980bebf471015b57457bacc2935808ce0df9b3a7e8b922d90ee9be2",
+  "package_sha256": "2bac93425211247bc2b041c66aa2ecac4bcc74578310a66432cf451576fd036a",
   "dependencies": {
     "requirements_integrations": "0082d14ae3f413ad55fcdf176b1157ba1df15d5872b010c8881403a49ba9ee3e",
     "requirements_integrations_lock": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72"
