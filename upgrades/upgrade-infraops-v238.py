@@ -89,12 +89,13 @@ AUTH_ROUTE_POST = '''
                 session=authenticate_password(str(body.get('username') or ''),str(body.get('password') or ''),remote=remote)
                 next_path=safe_next_path(body.get('next'))
                 secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
-                cfg=load_auth_config()
+                # BUG-FR-026 residual: reuse session TTL/username from authenticate — never re-load cfg.
+                ttl=int(session.get('session_ttl_seconds') or 0)
                 headers=[
-                    ('Set-Cookie',session_cookie_header(session['session_id'],max_age=cfg.session_ttl_seconds,secure=secure)),
-                    ('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=cfg.session_ttl_seconds,secure=secure)),
+                    ('Set-Cookie',session_cookie_header(session['session_id'],max_age=ttl,secure=secure)),
+                    ('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=ttl,secure=secure)),
                 ]
-                return self.respond(200,json.dumps({'ok':True,'username':load_auth_config().username,'csrf':session['csrf'],'next':next_path}),headers=headers)
+                return self.respond(200,json.dumps({'ok':True,'username':session.get('username'),'csrf':session['csrf'],'next':next_path}),headers=headers)
             except AuthDenied as exc:
                 return self.respond(401,json.dumps({'error':str(exc)}))
             except AuthConfigError as exc:
@@ -115,13 +116,22 @@ AUTH_ROUTE_POST = '''
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
             try:
+                if self.headers.get('Transfer-Encoding') is not None:
+                    return self.respond(400,'{}')
                 lengths=self.headers.get_all('Content-Length') or []
+                if len(lengths)!=1 or not lengths[0].isdigit():
+                    return self.respond(400,'{}')
                 size=int(lengths[0])
+                if not 0<size<=4096:
+                    return self.respond(400,'{}')
                 body=json.loads(self.rfile.read(size).decode('utf-8'))
+                if not isinstance(body,dict):
+                    return self.respond(400,'{}')
                 cookie=self.headers.get('Cookie')
                 row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=self.headers.get(CSRF_HEADER),require_csrf=True)
-                username=(row or {}).get('username') or load_auth_config().username
-                change_password(username,str(body.get('current_password') or ''),str(body.get('new_password') or ''))
+                if not row or not row.get('username'):
+                    return self.respond(401,json.dumps({'error':'session required'}))
+                change_password(row['username'],str(body.get('current_password') or ''),str(body.get('new_password') or ''))
                 return self.respond(200,json.dumps({'ok':True}))
             except AuthDenied as exc:
                 return self.respond(401,json.dumps({'error':str(exc)}))
@@ -248,6 +258,11 @@ def _intelligent_infrastructure_modules() -> str:
     """Flatten F1/F2/F11 modules (and thin deps) for staged agent embedding."""
     parts = []
     for name in (
+        # Worker helpers first — classification/nl import these (CRITICAL embed NameError).
+        "worker_diagnostics",
+        "worker_inputs",
+        "network_collectors",
+        "change_impact",
         "architecture/ai_providers",
         "adaptive_routing",
         "chat_extensions",
@@ -259,6 +274,8 @@ def _intelligent_infrastructure_modules() -> str:
         "infrastructure_assistant",
         "application/use_cases/digital_twin_brief",
         "application/use_cases/control_plane_brief",
+        "application/use_cases/control_plane_healing",
+        "application/use_cases/recovery_verification",
     ):
         parts.append(_load(name))
     parts.append(

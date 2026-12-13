@@ -86,11 +86,16 @@ class DiscoveredAsset:
 
 def discovery_catalog() -> dict[str, Any]:
     # FR-06: prefer network_collectors (TEST_INJECT / enrollment honesty).
+    # Embed-safe: flattened upgrades strip package imports — use globals first.
     collectors: dict[str, Any] | None = None
+    fn = globals().get("discovery_live_collectors")
+    if not callable(fn):
+        try:
+            from resolver.network_collectors import discovery_live_collectors as fn
+        except Exception:
+            fn = None
     try:
-        from resolver.network_collectors import discovery_live_collectors
-
-        collectors = discovery_live_collectors()
+        collectors = fn() if callable(fn) else None
     except Exception:
         collectors = None
     live = (

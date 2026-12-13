@@ -61,6 +61,31 @@ class UpgradeV238Tests(unittest.TestCase):
         self.assertIn('"version":"2.38"', patched)
         self.assertIn("COOKIE_NAME", patched)
 
+    def test_intelligent_embed_includes_worker_helpers(self):
+        block = self.mod._intelligent_infrastructure_modules()
+        self.assertIn("def log_worker_failure", block)
+        self.assertIn("def live_payload_or_skip", block)
+        self.assertIn("def discovery_live_collectors", block)
+        self.assertIn("def change_impact", block)
+        # Flattened package imports become pass — top-level from resolver must be stripped.
+        for line in block.splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("from resolver.") or stripped.startswith("from ."):
+                self.fail(f"unflattened import remains: {stripped}")
+
+    def test_password_route_mirrors_login_body_gates(self):
+        self.assertIn("if self.path=='/auth/password':", self.mod.AUTH_ROUTE_POST)
+        self.assertIn("Transfer-Encoding", self.mod.AUTH_ROUTE_POST)
+        # Password change must not fall back to load_auth_config().username
+        password_section = self.mod.AUTH_ROUTE_POST.split("if self.path=='/auth/password':", 1)[1]
+        self.assertIn("session required", password_section)
+        self.assertNotIn("load_auth_config().username", password_section)
+        login_section = self.mod.AUTH_ROUTE_POST.split("if self.path=='/auth/login':", 1)[1].split(
+            "if self.path=='/auth/logout':", 1
+        )[0]
+        self.assertIn("session.get('session_ttl_seconds')", login_section)
+        self.assertNotIn("load_auth_config()", login_section)
+
 
 if __name__ == "__main__":
     unittest.main()

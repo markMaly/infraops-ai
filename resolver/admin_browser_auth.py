@@ -31,6 +31,9 @@ else:
 _LOCK = threading.RLock()
 _HASHER = None
 _AUDIT_HOOK = None
+# Bound concurrent Argon2 verifies (BUG-FR-025 residual / audit R2 debt #7).
+_VERIFY_CONCURRENCY = max(1, min(8, int(os.environ.get("JARVIS_LOGIN_VERIFY_CONCURRENCY", "2") or "2")))
+_VERIFY_SEM = threading.BoundedSemaphore(_VERIFY_CONCURRENCY)
 
 COOKIE_NAME = "jarvis_admin_session"
 CSRF_HEADER = "X-Jarvis-CSRF"
@@ -550,7 +553,12 @@ def create_session(
         finally:
             conn.close()
     audit("admin_login_success", username=username, remote=remote)
-    return {"session_id": session_id, "csrf": csrf}
+    return {
+        "session_id": session_id,
+        "csrf": csrf,
+        "username": username,
+        "session_ttl_seconds": cfg.session_ttl_seconds,
+    }
 
 
 def _load_session(session_id: str, cfg: AuthConfig) -> dict[str, Any] | None:
@@ -665,21 +673,28 @@ def authenticate_password(
     cfg = require_auth_ready(config)
     # BUG-FR-025: atomic admission+reservation before password verify.
     _reserve_login_attempt(remote, cfg)
-    state = _read_state(cfg.state_path) or {}
-    expected_user = state.get("username") or cfg.username
-    user_ok = hmac.compare_digest(str(expected_user), str(username or ""))
-    hash_value = str(state.get("password_hash") or "")
-    # Always run a verify attempt to keep failure work closer across branches.
-    if not hash_value:
-        hash_value = _hasher().hash("timing-pad-value!!")
-    pass_ok = verify_password(hash_value, password or "")
-    if not (user_ok and pass_ok and state.get("password_hash")):
-        # Reservation already recorded as a failure row.
-        audit("admin_login_failed", username=username, remote=remote)
-        raise AuthDenied("invalid username or password")
-    # BUG-FR-026: always propagate the active cfg.
-    clear_login_failures(remote, config=cfg)
-    return create_session(expected_user, remote=remote, config=cfg)
+    # Bound concurrent Argon2 work across threads (multi-worker still limited per process).
+    if not _VERIFY_SEM.acquire(timeout=5.0):
+        audit("admin_login_verify_busy", remote=remote)
+        raise AuthDenied("authentication busy; try again later")
+    try:
+        state = _read_state(cfg.state_path) or {}
+        expected_user = state.get("username") or cfg.username
+        user_ok = hmac.compare_digest(str(expected_user), str(username or ""))
+        hash_value = str(state.get("password_hash") or "")
+        # Always run a verify attempt to keep failure work closer across branches.
+        if not hash_value:
+            hash_value = _hasher().hash("timing-pad-value!!")
+        pass_ok = verify_password(hash_value, password or "")
+        if not (user_ok and pass_ok and state.get("password_hash")):
+            # Reservation already recorded as a failure row.
+            audit("admin_login_failed", username=username, remote=remote)
+            raise AuthDenied("invalid username or password")
+        # BUG-FR-026: always propagate the active cfg.
+        clear_login_failures(remote, config=cfg)
+        return create_session(expected_user, remote=remote, config=cfg)
+    finally:
+        _VERIFY_SEM.release()
 
 
 def validate_session(

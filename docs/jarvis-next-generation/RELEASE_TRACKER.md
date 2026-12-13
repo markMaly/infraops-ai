@@ -7,7 +7,9 @@
 **Prior verified tip:** green @ `647c0fc` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` → content tip `e01527a`  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
+**Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
+**RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
 **Release notes:** `docs/jarvis-next-generation/RELEASE_NOTES.md`
@@ -140,6 +142,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Operator priority: complete corrected V2.38 via draft #19 with full gates; **never deploy current main V2.38**; no quality reduction for schedule; no merge/NUC without explicit approval. Critical debt: v238 embed worker helpers + auth route hardening + Argon2 verify bound + rollback checksum gate + migration digests in release artifacts + PRODUCTION_RC_CHECKLIST.
 - 2026-12-13: Audit round 2 (A/B/D): BUG-FR-021…027 fixed + regression suite; SNMP/ARP collectors + healing/recovery verification + twin simulation wiring; correlator owner unification; production artifact suite evidence (1 local skip for missing `/run/secrets` fixture — CI job executes it). UI gallery (C) owned by sibling. **no merge/NUC**.
 - 2026-12-13: Tip CI green @ `e01527a` (11/11). Honesty/R1 follow-up verified; finite software FR residuals exhausted; draft ready for operator review; **no merge/NUC**.
 - 2026-12-13: Tip CI green @ `647c0fc` (11/11). Prior content tip before honesty/R1; Netatmo/TV/HDHomeRun observe + safe_correlation_labels.

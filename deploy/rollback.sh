@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Application-version rollback wrapper for the Ubuntu NUC package.
 # Does NOT mutate network devices. Requires an existing backup under backup_root.
+# Verifies release checksum integrity before invoking deploy.py --rollback.
 set -euo pipefail
 
 ROOT="${INFRAOPS_REPO:-/opt/infraops-auto}"
@@ -13,6 +14,13 @@ if [[ -z "${BACKUP_ID}" ]]; then
   echo "list: ls -1 ${STATE_DIR}/backups" >&2
   exit 2
 fi
+
+if [[ ! -f "${ROOT}/deploy/release-checksums.json" ]]; then
+  echo "error: missing ${ROOT}/deploy/release-checksums.json — refuse rollback without integrity pin" >&2
+  exit 3
+fi
+
+python3 -B "${ROOT}/scripts/release_artifacts.py" --repo "${ROOT}" --verify
 
 python3 -B "${ROOT}/scripts/deploy.py" \
   --repo "${ROOT}" \
