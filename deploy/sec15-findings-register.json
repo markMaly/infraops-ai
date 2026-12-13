@@ -2,8 +2,33 @@
   "schema": 1,
   "stream": "SEC-15",
   "pr": 19,
-  "note": "Living Crit/High/Medium/Low register for CI gates. No secret values. Crit/High must be resolved (status=resolved|fixed|closed) — never accepted via medium/low register.",
+  "note": "Living Crit/High/Medium/Low register for CI gates. No secret values. Crit/High must be resolved (status=resolved|fixed|closed) — never accepted via medium/low register. Agents must never waive Crit/High (AUD-R2-04).",
   "findings": [
+    {
+      "id": "AUD-R2-02-OS-CRIT-001",
+      "severity": "critical",
+      "title": "Production image OS CRITICAL CVE-2026-60002 openssh-client (required, unfixed)",
+      "status": "open",
+      "stream": "AUD-R2-02",
+      "cve": "CVE-2026-60002",
+      "evidence": "docs/aud-r2-02-production-image-digest.json",
+      "remediation": "openssh-client required at runtime (source/app.py → /usr/bin/ssh). Cannot remove. No Debian trixie FixedVersion. Await Debian security rebuild or operator-authorized SSH-stack migration; re-scan. Not waivable by agents.",
+      "proposed_owner": "Operator / release owner (InfraOps prod image)",
+      "proposed_expires_at": "2026-03-13",
+      "operator_status": "PENDING"
+    },
+    {
+      "id": "AUD-R2-02-OS-HIGH-001",
+      "severity": "high",
+      "title": "Production image OS HIGH inventory (61 findings; 9 FixedVersion available, 52 unfixed)",
+      "status": "open",
+      "stream": "AUD-R2-02",
+      "evidence": "docs/aud-r2-02-production-image-digest.json",
+      "remediation": "Rebuild MANAGED_DOCKERFILE with apt upgrades for FixedVersion packages (libc6/libc-bin, openssl/libssl3t64, libzstd1); re-scan. Remaining unfixed HIGH await Debian fixes or operator decision — agents must not accept/waive.",
+      "proposed_owner": "Operator / release owner",
+      "proposed_expires_at": "2026-03-13",
+      "operator_status": "PENDING"
+    },
     {
       "id": "SEC15-ML-001",
       "severity": "low",
