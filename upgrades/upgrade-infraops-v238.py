@@ -261,6 +261,7 @@ def _intelligent_infrastructure_modules() -> str:
         # Worker helpers first — classification/nl import these (CRITICAL embed NameError).
         "worker_diagnostics",
         "worker_inputs",
+        "network_protocol_transports",
         "network_collectors",
         "change_impact",
         "architecture/ai_providers",

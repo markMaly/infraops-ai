@@ -65,7 +65,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 5. Flat resolver monolith — R1 twins + `episode_recurrence`; further string-surgery extraction ongoing (not re-deferred as “done”)  
 6. `ui/index.html` ↔ `ux-overhaul.js` — **mitigated**: idempotent `build_ui.py` (R2); sibling owns visual acceptance gallery  
 7. Incident correlators — **unified owner** via façade (`correlation_owner` / `unified=True`); legacy episode index read-only helper  
-8. SNMP/ARP collectors — `resolver/network_collectors.py` + TEST_INJECT isolated tests; **live NUC fleet still blocked**  
+8. SNMP/ARP collectors — RC-01 real SNMPv3 USM + MikroTik REST/CLI + Zyxel reuse + hermetic isolated servers; TEST_INJECT production-rejected (RC-02); **live NUC fleet still blocked**  
 9. Digital twin simulation + blast-radius — `simulate_target` wiring in `twin_brief`; continuous full-platform apply still off  
 10. Control-plane self-healing planner — `control_plane_healing.py` (no auto-exec; restart-loop guard); cluster CP still `not_configured`  
 11. Autonomous recovery verification — `recovery_verification.py` independent probe evidence  

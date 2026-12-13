@@ -65,6 +65,8 @@ class UpgradeV238Tests(unittest.TestCase):
         block = self.mod._intelligent_infrastructure_modules()
         self.assertIn("def log_worker_failure", block)
         self.assertIn("def live_payload_or_skip", block)
+        self.assertIn("def snmpv3_pack_get", block)
+        self.assertIn("class MikrotikRestTransport", block)
         self.assertIn("def discovery_live_collectors", block)
         self.assertIn("def change_impact", block)
         # Flattened package imports become pass — top-level from resolver must be stripped.
