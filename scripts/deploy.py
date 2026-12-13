@@ -2381,10 +2381,22 @@ def finalize_running_candidate(repo, config, *, authorization, signers, producti
 	All normal readiness/profile checks remain mandatory. No emergency stop clear.
 	Idempotent when the pending marker is already cleared and live state matches.
 	"""
-	import auto_deploy
-	import release_authorization
-	import deployment_gates
-	from scripts import release_artifacts
+	try:
+		import auto_deploy
+	except ImportError:
+		from scripts import auto_deploy
+	try:
+		import release_authorization
+	except ImportError:
+		from scripts import release_authorization
+	try:
+		import deployment_gates
+	except ImportError:
+		from scripts import deployment_gates
+	try:
+		import release_artifacts
+	except ImportError:
+		from scripts import release_artifacts
 	if os.environ.get('INFRAOPS_ALLOW_PRODUCTION_DEPLOY') != '1':
 		raise PermissionError('finalization_requires_freeze_lift')
 	if not re.fullmatch(r'[0-9a-f]{40}', commit or ''):
