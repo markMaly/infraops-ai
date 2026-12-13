@@ -177,13 +177,19 @@ def check_continuous_scan_workflow() -> list[str]:
         errors.append("continuous_scan_automerge_forbidden")
     if re.search(r"(?i)automerge:\s*true", text):
         errors.append("continuous_scan_automerge_true_forbidden")
-    # AUD-R3-08 groundwork.
+    # AUD-R3-08: production digest + aggregate + independent legs.
     if "production-digest-scan:" not in text:
         errors.append("continuous_scan_missing_production_digest_job")
     if "aggregate-security-findings:" not in text:
         errors.append("continuous_scan_missing_aggregate_job")
     if "continuous_security_aggregate.py" not in text:
         errors.append("continuous_scan_missing_aggregate_script")
+    if "jarvis-daily-briefing-security.json" not in text:
+        errors.append("continuous_scan_missing_jarvis_briefing_artifact")
+    if "continue-on-error: true" not in text:
+        errors.append("continuous_scan_missing_independent_continue_on_error")
+    if "production-deployed-digest.json" not in text:
+        errors.append("continuous_scan_missing_deployed_digest_preference")
     if "jarvis-daily-briefing-security.json" not in text:
         errors.append("continuous_scan_missing_jarvis_briefing_feed")
     if "install_trivy_pinned.py" not in text:

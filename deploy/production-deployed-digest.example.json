@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "purpose": "Operator-maintained exact currently-deployed production image digest (AUD-R3-08). Copy to deploy/production-deployed-digest.json after NUC deploy. Until present, continuous scans use docs/aud-r2-02-production-image-digest.json.",
+  "image": {
+    "id": "sha256:REPLACE_WITH_DEPLOYED_IMAGE_ID",
+    "source": "nuc"
+  },
+  "auto_merge": false,
+  "auto_deploy": false,
+  "note": "Never auto-update this file from scanners. Manual operator bind only."
+}

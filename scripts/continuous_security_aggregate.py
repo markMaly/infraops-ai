@@ -112,6 +112,7 @@ def aggregate(evidence_dir: Path) -> dict:
         "timezone_note": "Europe/Bratislava for operator briefing; timestamps UTC",
         "auto_merge": False,
         "auto_deploy": False,
+        "waived_critical_high": False,
         "failed_lane_does_not_block_siblings": True,
         "jobs": jobs,
         "failed_or_missing_lanes": failed_lanes,
@@ -133,6 +134,7 @@ def briefing_panel(aggregate_payload: dict) -> dict:
         "invented_data": False,
         "auto_merge": False,
         "auto_deploy": False,
+        "waived_critical_high": False,
         "headline": (
             "Security scans need review"
             if actionable

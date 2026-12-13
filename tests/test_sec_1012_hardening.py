@@ -122,12 +122,14 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertIn('"auto_merge": False', text)
         self.assertIn("Never auto-merge", text)
         self.assertNotRegex(text, r"(?i)automerge:\s*true")
-        # AUD-R3-08 groundwork: production digest lane + aggregate + briefing feed.
+        # AUD-R3-08: production digest lane + aggregate + briefing feed + independence.
         self.assertIn("production-digest-scan:", text)
         self.assertIn("aggregate-security-findings:", text)
         self.assertIn("continuous_security_aggregate.py", text)
         self.assertIn("jarvis-daily-briefing-security.json", text)
         self.assertIn("install_trivy_pinned.py", text)
+        self.assertIn("continue-on-error: true", text)
+        self.assertIn("production-deployed-digest.json", text)
         self.assertNotRegex(text, r"aquasecurity/trivy/.*/contrib/install\.sh")
 
     def test_scanner_pins_manifest(self):

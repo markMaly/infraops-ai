@@ -158,6 +158,9 @@ jobs:
           python3 -B scripts/security_scan_repro.py --check-pins-only \
             | tee security-evidence/pins-check.json
       - name: Trivy filesystem scan (SARIF + table)
+        # AUD-R3-08: one failed leg must not prevent image/config scans.
+        continue-on-error: true
+        id: trivy_fs
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
@@ -169,6 +172,8 @@ jobs:
           output: security-evidence/trivy-fs.sarif
           exit-code: "1"
       - name: Trivy image scan (staging agent)
+        continue-on-error: true
+        id: trivy_image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -180,6 +185,8 @@ jobs:
           output: security-evidence/trivy-image.json
           exit-code: "1"
       - name: Trivy config scan
+        continue-on-error: true
+        id: trivy_config
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
@@ -195,14 +202,22 @@ jobs:
           set -euo pipefail
           date -u +%Y-%m-%dT%H:%M:%SZ > security-evidence/container-scan-finished-at.txt
           python3 - <<'PY'
-          import json, pathlib
+          import json, os, pathlib
           root = pathlib.Path("security-evidence")
+          step_results = {
+              "trivy_fs": os.environ.get("TRIVY_FS_OUTCOME", "unknown"),
+              "trivy_image": os.environ.get("TRIVY_IMAGE_OUTCOME", "unknown"),
+              "trivy_config": os.environ.get("TRIVY_CONFIG_OUTCOME", "unknown"),
+          }
           summary = {
               "scanner": "trivy",
               "pinned_version": "v0.77.0",
+              "lane": "staging_container_scan",
+              "separate_from_production_digest": True,
               "auto_merge": False,
               "auto_deploy": False,
               "action": "review_sarif_and_json_artifacts_no_auto_merge",
+              "step_results": step_results,
               "artifacts": sorted(p.name for p in root.glob("trivy-*")),
               "scan_started_at": (root / "container-scan-started-at.txt").read_text().strip()
                   if (root / "container-scan-started-at.txt").is_file() else None,
@@ -225,7 +240,13 @@ jobs:
                   summary["vulnerability_db"] = None
           (root / "container-findings-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           print(json.dumps(summary, indent=2))
+          failed = [k for k, v in step_results.items() if v == "failure"]
+          raise SystemExit(1 if failed else 0)
           PY
+        env:
+          TRIVY_FS_OUTCOME: ${{ steps.trivy_fs.outcome }}
+          TRIVY_IMAGE_OUTCOME: ${{ steps.trivy_image.outcome }}
+          TRIVY_CONFIG_OUTCOME: ${{ steps.trivy_config.outcome }}
       - name: Upload Trivy SARIF (code scanning alerts)
         if: always()
         continue-on-error: true
@@ -272,7 +293,23 @@ jobs:
                 > security-evidence/production-digest-findings-summary.json
               exit 1
             }
-          BOUND="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["id"])')"
+          # Prefer operator-deployed digest when present; else AUD-R2-02/R3-04 release bind.
+          BOUND="$(python3 - <<'PY'
+          import json, os, pathlib
+          env = (os.environ.get("INFRAOPS_PRODUCTION_IMAGE_DIGEST") or "").strip()
+          if env.startswith("sha256:") and len(env) == 71:
+              print(env); raise SystemExit
+          deployed = pathlib.Path("deploy/production-deployed-digest.json")
+          if deployed.is_file():
+              data = json.loads(deployed.read_text())
+              image = data.get("image") if isinstance(data.get("image"), dict) else {}
+              image_id = str(image.get("id") or data.get("image_id") or "").strip()
+              if image_id.startswith("sha256:") and len(image_id) == 71:
+                  print(image_id); raise SystemExit
+          bind = json.load(open("docs/aud-r2-02-production-image-digest.json"))
+          print(bind["image"]["id"])
+          PY
+          )"
           BUILT="$(python3 -c 'import json; print(json.load(open("security-evidence/production-image-digest-bind.json"))["image"]["id"])')"
           printf '%s\n' "$BOUND" | tee security-evidence/production-bound-image-id.txt
           printf '%s\n' "$BUILT" | tee security-evidence/production-scanned-image-id.txt
@@ -295,6 +332,9 @@ jobs:
                   sev = str(item.get("Severity") or "?").upper()
                   if sev in counts:
                       counts[sev] += 1
+          bound_source = "docs/aud-r2-02-production-image-digest.json"
+          if pathlib.Path("deploy/production-deployed-digest.json").is_file():
+              bound_source = "deploy/production-deployed-digest.json"
           summary = {
               "scanner": "trivy",
               "pinned_version": "v0.77.0",
@@ -302,6 +342,8 @@ jobs:
               "separate_from_staging": True,
               "auto_merge": False,
               "auto_deploy": False,
+              "waived_critical_high": False,
+              "bound_source": bound_source,
               "bound_image_id": bound,
               "scanned_image_id": built,
               "matches_committed_bind": bound == built,
@@ -312,16 +354,16 @@ jobs:
           }
           if bound != built:
               summary["actionable_drift"] = (
-                  "rebuilt_image_id_differs_from_committed_bind_review_and_rebind"
+                  "rebuilt_image_id_differs_from_expected_deployed_or_bound_digest"
               )
           (root / "production-digest-findings-summary.json").write_text(
               json.dumps(summary, indent=2) + "\n"
           )
           print(json.dumps(summary, indent=2))
-          # Drift is actionable for operators; do not hide library vulns.
+          # Drift is actionable for operators; do not hide library vulns / never waive Crit/High.
           if bound != built:
               print("::warning title=AUD-R3-08 production digest drift::"
-                    f"bound={bound} rebuilt={built} — rebind after tip CI; no auto-deploy")
+                    f"expected={bound} rebuilt={built} — rebind after tip CI; no auto-deploy")
           PY
           # Fail-closed on library Crit/High/Medium for continuous visibility.
           trivy image --scanners vuln --pkg-types library \

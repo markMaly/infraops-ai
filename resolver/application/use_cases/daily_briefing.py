@@ -295,24 +295,31 @@ def _load_security_posture(
     if isinstance(security_posture, dict):
         payload = security_posture
     else:
-        path = security_posture_path
-        if not path:
-            import os
+        import json
+        import os
+        from pathlib import Path
 
-            path = os.environ.get("INFRAOPS_SECURITY_BRIEFING_FEED")
+        candidates: list[str] = []
+        if security_posture_path:
+            candidates.append(security_posture_path)
+        env = (os.environ.get("INFRAOPS_SECURITY_BRIEFING_FEED") or "").strip()
+        if env:
+            candidates.append(env)
+        candidates.extend(
+            [
+                "security-evidence/jarvis-daily-briefing-security.json",
+                "deploy/continuous-security-latest.json",
+            ]
+        )
         payload = None
-        if path:
+        for path in candidates:
             try:
-                from pathlib import Path
-
-                raw = Path(path).read_text(encoding="utf-8")
-                import json
-
-                loaded = json.loads(raw)
-                if isinstance(loaded, dict):
-                    payload = loaded
+                loaded = json.loads(Path(path).read_text(encoding="utf-8"))
             except Exception:
-                payload = None
+                continue
+            if isinstance(loaded, dict):
+                payload = loaded
+                break
     if not isinstance(payload, dict):
         return {
             "feature": "AUD-R3-08",
@@ -320,6 +327,7 @@ def _load_security_posture(
             "actionable_count": 0,
             "auto_merge": False,
             "auto_deploy": False,
+            "waived_critical_high": False,
             "authority": "none",
             "invented_data": False,
         }
@@ -336,6 +344,7 @@ def _load_security_posture(
         "generated_at": payload.get("generated_at"),
         "auto_merge": False,
         "auto_deploy": False,
+        "waived_critical_high": False,
         "authority": "none",
         "invented_data": False,
         "note": payload.get("note")
