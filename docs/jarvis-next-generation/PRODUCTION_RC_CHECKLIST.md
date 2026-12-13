@@ -19,6 +19,7 @@
 | 8 | Checksums + migrations + backup + rollback | Release eng | `release_artifacts.py --verify`; migration `validate_all`; `deploy/rollback.sh` verifies checksums first |
 | 9 | Freeze flags remain until operator lifts | Release eng | `deploy/release-checksums.json` `freeze.*` |
 | 10 | Explicit operator approval to merge/deploy | Operator | Draft PR stays draft until approved |
+| 11 | Cloudflare live enrollment + attestation (AUD-03) | Operator | [`CLOUDFLARE_LIVE_ENROLLMENT.md`](./CLOUDFLARE_LIVE_ENROLLMENT.md) — **public interactive access HOLD** until production security acceptance; no agent live CF |
 
 ## Operator commands (after tip green)
 
@@ -40,3 +41,5 @@ python3 -B -c "from upgrades.migration_framework import validate_all; print(vali
 - Signing tags (`git tag -s`)
 - 72h stability soak host
 - Merge of draft #19
+- Live Cloudflare Tunnel/Access/WAF/DNS enrollment (operator-only; see AUD-03)
+- Public interactive enable before Cloudflare attestation + production security acceptance

@@ -29,6 +29,8 @@ Timezone for acceptance notes: Europe/Bratislava.
 
 **Software control (tip):** `resolver/cloudflare_access.py` → `origin_access_gate` / `access_misconfigured` in generated V2.38 `do_GET`/`do_POST`. Loopback `/health` may bypass Access for local probes. Live CF dashboard changes remain **manual only**.
 
+**AUD-03 live enrollment + attestation (ordered runbook + hold):** [`CLOUDFLARE_LIVE_ENROLLMENT.md`](./CLOUDFLARE_LIVE_ENROLLMENT.md) — public interactive access stays **disabled** until operator production security acceptance. Agents do not perform live CF/API changes.
+
 ## A. Tunnel (cloudflared)
 
 1. Create / use a **named** Cloudflare Tunnel bound to the NUC (or approved edge host).
