@@ -1,4 +1,4 @@
-"""AUD-R3-01 operator B+C — Paramiko transport, no OpenSSH fallback, compat profiles."""
+"""AUD-R3-01 / AUD-R4-03 — Paramiko transport, no OpenSSH fallback, isolated hermetic gate."""
 from __future__ import annotations
 
 import io
@@ -20,7 +20,16 @@ from resolver.ssh_transport import (
     hermetic_ssh_bin,
     parse_ssh_config_alias,
     run_ssh_alias,
+    ssh_isolated_test_mode,
 )
+
+
+def _hermetic_env(stub: str) -> dict[str, str]:
+    return {
+        "INFRAOPS_SSH_BIN": stub,
+        "INFRAOPS_SSH_ISOLATED_TEST": "1",
+        "INFRAOPS_DEPLOYMENT": "test",
+    }
 
 
 class ForbidOpenSSHTests(unittest.TestCase):
@@ -29,14 +38,117 @@ class ForbidOpenSSHTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _forbid_openssh_bin(path)
 
+    def test_symlink_to_openssh_forbidden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "fake-link-ssh"
+            target = Path("/usr/bin/ssh")
+            if not target.exists():
+                # Still forbid well-known destination even if host lacks openssh.
+                with self.assertRaises(ValueError):
+                    _forbid_openssh_bin(str(target))
+                return
+            link.symlink_to(target)
+            with self.assertRaises(ValueError):
+                _forbid_openssh_bin(str(link))
+
     def test_hermetic_bin_rejects_openssh_default(self):
-        with patch.dict(os.environ, {"INFRAOPS_SSH_BIN": "/usr/bin/ssh"}):
+        with patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_SSH_BIN": "/usr/bin/ssh",
+                "INFRAOPS_SSH_ISOLATED_TEST": "1",
+                "INFRAOPS_DEPLOYMENT": "test",
+            },
+            clear=False,
+        ):
+            with self.assertRaises(ValueError):
+                hermetic_ssh_bin()
+
+    def test_production_rejects_hermetic_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake-ssh"
+            stub.write_text("#!/bin/true\n")
+            stub.chmod(0o700)
+            with patch.dict(
+                os.environ,
+                {
+                    "INFRAOPS_SSH_BIN": str(stub),
+                    "INFRAOPS_SSH_ISOLATED_TEST": "1",
+                    "INFRAOPS_DEPLOYMENT": "production",
+                },
+                clear=False,
+            ):
+                os.environ.pop("INFRAOPS_ENV", None)
+                with self.assertRaises(ValueError) as ctx:
+                    hermetic_ssh_bin()
+                self.assertIn("production/release", str(ctx.exception))
+
+    def test_release_rejects_hermetic_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake-ssh"
+            stub.write_text("#!/bin/true\n")
+            stub.chmod(0o700)
+            with patch.dict(
+                os.environ,
+                {
+                    "INFRAOPS_SSH_BIN": str(stub),
+                    "INFRAOPS_SSH_ISOLATED_TEST": "1",
+                    "INFRAOPS_DEPLOYMENT": "release",
+                },
+                clear=False,
+            ):
+                os.environ.pop("INFRAOPS_ENV", None)
+                with self.assertRaises(ValueError):
+                    hermetic_ssh_bin()
+
+    def test_deploy_test_alone_rejects_without_isolated_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake-ssh"
+            stub.write_text("#!/bin/true\n")
+            stub.chmod(0o700)
+            with patch.dict(
+                os.environ,
+                {"INFRAOPS_SSH_BIN": str(stub), "INFRAOPS_DEPLOYMENT": "test"},
+                clear=False,
+            ):
+                os.environ.pop("INFRAOPS_SSH_ISOLATED_TEST", None)
+                os.environ.pop("INFRAOPS_ENV", None)
+                with self.assertRaises(ValueError) as ctx:
+                    hermetic_ssh_bin()
+                self.assertIn("isolated test-mode", str(ctx.exception))
+
+    def test_isolated_flag_alone_rejects_without_test_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake-ssh"
+            stub.write_text("#!/bin/true\n")
+            stub.chmod(0o700)
+            with patch.dict(
+                os.environ,
+                {
+                    "INFRAOPS_SSH_BIN": str(stub),
+                    "INFRAOPS_SSH_ISOLATED_TEST": "1",
+                },
+                clear=False,
+            ):
+                os.environ.pop("INFRAOPS_DEPLOYMENT", None)
+                os.environ.pop("INFRAOPS_ENV", None)
+                self.assertFalse(ssh_isolated_test_mode())
+                with self.assertRaises(ValueError):
+                    hermetic_ssh_bin()
+
+    def test_relative_path_rejected(self):
+        with patch.dict(
+            os.environ,
+            _hermetic_env("relative-ssh"),
+            clear=False,
+        ):
             with self.assertRaises(ValueError):
                 hermetic_ssh_bin()
 
     def test_production_transport_is_paramiko(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("INFRAOPS_SSH_BIN", None)
+            os.environ.pop("INFRAOPS_SSH_ISOLATED_TEST", None)
             t = get_ssh_transport()
             self.assertEqual(type(t).__name__, "ParamikoSSHTransport")
 
@@ -136,7 +248,8 @@ class HermeticStubTests(unittest.TestCase):
             stub.chmod(0o700)
             conf = Path(tmp) / "ssh.conf"
             conf.write_text("Host *\n")
-            with patch.dict(os.environ, {"INFRAOPS_SSH_BIN": str(stub)}):
+            with patch.dict(os.environ, _hermetic_env(str(stub)), clear=False):
+                os.environ.pop("INFRAOPS_ENV", None)
                 result = run_ssh_alias(conf, "app1-host", "systemctl show x", timeout=5)
             self.assertEqual(result.exit_code, 0)
             self.assertIn(b"LoadState=loaded", result.stdout)

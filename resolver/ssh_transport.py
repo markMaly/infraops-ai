@@ -2,9 +2,15 @@
 
 Production uses Paramiko only: RejectPolicy, enrolled known_hosts, no agent,
 no look_for_keys, exec_command only (never interactive shell). OpenSSH
-``/usr/bin/ssh`` is forbidden. Hermetic CI may set ``INFRAOPS_SSH_BIN`` to a
-non-OpenSSH absolute stub that receives OpenSSH-compatible argv for mutation
-isolation tests — never a path to the vulnerable openssh-client binary.
+``/usr/bin/ssh`` is forbidden — never a silent fallback.
+
+AUD-R4-03: ``INFRAOPS_SSH_BIN`` selects a hermetic (non-OpenSSH) absolute stub
+only under an **explicit isolated test/hermetic gate** at this transport
+boundary: ``INFRAOPS_SSH_ISOLATED_TEST=1`` plus test/lab deployment markers.
+Production and release modes reject hermetic executable overrides. Controls
+are layered: path/realpath blacklist **and** test-mode posture — neither
+alone is sufficient. Invalid/forbidden overrides raise; they never fall
+through to Paramiko or OpenSSH.
 """
 from __future__ import annotations
 
@@ -27,6 +33,21 @@ _FORBIDDEN_SSH_BINS = frozenset(
         "/sbin/ssh",
     }
 )
+_SYSTEM_SSH_PARENTS = frozenset(
+    {
+        "/usr/bin",
+        "/bin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/sbin",
+    }
+)
+
+# Isolated hermetic CI / lab markers (must be exclusive — no prod/release mix).
+# E2E already sets INFRAOPS_DEPLOYMENT=test with INFRAOPS_SSH_BIN fake stubs.
+_ISOLATED_TEST_DEPLOYMENTS = frozenset({"test", "testing", "lab"})
+_PRODUCTION_RELEASE_DEPLOYMENTS = frozenset({"production", "prod", "release"})
+_ISOLATED_TEST_FLAG = "INFRAOPS_SSH_ISOLATED_TEST"
 
 
 @dataclass(frozen=True)
@@ -73,23 +94,86 @@ class SSHTransport(Protocol):
     ) -> SSHResult: ...
 
 
+def _deployment_markers() -> set[str]:
+    return {
+        (os.environ.get(k) or "").strip().lower()
+        for k in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV")
+    } - {""}
+
+
+def production_or_release_ssh_mode() -> bool:
+    """True when deployment labels mark production/prod/release (AUD-R4-03)."""
+    return bool(_deployment_markers() & _PRODUCTION_RELEASE_DEPLOYMENTS)
+
+
+def _explicit_isolated_test_flag() -> bool:
+    flag = (os.environ.get(_ISOLATED_TEST_FLAG) or "").strip().lower()
+    return flag in ("1", "true", "yes", "on")
+
+
+def ssh_isolated_test_mode() -> bool:
+    """AUD-R4-03 explicit isolated test/hermetic posture for INFRAOPS_SSH_BIN.
+
+    Layered (neither deploy config nor path blacklist alone):
+
+    1. ``INFRAOPS_SSH_ISOLATED_TEST=1`` — explicit transport-boundary flag
+    2. ``INFRAOPS_DEPLOYMENT`` / ``INFRAOPS_ENV`` ⊆ {test, testing, lab}
+    3. No production/prod/release markers (those always reject)
+
+    E2E sets ``INFRAOPS_DEPLOYMENT=test`` plus the isolated flag with fake-ssh.
+    """
+    if production_or_release_ssh_mode():
+        return False
+    if not _explicit_isolated_test_flag():
+        return False
+    markers = _deployment_markers()
+    if not markers or not markers <= _ISOLATED_TEST_DEPLOYMENTS:
+        return False
+    return True
+
+
 def _forbid_openssh_bin(path: str) -> None:
-    resolved = str(Path(path).resolve()) if path.startswith("/") else path
+    """Reject system OpenSSH client paths, including symlink realpaths (B+C)."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("OpenSSH client fallback forbidden (AUD-R3-01 B+C)")
+    try:
+        resolved = str(Path(path).resolve())
+    except OSError as exc:
+        raise ValueError("OpenSSH client fallback forbidden (AUD-R3-01 B+C)") from exc
     if path in _FORBIDDEN_SSH_BINS or resolved in _FORBIDDEN_SSH_BINS:
         raise ValueError("OpenSSH client fallback forbidden (AUD-R3-01 B+C)")
+    resolved_path = Path(resolved)
+    if resolved_path.name == "ssh":
+        parent = str(resolved_path.parent)
+        if parent in _SYSTEM_SSH_PARENTS or "openssh" in resolved.lower():
+            raise ValueError("OpenSSH client fallback forbidden (AUD-R3-01 B+C)")
     name = Path(path).name
     if name == "ssh" and "openssh" in path.lower():
         raise ValueError("OpenSSH client fallback forbidden (AUD-R3-01 B+C)")
 
 
 def hermetic_ssh_bin() -> Optional[str]:
-    """Return absolute hermetic stub path, or None for Paramiko production path."""
+    """Return absolute hermetic stub path, or None for Paramiko production path.
+
+    Unset → Paramiko. Set but invalid/forbidden/non-isolated → raise (no
+    silent Paramiko or OpenSSH fallback). AUD-R4-03.
+    """
     raw = os.environ.get("INFRAOPS_SSH_BIN")
     if raw is None or raw == "":
         return None
     if not isinstance(raw, str) or not raw.startswith("/") or len(raw) > 4096:
         raise ValueError("Invalid INFRAOPS_SSH_BIN")
     _forbid_openssh_bin(raw)
+    if production_or_release_ssh_mode():
+        raise ValueError(
+            "INFRAOPS_SSH_BIN forbidden in production/release (AUD-R4-03)"
+        )
+    if not ssh_isolated_test_mode():
+        raise ValueError(
+            "INFRAOPS_SSH_BIN requires isolated test-mode "
+            f"({_ISOLATED_TEST_FLAG}=1 and "
+            "INFRAOPS_DEPLOYMENT=test|testing|lab) (AUD-R4-03)"
+        )
     return raw
 
 
@@ -289,7 +373,10 @@ class ParamikoSSHTransport:
 
 
 class HermeticStubTransport:
-    """CI-only stub invoking INFRAOPS_SSH_BIN with OpenSSH-compatible argv."""
+    """CI-only stub invoking INFRAOPS_SSH_BIN with OpenSSH-compatible argv.
+
+    Speaks OpenSSH-compatible argv to hermetic fakes — never the OpenSSH client.
+    """
 
     def __init__(self, binary: str):
         _forbid_openssh_bin(binary)

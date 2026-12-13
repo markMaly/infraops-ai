@@ -322,6 +322,7 @@ raise SystemExit(1)
                 "INFRAOPS_HERMETIC_DEVICE_STATE": str(state_path.resolve()),
                 "INFRAOPS_HERMETIC_MUTATION_COUNTER": str(counter_path.resolve()),
                 "INFRAOPS_SSH_BIN": str(fake_ssh.resolve()),
+                "INFRAOPS_SSH_ISOLATED_TEST": "1",
                 "INFRAOPS_EXECUTOR_RPC_LOG": str((self.base / "executor-rpc.jsonl").resolve()),
                 # Technitium path: inactive unit + DNS timeout ⇒ stopped (ubuntu
                 # remaps stopped→unknown without an unhealthy app probe).

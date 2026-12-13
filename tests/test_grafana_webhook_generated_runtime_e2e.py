@@ -491,6 +491,7 @@ raise SystemExit(1)
                 "INFRAOPS_HERMETIC_DNS_ENDPOINT": f"127.0.0.1:{dns.port}",
                 "INFRAOPS_HERMETIC_DNS_EXPECTED": expected_address,
                 "INFRAOPS_SSH_BIN": str(fake_ssh.resolve()),
+                "INFRAOPS_SSH_ISOLATED_TEST": "1",
                 "INFRAOPS_EXECUTOR_RPC_LOG": str((slot_dir / "executor-rpc.jsonl").resolve()),
                 "INFRAOPS_SERVICE_RECOVERY_ENROLLMENT": json.dumps(
                     [
