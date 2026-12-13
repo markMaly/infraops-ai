@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** green @ `e7edaeb` (11/11) — Playwright search bind (`11d1a03`) + FR-10 R6 observe stubs  
-**Prior verified tip:** green @ `11d1a03` (11/11)  
-**Checksum bind:** `deploy/release-checksums.json` → content tip `e7edaeb`  
+**Tip CI:** green @ `662ab1a` (11/11) — Playwright nav label align after UX acceptance  
+**Prior verified tip:** green @ `e7edaeb` (11/11)  
+**Checksum bind:** `deploy/release-checksums.json` → content tip `662ab1a`  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,13 +18,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** — tip CI green @ `e7edaeb`; BUG-FR + R1–R8 + Playwright fixes on branch |
+| Draft PR ready for operator review? | **Yes** — tip CI green @ `662ab1a`; BUG-FR + R1–R8 + UX acceptance + Playwright fixes on branch |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Verified green tip (11/11) | `e7edaeb1853c4a3a3c32902c393bc6c9dd98493c` |
+| Verified green tip (11/11) | `662ab1a70c94966861f35529fd45abebb5c339f0` |
 | Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
-| Content tip recorded in release-checksums | `e7edaeb` (see latest bind commit on branch) |
+| Content tip recorded in release-checksums | `662ab1a` (see latest bind commit on branch) |
 
 ## Complete vs residual (release-scoped)
 
@@ -53,7 +53,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 1. Flat resolver monolith + upgrade string-surgery sprawl (R1: `incident_labels` + `multi_event_sequence` + `resolver_settings_merge` twins; more remains)  
 2. `ui/index.html` ↔ `ux-overhaul.js` duplication — **mitigated**: idempotent `build_ui.py` + marker regression (R2)  
 3. Multiple incident correlators — **mitigated**: façade API entrypoint + lifecycle step 4 owner (R3); heuristic episode index legacy  
-4. Hue/Nanoleaf/Tapo/Nuki dedicated **live** adapters — matrix + `production_adapter_runtime` observe stubs + catalog rows honest (R6); live HTTP adapters still residual 
+4. Hue/Nanoleaf/Tapo/Nuki **live NUC** adapters — Hue has enrollment-gated `hue_health` observe; Nanoleaf/Tapo/Nuki still stubs; bridge/NUC acceptance residual
 5. `AiInferenceProvider.recommend` hermetic stubs — **mitigated** (R5 landed)  
 6. Live hardware / NUC acceptance (blocked by freeze)  
 7. Assistant/twin/control-plane HTTP contracts — **mitigated**: routes + `patch_agent` contract tests (R7)  
@@ -80,11 +80,11 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-03 | Authentication & onboarding | `partial` | auth + Origin port-exact + Sec-Fetch-Site | auth + Playwright | Residual: deeper IdP polish only |
 | FR-04 | Intelligent incident management | `partial` | explanations + correlator façade | facade + BUG-FR-012 tests | Deeper correlator unify residual |
 | FR-05 | Predictive monitoring | `partial` | `capacity_predictions` + Monitoring/Overview capacity cards | use-case + Playwright capacity freshness | R4 richer UI landed; SNMP/live adapters residual |
-| FR-06 | Dynamic infrastructure topology | `partial` | topology + discovery overlay | discovery + topology tests | Live SNMP/ARP collectors residual |
+| FR-06 | Dynamic infrastructure topology | `partial` | topology + discovery overlay | discovery + topology tests | SNMP/ARP collectors marked not_configured |
 | FR-07 | Autonomous network optimization | `partial` | `wan_policy_brief.py` | `test_wan_policy_brief.py` | Intentional: no V10 overwrite |
 | FR-08 | Infrastructure Digital Twin | `partial` | `digital_twin_brief.py` → snapshot | `test_digital_twin_brief.py`, BUG-FR-013 | Full twin platform residual |
 | FR-09 | Continuous learning | `partial` | `knowledge_versioning.py` + sqlite_util | `test_knowledge_versioning.py` | Intentional: no online retrain |
-| FR-10 | Smart Home Intelligence | `partial` | `smart_home_capabilities.py` + observe stub collectors | `test_smart_home_capabilities.py` | Live HTTP adapters residual; observe stubs honest |
+| FR-10 | Smart Home Intelligence | `partial` | `smart_home_capabilities` + `hue_health` | `test_smart_home_capabilities.py`, `test_hue_health.py` | Hue enrollment-gated observe; other families stubs; NUC residual |
 | FR-11 | Self-healing control plane | `partial` | `control_plane_brief.py` | `test_control_plane_brief.py` | Cluster CP residual |
 | FR-12 | Personal AI assistant | `partial` | `daily_briefing.py`, bridge | assistant + BUG-FR-010 | Voice / personal_* residual |
 | FR-13 | Hybrid AI | `partial` | bridge, reserve_cloud_budget | hybrid + BUG-FR-014 | Provider recommend stubs residual |
@@ -114,7 +114,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [ ] All 15 epics `done` or explicitly `blocked` with reason *(currently all `partial` with residuals listed)*
 - [ ] No duplicated implementations for the same responsibility *(known residuals documented)*
 - [x] No known unresolved critical/high-severity defects on tip (BUG-FR-001…020 addressed locally)
-- [x] All required CI checks green on tip @ `e7edaeb`
+- [x] All required CI checks green on tip @ `662ab1a` (re-verify after residual push)
 - [x] Existing production behavior preserved (safety gates, empty PRODUCTION_* registries)
 - [x] Feature-specific acceptance evidence attached
 - [x] Live hardware verification clearly distinguished from simulated testing
@@ -122,6 +122,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Tip CI green @ `662ab1a` (11/11). R6+ Hue enrollment-gated observe (`hue_health`) + FR-06 SNMP/ARP honesty; UI acceptance PASS stands; no merge/NUC.
 - 2026-12-13: Residual follow-up after tip green @ `e7edaeb`: R1 `resolver_settings_merge` twin; R3 lifecycle step 4 → `correlate_open_incidents`; R7 `patch_agent` brief-route contract; UI acceptance remains sibling fork.
 - 2026-12-13: Tip CI green @ `e7edaeb` (11/11); checksum bind @ `540aba2`. Continue software residuals on draft #19 only; no merge/NUC.
 - 2026-12-13: R6 follow-up — `collect_smart_home_observe_stub` wired for hue/nanoleaf/tapo/nuki (+ aliases); device_catalog UNVERIFIED rows; observed rows copy adapter_status; no live HTTP / NUC.

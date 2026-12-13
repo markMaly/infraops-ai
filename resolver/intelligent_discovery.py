@@ -85,6 +85,7 @@ class DiscoveredAsset:
 
 
 def discovery_catalog() -> dict[str, Any]:
+    # FR-06 honesty: SNMP/ARP live fleet collectors are not configured in this draft.
     return {
         "schema": 1,
         "feature": "F2",
@@ -95,6 +96,11 @@ def discovery_catalog() -> dict[str, Any]:
         "device_classes": sorted(DEVICE_CLASSES),
         "authority": "none",
         "invented_data": False,
+        "live_collectors": {
+            "snmp": {"status": "not_configured", "reason": "live_collector_not_configured"},
+            "arp": {"status": "not_configured", "reason": "live_collector_not_configured"},
+        },
+        "collector_status": "not_configured",
     }
 
 

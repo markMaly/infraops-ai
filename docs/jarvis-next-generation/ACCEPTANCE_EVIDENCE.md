@@ -2,9 +2,9 @@
 
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Tip verified green:** `e7edaeb` (11/11) — checksum bind on `540aba2`  
-**Prior feature tip green:** `11d1a03` / `015bd95` (11/11)  
-**Checksum content tip:** `e7edaeb`  
+**Tip verified green:** `662ab1a` (11/11)  
+**Prior feature tip green:** `e7edaeb` / `11d1a03` (11/11)  
+**Checksum content tip:** `662ab1a`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
 This document separates **release-scoped complete** work from **honest residuals**. Simulated/hermetic evidence is never equated with live hardware verification.
@@ -39,7 +39,8 @@ This document separates **release-scoped complete** work from **honest residuals
 | Flat `resolver/*.py` monolith + upgrade string-surgery | Twins: `incident_labels`, `multi_event_sequence`, `resolver_settings_merge`; more remains | Medium |
 | `ui/index.html` vs `ux-overhaul.js` duplication | Mitigated by `scripts/build_ui.py`; legacy surfaces remain | Medium drift |
 | Incident correlator unification beyond façade | Lifecycle step 4 → façade; heuristic episode index + other correlators remain | Medium |
-| Hue/Nanoleaf/Tapo/Nuki live adapters | Matrix + runtime observe stubs + catalog UNVERIFIED; no live HTTP yet | Medium |
+| Hue/Nanoleaf/Tapo/Nuki live NUC adapters | Hue enrollment-gated `hue_health` hermetic; Nanoleaf/Tapo/Nuki stubs; no NUC | Medium |
+| SNMP/ARP live fleet collectors | Discovery catalog marks `not_configured` (FR-06 honesty) | Medium |
 | `AiInferenceProvider.recommend` hermetic stubs | Real inference stays in `resolver_ai` transports | Low (documented) |
 | Vector RAG / online retraining | Intentionally off | N/A (policy) |
 | Live NUC / physical acceptance | Freeze + operator authorization required | Blocking for production |
@@ -63,3 +64,4 @@ This document separates **release-scoped complete** work from **honest residuals
 | Tip CI (prior verified) | Green @ `015bd95` (11/11) — CI-fix + R4/R5 |
 | Tip CI (search rebind / chrome) | Green @ `11d1a03` (11/11) |
 | Tip CI (R6 observe stub collectors) | Green @ `e7edaeb` (11/11); checksum bind `540aba2` |
+| Tip CI (UX acceptance + Playwright nav) | Green @ `662ab1a` (11/11); UI acceptance PASS |

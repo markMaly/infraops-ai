@@ -77,7 +77,7 @@ DEVICE_CATALOG: tuple[DeviceCapability, ...] = (
     DeviceCapability("raspberry_pi_api", "Raspberry Pi API services", "compute", CapabilityStatus.UNVERIFIED, "application_health", None, "Inventory incomplete"),
     DeviceCapability("homebridge", "Homebridge", "smarthome", CapabilityStatus.NOT_DEPLOYED, None, None, "Only where actually deployed"),
     DeviceCapability("fibaro_hc3", "Fibaro HC3", "smarthome", CapabilityStatus.SUPPORTED_RO, "fibaro_health", None, "Actuators forced disabled in RO metrics"),
-    DeviceCapability("philips_hue", "Philips Hue", "smarthome", CapabilityStatus.UNVERIFIED, None, None, "observe_stub — no live adapter"),
+    DeviceCapability("philips_hue", "Philips Hue", "smarthome", CapabilityStatus.UNVERIFIED, "hue_health", None, "enrollment-gated observe via hue_health; NUC/live bridge residual"),
     DeviceCapability("nanoleaf", "Nanoleaf", "smarthome", CapabilityStatus.UNVERIFIED, None, None, "observe_stub — no live adapter"),
     DeviceCapability("tapo", "Tapo", "smarthome", CapabilityStatus.UNVERIFIED, None, None, "observe_stub — no live adapter"),
     DeviceCapability("nuki", "Nuki", "smarthome", CapabilityStatus.UNVERIFIED, None, None, "observe_stub — no live adapter"),

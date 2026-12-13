@@ -28,8 +28,10 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": False,
         "policy_required_for": (),
+        # Enrollment-gated HTTP observe exists (resolver/hue_health.py); live NUC still residual.
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
         "aliases": ("philips_hue",),
     },
     "philips_hue": {
@@ -40,6 +42,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": (),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
         "aliases": ("hue",),
         "canonical_id": "hue",
     },
@@ -132,6 +135,7 @@ def smart_home_capability_matrix() -> dict[str, Any]:
                 "optional": bool(meta.get("optional")),
                 "live_adapter": bool(meta.get("live_adapter")),
                 "adapter_status": meta.get("adapter_status") or "observe_stub",
+                "live_http_adapter": meta.get("live_http_adapter"),
                 "aliases": list(meta.get("aliases") or ()),
                 "canonical_id": meta.get("canonical_id") or target_id,
             }

@@ -687,6 +687,27 @@ def collect_fibaro(*, database: str | None = None, now: float | None = None) -> 
     }
 
 
+def collect_hue(
+    *,
+    enrollment: list | None = None,
+    reader: Callable | None = None,
+    now: float | None = None,
+) -> dict:
+    """Hue Bridge observe — enrollment + injectable reader, else honest stub."""
+    stamp = time.time() if now is None else float(now)
+    if not enrollment:
+        return {**collect_smart_home_observe_stub("hue", now=stamp), "collector": "hue_health"}
+    from .hue_health import hue_health_observe
+
+    out = hue_health_observe(enrollment, reader=reader)
+    return {
+        **out,
+        "adapter_id": "hue",
+        "collector": "hue_health",
+        "observed": stamp,
+    }
+
+
 def collect_malachov(*, database: str | None = None, now: float | None = None) -> dict:
     stamp = time.time() if now is None else float(now)
     if not database:
@@ -783,6 +804,12 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         return collect_cloudflare(observation=ctx.get("observation"), now=now)
     if adapter_id == "fibaro":
         return collect_fibaro(database=ctx.get("database"), now=now)
+    if adapter_id in ("hue", "philips_hue"):
+        return collect_hue(
+            enrollment=ctx.get("enrollment"),
+            reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
+            now=now,
+        )
     if adapter_id in SMART_HOME_OBSERVE_STUB_IDS:
         return collect_smart_home_observe_stub(adapter_id, now=now)
     if adapter_id == "malachov":

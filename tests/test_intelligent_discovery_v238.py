@@ -60,6 +60,10 @@ class IntelligentDiscoveryV238Tests(unittest.TestCase):
         families = {row["family"] for row in catalog["targets"]}
         self.assertEqual(families, REQUIRED_FAMILIES)
         self.assertEqual(len(DISCOVERY_TARGETS), 23)
+        # FR-06 honesty: no live SNMP/ARP fleet collectors in this draft.
+        self.assertEqual(catalog["collector_status"], "not_configured")
+        self.assertEqual(catalog["live_collectors"]["snmp"]["status"], "not_configured")
+        self.assertEqual(catalog["live_collectors"]["arp"]["status"], "not_configured")
 
     def test_unavailable_observations_do_not_invent(self):
         result = discover_from_observations(None)

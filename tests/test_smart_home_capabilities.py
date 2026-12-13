@@ -50,6 +50,8 @@ class SmartHomeCapabilitiesTests(unittest.TestCase):
             else:
                 self.assertFalse(row["live_adapter"])
                 self.assertEqual(row["adapter_status"], "observe_stub")
+        hue = next(r for r in matrix["integrations"] if r["id"] == "hue")
+        self.assertEqual(hue.get("live_http_adapter"), "enrollment_gated")
 
     def test_observations_map_without_fabrication(self):
         unavailable = discover_smart_home_capabilities(None)
@@ -110,12 +112,18 @@ class SmartHomeCapabilitiesTests(unittest.TestCase):
 
     def test_r6_device_catalog_observe_stub_rows(self):
         ids = {d.device_id for d in DEVICE_CATALOG}
-        for required in ("philips_hue", "nanoleaf", "tapo", "nuki"):
+        for required in ("nanoleaf", "tapo", "nuki"):
             self.assertIn(required, ids)
             row = classify_capability(required)
             self.assertEqual(row.status, CapabilityStatus.UNVERIFIED)
             self.assertIsNone(row.health_probe)
             self.assertIn("observe_stub", row.notes)
+        # Hue has enrollment-gated hue_health probe; live bridge/NUC still residual.
+        self.assertIn("philips_hue", ids)
+        hue = classify_capability("philips_hue")
+        self.assertEqual(hue.status, CapabilityStatus.UNVERIFIED)
+        self.assertEqual(hue.health_probe, "hue_health")
+        self.assertIn("enrollment-gated", hue.notes)
 
 
 if __name__ == "__main__":
