@@ -30,8 +30,8 @@
 
 | Decision | Verdict |
 |----------|---------|
-| **SECURITY GO (Crit/High clear)** | **GO** (holds @ report tip **`26d6b1b`**) |
-| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `431b01c` + report tip `dcc9a58` |
+| **SECURITY GO (Crit/High clear)** | **GO** (holds; report in-tree on tip; evidence `431b01c`) |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `431b01c` + in-tree AUD-05 report on branch HEAD |
 | Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
 | Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
 
@@ -48,7 +48,7 @@
 | Field | Value |
 |-------|-------|
 | **Evidence tip (controls)** | `431b01c46188a3de95f94f0ebb0de06548bde7c2` (`431b01c`) — includes AUD-03 enrollment docs + CoreDNS/ZAP |
-| **Report tip (this file on #19)** | `26d6b1bac6a9c3c5a545e677fdb4025c633b164a` (`26d6b1b`) — AUD-05 in-tree report+SBOM on tip |
+| **Report tip (this file on #19)** | Branch HEAD (AUD-05 series after `431b01c`) — retrieve `docs/pr19-security-acceptance-report.md` from tip |
 | Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
@@ -217,7 +217,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
 
-- [x] Crit/High SECURITY GO documented and **committed on #19** (`26d6b1b`)
+- [x] Crit/High SECURITY GO documented and **committed on #19** (in-tree at tip)
 - [ ] Tip CI scanners green or documented residuals
 - [ ] §10 CF checklist with operator evidence (Medium residual)
 - [ ] Separate Final merge / NUC deploy GO
@@ -234,7 +234,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ---
 
-## 1c. Report/SBOM digests (@ tip `26d6b1b`)
+## 1c. Report/SBOM digests (at tip)
 
 | Artifact | SHA-256 |
 |----------|---------|
