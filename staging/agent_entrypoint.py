@@ -32,7 +32,8 @@ if str(ROOT) not in sys.path:
 DATA = Path(os.environ.get("INFRAOPS_STAGING_DATA", "/var/lib/infraops"))
 DB = Path(os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", str(DATA / "agent.sqlite")))
 STOP = Path(os.environ.get("INFRAOPS_EXECUTOR_STOP_FILE", "/run/infraops-executor/emergency-stop"))
-HOST = os.environ.get("INFRAOPS_STAGING_BIND", "0.0.0.0")
+# SEC-16 F-03: fail closed to loopback unless compose/env explicitly widens bind.
+HOST = os.environ.get("INFRAOPS_STAGING_BIND", "127.0.0.1")
 PORT = int(os.environ.get("INFRAOPS_STAGING_PORT", "8090"))
 JIRA_BASE = os.environ.get("INFRAOPS_JIRA_BASE", "http://jira-mock:8080").rstrip("/")
 APP_PROBE = os.environ.get("INFRAOPS_STAGING_APP_PROBE", "http://10.89.0.20/")

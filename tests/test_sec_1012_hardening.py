@@ -1,0 +1,67 @@
+"""SEC-10/11/12 + SEC-16 F-03 hardening contracts (secret-free assertions)."""
+from __future__ import annotations
+
+import pathlib
+import re
+import unittest
+
+from scripts import sec_1012_contracts as contracts
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class Sec1012ContractTests(unittest.TestCase):
+    def test_contracts_pass_on_tip(self):
+        result = contracts.review()
+        self.assertEqual(
+            result["status"],
+            "PASS",
+            msg=result.get("findings"),
+        )
+        self.assertEqual(result["npm_audit"], "not_applicable_no_package_json")
+
+    def test_dockerfile_non_root_and_loopback_default(self):
+        text = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
+        self.assertIn("USER 10001:10001", text)
+        self.assertIn("INFRAOPS_STAGING_BIND=127.0.0.1", text)
+        self.assertNotIn("INFRAOPS_STAGING_BIND=0.0.0.0", text)
+
+    def test_entrypoint_defaults_loopback(self):
+        agent = (ROOT / "staging" / "agent_entrypoint.py").read_text(encoding="utf-8")
+        recovery = (ROOT / "staging" / "recovery_target.py").read_text(encoding="utf-8")
+        self.assertIn('os.environ.get("INFRAOPS_STAGING_BIND", "127.0.0.1")', agent)
+        self.assertIn('os.environ.get("INFRAOPS_RECOVERY_TARGET_BIND", "127.0.0.1")', recovery)
+        self.assertNotIn('os.environ.get("INFRAOPS_STAGING_BIND", "0.0.0.0")', agent)
+        self.assertNotIn('os.environ.get("INFRAOPS_RECOVERY_TARGET_BIND", "0.0.0.0")', recovery)
+
+    def test_compose_isolates_recovery_and_hardens(self):
+        text = (ROOT / "staging" / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("cap_drop:", text)
+        self.assertIn("no-new-privileges", text)
+        self.assertIn('user: "10001:10001"', text)
+        self.assertIsNone(re.search(r"(?i)(/var)?/run/docker\.sock|docker\.sock:", text))
+        self.assertNotRegex(text, r"(?m)^\s*privileged:\s*true\b")
+        recovery = contracts._service_block(text, "recovery-target")
+        self.assertIsNone(re.search(r"(?m)^\s*ports:\s*$", recovery))
+        agent = contracts._service_block(text, "agent")
+        self.assertIn("127.0.0.1:8090:8090", agent)
+
+    def test_security_workflow_wires_scanners(self):
+        text = (ROOT / ".github" / "workflows" / "m610-security.yml").read_text(encoding="utf-8")
+        for needle in ("gitleaks", "semgrep", "trivy", "zap", "pip-audit", "cyclonedx", "sec_1012_contracts"):
+            self.assertIn(needle, text.lower())
+        # SHA-pinned actions
+        self.assertRegex(text, r"actions/checkout@[0-9a-f]{40}")
+        self.assertRegex(text, r"gitleaks/gitleaks-action@[0-9a-f]{40}")
+        self.assertRegex(text, r"aquasecurity/trivy-action@[0-9a-f]{40}")
+
+
+class Phase39DockerfileLockRegression(unittest.TestCase):
+    def test_staging_dockerfile_still_pins_lockfile(self):
+        dockerfile = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
+        self.assertIn("requirements-integrations.lock.txt", dockerfile)
+        self.assertIn("pip install --no-cache-dir -r /app/requirements-integrations.lock.txt", dockerfile)
+
+
+if __name__ == "__main__":
+    unittest.main()

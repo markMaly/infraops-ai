@@ -2,8 +2,30 @@
 # Start: docker compose -f staging/docker-compose.yml up --build
 # Accept: docker compose -f staging/docker-compose.yml run --rm acceptance
 # Down:  docker compose -f staging/docker-compose.yml down -v
+#
+# SEC-11 / SEC-16 F-03:
+# - non-root app workers (USER 10001), cap_drop ALL, no-new-privileges, no privileged
+# - no host Docker socket mounts, internal network only, CPU/mem/pids limits
+# - public agent isolated from recovery-target (separate containers + fixed IPs)
+# - Image default bind is 127.0.0.1. Services below set 0.0.0.0 ONLY so peers on the
+#   internal staging bridge can connect. Host publish remains 127.0.0.1:8090 for agent;
+#   recovery-target has NO host ports.
 
 name: infraops-staging
+
+x-security-baseline: &security_baseline
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  privileged: false
+  read_only: true
+  # Never mount the host Docker control socket into staging (enforced by contracts).
+
+x-resource-baseline: &resource_baseline
+  pids_limit: 256
+  mem_limit: 512m
+  cpus: 1.0
 
 networks:
   # Runtime-isolated staging fabric: no egress to production or public Internet.
@@ -26,7 +48,9 @@ volumes:
 
 services:
   prometheus:
+    <<: [*security_baseline, *resource_baseline]
     image: prom/prometheus:v2.54.1
+    # Image USER retained; caps dropped + no-new-privileges still apply.
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -35,6 +59,8 @@ services:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - staging-prometheus:/prometheus
+    tmpfs:
+      - /tmp:size=16m,mode=1777
     networks: [staging]
     ports:
       - "127.0.0.1:9090:9090"
@@ -43,7 +69,9 @@ services:
         condition: service_started
 
   grafana:
+    <<: [*security_baseline, *resource_baseline]
     image: grafana/grafana:11.2.0
+    mem_limit: 768m
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD_FILE: /run/secrets/grafana_admin_password
@@ -53,6 +81,8 @@ services:
     volumes:
       - staging-grafana:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
     secrets:
       - grafana_admin_password
     networks: [staging]
@@ -60,46 +90,67 @@ services:
       - prometheus
 
   dns1:
+    <<: [*security_baseline, *resource_baseline]
     image: coredns/coredns:1.11.3
+    # CoreDNS image runs as non-root by default; keep caps dropped.
     command: ["-conf", "/etc/coredns/Corefile"]
     volumes:
       - ./coredns/Corefile:/etc/coredns/Corefile:ro
       - ./coredns/canary.db:/etc/coredns/zones/canary.db:ro
+    tmpfs:
+      - /tmp:size=8m,mode=1777
     networks:
       staging:
         ipv4_address: 10.89.0.53
 
   dns2:
+    <<: [*security_baseline, *resource_baseline]
     image: coredns/coredns:1.11.3
     command: ["-conf", "/etc/coredns/Corefile"]
     volumes:
       - ./coredns/Corefile:/etc/coredns/Corefile:ro
       - ./coredns/canary.db:/etc/coredns/zones/canary.db:ro
+    tmpfs:
+      - /tmp:size=8m,mode=1777
     networks:
       staging:
         ipv4_address: 10.89.0.54
 
   jira-mock:
+    <<: [*security_baseline, *resource_baseline]
     image: wiremock/wiremock:3.9.1
     command: ["--port", "8080", "--global-response-templating"]
     volumes:
       - ./wiremock:/home/wiremock:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
     networks: [staging]
 
   mikrotik-mock:
+    <<: [*security_baseline, *resource_baseline]
     image: wiremock/wiremock:3.9.1
     command: ["--port", "8080"]
     volumes:
       - ./wiremock-mikrotik:/home/wiremock:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
     networks: [staging]
 
   app-target:
+    <<: [*security_baseline, *resource_baseline]
     image: nginx:1.27-alpine
+    # Official nginx needs master as root unless custom; keep caps dropped + RO rootfs.
+    tmpfs:
+      - /var/cache/nginx:size=16m,mode=1777
+      - /var/run:size=8m,mode=1777
+      - /var/log/nginx:size=8m,mode=1777
+      - /tmp:size=8m,mode=1777
     networks:
       staging:
         ipv4_address: 10.89.0.20
 
   textfile-exporter:
+    <<: [*security_baseline, *resource_baseline]
     image: prom/node-exporter:v1.8.2
     command:
       - --path.procfs=/host/proc
@@ -108,21 +159,30 @@ services:
       - --web.listen-address=0.0.0.0:9100
     volumes:
       - staging-exporter:/textfile
+    tmpfs:
+      - /tmp:size=8m,mode=1777
     networks: [staging]
 
+  # Recovery worker — separate from public-facing agent (SEC-11 isolation).
   recovery-target:
+    <<: [*security_baseline, *resource_baseline]
     build:
       context: ..
       dockerfile: staging/Dockerfile.agent
+    user: "10001:10001"
     command: ["python", "/app/staging/recovery_target.py"]
     environment:
       INFRAOPS_STAGING: "1"
+      # Bridge-only listen (internal network). No host port publish for recovery.
       INFRAOPS_RECOVERY_TARGET_BIND: 0.0.0.0
       INFRAOPS_RECOVERY_TARGET_PORT: "8092"
       INFRAOPS_RECOVERY_TARGET_DATA: /var/lib/infraops-recovery-target
       INFRAOPS_RECOVERY_TARGET_ID: recovery-target:staging-v1
     volumes:
       - staging-recovery-target:/var/lib/infraops-recovery-target
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    # No host ports — only reachable on the internal staging network.
     networks:
       staging:
         ipv4_address: 10.89.0.21
@@ -134,43 +194,61 @@ services:
       start_period: 5s
 
   verify-probe:
+    <<: [*security_baseline, *resource_baseline]
     image: curlimages/curl:8.10.1
     command: ["sleep", "infinity"]
+    tmpfs:
+      - /tmp:size=8m,mode=1777
     networks: [staging]
     depends_on:
       - app-target
       - dns1
       - dns2
 
+  # Isolated executor (not published); shares stop-file volume with agent only.
   executor:
+    <<: [*security_baseline, *resource_baseline]
     build:
       context: ..
       dockerfile: staging/Dockerfile.agent
+    user: "10001:10001"
+    mem_limit: 768m
+    pids_limit: 512
     environment:
       INFRAOPS_STAGING: "1"
       INFRAOPS_STAGING_DATA: /var/lib/infraops-executor
       INFRAOPS_AGENT_STOP_DATABASE: /var/lib/infraops-executor/agent.sqlite
       INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
+      # Bridge-only; executor is not published on the host.
       INFRAOPS_STAGING_BIND: 0.0.0.0
       INFRAOPS_STAGING_PORT: "8091"
       INFRAOPS_EXECUTOR_ISOLATED: "1"
     volumes:
       - staging-run:/run/infraops-executor
       - staging-executor:/var/lib/infraops-executor
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     networks: [staging]
     depends_on:
       agent:
         condition: service_healthy
 
+  # Public staging agent (loopback-published only). Separate from recovery-target.
   agent:
+    <<: [*security_baseline, *resource_baseline]
     build:
       context: ..
       dockerfile: staging/Dockerfile.agent
+    user: "10001:10001"
+    mem_limit: 1g
+    pids_limit: 512
+    cpus: 1.5
     environment:
       INFRAOPS_STAGING: "1"
       INFRAOPS_STAGING_DATA: /var/lib/infraops
       INFRAOPS_AGENT_STOP_DATABASE: /var/lib/infraops/agent.sqlite
       INFRAOPS_EXECUTOR_STOP_FILE: /run/infraops-executor/emergency-stop
+      # Bridge listen for peers; host map is 127.0.0.1:8090 only (below).
       INFRAOPS_STAGING_BIND: 0.0.0.0
       INFRAOPS_STAGING_PORT: "8090"
       INFRAOPS_UBUNTU_SELF_HEAL: "0"
@@ -178,10 +256,13 @@ services:
       INFRAOPS_STAGING_APP_PROBE: http://10.89.0.21:8092/observe
       INFRAOPS_RECOVERY_TARGET_URL: http://10.89.0.21:8092
       INFRAOPS_VERIFY_STABILIZE_SECONDS: "0.2"
-      INFRAOPS_AGENT_DATABASE_UID: "0"
+      # Entrypoint overwrites from geteuid(); keep aligned with USER 10001.
+      INFRAOPS_AGENT_DATABASE_UID: "10001"
     volumes:
       - staging-agent:/var/lib/infraops
       - staging-run:/run/infraops-executor
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     networks: [staging]
     ports:
       - "127.0.0.1:8090:8090"
@@ -198,10 +279,13 @@ services:
       - recovery-target
 
   acceptance:
+    <<: [*security_baseline, *resource_baseline]
     image: python:3.12-slim
     working_dir: /app
     volumes:
       - ..:/app:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     networks: [staging]
     depends_on:
       agent:

@@ -1,27 +1,31 @@
+# SEC-10…15 security gates (PR #19).
+# Do not weaken scanners to force green CI. Findings must be fixed or explicitly waived.
 name: Release security audit
 on:
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+  security-events: write
+
 jobs:
   dependency-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Prepare isolated audit environments
         run: |
           python -m venv "$RUNNER_TEMP/audit-tools"
           python -m venv "$RUNNER_TEMP/application"
-          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install pip-audit
+          "$RUNNER_TEMP/audit-tools/bin/python" -m pip install pip-audit cyclonedx-bom
           "$RUNNER_TEMP/application/bin/python" -m pip install --upgrade pip
-          "$RUNNER_TEMP/application/bin/python" -m pip install --only-binary=:all: -r requirements-integrations.txt
+          "$RUNNER_TEMP/application/bin/python" -m pip install --only-binary=:all: -r requirements-integrations.lock.txt
       - name: Capture resolved dependency inventory
         run: |
           mkdir -p security-evidence
@@ -37,34 +41,157 @@ jobs:
           if [ "$result" -ne 0 ]; then
             "$RUNNER_TEMP/audit-tools/bin/pip-audit" --strict --requirement security-evidence/resolved-dependencies.txt --no-deps --format columns
           fi
+          "$RUNNER_TEMP/audit-tools/bin/cyclonedx-py" requirements requirements-integrations.lock.txt \
+            -o security-evidence/sbom-requirements.json --of JSON || true
           exit "$result"
       - name: Upload dependency evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dependency-security-evidence
           path: security-evidence/
           retention-days: 30
+
   source-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Heuristic tracked-source secret scan
+        run: python -B scripts/m610_source_security.py --repo .
+      - name: SEC-10/11/12 static contracts (incl. F-03 non-root + loopback default)
+        run: python -B scripts/sec_1012_contracts.py
+      - run: python -B -m unittest discover -s tests -p test_m610_source_security.py -v
+      - run: python -B -m unittest discover -s tests -p test_sec_1012_hardening.py -v
+
+  gitleaks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+          fetch-depth: 0
+      - name: Gitleaks (history + working tree)
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: semgrep/semgrep:1.110.0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          python-version: '3.12'
-      - run: python -B scripts/m610_source_security.py --repo .
-      - run: python -B -m unittest discover -s tests -p test_m610_source_security.py -v
+          persist-credentials: false
+      - name: Semgrep (SEC-10/11 custom rules + p/python ERROR+)
+        run: |
+          semgrep scan --config .semgrep.yml --config p/python \
+            --severity ERROR --error --metrics=off \
+            --exclude tests --exclude docs --exclude staging/wiremock --exclude staging/wiremock-mikrotik
+
+  trivy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Trivy filesystem scan (deps + config misconfigs)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH,MEDIUM
+          exit-code: '1'
+          ignore-unfixed: false
+          format: table
+      - name: Trivy config scan (Docker/Compose)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH,MEDIUM
+          exit-code: '1'
+          format: table
+
+  zap-isolated-rc:
+    # OWASP ZAP against isolated staging surface only — never production.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build staging agent image (isolated)
+        run: |
+          docker build -f staging/Dockerfile.agent -t infraops-staging-agent:sec12 .
+      - name: Run agent on internal network
+        run: |
+          docker network create --internal infraops-zap-net
+          docker run -d --name zap-agent --network infraops-zap-net \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --user 10001:10001 --pids-limit 256 --memory 512m \
+            -e INFRAOPS_STAGING=1 \
+            -e INFRAOPS_STAGING_BIND=0.0.0.0 \
+            -e INFRAOPS_STAGING_PORT=8090 \
+            -e INFRAOPS_STAGING_DATA=/var/lib/infraops \
+            -e INFRAOPS_AGENT_STOP_DATABASE=/var/lib/infraops/agent.sqlite \
+            -e INFRAOPS_EXECUTOR_STOP_FILE=/run/infraops-executor/emergency-stop \
+            --tmpfs /tmp:size=64m,mode=1777 \
+            --tmpfs /var/lib/infraops:size=64m,mode=1777 \
+            --tmpfs /run/infraops-executor:size=8m,mode=1777 \
+            infraops-staging-agent:sec12
+          docker run -d --name zap-proxy --network infraops-zap-net \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /tmp:size=32m,mode=1777 \
+            --entrypoint sleep curlimages/curl:8.10.1 infinity
+          for i in $(seq 1 30); do
+            if docker exec zap-proxy curl -fsS "http://zap-agent:8090/ready" >/dev/null; then
+              echo "agent ready"
+              break
+            fi
+            sleep 2
+          done
+          docker exec zap-proxy curl -fsS "http://zap-agent:8090/ready" | head -c 200
+      - name: OWASP ZAP baseline (isolated network, no prod)
+        run: |
+          mkdir -p zap-out
+          docker run --rm --network infraops-zap-net \
+            -v "$PWD/zap-out:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://zap-agent:8090 -r zap-baseline.html -I
+          test -f zap-out/zap-baseline.html
+      - name: Upload ZAP evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zap-isolated-rc-evidence
+          path: zap-out/
+          retention-days: 30
+      - name: Tear down
+        if: always()
+        run: |
+          docker rm -f zap-agent zap-proxy || true
+          docker network rm infraops-zap-net || true
+
   sec15-security-gates:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Install SEC-13/14 test dependencies
@@ -78,7 +205,7 @@ jobs:
           python3 -B scripts/sec15_security_gates.py --json-out security-evidence/sec15-gates.json
       - name: Upload SEC-15 evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sec15-security-gate-evidence
           path: security-evidence/

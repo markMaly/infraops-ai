@@ -1,18 +1,46 @@
+# Staging / recovery-target image. Non-root, minimal attack surface.
+# Pin base tag; CI Trivy scans this Dockerfile's FROM line.
 FROM python:3.12-slim
+
+# Drop build caches; no secrets in layers.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 infraops \
+    && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/infraops --shell /usr/sbin/nologin infraops \
+    && mkdir -p /var/lib/infraops /var/lib/infraops-executor /var/lib/infraops-recovery-target /run/infraops-executor \
+    && chown -R infraops:infraops /var/lib/infraops /var/lib/infraops-executor /var/lib/infraops-recovery-target /run/infraops-executor /home/infraops
+
 WORKDIR /app
 COPY requirements-integrations.txt /app/requirements-integrations.txt
 COPY requirements-integrations.lock.txt /app/requirements-integrations.lock.txt
-RUN pip install --no-cache-dir -r /app/requirements-integrations.lock.txt
+RUN pip install --no-cache-dir -r /app/requirements-integrations.lock.txt \
+    && pip check \
+    && chown -R infraops:infraops /app
+
 COPY resolver /app/resolver
 COPY scripts /app/scripts
 COPY staging /app/staging
-ENV PYTHONPATH=/app
-ENV INFRAOPS_STAGING=1
-ENV INFRAOPS_STAGING_DATA=/var/lib/infraops
-ENV INFRAOPS_AGENT_STOP_DATABASE=/var/lib/infraops/agent.sqlite
-ENV INFRAOPS_EXECUTOR_STOP_FILE=/run/infraops-executor/emergency-stop
-ENV INFRAOPS_STAGING_BIND=0.0.0.0
-ENV INFRAOPS_STAGING_PORT=8090
+RUN chown -R infraops:infraops /app
+
+ENV PYTHONPATH=/app \
+    INFRAOPS_STAGING=1 \
+    INFRAOPS_STAGING_DATA=/var/lib/infraops \
+    INFRAOPS_AGENT_STOP_DATABASE=/var/lib/infraops/agent.sqlite \
+    INFRAOPS_EXECUTOR_STOP_FILE=/run/infraops-executor/emergency-stop \
+    INFRAOPS_STAGING_BIND=127.0.0.1 \
+    INFRAOPS_STAGING_PORT=8090
+
+# SEC-11 / SEC-16 F-03: never run staging/recovery workers as root.
+# Default bind is loopback. Compose may override to 0.0.0.0 only on the
+# internal staging bridge (host publish stays 127.0.0.1; recovery has no host ports).
+USER 10001:10001
+
 EXPOSE 8090
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=12 \
   CMD python -c "import json,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/ready', timeout=2); body=json.loads(r.read().decode()); assert body.get('ready') is True"
