@@ -55,6 +55,15 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertRegex(text, r"gitleaks/gitleaks-action@[0-9a-f]{40}")
         self.assertRegex(text, r"aquasecurity/trivy-action@[0-9a-f]{40}")
 
+    def test_f03_jarvis_http_bind_defaults_loopback(self):
+        agent_env = (ROOT / "deploy" / "agent.env.example").read_text(encoding="utf-8")
+        self.assertRegex(agent_env, r"(?m)^JARVIS_HTTP_BIND=127\.0\.0\.1\s*$")
+        v237 = (ROOT / "upgrades" / "upgrade-infraops-v237.py").read_text(encoding="utf-8")
+        self.assertIn("or '127.0.0.1'", v237)
+        self.assertNotIn("get('JARVIS_HTTP_BIND') or '0.0.0.0'", v237)
+        runtime = (ROOT / "scripts" / "runtime_dependencies.py").read_text(encoding="utf-8")
+        self.assertIn('"JARVIS_HTTP_BIND": "127.0.0.1"', runtime)
+
 
 class Phase39DockerfileLockRegression(unittest.TestCase):
     def test_staging_dockerfile_still_pins_lockfile(self):

@@ -120,6 +120,15 @@ def check_secret_examples() -> list[str]:
         errors.append("agent_env_example_missing_admin_password_file")
     if "SECRET_ROTATION.md" not in agent_env:
         errors.append("agent_env_example_missing_rotation_doc_pointer")
+    if not re.search(r"(?m)^JARVIS_HTTP_BIND=127\.0\.0\.1\s*$", agent_env):
+        errors.append("agent_env_example_missing_loopback_http_bind")
+    v237 = _read("upgrades/upgrade-infraops-v237.py")
+    if "or '127.0.0.1'" not in v237 or "or '0.0.0.0'" in v237:
+        # Residual all-interfaces default in generated runtime bind helper.
+        if "get('JARVIS_HTTP_BIND') or '0.0.0.0'" in v237 or 'get("JARVIS_HTTP_BIND") or "0.0.0.0"' in v237:
+            errors.append("v237_jarvis_http_bind_defaults_all_interfaces")
+        elif "or '127.0.0.1'" not in v237:
+            errors.append("v237_jarvis_http_bind_missing_loopback_default")
     grafana = (ROOT / "staging/secrets/grafana_admin_password.txt").read_text(encoding="utf-8")
     if "staging-local-only" not in grafana:
         errors.append("staging_grafana_secret_not_placeholder")

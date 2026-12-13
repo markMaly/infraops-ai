@@ -357,7 +357,9 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
     base = {"INFRAOPS_OPERATING_MODE": "shadow", "INFRAOPS_ALLOW_PHYSICAL_WRITES": "0",
             "INFRAOPS_PRODUCTION_CONFIG": str(prod_config), "INFRAOPS_AI_CLOUD_PROVIDER": "openai",
             "INFRAOPS_AI_LOCAL_PROVIDER": "null", "INFRAOPS_DEPLOYED_COMMIT": commit,
-            "INFRAOPS_AGENT_DATABASE_UID": "0"}
+            "INFRAOPS_AGENT_DATABASE_UID": "0",
+            # SEC-16 F-03: prefer loopback; tunnel to 127.0.0.1 (see CLOUDFLARE_ZERO_TRUST_MANUAL).
+            "JARVIS_HTTP_BIND": "127.0.0.1"}
     _secure_database(db)
     _merge_env(agent_env, {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"}, atomic_write)
     _merge_env(executor_env, {**base, "INFRAOPS_AGENT_STOP_DATABASE": str(db)}, atomic_write)

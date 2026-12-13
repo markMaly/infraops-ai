@@ -28,7 +28,7 @@ Timezone for acceptance notes: Europe/Bratislava.
    - **HTTP Host Header** = `127.0.0.1:8090` (or `localhost:8090`) so JARVIS `valid()` Host checks pass
    - No public `A`/`AAAA` on the origin IP
 4. On the NUC agent env:
-   - `JARVIS_HTTP_BIND=127.0.0.1`
+   - `JARVIS_HTTP_BIND=127.0.0.1` (**default** after V2.37+ upgrade / deploy runtime bind; do **not** leave `0.0.0.0` on internet-facing hosts — SEC-16 F-03)
    - `JARVIS_TRUSTED_HOSTS=jarvis.<your-domain>`
 5. Confirm from an external network: origin port **8090** is **not** reachable without the tunnel.
 

@@ -435,11 +435,11 @@ def patch_agent(source):
                 "_infraops_startup_claim_reconciliation()\nhttpd.serve_forever()",
             )
         elif source.count("ThreadingHTTPServer(('0.0.0.0',8090),Handler)") == 1:
-            # SEC-06: prefer loopback bind for Cloudflare Tunnel (JARVIS_HTTP_BIND=127.0.0.1).
+            # SEC-06 / SEC-16 F-03: default loopback; override only when intentionally exposed.
             source = once(
                 source,
                 "ThreadingHTTPServer(('0.0.0.0',8090),Handler)",
-                "_infraops_startup_claim_reconciliation()\nThreadingHTTPServer(((os.environ.get('JARVIS_HTTP_BIND') or '0.0.0.0').strip() or '0.0.0.0',int(os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090')),Handler)",
+                "_infraops_startup_claim_reconciliation()\nThreadingHTTPServer(((os.environ.get('JARVIS_HTTP_BIND') or '127.0.0.1').strip() or '127.0.0.1',int(os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090')),Handler)",
             )
         elif source.count("ThreadingHTTPServer((") == 1:
             source = once(
@@ -459,7 +459,7 @@ def patch_agent(source):
         source = once(
             source,
             "ThreadingHTTPServer(('0.0.0.0',8090),Handler)",
-            "ThreadingHTTPServer(((os.environ.get('JARVIS_HTTP_BIND') or '0.0.0.0').strip() or '0.0.0.0',int(os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090')),Handler)",
+            "ThreadingHTTPServer(((os.environ.get('JARVIS_HTTP_BIND') or '127.0.0.1').strip() or '127.0.0.1',int(os.environ.get('INFRAOPS_AGENT_HTTP_PORT') or '8090')),Handler)",
         )
     compile(source, "app.py", "exec")
     return source

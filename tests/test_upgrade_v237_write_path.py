@@ -63,6 +63,9 @@ class UpgradeV237Tests(unittest.TestCase):
             "_infraops_startup_claim_reconciliation()\nThreadingHTTPServer((",
             patched,
         )
+        self.assertIn("JARVIS_HTTP_BIND", patched)
+        self.assertIn("or '127.0.0.1'", patched)
+        self.assertNotIn("or '0.0.0.0'", patched)
         self.assertGreaterEqual(patched.count("_infraops_startup_claim_reconciliation()"), 2)
 
 
