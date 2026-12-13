@@ -2,9 +2,9 @@
 
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Tip verified green:** `50db0c7` (11/11) — prior; current tip CI pending after BUG-FR-010…020  
-**Prior feature tip green:** `ce0ac0c` (11/11)  
-**Checksum content tip:** `96b0637`  
+**Tip verified green:** `11d1a03` (11/11)  
+**Prior feature tip green:** `015bd95` / `50db0c7` (11/11)  
+**Checksum content tip:** `015bd95` (retip after next green)  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
 This document separates **release-scoped complete** work from **honest residuals**. Simulated/hermetic evidence is never equated with live hardware verification.
@@ -39,7 +39,7 @@ This document separates **release-scoped complete** work from **honest residuals
 | Flat `resolver/*.py` monolith + upgrade string-surgery | Out of scope to fully layer in this draft | Medium — future FRs should prefer idempotent helpers |
 | `ui/index.html` vs `ux-overhaul.js` duplication | Mitigated by `scripts/build_ui.py`; legacy surfaces remain | Medium drift |
 | Incident correlator unification beyond façade | Façade is request-local; other correlator modules remain | Medium |
-| Hue/Nanoleaf/Tapo/Nuki live adapters | Capability matrix + discovery names; Fibaro deeper | Medium |
+| Hue/Nanoleaf/Tapo/Nuki live adapters | Matrix + runtime observe stubs + catalog UNVERIFIED; no live HTTP yet | Medium |
 | `AiInferenceProvider.recommend` hermetic stubs | Real inference stays in `resolver_ai` transports | Low (documented) |
 | Vector RAG / online retraining | Intentionally off | N/A (policy) |
 | Live NUC / physical acceptance | Freeze + operator authorization required | Blocking for production |
@@ -61,4 +61,5 @@ This document separates **release-scoped complete** work from **honest residuals
 | NUC deploy | **Blocked** |
 | Physical writes | **Blocked** |
 | Tip CI (prior verified) | Green @ `015bd95` (11/11) — CI-fix + R4/R5 |
-| Tip CI (R1–R8 residual batch) | Pending after push |
+| Tip CI (search rebind / chrome) | Green @ `11d1a03` (11/11) |
+| Tip CI (R6 observe stub collectors) | Pending after this push |

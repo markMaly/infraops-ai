@@ -203,6 +203,8 @@ def discover_smart_home_capabilities(
                 "sensitive": meta["sensitive"],
                 "policy_required_for": list(meta["policy_required_for"]),
                 "actuation_blocked": True,
+                "live_adapter": bool(meta.get("live_adapter")),
+                "adapter_status": meta.get("adapter_status") or "observe_stub",
                 "low_battery": low_battery,
                 "integration_error": row.get("error") if isinstance(row.get("error"), str) else None,
             }

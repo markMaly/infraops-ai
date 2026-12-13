@@ -6,7 +6,21 @@ from resolver.application.use_cases.smart_home_capabilities import (
     discover_smart_home_capabilities,
     smart_home_capability_matrix,
 )
+from resolver.architecture.device_catalog import (
+    CapabilityStatus,
+    DEVICE_CATALOG,
+    classify_capability,
+)
 from resolver.intelligent_discovery import smart_home_actuation_blocked
+from resolver.production_adapter_runtime import (
+    SMART_HOME_OBSERVE_STUB_IDS,
+    collect_smart_home_observe_stub,
+    run_real_adapter_collection,
+)
+from resolver.smarthome_integration_health import (
+    normalize_integration_id,
+    smarthome_health_enrollment,
+)
 
 
 class SmartHomeCapabilitiesTests(unittest.TestCase):
@@ -45,19 +59,63 @@ class SmartHomeCapabilitiesTests(unittest.TestCase):
             [
                 {"target_id": "nuki", "battery": 12, "status": "observed"},
                 {"integration": "hue", "available": False, "error": "bridge_timeout"},
+                {"integration": "philips_hue", "status": "observed"},
                 {"id": "unknown_gadget", "status": "observed"},
             ]
         )
         self.assertEqual(out["status"], "observed")
         by_id = {row["id"]: row for row in out["observed"]}
         self.assertTrue(by_id["nuki"]["low_battery"])
+        self.assertFalse(by_id["nuki"]["live_adapter"])
+        self.assertEqual(by_id["nuki"]["adapter_status"], "observe_stub")
         self.assertEqual(by_id["hue"]["status"], "unavailable")
+        self.assertEqual(by_id["hue"]["adapter_status"], "observe_stub")
+        # philips_hue observation aliases onto hue canonical id
+        self.assertIn("hue", by_id)
         self.assertEqual(by_id["unknown_gadget"]["status"], "unknown")
         self.assertEqual(by_id["unknown_gadget"]["writes"], "unsupported")
 
     def test_actuation_blocked_includes_homebridge(self):
         self.assertTrue(smart_home_actuation_blocked("homebridge"))
         self.assertTrue(smart_home_actuation_blocked("nuki"))
+
+    def test_r6_observe_stub_collectors_are_honest(self):
+        for adapter_id in ("hue", "philips_hue", "nanoleaf", "tapo", "nuki"):
+            self.assertIn(adapter_id, SMART_HOME_OBSERVE_STUB_IDS)
+            out = run_real_adapter_collection(adapter_id, {})
+            self.assertEqual(out["status"], "Not configured")
+            self.assertEqual(out["reason"], "live_collector_not_configured")
+            self.assertTrue(out["observe_only"])
+            self.assertFalse(out["automatic_write"])
+            self.assertFalse(out["live_adapter"])
+            self.assertFalse(out["physical_writes"])
+            self.assertEqual(out["adapter_status"], "observe_stub")
+            self.assertNotEqual(out.get("status"), "Unsupported")
+        stub = collect_smart_home_observe_stub("philips_hue")
+        self.assertEqual(stub["adapter_id"], "hue")
+        self.assertEqual(stub["requested_adapter_id"], "philips_hue")
+
+    def test_r6_hue_alias_and_nanoleaf_enrollment(self):
+        self.assertEqual(normalize_integration_id("hue"), "philips_hue")
+        self.assertEqual(normalize_integration_id("philips_hue"), "philips_hue")
+        enrollment = smarthome_health_enrollment(
+            [
+                {"integration": "hue", "device": "bridge1", "dependency": "local"},
+                {"integration": "nanoleaf", "device": "panels", "dependency": "local"},
+            ]
+        )
+        by_dev = {e["device"]: e["integration"] for e in enrollment}
+        self.assertEqual(by_dev["bridge1"], "philips_hue")
+        self.assertEqual(by_dev["panels"], "nanoleaf")
+
+    def test_r6_device_catalog_observe_stub_rows(self):
+        ids = {d.device_id for d in DEVICE_CATALOG}
+        for required in ("philips_hue", "nanoleaf", "tapo", "nuki"):
+            self.assertIn(required, ids)
+            row = classify_capability(required)
+            self.assertEqual(row.status, CapabilityStatus.UNVERIFIED)
+            self.assertIsNone(row.health_probe)
+            self.assertIn("observe_stub", row.notes)
 
 
 if __name__ == "__main__":
