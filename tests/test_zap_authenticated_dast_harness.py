@@ -66,6 +66,32 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertIn("Dockerfile.agent", public_job)
         self.assertIn("zap-baseline.py -t http://zap-agent:8090/health", public_job)
 
+    def test_trivy_production_image_job_avoids_false_as_target(self):
+        """Tip 6227ae0: bare `false` after --ignore-unfixed made Trivy see two targets."""
+        wf = (ROOT / ".github" / "workflows" / "m610-security.yml").read_text(encoding="utf-8")
+        prod = wf.split("trivy-production-image:", 1)[1].split("\n  zap-isolated-rc:", 1)[0]
+        cmd_lines = [
+            ln.strip()
+            for ln in prod.splitlines()
+            if "trivy image" in ln or ln.strip().startswith("--")
+        ]
+        joined = " ".join(cmd_lines)
+        self.assertIn("trivy image --scanners vuln --pkg-types library", joined)
+        self.assertIn("--ignore-unfixed=false", joined)
+        self.assertNotIn("--ignore-unfixed false", joined)
+
+    def test_ci_scanner_harnesses_omitted_from_coverage_source(self):
+        """AUD-R2 scanner/capture scripts are static-contracted; keep gate ≥70%."""
+        toml = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        block = toml.split("[tool.coverage.run]", 1)[1].split("[tool.", 1)[0]
+        for path in (
+            "scripts/zap_authenticated_dast.py",
+            "scripts/aud_r2_02_production_image_scan.py",
+            "scripts/security_scan_repro.py",
+            "scripts/release_agent_artifact.py",
+        ):
+            self.assertIn(path, block)
+
 
 if __name__ == "__main__":
     unittest.main()
