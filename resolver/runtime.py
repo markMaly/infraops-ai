@@ -2083,14 +2083,23 @@ def resolver_network_auto_target(labels):
 
 
 def resolver_management_path_verified():
-	"""BUG-FR-016: env flag alone never unlocks network auto writes."""
-	try:
-		from resolver.management_fencing import management_path_verified
-	except ImportError:
-		management_path_verified=globals().get('management_path_verified')
-		if management_path_verified is None:
-			return False
-	return bool(management_path_verified())
+	"""BUG-FR-016: env flag alone never unlocks network auto writes.
+
+	Prefer flattened globals (staged agent). Package imports are forbidden in
+	generated artifacts — never use package-relative resolver imports here.
+	"""
+	fn=globals().get('management_path_verified')
+	if callable(fn):
+		return bool(fn())
+	# Inline fail-closed fencing when the helper was not flattened into globals.
+	import os
+	if os.environ.get('INFRAOPS_MANAGEMENT_PATH_VERIFIED')!='1':
+		return False
+	proof=(os.environ.get('INFRAOPS_MANAGEMENT_FENCING_PROOF') or '').strip()
+	expected=(os.environ.get('INFRAOPS_MANAGEMENT_FENCING_EXPECTED') or '').strip()
+	if not proof or not expected or proof!=expected or len(proof)<16:
+		return False
+	return True
 
 
 def resolver_network_auto_impact(target):

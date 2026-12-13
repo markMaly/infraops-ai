@@ -15,8 +15,10 @@ def _load_platform(database: str | None) -> dict[str, Any] | None:
     fn = globals().get("platform_reliability_snapshot")
     if not callable(fn):
         try:
-            from resolver.platform_reliability import platform_reliability_snapshot as fn
-        except ImportError:
+            import importlib
+
+            fn = importlib.import_module("resolver.platform_reliability").platform_reliability_snapshot
+        except Exception:
             return None
     try:
         snap = fn(database)

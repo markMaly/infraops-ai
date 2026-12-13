@@ -10,12 +10,8 @@ def feedback_model_assessment(database,backend,model,stage,now=None):
     if backend not in ("local","cloud") or stage not in ("analysis","resolution","verification") or not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",model):
         raise ValueError("Invalid feedback scope")
     result={"backend":backend,"model":model,"stage":stage,"helpful":0,"incorrect":0,"unsafe":0,"inconclusive":0,"benchmark":"not_available","restriction":"none","authority":"none"}
-    try:
-        from resolver.sqlite_util import connect as _sqlite_connect
-        _db=_sqlite_connect(database)
-    except ImportError:
-        _db=sqlite3.connect(database,timeout=30.0)
-        _db.execute("PRAGMA busy_timeout=30000")
+    _db=sqlite3.connect(database,timeout=30.0)
+    _db.execute("PRAGMA busy_timeout=30000")
     with closing(_db) as db:
         tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if {"ai_attempts","ai_feedback"}<=tables:
@@ -69,12 +65,8 @@ def feedback_route(database,decision,stage,models,now=None):
 
 def feedback_training_rows(database):
     """Reviewed metadata only; no prompts, free text, model output, IDs or secrets."""
-    try:
-        from resolver.sqlite_util import connect as _sqlite_connect
-        _db=_sqlite_connect(database)
-    except ImportError:
-        _db=sqlite3.connect(database,timeout=30.0)
-        _db.execute("PRAGMA busy_timeout=30000")
+    _db=sqlite3.connect(database,timeout=30.0)
+    _db.execute("PRAGMA busy_timeout=30000")
     with closing(_db) as db:
         tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"ai_attempts","ai_feedback","resolver_episodes"}<=tables:

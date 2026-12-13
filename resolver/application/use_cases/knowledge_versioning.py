@@ -96,14 +96,13 @@ def _migrate_entries_to_composite_pk(db: sqlite3.Connection) -> None:
 
 
 def _connect(database: str) -> sqlite3.Connection:
-    """BUG-FR-017: busy_timeout + shared helper for knowledge writers."""
-    try:
-        from resolver.sqlite_util import connect as sqlite_connect
-    except ImportError:
-        db = sqlite3.connect(database, timeout=30.0)
-        db.execute("PRAGMA busy_timeout=30000")
-        return db
-    return sqlite_connect(database)
+    """BUG-FR-017: busy_timeout for knowledge writers (no package imports)."""
+    fn = globals().get("sqlite_connect")
+    if callable(fn):
+        return fn(database)
+    db = sqlite3.connect(database, timeout=30.0)
+    db.execute("PRAGMA busy_timeout=30000")
+    return db
 
 
 def ensure_knowledge_schema(database: str) -> dict[str, Any]:

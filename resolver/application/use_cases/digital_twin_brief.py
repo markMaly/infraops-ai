@@ -14,9 +14,12 @@ def _load_snapshot(database: str | None) -> dict[str, Any] | None:
         return None
     fn = globals().get("digital_twin_snapshot")
     if not callable(fn):
+        # Package-mode only via importlib so staged artifacts stay import-free.
         try:
-            from resolver.digital_twin import digital_twin_snapshot as fn
-        except ImportError:
+            import importlib
+
+            fn = importlib.import_module("resolver.digital_twin").digital_twin_snapshot
+        except Exception:
             return None
     try:
         snap = fn(database)

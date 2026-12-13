@@ -405,14 +405,16 @@ def cache_put(
 
 
 def _connect(database: str) -> sqlite3.Connection:
-    """BUG-FR-017: shared busy timeout for hybrid SQLite access."""
-    try:
-        from resolver.sqlite_util import connect as sqlite_connect
-    except ImportError:
-        db = sqlite3.connect(database, timeout=30.0)
-        db.execute("PRAGMA busy_timeout=30000")
-        return db
-    return sqlite_connect(database)
+    """BUG-FR-017: busy timeout for hybrid SQLite access.
+
+    Inline connect — staged agent artifacts forbid package-relative resolver imports.
+    """
+    fn = globals().get("sqlite_connect")
+    if callable(fn):
+        return fn(database)
+    db = sqlite3.connect(database, timeout=30.0)
+    db.execute("PRAGMA busy_timeout=30000")
+    return db
 
 
 def reserve_cloud_budget(
