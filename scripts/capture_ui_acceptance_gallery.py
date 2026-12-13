@@ -771,9 +771,11 @@ def _unexpected(findings: dict) -> dict:
             f"status of {code}" in text for code in ("401", "403", "404", "503")
         ):
             continue
-        if text.startswith("Failed to load resource:") and any(tok in text for tok in _IGNORE_NET_CONSOLE):
-            continue
-        if any(tok in text for tok in _IGNORE_NET_CONSOLE) and "Failed to load resource" in text:
+        # Staging-class / remapped fulfills: Chromium net::* lines without HTTP status
+        # (tip CI @ e03a7a7: 15× ERR_EMPTY_RESPONSE, 0 failed_requests).
+        if text.startswith("Failed to load resource:") and any(
+            tok in text for tok in _IGNORE_NET_CONSOLE
+        ):
             continue
         if "SIMULATED degraded" in text:
             continue
