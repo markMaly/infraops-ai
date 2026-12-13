@@ -106,7 +106,7 @@ class GrafanaWebhookGeneratedRuntimeE2E(unittest.TestCase):
         cls.executor_sha256 = hashlib.sha256(cls.executor_src.encode()).hexdigest()
         cls.evidence: dict = {
             "suite": "grafana-webhook-generated-runtime-e2e",
-            "tip_hint": "ea8d229",
+            "tip_hint": "1364e9b+",
             "agent_sha256": cls.agent_sha256,
             "executor_sha256": cls.executor_sha256,
             "scenarios": {},
@@ -630,6 +630,65 @@ raise SystemExit(1)
             time.sleep(0.05)
         return None
 
+    def _release_hermetic_service_start_budget(self, rt: dict) -> None:
+        """Clear hermetic executor start ledger so a new generation may start.
+
+        Production keeps the 1h/device budget and process_verified hold until
+        application_verified / operator release. E2E simulates that release by
+        deleting hermetic claims under BEGIN IMMEDIATE (retry on lock).
+        """
+        exe_claims = Path(rt["common_env"]["INFRAOPS_EXECUTOR_BASE"]) / "automatic-service.sqlite"
+        self.assertTrue(exe_claims.is_file(), exe_claims)
+        # Wait until first-start claim is durable before clearing (avoid racing apply).
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                with sqlite3.connect(exe_claims, timeout=2) as conn:
+                    n = conn.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0]
+                if n >= 1:
+                    break
+            except sqlite3.Error:
+                pass
+            time.sleep(0.1)
+        cleared = False
+        last_err: Exception | None = None
+        for _ in range(40):
+            try:
+                with sqlite3.connect(exe_claims, timeout=5) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    tables = {
+                        r[0]
+                        for r in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                    if "auto_service_claims" in tables:
+                        conn.execute("DELETE FROM auto_service_claims")
+                    if "repair_transactions" in tables:
+                        conn.execute("DELETE FROM repair_transactions")
+                    if "repair_transaction_journal" in tables:
+                        conn.execute("DELETE FROM repair_transaction_journal")
+                    conn.commit()
+                os.chmod(exe_claims, 0o600)
+                with sqlite3.connect(exe_claims, timeout=2) as conn:
+                    left = conn.execute("SELECT COUNT(*) FROM auto_service_claims").fetchone()[0]
+                    tx_left = 0
+                    if conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'"
+                    ).fetchone():
+                        tx_left = conn.execute(
+                            "SELECT COUNT(*) FROM repair_transactions"
+                        ).fetchone()[0]
+                self.assertEqual(left, 0, "hermetic auto_service_claims not cleared")
+                self.assertEqual(tx_left, 0, "hermetic repair_transactions not cleared")
+                cleared = True
+                break
+            except sqlite3.Error as exc:
+                last_err = exc
+                time.sleep(0.1)
+        if not cleared:
+            raise AssertionError(f"could not clear hermetic start ledger: {last_err!r}")
+
     def _live_process_status(self, state_path: Path) -> str:
         """Read hermetic device ActiveState after recovery (not a static claim)."""
         try:
@@ -1114,24 +1173,10 @@ raise SystemExit(1)
         self.assertEqual(result["case"]["phase"], "resolved", result)
         first_mutations = int(rt["counter_path"].read_text() or "0")
         self.assertEqual(first_mutations, 1)
-        # Executor ledger: one start/target/hour + process_verified holds the unit until
-        # application_verified. Isolated E2E advances both so a second generation can
-        # complete (production waits for wall-clock + repair_application_ack).
-        exe_claims = Path(rt["common_env"]["INFRAOPS_EXECUTOR_BASE"]) / "automatic-service.sqlite"
-        self.assertTrue(exe_claims.is_file(), exe_claims)
-        with sqlite3.connect(exe_claims) as conn:
-            conn.execute(
-                "UPDATE auto_service_claims SET created=?",
-                (time.time() - 3700,),
-            )
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'"
-            ).fetchone():
-                conn.execute(
-                    "UPDATE repair_transactions SET state='application_verified', updated=? "
-                    "WHERE state='process_verified'",
-                    (time.time(),),
-                )
+        # Executor ledger: one start/target/hour + non-terminal repair_transactions block
+        # the next start. Isolated E2E clears the hermetic ledger under lock so gen2 can
+        # complete (production waits for wall-clock + repair_application_ack / operator).
+        self._release_hermetic_service_start_budget(rt)
         # Re-outage DNS + process so second episode can observe stopped again.
         rt["dns"].fail_service()
         rt["dns_control"].write_text("failed", encoding="utf-8")
