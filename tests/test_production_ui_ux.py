@@ -136,6 +136,8 @@ class ProductionUiUxTests(unittest.TestCase):
         self.assertIn("/* __UX_SEARCH_REBIND_END__ */", ui)
         self.assertIn("dataset.bound='1'", embedded_js)
         self.assertIn("const PRIMARY_NAV=SIDEBAR_NAV;", ui)
+        # R8: legacy boot must not stack page-only search on overhaul enhanceSearch.
+        self.assertIn("if(!window.__jarvisChromeEnhanced)", ui)
 
     def test_build_ui_roundtrip_is_idempotent(self):
         import importlib.util
