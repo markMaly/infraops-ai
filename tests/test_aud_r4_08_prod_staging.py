@@ -67,13 +67,13 @@ class AudR408ProdStagingTests(unittest.TestCase):
         self.assertEqual(bind.get("image", {}).get("id"), exact_id)
         self.assertEqual(
             exact_id,
-            "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
+            "sha256:9c57eb69084ca12c84ac46b147428afa612934ca0d4a2a2cb0c8fc646e5b3a76",
         )
         inputs = bind.get("build_inputs") or {}
         self.assertEqual(inputs.get("app_py_sha256"), exact_agent)
         self.assertEqual(
             exact_agent,
-            "9e06ad0c70d88e7ec854a632ebb4624dc06ccdb66246f53637303a3fd87da5bd",
+            "af9308d59068705eab8b69e72d1a76cd10d2a86cbfc23fc1f3b4abc5a4632885",
         )
         self.assertEqual(inputs.get("executor_sha256"), exact_executor)
         self.assertEqual(

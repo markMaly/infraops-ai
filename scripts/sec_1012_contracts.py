@@ -124,6 +124,7 @@ def check_aud_r4_08_prod_staging() -> list[str]:
         "3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc",
         "0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
         "5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
+        "b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
     ):
         if stale in text and stale != exact_hex:
             errors.append(f"aud_r4_08_stale_expected_digest:{stale[:12]}")
