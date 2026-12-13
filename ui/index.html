@@ -2235,7 +2235,6 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
 
 /* __UX_SEARCH_REBIND__ */
 (function(){
- if(window.__jarvisChromeEnhanced)return;
  const prev=document.getElementById('global-search');
  const results=document.getElementById('search-results');
  if(!prev||!results||typeof renderSearchResults!=='function')return;
@@ -2244,8 +2243,9 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  search.id='global-search';
  search.placeholder='Search devices, incidents, settings…  ⌘K';
  search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
+ window.__jarvisChromeEnhanced=true;
  const stop=document.getElementById('stop-button');
- if(stop&&!stop.dataset.boundStop){
+ if(stop){
   const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';next.dataset.boundStop='1';
   next.addEventListener('click',()=>navigate('automations'));
  }
