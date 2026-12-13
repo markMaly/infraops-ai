@@ -29,8 +29,8 @@
 
 | Decision | Verdict |
 |----------|---------|
-| **SECURITY GO (Crit/High clear)** | **GO** |
-| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `3a25e27` + this report commit |
+| **SECURITY GO (Crit/High clear)** | **GO** (holds @ report tip **`ea37579`**) |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `3a25e27` + report tip `86f34d6` |
 | Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
 | Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
 
@@ -47,7 +47,7 @@
 | Field | Value |
 |-------|-------|
 | **Evidence tip (controls)** | `3a25e27c0476e37c3d3802f5b6fcb25b20ee9ddc` (`3a25e27`) |
-| **Report tip (this file on #19)** | _(bound in follow-up commit after first landing; see §1b / iteration log)_ |
+| **Report tip (this file on #19)** | `ea37579f517fba52ba5a6b24fdeab44a2b545e45` (`ea37579`) — report+SBOM (`86f34d6`) + bind |
 | Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
@@ -214,7 +214,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
 
-- [x] Crit/High SECURITY GO documented and **committed on #19**
+- [x] Crit/High SECURITY GO documented and **committed on #19** (`ea37579`)
 - [ ] Tip CI scanners green or documented residuals
 - [ ] §10 CF checklist with operator evidence (Medium residual)
 - [ ] Separate Final merge / NUC deploy GO
@@ -227,13 +227,13 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 |------|--------|
 | 2026-12-13 13:35–14:55 | Iterative consolidator folds → Crit/High **GO** @ `93631fc` |
 | 2026-12-13 ~14:55–15:17 | Tip re-attests through `3a25e27` (CoreDNS NNP Medium scoped); **GO holds** |
-| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19 tip so GitHub audit can retrieve it; Library mirror synced |
+| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19 as `86f34d6`; Library mirror synced; Crit/High still **zero** |
 
 ---
 
-## 1c. Report/SBOM digests (filled after landing)
+## 1c. Report/SBOM digests (@ `86f34d6` landing)
 
 | Artifact | SHA-256 |
 |----------|---------|
-| `docs/pr19-security-acceptance-report.md` | _(bound after commit)_ |
-| `docs/sec-12-cyclonedx-sbom.json` | _(bound after commit)_ |
+| `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
+| `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
