@@ -2,19 +2,19 @@
   "audit": "AUD-R3-04",
   "prior_audit": "AUD-R2-02",
   "timezone_note": "Europe/Bratislava",
-  "generated_at_utc": "2026-12-13T15:59:05Z",
-  "tip_sha": "94d566741c6433bcad9bfe4e4baef0657b46ce94",
-  "source_sha": "94d566741c6433bcad9bfe4e4baef0657b46ce94",
+  "generated_at_utc": "2026-12-13T16:00:57Z",
+  "tip_sha": "758a7f7a325b99d7ed01fbf4f22d171bab10ded4",
+  "source_sha": "758a7f7a325b99d7ed01fbf4f22d171bab10ded4",
   "image": {
-    "id": "sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d",
-    "tag": "infraops-ai-agent:aud-r3-04-94d5667",
-    "digest": "sha256:50f2d8d5f83e665c8276f61a1137728dc66860d43d5f912d69f8beb19bedbd1d",
+    "id": "sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
+    "tag": "infraops-ai-agent:aud-r3-04-758a7f7",
+    "digest": "sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
     "config_user": "10001:10001",
-    "size_bytes": 37188379,
-    "created": "2026-12-13T15:54:07.692152517Z",
+    "size_bytes": 37187491,
+    "created": "2026-12-13T16:00:55.072545127Z",
     "architecture": "amd64",
     "os": "linux",
-    "rootfs_layers": 14
+    "rootfs_layers": 13
   },
   "base_image": {
     "ref": "cgr.dev/chainguard/python",
@@ -90,13 +90,13 @@
     "critical_high_count": 0,
     "critical_high_os_count": 0,
     "critical_high_library_count": 0,
-    "vuln_json": "/tmp/sec15-final-evidence2/trivy-production-image-vuln.json",
-    "vuln_table": "/tmp/sec15-final-evidence2/trivy-production-image-vuln.txt"
+    "vuln_json": "security-evidence/trivy-production-image-vuln.json",
+    "vuln_table": "security-evidence/trivy-production-image-vuln.txt"
   },
   "sbom": {
     "path": "docs/aud-r2-02-production-image-sbom.json",
     "ci_copy": "security-evidence/sbom-production-image.json",
-    "sha256": "6c42480a5448eb23acc6df68d20e901d938e050ec3ff962f3834fa019b442f93",
+    "sha256": "5921a8675a11270532727a6deb1774ff9882ca4d819dbcb0677ead5a8f4d5cbb",
     "format": "CycloneDX (trivy image --format cyclonedx)",
     "component_count": 45
   },
