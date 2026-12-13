@@ -74,5 +74,13 @@
   "worker_count": 69,
   "v2381_startup": "infraops_main_startup -> start_observed_worker for each",
   "missing": [],
-  "parity": "full"
+  "parity": "full",
+  "supervisor_workers": [
+    "incident_worker",
+    "resolver_jira_worker"
+  ],
+  "supervisor_via": "WorkerSupervisor inside infraops_main_startup",
+  "not_started_same_as_v238": [
+    "ubuntu_self_heal_worker"
+  ]
 }

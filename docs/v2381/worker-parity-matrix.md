@@ -72,3 +72,9 @@
 | `wan_health_worker` | yes | yes |
 | `wifi_rf_worker` | yes | yes |
 | `zyxel_wifi_worker` | yes | yes |
+
+## Supervisor (also started)
+
+`incident_worker`, `resolver_jira_worker` via `WorkerSupervisor` inside `infraops_main_startup` (same as V2.38 `__main__`).
+
+`ubuntu_self_heal_worker` remains defined-but-not-auto-started (parity with V2.38).
