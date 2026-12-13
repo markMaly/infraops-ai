@@ -1,6 +1,6 @@
 # PR #19 — Final independent analysis (authoritative consolidation)
 
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~18:36 CET (R6-04 tracker sync — Exact **`b9433d94…`** @ `6247a75`)  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~18:46 CET (R6-03/05/06/08 + Exact `9c57eb69…` @ `f3e4c9d`)  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Method:** Synthesis of existing store + in-repo evidence only (no fresh research campaign).  
@@ -15,11 +15,11 @@
 |-------|-------|
 | **Production merge / NUC / freeze lift** | **NO-GO** |
 | **Software candidate quality** | **CONDITIONAL GO** (local/hermetic strong; tip CI after Exact rebind not claimed) |
-| **Exact-image Crit/High** | **CLEARED by scan** — CRITICAL **0** · HIGH **0** on `sha256:b9433d94…` @ `6247a75` (not waived). **INVALID:** `5347626e…` / `e8df365e…` |
+| **Exact-image Crit/High** | **CLEARED by scan** — CRITICAL **0** · HIGH **0** on `sha256:9c57eb69…` @ `f3e4c9d` (not waived). **INVALID:** `b9433d94…`/`9e06ad0c…` · `5347626e…`/`e8df365e…` |
 | **Tip CI green ≡ production ready?** | **Forbidden claim** |
 | **This document authorizes deploy?** | **NO** |
 | **AUD Round 5** | R5-01…03 **software PASS** · R5-01 Exact **historical** @ `6ca36ed` (**INVALIDATED**) |
-| **AUD-RC-06 Exact** | **REBOUND** @ `6247a75` — image `sha256:b9433d94…` · agent `9e06ad0c…` |
+| **AUD-R6 Exact** | **REBOUND** @ `f3e4c9d` — image `sha256:9c57eb69…` · agent `af9308d5…` (software pin `7fd616e`; invalidates `b9433d94…`) |
 
 ### Remaining release blockers (operator / process — not waived)
 
@@ -27,7 +27,7 @@
 2. **Live Cloudflare Access enroll** — **Not verified** (SSO software PASS)  
 3. **72h stability** — **Not claimed**  
 4. **Operator approval** — Medium/Low `operator_approved[]` empty; freeze lift / merge authorization PENDING  
-5. **Tip CI same-HEAD green** after Exact rebind `6247a75` — **not claimed** (do **not** claim 22/22 until terminal; prior 21/21 @ `b43f775` historical only)
+5. **Tip CI same-HEAD green** after Exact rebind `f3e4c9d` — **not claimed** (do **not** claim 22/22)
 
 ---
 
@@ -38,14 +38,15 @@ Authoritative promote below. **INVALIDATED:** R5-01 `sha256:5347626e…` / `e8df
 
 | Field | Value |
 |-------|-------|
-| **Bind HEAD** | `6247a7506651b2d41ee07dc6b7fa3ff31adbcc6f` (`6247a75`) — AUD-RC-06 Exact rebind |
-| **Software content pin** | `428c6380ba1f739d5dc4800765bf3ae1118b183b` (`428c638`) — orphan escalation |
+| **Bind HEAD** | `f3e4c9dc4e0340f17c374b5c3a5b197e20d3f412` (`f3e4c9d`) — AUD-R6 Exact rebind |
+| **Software content pin** | `7fd616ee2632998411aa6f7bd2bb3dc750c05b82` (`7fd616e`) — R6-03/05/07 GET cascade fail-closed |
+| **AUD-RC-06 historical bind** | `6247a75` / image `b9433d94…` / agent `9e06ad0c…` — **INVALIDATED** |
 | **R5-01 historical bind** | `6ca36ed` / image `5347626e…` / agent `e8df365e…` — **INVALIDATED** |
 | **R5-02 / R5-03** | `bc1a511` / `746a2c1` ⊂ lineage |
-| **Release content SHA-256** | `c12de1fad113d934f8624f7fb767f33a75e089157864d05c7cbc99ed5ef6a6b5` |
-| **Image config Id** | `sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c` |
-| **Tag** | Exact promote @ `6247a75` |
-| **Agent SHA-256** | `9e06ad0c70d88e7ec854a632ebb4624dc06ccdb66246f53637303a3fd87da5bd` |
+| **Release content SHA-256** | `62a7880e41d8968463552badaf76fd9c2f5cc713f00ded9de02dcab6e22350f4` |
+| **Image config Id** | `sha256:9c57eb69084ca12c84ac46b147428afa612934ca0d4a2a2cb0c8fc646e5b3a76` |
+| **Tag** | Exact promote @ `f3e4c9d` |
+| **Agent SHA-256** | `af9308d59068705eab8b69e72d1a76cd10d2a86cbfc23fc1f3b4abc5a4632885` |
 | **Executor SHA-256** | `8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405` |
 | **SBOM SHA-256** | `dd4572f7c570c0e5ad924438e7254c1c0ddbcf37b8cca399fc558a38391efb32` |
 | **Dockerfile SHA-256** | `068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a` |
@@ -187,7 +188,7 @@ For every finding row: **Severity · Affected · Root cause · Status · Fix com
 | ID | Sev | Affected | Root cause | Status | Evidence |
 |----|-----|----------|------------|--------|----------|
 | JI-01…15 vs original DoD | P0 (honesty) | Intelligence Engine | Façades/panels ≠ original loops | **NOT functional** | R6-07 matrix @ `6247a75` |
-| GET `/cascade-protection` | Med (honesty residual) | JI-15 GET no target | `ok:true` `allowed:true` `recovery_recommendation: proceed_with_independent_verification` while `execution_authorization:false` | **Docs-only residual** — **not** consumed by executor/UI; **not** execute-path | R6-07; mock GET is fail-closed |
+| GET `/cascade-protection` | Med (honesty) | JI-15 GET no target | Was `allowed:true` without analysis | **LANDED fail-closed** @ `7fd616e` (`incomplete_precheck` / `allowed:false`); not execute-path | R6-07 audit + R6 software |
 | JI-AI authority | High (safety) | hybrid/cascade | AI must not execute | **Invariant held** | `execution_authorization: false` |
 | Prior “façades landed” language | — | consolidators | Attachment ≠ acceptance | **Read as HTTP/panel only** | this fold |
 
@@ -246,7 +247,7 @@ Recovery lifecycle latencies (hermetic success, FIX-23 pack): webhook→resolved
 | ID | Sev | Affected | Root cause | Status | Fix commit | Test evidence |
 |----|-----|----------|------------|--------|------------|---------------|
 | DEP-01 SSH B+C | Critical | SSH transport / image | OpenSSH CVE | **LANDED** | `74c1b30` ⊂ | Crit 0; Paramiko; OpenSSH absent |
-| DEP-02 exact artifact | Critical | promote digest | Wrong/stale image Id | **Exact rebound (AUD-RC-06)** | `6247a75` | digest `sha256:b9433d94…`; R4-02 PASS; `5347626e…` **INVALID** |
+| DEP-02 exact artifact | Critical | promote digest | Wrong/stale image Id | **Exact rebound (AUD-R6)** | `f3e4c9d` | digest `sha256:9c57eb69…`; R4-02 PASS; `b9433d94…` **INVALID** |
 | DEP-03 NUC preflight | — | ops docs | Read-only prep | **PREP ONLY** | docs | not executed |
 | DEP-04 backup/rollback | Med | rollback/backup scripts | Honesty / preflight gaps | **Documented; prod not executed** | tooling ⊂ tip | deploy/rollback/sqlite suites |
 | DEP-05 CF SSO readiness | P0 | live enroll | Operator | **Software COMPLETE; live OPEN** | `fa92c31` ⊂ | hermetic 10/10 |
@@ -264,15 +265,15 @@ Recovery lifecycle latencies (hermetic success, FIX-23 pack): webhook→resolved
 
 | Gate | Stance |
 |------|--------|
-| Exact-image Crit/High | **0 / 0** @ `sha256:b9433d94…` (`5347626e…` **INVALID**) |
+| Exact-image Crit/High | **0 / 0** @ `sha256:9c57eb69…` (`b9433d94…` **INVALID**) |
 | Library C/H/M | **0** |
 | Access SSO software | **PASS** (+ R5-02 max-stale JWKS) |
 | Live CF enroll | **Not verified** — blocks Final GO |
 | RC-05 | **REOPENED** |
 | 72h stability | **Not claimed** |
-| Tip CI @ Exact rebind HEAD | **Not claimed** @ `6247a75` (no 22/22) |
+| Tip CI @ Exact rebind HEAD | **Not claimed** @ `f3e4c9d` (no 22/22) |
 | AUD-R5-01 software fix | **LANDED** @ `24a6fbd` (historical) |
-| Exact rebind (agent `9e06ad0c…`) | **COMPLETE** @ `6247a75` (invalidates `e8df365e…`) |
+| Exact rebind (agent `af9308d5…`) | **COMPLETE** @ `f3e4c9d` (invalidates `9e06ad0c…` / `b9433d94…`) |
 | Operator Medium/Low | **PENDING** |
 | Freeze | **ON** |
 | Merge / NUC / freeze lift | **NO-GO** |
@@ -323,26 +324,31 @@ Always publish FAIL JSON (`status`, tip/checkout SHAs, expected/actual image+age
 
 | Family | Stance on tip lineage |
 |--------|------------------------|
-| **BUG-FR-001…027** | **Fixed** (suites on tip); 028+ none assigned |
+| **BUG-FR-001…057** | **001–056 fixed** (ledger + tests); **057 P2 residual** (not release-blocking) — store `docs/pr19-aud-r6-03-bug-fr-inventory.md` |
 | **AUD-RC-01…18** | Software **landed / remediated / evidence done**; 18 host soak still NO-GO |
 | **AUD-RC-19** | Tracker published |
 | **AUD-01…05** | Software **closed/complete** |
 | **AUD-06 remount** | **FINALIZED NO-GO** |
 | **AUD-R2-01** | DAST Crit/High **0** @ `7fb6a73` ⊂ |
-| **AUD-R2-02** | Image rebound → Exact `sha256:b9433d94…` Crit/High **0** (`5347626e…` / `3da85b89…` **INVALID**) |
+| **AUD-R2-02** | Image rebound → Exact `sha256:9c57eb69…` Crit/High **0** (`b9433d94…` **INVALID**) |
 | **AUD-R2-03** | Generated runtime **landed** @ `1b6bd18` ⊂ |
 | **AUD-R2-04** | Governance **complete**; operator table PENDING |
 | **AUD-R2-05/06** | Continuous/repro **complete** @ `0a6ba39` ⊂ |
 | **AUD-R3-01…08** | **LANDED** (B+C, privilege, budget, exact artifact, governance, supply, DAST, continuous) |
-| **AUD-R4-01…09** | **All software/docs remeds LANDED** ⊂ tip; Exact promote now `6247a75` |
+| **AUD-R4-01…09** | **All software/docs remeds LANDED** ⊂ tip; Exact promote now `f3e4c9d` |
 | **AUD-R5-01** | **CLOSED** historically — `24a6fbd` + `6ca36ed`; Exact **superseded** by RC-06 |
 | **AUD-R5-02** | **PASS (software)** @ `bc1a511` |
 | **AUD-R5-03** | **PASS (software)** @ `746a2c1` |
 | **AUD-R5-04** | Fold published on PR #19 (R5 identity superseded by RC-06) |
-| **AUD-RC-06** | Exact rebind **DONE** @ `6247a75` — `sha256:b9433d94…` / `9e06ad0c…` |
+| **AUD-RC-06** | Exact @ `6247a75` **INVALIDATED** by AUD-R6 rebind |
 | **AUD-R6-01/02** | **Remediated** — do not duplicate |
+| **AUD-R6-03** | BUG-FR ledger **001–056 fixed**; **057 P2 residual** |
 | **AUD-R6-04** | Tracker/analysis identity sync; tip CI **not** 22/22 |
-| **AUD-R6-07** | Intelligence Engine **not** original-DoD; façades/panels only — **not shipped capabilities** |
+| **AUD-R6-05** | CI pre-harness diagnostics **LANDED** |
+| **AUD-R6-06** | Installer safety on `deploy.py`; TD-08 framework vs journal **residual** |
+| **AUD-R6-07** | Intelligence Engine **not** original-DoD; GET cascade **fail-closed landed** |
+| **AUD-R6-08** | Architecture debt measured (`runtime.py` **3820** LOC); **not blocking** |
+| **AUD-R6 Exact** | **DONE** @ `f3e4c9d` — `sha256:9c57eb69…` / `af9308d5…`; orphan escalation preserved |
 
 ---
 
@@ -350,13 +356,13 @@ Always publish FAIL JSON (`status`, tip/checkout SHAs, expected/actual image+age
 
 | Class | Items | Action |
 |-------|-------|--------|
-| Crit/High image vulns | None open on Exact image `sha256:b9433d94…` | Trivy 0/0 @ `6247a75` |
+| Crit/High image vulns | None open on Exact image `sha256:9c57eb69…` | Trivy 0/0 @ `f3e4c9d` |
 | **R5-01** generator reproducibility | Py micro-version `ast.unparse` + tip Access embed | **Closed** — `24a6fbd` + `6ca36ed` |
-| Residual tech debt | Monolith split, TEMPORARY cycles, soft-degrade embeds, multi-worker Argon2, migration-on-deploy depth | Deferred under freeze — not waived Crit/High |
-| Operator / process | RC-05 · live CF · 72h · tip CI @ `6247a75` · operator ML · freeze lift | **Remain blockers** |
+| Residual tech debt | `runtime.py` **3820** LOC; TD-08 migration_framework vs `deploy.py` journal; JI-01…15 façades; BUG-FR-057 P2 | Deferred under freeze — not Crit/High |
+| Operator / process | RC-05 · live CF · 72h · tip CI @ `f3e4c9d` · operator ML · freeze lift | **Remain blockers** |
 
 **Defects fixed in AUD-R5 (on tip):** R5-01 flatten/Python pin + Exact rebind; R5-02 JWKS max-stale; R5-03 accept FAIL diagnostics.  
-**This analysis fold:** R6-04 — current Exact `b9433d94…` @ `6247a75`; R5-01 Exact **INVALIDATED**; Final **NO-GO**.
+**This analysis fold:** R6-03/05/06/08 + Exact `9c57eb69…` @ `f3e4c9d`. JI still façades. Final **NO-GO**. Tip CI **not** 22/22.
 
 ---
 

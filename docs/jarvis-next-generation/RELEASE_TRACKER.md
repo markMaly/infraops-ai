@@ -4,7 +4,7 @@
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
 **AUD-RC-19 consolidator:** Project store `docs/pr19-aud-rc-remediation-report.md` — BUG-FR + AUD-RC + UX-FIX + UX-19 + JI SHA/evidence ledger  
-**Tip (HEAD):** software pin `7fd616e` — Exact promote `sha256:9c57eb69…` / agent `af9308d5…` (invalidates `b9433d94…`/`9e06ad0c…`); **tip CI not claimed** (do not claim 22/22); Final **NO-GO** (RC-05 · live CF · 72h)
+**Tip (HEAD):** `f3e4c9d` · software pin `7fd616e` — Exact promote `sha256:9c57eb69…` / agent `af9308d5…` (invalidates `b9433d94…`/`9e06ad0c…` @ `6247a75`); **tip CI not claimed** (do not claim 22/22); Final **NO-GO** (RC-05 · live CF · 72h)
 **AUD-RC software:** 01…18 landed (hermetic); 19 final gate feed `docs/pr19-final-architecture-aud-rc-gate.md` (store) — architecture **PASS**; production **NO-GO**  
 **Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` must share content tip with `deploy/manifest.json` (`release_artifacts.py --write --update-manifest`)  
@@ -13,8 +13,8 @@
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **UX-19:** Grafana Incident Intelligence `partial` — Incident Center + honesty (`counts_trusted`) + `POST /grafana-webhook` + generated-runtime E2E (ingest PASS; verified recovery not proven); shared `ux19_ji_shared_v1`  
 **UX-FIX:** 01…20 PIC shell + gallery matrix landed; **RC-05 REOPENED** (operator visual)  
-**JI Engine:** AUD-R6-07 — JI-01…15 are **HTTP façades + advisory panels, none functional vs original DoD**. **Do not claim** operational learning, ML predictions, RCA brain, cascade protection of execution, continuous verify, or personalized recs. `features_extended` may list IDs when panels unavailable. Honesty residual (docs-only): GET `/cascade-protection` no-target can return `ok:true`/`allowed:true` with `execution_authorization:false` (not consumed by executor/UI). **No soak. Not shipped.**  
-**Architecture debt:** dead twins removed; hybrid/Grafana busy_timeout; single-budget guards — see store debt audit  
+**JI Engine:** AUD-R6-07 — JI-01…15 are **HTTP façades + advisory panels, none functional vs original DoD**. GET `/cascade-protection` no-target **fail-closed landed** (`7fd616e`). Still **not shipped** as original Intelligence Engine. **No soak.**  
+**Architecture debt:** AUD-R6-08 — `runtime.py` **3820** LOC; TD-08 framework vs `deploy.py` journal; **not blocking**. See store `docs/pr19-aud-r6-08-architecture-debt.md`  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
