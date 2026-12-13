@@ -74,8 +74,9 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         for label in (
             "Infrastructure",
             "Incidents",
-            "JARVIS AI",
-            "Automations",
+            # Nav labels after UX acceptance rename (pages still use JARVIS AI / Automations titles).
+            "AI Assistant",
+            "Automatic Recovery",
             "Integrations",
             "Deployment",
             "Settings",
