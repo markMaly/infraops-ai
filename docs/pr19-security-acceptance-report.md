@@ -1,10 +1,10 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
 **Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:29 CET  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:36 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report**
+**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **AUD-R2-04:** agents must not approve residual risks for the operator · **never waive Crit/High**
 
 **Library mirror (consolidator store):** `/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/pr19-security-acceptance-report.md` (kept in sync with this in-tree file)
 
@@ -16,13 +16,14 @@
 | Manual CF | `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` |
 | AUD-03 live enrollment | `docs/jarvis-next-generation/CLOUDFLARE_LIVE_ENROLLMENT.md` |
 | SEC-15 register | `deploy/sec15-findings-register.json` |
-| SEC-15 ML acceptances | `deploy/sec15-medium-low-acceptances.json` |
+| SEC-15 ML register (proposed ≠ operator-approved) | `deploy/sec15-medium-low-acceptances.json` |
 | Release checksums | `deploy/release-checksums.json` |
 | CycloneDX SBOM | `docs/sec-12-cyclonedx-sbom.json` |
 | Access gate | `resolver/cloudflare_access.py` |
 | HTTP hygiene | `resolver/http_security.py` |
 | Staging image / compose | `staging/Dockerfile.agent`, `staging/docker-compose.yml` |
 | Independent review (Library) | store `docs/pr19-independent-security-review.md` |
+| AUD-R2-04 feed (Library) | store `internal/aud-r2-04-risk-governance-feed.md` |
 
 ---
 
@@ -31,15 +32,16 @@
 | Decision | Verdict |
 |----------|---------|
 | **SECURITY GO (Crit/High clear)** | **GO** (holds; report in-tree on tip; evidence `8e9f3c8`) |
-| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `8e9f3c8` (AUD-04 docs + checksum) + in-tree AUD-05 report on branch HEAD |
-| Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
-| Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `8e9f3c8` + AUD-R2-04 governance on branch HEAD |
+| Operator residual-risk acceptance (AUD-R2-04) | **PENDING** — no operator-approved rows; agents propose only |
+| Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual proposed only |
+| Confidence | High for Crit/High software clear; Medium residuals await operator |
 
-**Unresolved Critical/High:** **none**.
+**Unresolved Critical/High:** **none**. **Crit/High waivers:** **forbidden** (never).
 
-**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP). AUD-04 embed + checksum rebind through `8e9f3c8` — Access/bind/staging digests unchanged vs prior control tip — **not** Crit/High reopen.
+**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP). AUD-04 embed + checksum rebind through `8e9f3c8` — Access/bind/staging digests unchanged vs prior control tip — **not** Crit/High reopen. AUD-R2-04 separates CI **proposed** Medium/Low register entries from **operator-approved** acceptance.
 
-**This report does not authorize merge, NUC deploy, freeze lift, or live Cloudflare/prod mutation.**
+**This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, or operator residual-risk acceptance.**
 
 ---
 
@@ -62,7 +64,7 @@
 | `deploy/release-checksums.json` | `ddeaf4b89c5974337bfb4eed5a8fa64153aa536f067c777358e5da593449f3af` |
 | `deploy/manifest.json` | `c38ca755e10aeafb847a10bd2d50af6fb6c5fcfb922b9eada20ab95cd7294a61` |
 | `deploy/sec15-findings-register.json` | `6358953676f045facdc8a7c63960c6e6915aedd9765889f2e1018482e0ce2321` |
-| `deploy/sec15-medium-low-acceptances.json` | `9a92c8c350437e1e0ae7d4c4c6730d5485ccc5c7fa94aacbf8109d0e8026d4c3` |
+| `deploy/sec15-medium-low-acceptances.json` | `42092e4946f09bbdd0cc6647ba088864a5981e464eb7e11b6abf9fca4ae77e1a` |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
 | `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
 | `staging/Dockerfile.agent` | `6afe6c59ab0a9cc00f6c9b5a14bdfdde87b7d29e3e3bdbe06a561bb28594c79f` |
@@ -87,10 +89,10 @@ Digests of `docs/pr19-security-acceptance-report.md` and `docs/sec-12-cyclonedx-
 | **IR-F02** | High | **Closed (software Crit/High)** — fail-closed **Verified** | Production/release: `access_required()`; missing TEAM+AUD → `access_misconfigured()` → `origin_access_gate` deny (`cloudflare_access_misconfigured`); `JARVIS_CF_ACCESS_REQUIRED=0` ignored under prod. JWT when configured. Webhooks bypass JWT (Host+Bearer/HMAC). Default `JARVIS_HTTP_BIND=127.0.0.1`. Tests: `test_sec16_f02_access_failclosed` + `test_cloudflare_access_origin`. **Live CF Not verified.** |
 | **IR-F03** | Med-High | **Closed** | Staging `USER 10001:10001` + `INFRAOPS_STAGING_BIND=127.0.0.1`; generated-runtime + deploy inject + `agent.env.example` loopback (`cfb7fb6`). `test_sec_1012_hardening` / `sec_1012_contracts` OK. |
 
-### Medium residual (does **not** block Crit/High GO)
+### Medium residual (does **not** block Crit/High GO; **not** operator-approved)
 
-- **Live Cloudflare Access / Zero Trust enrollment Not verified** (`SEC15-ML-002`).
-- **Staging CoreDNS omit NNP** — `dns1`/`dns2` only (`dns_hardening`: still `cap_drop: ALL` + `NET_BIND_SERVICE` + `read_only`); **agent retains** `no-new-privileges` — **not** F-03 reopen.
+- **Live Cloudflare Access / Zero Trust enrollment Not verified** (`SEC15-ML-002`) — **proposed** for CI register only; operator approval **PENDING**.
+- **Staging CoreDNS omit NNP** — `dns1`/`dns2` only (`dns_hardening`: still `cap_drop: ALL` + `NET_BIND_SERVICE` + `read_only`); **agent retains** `no-new-privileges` — **not** F-03 reopen; residual **proposed**, not operator-approved.
 - Manual checklist §10 / `CLOUDFLARE_ZERO_TRUST_MANUAL.md` + AUD-03 `CLOUDFLARE_LIVE_ENROLLMENT.md` (public interactive HOLD until production security acceptance) — complementary ops, never sole control.
 
 ---
@@ -144,26 +146,71 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | SEC-12 | Supply / SBOM / scanners | **PASS software** — tip CI fail-closed |
 | SEC-13 | Security monitoring | **PASS** |
 | SEC-14 | Mandatory E2E | **PASS** |
-| SEC-15 | CI gates + register | **No unresolved Crit/High** |
+| SEC-15 | CI gates + register | **No unresolved Crit/High**; ML rows **proposed** only (AUD-R2-04) |
 | SEC-16 | Independent review | **GO** — F-02 fail-closed Verified |
 | SEC-17 | Consolidated acceptance | **This document — SECURITY GO** |
 
 ---
 
-## 6. Remaining findings (non-blocking)
+## 6. Remaining findings (non-blocking for Crit/High GO)
 
 | ID | Sev | Status | Note |
 |----|-----|--------|------|
-| Live CF enroll / attest | **Medium** | Residual | Not verified; prod deny without TEAM+AUD |
-| Staging CoreDNS omit NNP | **Medium (scoped)** | Residual | dns1/dns2 only; agent retains NNP; contracts PASS |
-| SEC15-ML-002 | Medium | Accepted | No live CF in CI |
-| IR-F04 webhook neg. HTTP | Medium | Partial | Follow-on coverage |
-| Tip CI scanners | Medium | Partial | Fail-closed; do not waive |
-| Host forge / `__Host-` / baseline `source/app.py` | Low–Med | Residual | Access + never deploy baseline bare |
-| Prod Compose root UID | Low–Med | Residual | Staging non-root Closed |
-| SEC15-ML-001 / ML-003 | Low | Accepted | Audit≠HSM; RBAC residual |
+| Live CF enroll / attest | **Medium** | Residual / **proposed** | Not verified; prod deny without TEAM+AUD |
+| Staging CoreDNS omit NNP | **Medium (scoped)** | Residual / **proposed** | dns1/dns2 only; agent retains NNP; contracts PASS |
+| SEC15-ML-002 | Medium | **Proposed (CI register)** | No live CF in CI — **not** operator-approved |
+| IR-F04 webhook neg. HTTP | Medium | Partial / **proposed** | Follow-on coverage |
+| Tip CI scanners | Medium | Partial | Fail-closed; do not waive; pin via §6b when sibling feeds land |
+| Host forge / `__Host-` / baseline `source/app.py` | Low–Med | Residual / **proposed** | Access + never deploy baseline bare |
+| Prod Compose root UID | Low–Med | Residual / **proposed** | Staging non-root Closed |
+| SEC15-ML-001 / ML-003 | Low | **Proposed (CI register)** | Audit≠HSM; RBAC residual — **not** operator-approved |
 
-**No unresolved Critical or High.**
+**No unresolved Critical or High.** Medium/Low above are **proposed** only until operator signs §6a.
+
+---
+
+## 6a. AUD-R2-04 — Risk acceptance governance
+
+**Hard rules**
+
+1. **Agents must not approve residual risks for the operator.** Agent/CI text may only **propose**.
+2. **Proposed ≠ operator-approved.** CI register rows in `deploy/sec15-medium-low-acceptances.json` (`acceptance_class=proposed_ci_register`) satisfy the **software/CI** Medium/Low recording gate only.
+3. **Operator-approved** acceptance requires **all** of: rationale, ownership (`owner`), expiration (`expires_at`), operator identity, `approved_at` — recorded under `operator_approved[]` (currently **empty**) and mirrored here.
+4. **Never waive Critical or High.** Crit/High must be fixed/closed; they must never appear in the Medium/Low register as accepted.
+
+### Proposed residual acceptances (agents / CI — not operator)
+
+| ID | Sev | Proposed by | Proposed at | Rationale (summary) | Operator status |
+|----|-----|-------------|-------------|---------------------|-----------------|
+| SEC15-ML-001 | Low | `sec-13-15-e2e-ci` | 2026-12-13 | Tamper-evident hash chain ≠ HSM; HSM/WORM = operator enrollment | **PENDING** |
+| SEC15-ML-002 | Medium | `sec-13-15-e2e-ci` | 2026-12-13 | Live CF not mutated by CI; app-layer fail-closed proven | **PENDING** |
+| SEC15-ML-003 | Low | `sec-13-15-e2e-ci` | 2026-12-13 | admin/viewer/machine RBAC sufficient for RC | **PENDING** |
+| CoreDNS omit NNP | Medium (scoped) | consolidator | 2026-12-13 | dns1/dns2 only; agent retains NNP | **PENDING** |
+| Live CF enroll | Medium | consolidator | 2026-12-13 | Forbidden for agents; docs HOLD until operator | **PENDING** |
+
+### Operator-approved residual acceptances
+
+| ID | Sev | Owner | Expires | Operator identity | Approved at | Rationale |
+|----|-----|-------|---------|-------------------|-------------|-----------|
+| — | — | — | — | — | — | **None yet** — awaiting explicit operator approval |
+
+---
+
+## 6b. AUD-R2-06 — Scanner / supply pinning (fold sibling feeds when landed)
+
+Workflow pins from `.github/workflows/m610-security.yml` (tool versions / action SHAs). **Tip CI run timestamps, image content digests, and vuln-DB versions** are filled when sibling feeds land — do not invent.
+
+| Pin | Value | Source | Tip CI / DB timestamp |
+|-----|-------|--------|------------------------|
+| Gitleaks action | `gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7` (v2.3.9) | workflow | **Await sibling feed** |
+| Semgrep image | `semgrep/semgrep:1.110.0` | workflow | **Await sibling feed** (image digest + vuln DB) |
+| Trivy action | `aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25` (v0.36.0) | workflow | **Await sibling feed** (DB version + scan time) |
+| ZAP image | `ghcr.io/zaproxy/zaproxy:stable` | workflow | **Await sibling feed** (digest + run time; prefer digest pin) |
+| Staging agent image (ZAP job) | build `infraops-staging-agent:sec12` from `staging/Dockerfile.agent` | workflow | **Await sibling feed** (content digest) |
+| curl helper | `curlimages/curl:8.10.1` | workflow | **Await sibling feed** |
+| checkout / setup-python / upload-artifact | pinned SHAs in workflow | workflow | n/a |
+| CycloneDX SBOM | `docs/sec-12-cyclonedx-sbom.json` · digest in §1b/§1c | in-tree | tip blob |
+| Lockfile | `requirements-integrations.lock.txt` | in-tree | tip blob |
 
 ---
 
@@ -177,7 +224,8 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | `tests.test_sec_1012_hardening` | **OK** |
 | `scripts/sec_1012_contracts.py` | **PASS** |
 | SEC-15 register | No Crit/High (`deploy/sec15-findings-register.json`) |
-| Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; ZAP targets public `/health` (isolated RC) |
+| SEC-15 ML register | Proposed CI rows only; `operator_approved=[]` (AUD-R2-04) |
+| Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; ZAP targets public `/health` (isolated RC); pins §6b |
 | Live CF / pen-test | **Not executed** |
 
 ---
@@ -199,6 +247,7 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | Verdict | **SECURITY GO (Crit/High)** |
 | F-01 / F-02 / F-03 | **Closed** (F-02 fail-closed Verified) |
 | Live CF | Explicitly **Not verified** |
+| Operator residual acceptance | **PENDING** (AUD-R2-04) |
 | Library report | store `docs/pr19-independent-security-review.md` |
 
 ---
@@ -213,14 +262,17 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 - [ ] Split webhook hostname; Bearer≠admin; optional HMAC
 - [ ] WAF/rate limits; firewall deny direct :8090; `JARVIS_COOKIE_SECURE=1`
 - [ ] Audit retention; rotate offline — **never paste secrets**
+- [ ] Operator signs Medium residual acceptances (§6a) with rationale / owner / expiration
 
 ---
 
 ## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
 
 - [x] Crit/High SECURITY GO documented and **committed on #19** (in-tree at tip)
-- [ ] Tip CI scanners green or documented residuals
+- [x] AUD-R2-04 proposed vs operator-approved separation landed
+- [ ] Tip CI scanners green or documented residuals + AUD-R2-06 pins from sibling feeds
 - [ ] §10 CF checklist with operator evidence (Medium residual)
+- [ ] Operator-approved rows in §6a / `operator_approved[]`
 - [ ] Separate Final merge / NUC deploy GO
 
 ---
@@ -236,6 +288,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | 2026-12-13 ~14:30 CET | Tip → `06d51cb` (AUD-04 capacity embed); audited SHA bumped; Access/bind/staging digests unchanged; `sec_1012_contracts` PASS; Crit/High still **zero**; **GO holds** |
 | 2026-12-13 ~14:28 CET | Tip → `552bed1` (checksum/manifest digest rebind only); audited SHA bumped; Access/bind/staging unchanged; Crit/High still **zero**; **GO holds** |
 | 2026-12-13 ~14:29 CET | Evidence tip → actual HEAD `8e9f3c8` (AUD-04 docs + checksum); control digests identical to `552bed1`; Crit/High still **zero**; **GO holds** |
+| 2026-12-13 ~14:36 CET | **AUD-R2-04:** proposed vs operator-approved risk acceptance; agents cannot approve; Crit/High never waived; **AUD-R2-06** pinning stub (await sibling feeds); Crit/High **GO holds** |
 
 ---
 

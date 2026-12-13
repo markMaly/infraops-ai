@@ -1,32 +1,56 @@
 {
-  "schema": 1,
+  "schema": 2,
   "stream": "SEC-15",
   "pr": 19,
-  "note": "Explicit Medium/Low acceptances only. Critical/High must never appear here. No secret values.",
+  "note": "CI/software-gate register for Medium/Low residuals that must be explicitly recorded. Entries under accepted are PROPOSED by agents for the isolated-RC software gate only — NOT operator-approved production risk acceptance (AUD-R2-04). Agents must never approve residual risks for the operator. Critical/High must never appear here and must never be waived.",
+  "governance": {
+    "aud_r2_04": true,
+    "agents_may_approve_residuals": false,
+    "crit_high_waive_forbidden": true,
+    "operator_approval_required_fields": [
+      "id",
+      "severity",
+      "rationale",
+      "owner",
+      "expires_at",
+      "operator_identity",
+      "approved_at"
+    ]
+  },
   "accepted": [
     {
       "id": "SEC15-ML-001",
       "severity": "low",
       "title": "Auth audit log is tamper-evident (hash chain) not FIPS HSM-backed",
+      "acceptance_class": "proposed_ci_register",
+      "operator_approved": false,
       "rationale": "Isolated RC uses SHA-256 append-only chain with verify_chain; production HSM/WORM archive is an operator enrollment item outside this PR software gate.",
-      "accepted_by": "sec-13-15-e2e-ci",
-      "accepted_at": "2026-12-13"
+      "proposed_by": "sec-13-15-e2e-ci",
+      "proposed_at": "2026-12-13",
+      "accepted_by": "ci-register:proposed (operator approval pending — AUD-R2-04)"
     },
     {
       "id": "SEC15-ML-002",
       "severity": "medium",
       "title": "Cloudflare Zero Trust live config not mutated by CI",
+      "acceptance_class": "proposed_ci_register",
+      "operator_approved": false,
       "rationale": "SEC-06 requires docs/manual only unless explicitly approved; SEC-14 scenario 12 proves app-layer Origin/Host/Sec-Fetch-Site fail-closed for direct-origin bypass without live CF changes.",
-      "accepted_by": "sec-13-15-e2e-ci",
-      "accepted_at": "2026-12-13"
+      "proposed_by": "sec-13-15-e2e-ci",
+      "proposed_at": "2026-12-13",
+      "accepted_by": "ci-register:proposed (operator approval pending — AUD-R2-04)"
     },
     {
       "id": "SEC15-ML-003",
       "severity": "low",
       "title": "Multi-user RBAC beyond admin/viewer/machine roles not required for RC",
+      "acceptance_class": "proposed_ci_register",
+      "operator_approved": false,
       "rationale": "SEC-02/03 landed admin/viewer/machine RBAC. SEC-14 scenario 3 proves real viewer session cannot POST admin paths; forged role cookie and webhook bearer cannot escalate.",
-      "accepted_by": "sec-13-15-e2e-ci",
-      "accepted_at": "2026-12-13"
+      "proposed_by": "sec-13-15-e2e-ci",
+      "proposed_at": "2026-12-13",
+      "accepted_by": "ci-register:proposed (operator approval pending — AUD-R2-04)"
     }
-  ]
+  ],
+  "operator_approved": []
 }
