@@ -2,7 +2,9 @@
 
 **Branch:** `feature/jarvis-v239-autonomous-intelligence`  
 **Base:** frozen V2.38 HEAD `1def006` (`feature/jarvis-next-generation` / PR #19)  
-**PR:** stacked **draft** on #19 — do not cherry-pick into #19, do not merge, do not duplicate PRs.
+**PR:** **#23 only** (draft). Do not cherry-pick into #19. Do not merge. Do not duplicate PRs.
+
+V2.38 auto-deploy (`scripts/auto_deploy.py`) fetches **only** `origin/main`. It **must not pick this branch**. Keep this PR draft. Do not merge to `main` or `feature/jarvis-next-generation`.
 
 ## Distinct from V2.38 Exact
 

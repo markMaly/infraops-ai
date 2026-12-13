@@ -25,9 +25,14 @@ This document is the **contract**, not the extract. Dump-splitting the monolith 
 
 Admission, fencing, Emergency Stop, and Hybrid budget **stay** in their existing modules. Slices are not a second resolver.
 
+## Lane
+
+Work stays on draft **PR #23** (`feature/jarvis-v239-autonomous-intelligence`). Do not land this tree into #19. V2.38 auto-deploy must not pick this branch (it tracks `origin/main` only).
+
 ## Invariants
 
 - No new Exact image; `sha256:f98a2ed9…` is V2.38.  
 - pyproject stays `2.38.0` until an explicit V2.39 version PR.  
 - JI-01…15 façades remain non-functional until their own milestones.  
-- Flatten/generated agent still cannot `from resolver.` — do not make NUC depend on `runtime_slices` until a v239 upgrade embed exists (not this PR).
+- Flatten/generated agent still cannot `from resolver.` — do not make NUC depend on `runtime_slices` until a v239 upgrade embed exists (not this PR).  
+- `tick_orchestrator` lists slices 1–7 in `depends_on`; bodies still live in `runtime.py`.

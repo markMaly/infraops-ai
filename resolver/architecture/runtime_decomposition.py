@@ -17,6 +17,13 @@ V238_EXACT_IMAGE_ID = (
 V239_REBUILD_EXACT = False
 V239_PYPROJECT_MUST_REMAIN = "2.38.0"
 
+# Lane B only. V2.38 auto_deploy.py fetches origin/main — never this branch.
+V239_LANE_PR = 23
+V239_GIT_BRANCH = "feature/jarvis-v239-autonomous-intelligence"
+V239_MUST_NOT_MERGE_INTO = ("main", "feature/jarvis-next-generation")
+V238_AUTO_DEPLOY_FETCH_SPEC = "+refs/heads/main:refs/remotes/origin/main"
+V238_AUTO_DEPLOY_REV = "refs/remotes/origin/main^{commit}"
+
 # Product honesty: AUD-R6-07. Do not flip until behavior tests on the JI surface.
 JI_FUNCTIONAL_COUNT = 0
 JI_API_FACADES = ("JI-01", "JI-06", "JI-12", "JI-14", "JI-15")
@@ -42,6 +49,7 @@ class RuntimeSlice:
     symbols: tuple[str, ...]
     extract_order: int
     note: str
+    depends_on: tuple[str, ...] = ()
 
 
 # Order is the only authorized extract sequence. Do not dump-split in one PR.
@@ -98,6 +106,15 @@ RUNTIME_SLICES: tuple[RuntimeSlice, ...] = (
         symbols=("resolver_tick",),
         extract_order=8,
         note="Last. Do not relocate resolver_tick until slices 1–7 have owners.",
+        depends_on=(
+            "ingest",
+            "worker_health",
+            "ai_transport",
+            "service_tick",
+            "network_tick",
+            "maintenance_tick",
+            "docker_tick",
+        ),
     ),
 )
 
@@ -111,6 +128,13 @@ def slice_ids() -> tuple[str, ...]:
     return tuple(s.slice_id for s in RUNTIME_SLICES)
 
 
+def extract_predecessors(slice_id: str) -> tuple[str, ...]:
+    for spec in RUNTIME_SLICES:
+        if spec.slice_id == slice_id:
+            return spec.depends_on
+    raise KeyError(slice_id)
+
+
 def snapshot() -> dict[str, object]:
     return {
         "implementation": IMPLEMENTATION_MODULE,
@@ -120,11 +144,16 @@ def snapshot() -> dict[str, object]:
         "ji_functional_count": JI_FUNCTIONAL_COUNT,
         "ji_api_facades": list(JI_API_FACADES),
         "ji_advisory_panels": list(JI_ADVISORY_PANELS),
+        "lane_pr": V239_LANE_PR,
+        "git_branch": V239_GIT_BRANCH,
+        "auto_deploy_fetch_spec": V238_AUTO_DEPLOY_FETCH_SPEC,
+        "must_not_merge_into": list(V239_MUST_NOT_MERGE_INTO),
         "slices": [
             {
                 "slice_id": s.slice_id,
                 "symbols": list(s.symbols),
                 "extract_order": s.extract_order,
+                "depends_on": list(s.depends_on),
                 "note": s.note,
             }
             for s in RUNTIME_SLICES
