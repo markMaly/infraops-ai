@@ -1,7 +1,7 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
-**Status:** SEC-17 consolidator — **current Exact** `sha256:9c57eb69…` / agent `af9308d5…` @ `f3e4c9d` (invalidates `b9433d94…` @ `6247a75`). Historical rows remain audit trail. **Tip CI green ≠ Final GO.**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~18:46 CET  
+**Status:** SEC-17 consolidator — **current Exact** `sha256:f98a2ed9…` / agent `b838674e…` @ bind `9551a72` (invalidates `9c57eb69…`). Branch tip `6046363` harness-only — **no rebind**. **Tip CI green ≠ Final GO.**  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~18:58 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Audited evidence tip:** `b43f775ea03209812ea31adb57a0a0e935b9f4ae` (`b43f775`) · **Report tip:** see §1  
@@ -44,7 +44,7 @@
 | Class | Meaning |
 |-------|---------|
 | **Historical** | Prior Debian/OpenSSH image evidence (Crit/High OPEN). Superseded; retained for audit trail only. |
-| **Current exact-image** | Authoritative production-candidate image `sha256:9c57eb69084ca12c84ac46b147428afa612934ca0d4a2a2cb0c8fc646e5b3a76` @ tip `f3e4c9d`. Trivy Crit **0** High **0**. Prior `b9433d94…` / `5347626e…` / `0c319f78…` **INVALIDATED**. |
+| **Current exact-image** | Authoritative production-candidate image `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca` @ bind `9551a72` (tip `6046363` harness-only, **no rebind**). Trivy Crit **0** High **0**. Prior `9c57eb69…` **INVALIDATED**. |
 | **Software acceptance** | Code/CI/software gates (F-01…03, Access SSO software, tip CI, local DAST). Necessary, **not** production authorization. |
 | **Operator-only** | Live CF enroll, Medium/Low `operator_approved[]`, RC-05 human visual, merge/NUC/freeze lift. Agents cannot approve. |
 | **Production authorization** | Sole authoritative SECURITY release verdict in the next section. Tip CI green **≠** production ready. |
@@ -62,7 +62,7 @@
 | **Authoritative decision** | **NO-GO** |
 | Decision basis | Evidence matrix below (fail closed). Operator: RC-05 · live CF · 72h. Tip CI @ `6247a75` **not claimed**. |
 | Audited evidence tip | `f3e4c9d` (AUD-R6 Exact). Historical `6247a75`/`b9433d94…` and `b43f775`/`0c319f78…` **superseded**. |
-| Crit/High clear (exact-image Trivy) | **TRUE** — CRITICAL=**0** · HIGH=**0** on `sha256:9c57eb69…` (`docs/aud-r2-02-production-image-digest.json` @ `f3e4c9d`) |
+| Crit/High clear (exact-image Trivy) | **TRUE** — CRITICAL=**0** · HIGH=**0** on `sha256:f98a2ed9…` (`docs/aud-r2-02-production-image-digest.json` @ bind `9551a72`) |
 | Historical Crit/High | **Superseded** — Crit=1 High=52 @ `sha256:c48d94df…` (OpenSSH era); High=47 @ `sha256:8155fd1e…` (Debian B+C) — **not** current |
 | Crit/High waivers | **FORBIDDEN** (agents and operators) — clear is by fix + re-scan, not waiver |
 | Operator Medium/Low acceptance | **PENDING** — `operator_approved[]` empty (CI `accepted[]` = proposed only) |
