@@ -4,7 +4,7 @@
 **Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:35 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Audited HEAD:** `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`)  
+**Audited evidence baseline:** `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`) · **Report tip:** see §1  
 **Governance:** `docs/pr19-aud-r3-05-governance.md` (AUD-R3-05)  
 **Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **agents must not approve residual risks for the operator** · **never waive Crit/High**
 
@@ -45,7 +45,7 @@
 |-------|-------|
 | **Authoritative decision** | **NO-GO** |
 | Decision basis | Evidence matrix below (fail closed) |
-| Audited HEAD | `6227ae0` |
+| Audited evidence baseline | `6227ae0` (⊂ tip) |
 | Crit/High clear | **FALSE** — Trivy CRITICAL=1 (`CVE-2026-60002`) + HIGH=61 |
 | Crit/High waivers | **FORBIDDEN** (agents and operators) |
 | Operator Medium/Low acceptance | **PENDING** — `operator_approved[]` empty |
@@ -54,7 +54,7 @@
 
 ### Evidence matrix (derived status — fail closed)
 
-| Evidence | Result @ `6227ae0` | Blocks production GO? |
+| Evidence | Result @ tip (baseline `6227ae0` ⊂) | Blocks production GO? |
 |----------|--------------------|------------------------|
 | Trivy digest `docs/aud-r2-02-production-image-digest.json` | Present · CRITICAL=**1** · HIGH=**61** · image `sha256:2b8cfa8c…` | **YES** |
 | Findings register Crit/High | OPEN rows `AUD-R2-02-OS-CRIT-001`, `AUD-R2-02-OS-HIGH-001` | **YES** |
@@ -93,7 +93,8 @@
 
 | Field | Value |
 |-------|-------|
-| **Branch tip / audited HEAD** | `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`) |
+| **Branch tip / report tip** | `888aa40e9a9536ec8380196788fb059b65893f92` (`888aa40`) — AUD-R3-05 on tip |
+| **Audited evidence baseline** | `6227ae0` ⊂ tip (assignment HEAD; OS Crit OPEN unchanged) |
 | **Evidence tip (security controls)** | `e92507a` ⊂ tip — production-image rebind; OS Crit OPEN; library C/H/M = 0 |
 | **Report tip (this file on #19)** | Branch HEAD after AUD-R3-05 governance fold |
 | AUD-R2-02 image bind tip | `e92507a` / bind `1294f5a` — image Id `sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d` |
@@ -357,7 +358,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 ## 11. Remaining gates before production GO
 
 - [x] Software F-01/F-02/F-03 Crit/High Closed documented on #19
-- [x] Authoritative decision locked to evidence matrix → **NO-GO** @ `6227ae0` (AUD-R3-05)
+- [x] Authoritative decision locked to evidence matrix → **NO-GO** @ tip (baseline `6227ae0`; AUD-R3-05)
 - [x] Crit/High waiver path removed (agents + operators)
 - [x] Medium/Low proposed vs operator-approved separation retained; agents cannot approve
 - [x] Crit/High clear requires Trivy digest evidence (not register alone) — gate + docs

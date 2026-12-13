@@ -3,7 +3,7 @@
 **Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:35 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Audited HEAD:** `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`)  
+**Audited evidence baseline:** `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`) · tip carries this fold  
 **Constraints:** no new PR · no Crit/High waiver · agents never approve operator risks · production remains **NO-GO** until evidence supports otherwise
 
 **Canonical acceptance report (in-tree):** `docs/pr19-security-acceptance-report.md`  
@@ -22,7 +22,7 @@
 | Forbidden phrasing | Do not write “SECURITY GO”, “GO holds”, or “This document — SECURITY GO” anywhere while overall Crit/High clear is false. |
 | CI evaluator | `scripts/sec15_security_gates.py` always emits `authoritative_release_decision: "NO-GO"` and `release_authorized: false`. CI PASS ≠ production GO. |
 
-**Current authoritative decision @ `6227ae0`:** **NO-GO** (OS CRITICAL `CVE-2026-60002` + 61 OS HIGH open on production image Trivy evidence).
+**Current authoritative decision:** **NO-GO** (OS CRITICAL `CVE-2026-60002` + 61 OS HIGH open on production image Trivy evidence; baseline `6227ae0` ⊂ tip).
 
 ---
 
