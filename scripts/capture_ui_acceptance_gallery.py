@@ -271,6 +271,11 @@ def start_generated_app(source: str, port: int, label: str):
             "JARVIS_ADMIN_STATE_FILE": str(state),
             "JARVIS_ADMIN_SESSION_DB": str(sess),
             "JARVIS_COOKIE_SECURE": "0",
+            # Hermetic gallery: MFA covered by SEC unit/E2E; auth bucket default (40/60s)
+            # starves multi-viewport /auth/session probes before login (429 rate_limited).
+            "JARVIS_MFA_REQUIRED": "0",
+            "JARVIS_RATE_AUTH_MAX": os.environ.get("JARVIS_RATE_AUTH_MAX", "2000"),
+            "JARVIS_RATE_AUTH_WINDOW": os.environ.get("JARVIS_RATE_AUTH_WINDOW", "60"),
         }
     )
 
