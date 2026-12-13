@@ -106,7 +106,7 @@ class GrafanaWebhookGeneratedRuntimeE2E(unittest.TestCase):
         cls.executor_sha256 = hashlib.sha256(cls.executor_src.encode()).hexdigest()
         cls.evidence: dict = {
             "suite": "grafana-webhook-generated-runtime-e2e",
-            "tip_hint": "35d4efe",
+            "tip_hint": "ea8d229",
             "agent_sha256": cls.agent_sha256,
             "executor_sha256": cls.executor_sha256,
             "scenarios": {},
