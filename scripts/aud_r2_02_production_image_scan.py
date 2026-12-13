@@ -19,8 +19,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCKER = os.environ.get("DOCKER", "/usr/bin/docker")
-TRIVY = os.environ.get("TRIVY", "trivy")
+# Fixed binaries for subprocess argv — do not pass env-tainted paths (Semgrep).
+DOCKER = "/usr/bin/docker"
+TRIVY = "trivy"
+
+
+def _docker_bin() -> str:
+    override = os.environ.get("DOCKER")
+    if override and override not in ("/usr/bin/docker", "docker"):
+        raise SystemExit(f"docker_bin_not_allowlisted:{override!r}")
+    # Always return the constant (never env) so Semgrep sees untainted argv0.
+    return "/usr/bin/docker"
+
+
+def _trivy_bin() -> str:
+    override = os.environ.get("TRIVY")
+    if override and override not in ("trivy", "/usr/local/bin/trivy", "/usr/bin/trivy"):
+        raise SystemExit(f"trivy_bin_not_allowlisted:{override!r}")
+    # Always return the constant (never env) so Semgrep sees untainted argv0.
+    return "trivy"
 
 
 def _run(argv: list[str], *, timeout: int = 1200) -> subprocess.CompletedProcess[str]:
@@ -47,7 +64,7 @@ def build_image(work: Path, tip_short: str) -> tuple[str, str]:
         (ctx / name).chmod(0o644)
     iid = work / "runtime-image.id"
     tag = f"infraops-ai-agent:aud-r2-02-{tip_short}"
-    _run([DOCKER, "build", "--iidfile", str(iid), "-t", tag, str(ctx)], timeout=1800)
+    _run([_docker_bin(), "build", "--iidfile", str(iid), "-t", tag, str(ctx)], timeout=1800)
     image_id = iid.read_text(encoding="utf-8").strip()
     if not image_id.startswith("sha256:") or len(image_id) != 71:
         raise SystemExit(f"invalid_image_id:{image_id!r}")
@@ -55,12 +72,12 @@ def build_image(work: Path, tip_short: str) -> tuple[str, str]:
 
 
 def trivy_image(image_id: str, *extra: str, timeout: int = 900) -> None:
-    _run([TRIVY, "image", *extra, image_id], timeout=timeout)
+    _run([_trivy_bin(), "image", *extra, image_id], timeout=timeout)
 
 
 def smoke_nonroot(image_id: str) -> dict:
     common = [
-        DOCKER, "run", "--rm", "--network", "none", "--read-only",
+        _docker_bin(), "run", "--rm", "--network", "none", "--read-only",
         "--tmpfs", "/tmp:rw,mode=1777,size=16m",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--entrypoint", "python",
@@ -145,13 +162,13 @@ def write_bind(
     base_digest: str,
 ) -> Path:
     img = json.loads(
-        _run([DOCKER, "image", "inspect", image_id, "--format", "{{json .}}"]).stdout
+        _run([_docker_bin(), "image", "inspect", image_id, "--format", "{{json .}}"]).stdout
     )
     dockerfile = _managed_dockerfile().encode()
     lock = (ROOT / "requirements-integrations.lock.txt").read_bytes()
     app = (ROOT / "source" / "app.py").read_bytes()
     sbom_sha = hashlib.sha256(sbom_path.read_bytes()).hexdigest()
-    trivy_ver = _run([TRIVY, "--version"]).stdout.splitlines()[0]
+    trivy_ver = _run([_trivy_bin(), "--version"]).stdout.splitlines()[0]
     bind = {
         "audit": "AUD-R2-02",
         "timezone_note": "Europe/Bratislava",
@@ -279,7 +296,7 @@ def main() -> int:
             "docker.io/library/python:3.12-slim@"
             "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
         )
-        hist = _run([DOCKER, "image", "inspect", image_id, "--format", "{{json .}}"])
+        hist = _run([_docker_bin(), "image", "inspect", image_id, "--format", "{{json .}}"])
         # Prefer RepoDigests of the FROM image when available via build metadata later.
         _ = hist
 
@@ -292,9 +309,10 @@ def main() -> int:
             "--format", "json",
             "--output", str(vuln_json),
         )
+        # Use allowlisted trivy binary constant (not env-tainted argv).
         table = subprocess.run(
             [
-                TRIVY, "image", "--scanners", "vuln",
+                _trivy_bin(), "image", "--scanners", "vuln",
                 "--severity", "CRITICAL,HIGH,MEDIUM",
                 "--format", "table", image_id,
             ],

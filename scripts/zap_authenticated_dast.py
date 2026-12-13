@@ -40,11 +40,23 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PASSWORD = "AudR2DastCorrectHorse!!"
 ADMIN_TOKEN = "aud-r2-01-integration-admin-token-32"
 WEBHOOK_TOKEN = "aud-r2-01-grafana-webhook-token-32xx"
-# AUD-R2-06: never :stable/:weekly — pin version+digest (override via INFRAOPS_ZAP_IMAGE).
-ZAP_IMAGE = os.environ.get(
-    "INFRAOPS_ZAP_IMAGE",
-    "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab",
+# AUD-R2-06: never :stable/:weekly — pin version+digest.
+# Constant used for subprocess argv (avoid env-tainted argv for Semgrep).
+ZAP_IMAGE_PIN = (
+    "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab"
 )
+
+
+def _zap_image() -> str:
+    """Return digest-pinned ZAP image; reject mutable/unpinned overrides."""
+    override = os.environ.get("INFRAOPS_ZAP_IMAGE")
+    if override and override != ZAP_IMAGE_PIN:
+        raise SystemExit(f"zap_image_must_match_digest_pin:{override!r}")
+    return ZAP_IMAGE_PIN
+
+
+# Back-compat alias (constant — not env-tainted).
+ZAP_IMAGE = ZAP_IMAGE_PIN
 
 
 def _chain_v238() -> tuple[str, str]:
@@ -772,6 +784,8 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
     overlay.write_text(text, encoding="utf-8")
     overlay.chmod(0o666)
 
+    zap_image = _zap_image()
+    workdir = str(out.resolve())
     cmd = [
         "docker",
         "run",
@@ -781,10 +795,10 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         "--user",
         f"{os.getuid()}:{os.getgid()}",
         "-v",
-        f"{out.resolve()}:/zap/wrk:rw",
+        f"{workdir}:/zap/wrk:rw",
         "-e",
         "HOME=/zap/wrk",
-        ZAP_IMAGE,
+        zap_image,
         "zap.sh",
         "-cmd",
         "-autorun",
