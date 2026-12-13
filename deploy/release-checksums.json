@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "77421a2e40a316b9028df25a8252fb0fc75c5a38",
+  "commit": "ada27949c2f8fc8156c18068421dcae448676057",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-77421a2e40a3 77421a2e40a316b9028df25a8252fb0fc75c5a38 -m \"InfraOps AI RC 2.38 77421a2e40a316b9028df25a8252fb0fc75c5a38\""
+    "tag_instruction": "git tag -s rc-2.38-ada27949c2f8 ada27949c2f8fc8156c18068421dcae448676057 -m \"InfraOps AI RC 2.38 ada27949c2f8fc8156c18068421dcae448676057\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -172,7 +172,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "6ec2f8f2ce91eca16f493b7a4d0257f7d490aff69d5cf80d1dc2a8ae610f474d",
+      "sha256": "254a872d366a1270cbd7a6c74502327aabe428834da1a8579bedb36bed8d9c1d",
       "bytes": 2687
     },
     "deploy/install.sh": {
@@ -212,8 +212,8 @@
       "bytes": 20404
     },
     "scripts/production_preflight.py": {
-      "sha256": "ef38fb83c9b49e838f58ae546ffe1f60da70d681faf0a7a42bbf23abbb68b5eb",
-      "bytes": 19249
+      "sha256": "ea7e39d6652d2b731af74bee502f4023532cac8b4469a07612c3558f4843169a",
+      "bytes": 19851
     },
     "scripts/shadow_acceptance.py": {
       "sha256": "c7788c021647aa89d4d0b1ea5efeb53e0af3143c9b903d792928ba62818c0c7a",
@@ -232,7 +232,7 @@
       "bytes": 371
     }
   },
-  "package_sha256": "df2225066c0d289687be31376373c4007565752cc2c67ac84c948a784d5398bc",
+  "package_sha256": "d483c1f5d386c98c88f45af3fb7c34e6d28eaca2184fd2a22d2ae3eb0b612473",
   "dependencies": {
     "requirements_integrations": "0082d14ae3f413ad55fcdf176b1157ba1df15d5872b010c8881403a49ba9ee3e",
     "requirements_integrations_lock": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72"
