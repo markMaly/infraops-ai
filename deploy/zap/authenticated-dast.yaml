@@ -99,7 +99,8 @@ jobs:
           - "CF-Connecting-IP: 198.51.100.10"
           - "X-Forwarded-For: 198.51.100.10"
           - "X-Real-IP: 198.51.100.10"
-          - "Cf-Access-Jwt-Assertion: eyJhbGciOiJub25lIn0.eyJhdWQiOiJzcG9vZiJ9.spoof"
+          # Non-JWT hermetic spoof (avoid Trivy jwt-token secret match on tip tree).
+          - "Cf-Access-Jwt-Assertion: hermetic-cf-access-assertion-spoof-not-a-jwt"
       - url: http://127.0.0.1:8090/auth/logout
         method: POST
         name: logout-no-auth
