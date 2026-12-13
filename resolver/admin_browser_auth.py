@@ -684,23 +684,25 @@ def application_admin_authorized(
         if not csrf_header or not str(csrf_header).strip():
             audit("admin_csrf_header_missing")
             return False
-        # Same-origin protection when Origin/Host are supplied by the edge.
-        if origin_header or host_header:
-            site = (sec_fetch_site or "").strip().lower()
-            if site and site not in ("same-origin", "same-site", "none"):
-                audit("admin_fetch_site_rejected", site=site)
-                return False
-            if not origin_matches_host(
-                origin_header=origin_header,
-                host_header=host_header,
-                trusted_hosts=trusted_hosts,
-            ):
-                # Cloudflare Tunnel / mobile: allow when Sec-Fetch-Site is same-origin
-                # even if Host is the tunnel edge hostname mismatch is configured via
-                # trusted_hosts. Otherwise fail closed.
-                if site not in ("same-origin", "same-site"):
-                    audit("admin_origin_rejected")
-                    return False
+        # Fail closed: browser mutations must present Origin and Host.
+        # Cloudflare Tunnel / mobile: set JARVIS_TRUSTED_HOSTS to the public host.
+        if not origin_header or not str(origin_header).strip() or not host_header or not str(host_header).strip():
+            audit("admin_origin_or_host_missing")
+            return False
+        site = (sec_fetch_site or "").strip().lower()
+        if site and site not in ("same-origin", "same-site", "none"):
+            # "none" is allowed for some privacy modes; cross-site is not.
+            audit("admin_fetch_site_rejected", site=site)
+            return False
+        if not origin_matches_host(
+            origin_header=origin_header,
+            host_header=host_header,
+            trusted_hosts=trusted_hosts,
+        ):
+            # Sec-Fetch-Site alone is never sufficient — Origin must match Host /
+            # trusted hosts (closes prior fail-open residual).
+            audit("admin_origin_rejected")
+            return False
     row = validate_session(
         session_id,
         csrf=csrf_header if require_csrf else None,

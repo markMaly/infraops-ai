@@ -407,6 +407,7 @@ def record_token_usage(
     now: float | None = None,
     estimated: bool = True,
     status: str = "ok",
+    billable: bool = True,
 ) -> float:
     if type(prompt_tokens) is not int or prompt_tokens < 0 or prompt_tokens > 2_000_000:
         raise ValueError("invalid_prompt_tokens")
@@ -414,8 +415,12 @@ def record_token_usage(
         raise ValueError("invalid_completion_tokens")
     if status not in ("ok", "failed", "cancelled"):
         raise ValueError("invalid_usage_status")
-    # Local inference never consumes cloud USD budget.
-    rate = 0.0 if backend == "local" else _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
+    # Local inference never consumes cloud USD budget. When the runtime already
+    # reserved via ai_cost/reserve_cost, billable=False prevents double-counting.
+    if not billable or backend == "local":
+        rate = 0.0
+    else:
+        rate = _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
     cost = round((prompt_tokens + completion_tokens) * rate, 8)
     now = time.time() if now is None else now
     with closing(sqlite3.connect(database)) as db, db:
@@ -470,12 +475,31 @@ def record_provider_failure(
     return row
 
 
+def _ai_cost_spend(database: str, *, since: float) -> float:
+    """Include authoritative app ledger spend when present (unified budget view)."""
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            row = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
+            ).fetchone()
+            if not row:
+                return 0.0
+            value = db.execute(
+                "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                (since,),
+            ).fetchone()[0]
+        return float(value or 0.0)
+    except sqlite3.Error:
+        return 0.0
+
+
 def budget_dashboard(
     database: str,
     *,
     daily_limit: float = 1.0,
     monthly_limit: float = 10.0,
     now: float | None = None,
+    include_ai_cost_ledger: bool = True,
 ) -> HybridAiBudget:
     now = time.time() if now is None else now
     day_start = now - (now % 86400)
@@ -493,6 +517,9 @@ def budget_dashboard(
         ).fetchone()[0]
     daily = float(daily or 0.0)
     monthly = float(monthly or 0.0)
+    if include_ai_cost_ledger:
+        daily += _ai_cost_spend(database, since=day_start)
+        monthly += _ai_cost_spend(database, since=month_start)
     blocked = daily >= daily_limit or monthly >= monthly_limit
     return HybridAiBudget(
         daily_usd=float(daily_limit),
@@ -560,12 +587,17 @@ def run_hybrid_ai(
     daily_budget: float = 1.0,
     monthly_budget: float = 10.0,
     now: float | None = None,
+    cloud_usage_accounted_externally: bool = False,
 ) -> HybridAiEngineResult:
     """Execute one advisory Hybrid AI turn with safety invariants intact.
 
     BUG-FR-003: providers always receive the sanitized+compressed prompt.
     local_only never falls back to cloud. Cloud budget exhaustion does not
     block local inference. Usage is recorded even when caching is disabled.
+
+    When ``cloud_usage_accounted_externally`` is True (runtime ``reserve_cost``
+    already charged ``ai_cost``), cloud token rows are recorded with billable=False
+    so Hybrid and app ledgers do not double-count USD.
     """
     now = time.time() if now is None else now
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 100_000:
@@ -720,6 +752,7 @@ def run_hybrid_ai(
                     now=now,
                     estimated=True,
                     status="failed",
+                    billable=not (backend == "cloud" and cloud_usage_accounted_externally),
                 )
             continue
         validation = validate_structured_response(report if isinstance(report, str) else "", stage=stage)
@@ -753,6 +786,7 @@ def run_hybrid_ai(
                 now=now,
                 estimated=True,
                 status="ok",
+                billable=not (backend == "cloud" and cloud_usage_accounted_externally),
             )
             if cache_key:
                 cache_put(

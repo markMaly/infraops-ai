@@ -88,6 +88,9 @@ def hybrid_advisory_execute(
     local_configured: bool,
     cloud_configured: bool,
     session: str | None = None,
+    cloud_usage_accounted_externally: bool = False,
+    daily_budget: float | None = None,
+    monthly_budget: float | None = None,
 ) -> HybridAdvisoryOutcome:
     """Run Hybrid AI Engine once with typed failure diagnostics."""
     run = _load_run_hybrid_ai()
@@ -113,19 +116,25 @@ def hybrid_advisory_execute(
     local_wrapped = _wrap_provider_call(local_call)
     cloud_wrapped = _wrap_provider_call(cloud_call)
     try:
-        result = run(
-            prompt=prompt,
-            stage=stage,
-            mode=mode,
-            incident=incident or {},
-            database=database,
-            local_call=local_wrapped,
-            cloud_call=cloud_wrapped,
-            local_configured=local_configured,
-            cloud_configured=cloud_configured,
-            session=session,
-            use_cache=True,
-        )
+        run_kwargs: dict[str, Any] = {
+            "prompt": prompt,
+            "stage": stage,
+            "mode": mode,
+            "incident": incident or {},
+            "database": database,
+            "local_call": local_wrapped,
+            "cloud_call": cloud_wrapped,
+            "local_configured": local_configured,
+            "cloud_configured": cloud_configured,
+            "session": session,
+            "use_cache": True,
+            "cloud_usage_accounted_externally": cloud_usage_accounted_externally,
+        }
+        if daily_budget is not None:
+            run_kwargs["daily_budget"] = daily_budget
+        if monthly_budget is not None:
+            run_kwargs["monthly_budget"] = monthly_budget
+        result = run(**run_kwargs)
     except Exception as exc:  # noqa: BLE001 — convert to typed outcome
         _LOG.exception("hybrid_advisory_execute_failed")
         return HybridAdvisoryOutcome(
@@ -171,6 +180,9 @@ def hybrid_advisory_report(
     local_configured: bool,
     cloud_configured: bool,
     session: str | None = None,
+    cloud_usage_accounted_externally: bool = False,
+    daily_budget: float | None = None,
+    monthly_budget: float | None = None,
 ) -> str | None:
     """Compatibility wrapper: report text or None for legacy fallback paths."""
     outcome = hybrid_advisory_execute(
@@ -184,6 +196,9 @@ def hybrid_advisory_report(
         local_configured=local_configured,
         cloud_configured=cloud_configured,
         session=session,
+        cloud_usage_accounted_externally=cloud_usage_accounted_externally,
+        daily_budget=daily_budget,
+        monthly_budget=monthly_budget,
     )
     return outcome.report if outcome.ok else None
 

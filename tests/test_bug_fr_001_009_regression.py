@@ -167,6 +167,58 @@ class BugFr003SanitizedPromptPipeline(unittest.TestCase):
         self.assertIn("<redacted>", cleaned)
 
 
+class BugFr003BudgetNoDoubleCount(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.tmp.name) / "hybrid.db")
+        ensure_hybrid_ai_schema(self.db)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_external_cloud_ledger_not_double_billed(self):
+        from resolver.hybrid_ai_engine import budget_dashboard, record_token_usage, run_hybrid_ai
+
+        def cloud(prompt: str) -> str:
+            return "Diagnostika: evidence-only advisory summary without mutation authority."
+
+        result = run_hybrid_ai(
+            prompt="Diagnostika: cloud path with external reserve_cost already charged.",
+            mode="cloud_only",
+            cloud_call=cloud,
+            cloud_configured=True,
+            database=self.db,
+            use_cache=False,
+            cloud_usage_accounted_externally=True,
+        )
+        self.assertTrue(result.ok)
+        # Hybrid table may have a row, but USD must stay 0 when externally accounted.
+        import sqlite3
+
+        db = sqlite3.connect(self.db)
+        try:
+            usd = db.execute("SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(float(usd), 0.0)
+        # Authoritative ai_cost spend still contributes to unified dashboard.
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute(
+                "CREATE TABLE ai_cost (id TEXT PRIMARY KEY, ts REAL, session TEXT, kind TEXT, "
+                "model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)"
+            )
+            db.execute(
+                "INSERT INTO ai_cost VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("r1", 1_700_000_000.0, "s", "chat", "m", 1, 0, 1, 0.42, "measured"),
+            )
+            db.commit()
+        finally:
+            db.close()
+        dash = budget_dashboard(self.db, daily_limit=10.0, monthly_limit=100.0, now=1_700_000_050.0)
+        self.assertGreaterEqual(dash.daily_spent, 0.42)
+
+
 class BugFr004TypedFailures(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

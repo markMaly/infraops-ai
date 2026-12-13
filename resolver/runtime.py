@@ -707,6 +707,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			local_configured=local_ready,
 			cloud_configured=cloud_ready,
 			session=session,
+			# Runtime cloud() already reserves ai_cost — avoid hybrid double-count.
+			cloud_usage_accounted_externally=True,
 		)
 		hybrid_reason=None
 		hybrid_error_type=None

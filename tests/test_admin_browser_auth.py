@@ -102,6 +102,9 @@ class AdminBrowserAuthTests(unittest.TestCase):
                 cookie_header=f"{auth.COOKIE_NAME}={session['session_id']}; {auth.CSRF_COOKIE}={session['csrf']}",
                 csrf_header=session["csrf"],
                 method="POST",
+                origin_header="https://jarvis.example",
+                host_header="jarvis.example",
+                sec_fetch_site="same-origin",
             )
         )
         self.assertTrue(
@@ -127,6 +130,50 @@ class AdminBrowserAuthTests(unittest.TestCase):
                 ),
                 csrf_header=None,
                 method="POST",
+                origin_header="https://jarvis.example",
+                host_header="jarvis.example",
+            )
+        )
+
+    def test_mutation_requires_origin_and_matching_host(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        cookie = f"{auth.COOKIE_NAME}={session['session_id']}"
+        # Missing Origin/Host → fail closed.
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=session["csrf"],
+                method="POST",
+            )
+        )
+        # Sec-Fetch-Site alone cannot bypass Origin mismatch.
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=session["csrf"],
+                method="POST",
+                origin_header="https://evil.example",
+                host_header="jarvis.example",
+                sec_fetch_site="same-origin",
+            )
+        )
+        # Trusted tunnel host mapping still works.
+        self.assertTrue(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=session["csrf"],
+                method="POST",
+                origin_header="https://jarvis.example",
+                host_header="localhost:8080",
+                trusted_hosts=["jarvis.example"],
+                sec_fetch_site="same-origin",
             )
         )
 
