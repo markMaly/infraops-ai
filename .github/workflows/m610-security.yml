@@ -220,8 +220,10 @@ jobs:
           test -s docs/aud-r2-02-production-image-digest.json
           test -s security-evidence/sbom-production-image.json
           IMAGE_ID="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["id"])')"
+          # Use --flag=value form: a bare "false" is parsed as a second image target
+          # ("multiple targets cannot be specified") and breaks the library gate.
           trivy image --scanners vuln --pkg-types library \
-            --severity CRITICAL,HIGH,MEDIUM --exit-code 1 --ignore-unfixed false \
+            --severity CRITICAL,HIGH,MEDIUM --exit-code 1 --ignore-unfixed=false \
             --format table "$IMAGE_ID"
           python3 -B scripts/security_scan_repro.py --check-pins-only \
             | tee security-evidence/aud-r2-02-pins-check.json || true

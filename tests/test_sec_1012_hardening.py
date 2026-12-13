@@ -85,6 +85,10 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
         # AUD-R2-02 must not collide with SEC-12 requirements SBOM path.
         self.assertIn("docs/aud-r2-02-production-image-sbom.json", text)
+        # Library gate must use --flag=value so "false" is not a second image target.
+        prod = text.split("trivy-production-image:", 1)[1]
+        self.assertIn("--ignore-unfixed=false", prod)
+        self.assertNotIn("--ignore-unfixed false", prod)
 
     def test_aud_r2_02_image_sbom_artifacts_exist(self):
         sbom = ROOT / "docs" / "aud-r2-02-production-image-sbom.json"
