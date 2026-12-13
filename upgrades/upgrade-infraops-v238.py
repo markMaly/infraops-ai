@@ -80,6 +80,27 @@ def _self_shadowing_stdlib_imports(tree: ast.AST) -> set[str]:
     return shadowed
 
 
+def _source_offset(block: str, lineno: int, col_offset: int) -> int:
+    """Convert 1-based lineno + 0-based col into absolute string offset."""
+    if lineno < 1:
+        raise ValueError("lineno_must_be_1_based")
+    lines = block.splitlines(True)
+    if lineno > len(lines) + 1:
+        raise ValueError("lineno_out_of_range")
+    return sum(len(lines[i]) for i in range(lineno - 1)) + col_offset
+
+
+def _format_kept_from_import(module: str, keep: list[ast.alias]) -> str:
+    """Serialize remaining ``from <module> import …`` aliases (stable, source-like)."""
+    parts: list[str] = []
+    for alias in keep:
+        if alias.asname:
+            parts.append(f"{alias.name} as {alias.asname}")
+        else:
+            parts.append(alias.name)
+    return f"from {module} import " + ", ".join(parts)
+
+
 def _rewrite_stdlib_self_shadow_imports(block: str) -> str:
     """Keep stdlib modules bound under their module names after flatten.
 
@@ -93,6 +114,10 @@ def _rewrite_stdlib_self_shadow_imports(block: str) -> str:
     former class uses as ``datetime.datetime``. This is not a host-side alias
     and not a post-embed ``import datetime`` unshadow that would break the
     embedded module.
+
+    AUD-R5-01: apply span edits on the original source text. Do **not** round-trip
+    through ``ast.unparse`` — CPython 3.12.3 vs 3.12.16 change f-string quote
+    style under unparse and that alone flipped the release agent SHA in CI.
     """
     try:
         tree = ast.parse(block)
@@ -102,42 +127,70 @@ def _rewrite_stdlib_self_shadow_imports(block: str) -> str:
     if not shadowed:
         return block
 
-    class _Fix(ast.NodeTransformer):
-        def visit_ImportFrom(self, node: ast.ImportFrom):
-            self.generic_visit(node)
-            if not node.module or node.level != 0:
-                return node
-            short = node.module.rsplit(".", 1)[-1]
-            if short not in shadowed:
-                return node
-            keep: list[ast.alias] = []
-            hit = False
-            for alias in node.names:
-                if alias.name == short and alias.asname is None:
-                    hit = True
-                    continue
-                keep.append(alias)
-            if not hit:
-                return node
-            nodes: list[ast.AST] = [
-                ast.Import(names=[ast.alias(name=node.module, asname=None)])
-            ]
-            if keep:
-                nodes.append(ast.ImportFrom(module=node.module, names=keep, level=0))
-            return nodes
+    # Collect (start, end, replacement) on the original text; apply high→low.
+    # Pass 1: ImportFrom rewrites (record spans so Name edits skip those ranges).
+    edits: list[tuple[int, int, str]] = []
+    import_spans: list[tuple[int, int]] = []
 
-        def visit_Name(self, node: ast.Name):
-            if isinstance(node.ctx, ast.Load) and node.id in shadowed:
-                return ast.Attribute(
-                    value=ast.Name(id=node.id, ctx=ast.Load()),
-                    attr=node.id,
-                    ctx=node.ctx,
-                )
-            return node
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if not node.module or node.level != 0:
+            continue
+        short = node.module.rsplit(".", 1)[-1]
+        if short not in shadowed:
+            continue
+        keep: list[ast.alias] = []
+        hit = False
+        for alias in node.names:
+            if alias.name == short and alias.asname is None:
+                hit = True
+                continue
+            keep.append(alias)
+        if not hit:
+            continue
+        if getattr(node, "end_lineno", None) is None or node.end_col_offset is None:
+            # Incomplete location info — refuse unparse fallback (non-hermetic).
+            raise RuntimeError("flatten_self_shadow_missing_end_offsets")
+        start = _source_offset(block, node.lineno, node.col_offset)
+        end = _source_offset(block, node.end_lineno, node.end_col_offset)
+        indent = block[block.rfind("\n", 0, start) + 1 : start]
+        lines = [f"import {node.module}"]
+        if keep:
+            lines.append(_format_kept_from_import(node.module, keep))
+        replacement = ("\n" + indent).join(lines)
+        edits.append((start, end, replacement))
+        import_spans.append((start, end))
 
-    fixed = _Fix().visit(tree)
-    ast.fix_missing_locations(fixed)
-    return ast.unparse(fixed)
+    # Pass 2: qualify former class/name loads (datetime → datetime.datetime).
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in shadowed
+        ):
+            continue
+        if getattr(node, "end_lineno", None) is None or node.end_col_offset is None:
+            raise RuntimeError("flatten_name_missing_end_offsets")
+        start = _source_offset(block, node.lineno, node.col_offset)
+        end = _source_offset(block, node.end_lineno, node.end_col_offset)
+        if any(s <= start < e for s, e in import_spans):
+            continue
+        edits.append((start, end, f"{node.id}.{node.id}"))
+
+    if not edits:
+        return block
+
+    edits.sort(key=lambda row: row[0], reverse=True)
+    out = block
+    last_start = None
+    for start, end, repl in edits:
+        if last_start is not None and end > last_start:
+            # Overlapping edits — generator must stay deterministic/fail-closed.
+            raise RuntimeError("flatten_self_shadow_overlapping_edits")
+        out = out[:start] + repl + out[end:]
+        last_start = start
+    return out
 
 
 def flatten_module(block):
