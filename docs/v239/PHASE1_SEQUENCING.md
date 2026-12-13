@@ -39,4 +39,4 @@ Bodies move only in later sequenced PRs on this branch, one slice at a time, wit
 - Manifest / checksum / Exact rebind  
 - Replacing `runtime.py` with a second 3k-line module  
 - Merge to `main`  
-- **BUG-V238-PROD-001** MikroTik backup entrypoint, production systemd, or backup CLI (V2.38 follow-up from `main`)
+- **BUG-V238-PROD-001** / **V2.38.1 P0 hotfix** (dedicated branch from `main`): MikroTik backup entrypoint, production systemd, backup CLI, or any import-binds-HTTP production fix. Do **not** cherry-pick that hotfix into #23. Do **not** put V2.39 features on the V2.38.1 branch. **A-V239-07** stays a V2.39 design note only.

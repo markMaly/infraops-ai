@@ -141,6 +141,8 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
         self.assertIn("must not pick this branch", lane.lower())
         self.assertIn("#23", lane)
         self.assertIn("BUG-V238-PROD-001", lane)
+        self.assertIn("V2.38.1", lane)
+        self.assertIn("cherry-pick", lane.lower())
         self.assertFalse((ROOT / "deploy" / "systemd" / "infraops-mikrotik-backup.service").exists())
 
     def test_v238_auto_deploy_does_not_track_this_branch(self):

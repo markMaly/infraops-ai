@@ -181,7 +181,7 @@ Local `.coverage` / `coverage.xml`: **absent** in this checkout. Do not cite a l
 | **Presentation empty** | 41 LOC | Grow for **new** V2.39 routes; still embed |
 | **UI dual-source** | Mitigated by `build_ui.py` | Keep gate |
 | **Upgrade sprawl** | 18 versioned scripts; v238 **1458** LOC | New `upgrade-infraops-v239.py` after merge — **do not patch v238 RC** |
-| **BUG-V238-PROD-001** | Agent import vs HTTP process; MikroTik backup CLI/systemd | **Not this PR.** V2.38 follow-up from `main`. V2.39 note: A-V239-07 import-safe slices |
+| **BUG-V238-PROD-001** | Agent import vs HTTP process; MikroTik backup CLI/systemd | **Not this PR.** V2.38.1 P0 hotfix from `main`. A-V239-07 = design note on #23 only; no cherry-pick either way |
 
 V2.38 already **fixed** (do not re-open as V2.39 epics): BUG-FR-001…056, GET cascade no-target fail-closed, dead twins deleted, dual-budget DDL ban, privilege isolation, invent-refuse discovery.
 

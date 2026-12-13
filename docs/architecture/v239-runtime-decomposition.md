@@ -36,4 +36,4 @@ Work stays on draft **PR #23** (`feature/jarvis-v239-autonomous-intelligence`). 
 - JI-01…15 façades remain non-functional until their own milestones.  
 - Flatten/generated agent still cannot `from resolver.` — do not make NUC depend on `runtime_slices` until a v239 upgrade embed exists (not this PR).  
 - `tick_orchestrator` lists slices 1–7 in `depends_on`; bodies still live in `runtime.py`.  
-- Importing the agent module must not start HTTP (A-V239-07). **BUG-V238-PROD-001** backup systemd/CLI is not this branch.
+- Importing the agent module must not start HTTP (A-V239-07 **design note**). V2.38.1 P0 hotfix / BUG-V238-PROD-001 production fix is a separate branch from `main` — no cherry-pick into #23.

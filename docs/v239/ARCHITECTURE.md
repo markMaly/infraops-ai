@@ -48,7 +48,7 @@ The generated agent is a **process**: HTTP listen + workers. Flatten / seed `app
 
 V2.39 M1 already treats this as a contract: `resolver/runtime_slices/*` must not `import resolver.runtime` (flatten globals). Future extracts must stay **import-safe** — listen only from a dedicated agent entry, never from a CLI or systemd `ExecStart` that imports the agent.
 
-**BUG-V238-PROD-001** (MikroTik backup entrypoint / production systemd / backup CLI) is a **V2.38 follow-up from `main`**, not this PR. Do not land it here.
+**BUG-V238-PROD-001** / **V2.38.1 P0 hotfix** (dedicated branch from `main`): production systemd / backup CLI / import-binds-HTTP fix lives there. **Not this PR.** Do not cherry-pick the hotfix into #23. Do not put V2.39 features on the V2.38.1 branch. **A-V239-07** on this tree is the **design note only**.
 
 ---
 
@@ -193,4 +193,4 @@ V2.39: if a capability is **functional**, either the homepage/Incident Center **
 | A-V239-04 | `runtime.py` extract is Phase 7, after JI generated-runtime tests |
 | A-V239-05 | One V2.39 PR from post-merge V2.38 baseline; branch name `feature/jarvis-v239-autonomous-intelligence` |
 | A-V239-06 | Do not implement on PR #19 |
-| A-V239-07 | Agent HTTP is process-entry only; imports must not listen. BUG-V238-PROD-001 systemd/backup CLI stays on a V2.38 follow-up from `main`, not PR #23 |
+| A-V239-07 | Agent HTTP is process-entry only; imports must not listen (**design note on #23 only**). Production fix: V2.38.1 P0 hotfix branch from `main` — no cherry-pick either way |
