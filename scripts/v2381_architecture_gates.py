@@ -280,6 +280,32 @@ def check_remount_helpers() -> list[str]:
         errors.append("executor_main_missing_posix_acl_helper")
     if "system.posix_acl_access" not in executor_main:
         errors.append("executor_main_missing_posix_acl_xattr")
+    # FIX-113…117
+    if "unknown_divergent_fails_ci" not in loader:
+        errors.append("runtime_loader_missing_strict_collision_policy")
+    if "_REQUIRED_QUALIFIED_CONNECT" not in loader and "required_qualified_connect" not in loader:
+        errors.append("runtime_loader_missing_required_qualified_connect")
+    if "import_alias_conflict" not in loader or "cross_category" not in loader:
+        errors.append("runtime_loader_missing_import_cross_category_audit")
+    if "conditional_top_level" not in loader:
+        errors.append("runtime_loader_missing_conditional_top_level_audit")
+    if not (ROOT / "docs" / "v2381" / "namespace-collision-classifications.json").is_file():
+        errors.append("namespace_collision_classifications_missing")
+    for needle in (
+        "emergency_stop_or_quarantine",
+        "mutation-adapter-invoked",
+        "v2381_mock_mutation_dispatch",
+        "live_inventory_simulation",
+        "v2381_mock_integrations",
+    ):
+        if needle not in prod_e2e:
+            errors.append(f"prod_container_e2e_missing_fix115_117:{needle}")
+    if not (ROOT / "tests" / "test_v2381_remount_playwright.py").is_file():
+        errors.append("v2381_remount_playwright_missing")
+    if not (ROOT / "tests" / "test_v2381_live_inventory_sim.py").is_file():
+        errors.append("v2381_live_inventory_sim_missing")
+    if "test_v2381_remount_playwright" not in wf:
+        errors.append("ci_missing_v2381_remount_playwright_job")
     return errors
 
 

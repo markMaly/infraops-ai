@@ -1,0 +1,51 @@
+{
+  "version": "2.38.1",
+  "policy": "Every duplicate symbol must be classified. Unknown divergent collisions fail CI (FIX-113).",
+  "tip_shadow_functions": [
+    "_ingest",
+    "alert_evidence",
+    "device_rpc",
+    "healing_worker",
+    "incident_worker",
+    "incidents_list",
+    "km_context",
+    "locate_host"
+  ],
+  "reviewed_divergent_functions": {
+    "agent": [
+      "sanitize_mapping",
+      "sanitize_text"
+    ],
+    "executor": []
+  },
+  "reviewed_divergent_constants": {
+    "agent": [
+      "LOCAL_TZ",
+      "PROFILES",
+      "SHA256",
+      "_ARGON2_IMPORT_ERROR",
+      "_ID",
+      "_LOG"
+    ],
+    "executor": [
+      "SHA256"
+    ]
+  },
+  "reviewed_cross_category": {
+    "agent": [
+      "access_session_username"
+    ],
+    "executor": []
+  },
+  "reviewed_import_package_roots": [
+    "urllib"
+  ],
+  "notes": {
+    "sanitize_*": "Conditional tip refresh beside unconditional helpers in Grafana alert embed.",
+    "SHA256/_ID/_LOG": "Repeated hashlib/id/log tip embeds across upgrade chain slices.",
+    "PROFILES": "Distinct operator integration vs Wi-Fi profile maps (intentional last-wins).",
+    "LOCAL_TZ/_ARGON2_IMPORT_ERROR": "Conditional import/timezone tip residuals.",
+    "access_session_username": "Function plus later module-level alias assignment.",
+    "urllib": "Repeated import urllib.request/parse rebinds the same package root — not an alias conflict."
+  }
+}

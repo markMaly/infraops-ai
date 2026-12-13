@@ -242,11 +242,18 @@ class RuntimeNamespaceSafety(unittest.TestCase):
         self.assertNotIn("app", (AGENT_MODULE_NAME, EXECUTOR_MODULE_NAME))
         # FIX-110: both artifacts audited (functions/classes/constants/imports/globals).
         self.assertTrue(evidence.get("executor_symbols_analyzed"))
+        self.assertTrue(evidence.get("unknown_divergent_fails_ci"))
+        self.assertEqual(evidence.get("soft"), [])
+        self.assertEqual(len(evidence.get("qualified_connect") or []), 3)
         self.assertGreater(evidence["agent_audit"]["function_count"], 0)
         self.assertGreater(evidence["executor_audit"]["function_count"], 0)
         self.assertGreater(evidence["agent_audit"]["import_count"], 0)
         self.assertIn("multi_def_functions", evidence["executor_audit"])
         self.assertIn("mutable_globals", evidence["executor_audit"])
+        self.assertTrue(evidence.get("classifications"))
+        classes = {row.get("classification") for row in evidence["classifications"]}
+        self.assertIn("body_identical_reviewed", classes)
+        self.assertNotIn("unknown_divergent", classes)
 
 
 class RealHttpParitySmoke(unittest.TestCase):

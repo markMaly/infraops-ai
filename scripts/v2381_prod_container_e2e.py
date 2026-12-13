@@ -776,8 +776,44 @@ print(json.dumps(out))
             "ok": mon_status == 200 and mon_schema,
         }
 
-        # Grafana /health/inventory integration (schema + HTTP 200 when sources fresh).
-        inv = probes_auth.get("/health/inventory") or probes_valid.get("/health/inventory") or {}
+        # FIX-117: live mock Grafana/Prometheus/MikroTik collection (not seed-only).
+        with sqlite3.connect(str(db_ok)) as conn:
+            conn.execute("DELETE FROM infra_sync_v221")
+            conn.execute("DELETE FROM infra_inventory_v221")
+            conn.commit()
+        from scripts.v2381_mock_integrations import (
+            run_live_inventory_collection,
+            start_mock_stack,
+            stop_mock_stack,
+        )
+
+        mock_stack = start_mock_stack()
+        try:
+            live = run_live_inventory_collection(
+                database=str(db_ok),
+                grafana_url=mock_stack["grafana_url"],
+                prometheus_url=mock_stack["prometheus_url"],
+                mikrotik_url=mock_stack["mikrotik_url"],
+            )
+        finally:
+            stop_mock_stack(mock_stack)
+        report["checks"]["live_inventory_simulation"] = {
+            "detail": live,
+            "ok": bool(live.get("ok")),
+            "seed_only": False,
+        }
+        if not report["checks"]["live_inventory_simulation"]["ok"]:
+            return _fail("live_inventory_simulation_failed", AGENT_CTR)
+
+        # Re-probe /health/inventory after live sync.
+        try:
+            inv_probe = _http_probe(
+                {"Cf-Access-Jwt-Assertion": valid_token},
+                paths=("/health/inventory",),
+            )
+        except RuntimeError as exc:
+            return _fail(str(exc), AGENT_CTR)
+        inv = inv_probe.get("/health/inventory") or {}
         try:
             inv_payload = json.loads(inv.get("body_prefix") or "{}")
         except json.JSONDecodeError:
@@ -790,6 +826,7 @@ print(json.dumps(out))
             "schema_ok": inv_schema,
             "payload_status": inv_payload.get("status"),
             "grafana": grafana,
+            "live_collection": True,
             "ok": inv_status == 200 and inv_schema and grafana.get("status") == "ok",
         }
         if not report["checks"]["health_inventory_grafana"]["ok"]:
@@ -841,6 +878,9 @@ print(json.dumps(out))
                 # Allow unauthorized-peer connectability for peercred negative test.
                 "-e", f"INFRAOPS_EXECUTOR_SOCK_ACL_EXTRA_UIDS={UNAUTHORIZED_UID}",
                 "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
+                # FIX-115: mock mutation adapter — must never be invoked under E-Stop.
+                "-e", "INFRAOPS_EXECUTOR_DISPATCH_MODULE=resolver.bootstrap.v2381_mock_mutation_dispatch",
+                "-e", "INFRAOPS_MUTATION_INVOKE_MARKER=/data/mutation-adapter-invoked",
                 "-v", f"{dirs['data_ok']}:/data",
                 "-v", f"{dirs['sock']}:/run/infraops-executor",
                 args.image_tag,
@@ -855,6 +895,7 @@ print(json.dumps(out))
             "stderr": (exec_run.stderr or "")[-500:],
             "user": "0:0",
             "security_args": _SECURITY_ARGS,
+            "dispatch_module": "resolver.bootstrap.v2381_mock_mutation_dispatch",
         }
         if exec_run.returncode != 0:
             return _fail("executor_launch_failed", EXEC_CTR, AGENT_CTR)
@@ -903,38 +944,38 @@ print(json.dumps(out))
             rpc = _exec_py(container, rpc_code, timeout=30)
             return rpc.returncode, (rpc.stdout or "").strip()
 
-        # Authorized agent peer — mutation denied by E-Stop against mock infra.
+        # FIX-115: structured JSON denial with exact error code + successful transport.
+        mutation_marker = dirs["data_ok"] / "mutation-adapter-invoked"
+        if mutation_marker.exists():
+            mutation_marker.unlink()
         rc, rpc_body = _rpc_from(
             AGENT_CTR,
             {"_ui": "full_auto_service_start", "device": "fixture-mock"},
         )
-        denied = False
-        reason = None
         try:
             resp = json.loads(rpc_body)
-            reason = resp.get("error") or resp.get("reason") or resp.get("status")
-            blob = json.dumps(resp)
-            denied = (
-                "emergency_stop" in blob
-                or resp.get("error") == "emergency_stop_or_quarantine"
-                or resp.get("status") == "blocked"
-                or resp.get("reason") == "emergency_stop"
-            )
         except Exception:
-            denied = "emergency_stop" in rpc_body
+            resp = None
+        exact_denied = (
+            isinstance(resp, dict)
+            and resp == {"error": "emergency_stop_or_quarantine"}
+        )
+        adapter_invoked = mutation_marker.is_file()
         report["checks"]["executor_rpc_estop"] = {
             "returncode": rc,
             "response": rpc_body[:500],
-            "denied": denied,
-            "reason": reason,
+            "parsed": resp,
+            "exact_error": "emergency_stop_or_quarantine",
+            "denied": exact_denied,
+            "transport_ok": rc == 0 and isinstance(resp, dict),
+            "mutation_adapter_invoked": adapter_invoked,
             "client_uid": AGENT_UID,
             "executor_uid": 0,
             "mock_device": "fixture-mock",
-            # Denial must cite E-Stop — shadow-only / empty response is not acceptance.
-            "ok": rc == 0 and denied and reason is not None,
+            "ok": rc == 0 and exact_denied and not adapter_invoked,
         }
         if not report["checks"]["executor_rpc_estop"]["ok"]:
-            return _fail("executor_rpc_did_not_honor_estop", EXEC_CTR, AGENT_CTR)
+            return _fail("executor_rpc_estop_assertion_failed", EXEC_CTR, AGENT_CTR)
 
         # Unauthorized peer (nobody) — peercred reject (FIX-111).
         unauth = subprocess.run(
@@ -957,15 +998,16 @@ print(json.dumps(out))
             timeout=60,
         )
         unauth_body = (unauth.stdout or "").strip()
-        unauth_denied = False
         try:
-            unauth_denied = json.loads(unauth_body).get("error") == "peer_unauthorized"
+            unauth_resp = json.loads(unauth_body)
         except Exception:
-            unauth_denied = "peer_unauthorized" in unauth_body
+            unauth_resp = None
+        unauth_denied = unauth_resp == {"error": "peer_unauthorized"}
         report["checks"]["unauthorized_peer"] = {
             "uid": UNAUTHORIZED_UID,
             "returncode": unauth.returncode,
             "response": unauth_body[:300],
+            "parsed": unauth_resp,
             "stderr": (unauth.stderr or "")[-300:],
             "ok": unauth_denied,
         }
@@ -990,6 +1032,8 @@ print(json.dumps(out))
                 "-e", "INFRAOPS_AGENT_STOP_DATABASE=/data/history.db",
                 "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
                 "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
+                "-e", "INFRAOPS_EXECUTOR_DISPATCH_MODULE=resolver.bootstrap.v2381_mock_mutation_dispatch",
+                "-e", "INFRAOPS_MUTATION_INVOKE_MARKER=/data/mutation-adapter-invoked",
                 "-v", f"{dirs['data_ok']}:/data",
                 "-v", f"{dirs['sock']}:/run/infraops-executor",
                 args.image_tag,
@@ -1005,22 +1049,26 @@ print(json.dumps(out))
             if sock_host.exists():
                 break
             time.sleep(0.1)
+        if mutation_marker.exists():
+            mutation_marker.unlink()
         rc2, body2 = _rpc_from(
             AGENT_CTR,
             {"_ui": "full_auto_service_start", "device": "fixture-mock-restart"},
         )
-        restart_ok = False
         try:
             resp2 = json.loads(body2)
-            restart_ok = rc2 == 0 and (
-                "emergency_stop" in json.dumps(resp2)
-                or resp2.get("error") == "emergency_stop_or_quarantine"
-            )
         except Exception:
-            restart_ok = False
+            resp2 = None
+        restart_ok = (
+            rc2 == 0
+            and resp2 == {"error": "emergency_stop_or_quarantine"}
+            and not mutation_marker.is_file()
+        )
         report["checks"]["executor_restart_rpc"] = {
             "returncode": rc2,
             "response": body2[:400],
+            "parsed": resp2,
+            "mutation_adapter_invoked": mutation_marker.is_file(),
             "ok": restart_ok,
         }
         if not restart_ok:

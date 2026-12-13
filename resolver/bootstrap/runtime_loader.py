@@ -1,17 +1,15 @@
 """Load V2.38.1 generated runtime modules for package-native remount.
 
-Honest scope (FIX-102 / FIX-110):
+Honest scope (FIX-102 / FIX-110 / FIX-113 / FIX-114):
   This loader does **not** provide complete package-level module isolation.
   It loads the upgrade-chain flattened ``app.py`` / ``executor.py`` into
   **dedicated** ``sys.modules`` names so remount entrypoints can expose full
   JARVIS UI/API/workers/executor ops without placeholder facades.
 
-  Remaining top-level duplicates inside those flattened files are gated by
-  ``scripts/v2381_namespace_collision_gates.py`` +
-  ``assert_runtime_namespace_safety()``: incompatible multi-defs must be
-  remediated (or body-identical); intentional tip shadows are allowlisted.
-  Facades in ``agent_handler`` / ``executor_dispatch`` wrap these modules —
-  that is remount packaging, not a claim of full namespace isolation.
+  Every discovered duplicate symbol must be explicitly classified. Unknown
+  divergent collisions fail CI (not soft inventory). Import aliases,
+  cross-category collisions, mutable global replacements, and conditional
+  top-level definitions are audited in both artifacts.
 
 Importing this module is side-effect free. HTTP / propose.sock only start from
 ``agent_main`` / ``executor_main``. Exact ``f98a2ed9`` is never overwritten.
@@ -35,9 +33,12 @@ AGENT_MODULE_NAME = "infraops_v2381_agent_runtime"
 EXECUTOR_MODULE_NAME = "infraops_v2381_executor_runtime"
 _FORBIDDEN_MODULE_NAMES = frozenset({"app", "executor", "__main__", "agent", "dispatch"})
 
-# Incompatible owners that must not remain divergent multi-defs after v2381.
 _INCOMPATIBLE_AGENT = ("_connect", "_claim", "_env_int", "_finite", "normalize_mac")
-# Security-critical symbols: if duplicated within an artifact, bodies must match.
+_REQUIRED_QUALIFIED_CONNECT = (
+    "_operator_config_connect",
+    "_hybrid_ai_connect",
+    "_grafana_sync_connect",
+)
 _SECURITY_KICKOFF = (
     "assert_write_allowed",
     "require_write_authority",
@@ -51,6 +52,7 @@ _SECURITY_KICKOFF = (
     "unified_executor_stop_active",
     "should_auto_approve_repair",
 )
+# Explicitly reviewed tip-shadow allowlist (last-wins intentional).
 _CHAIN_TIP_SHADOWS = frozenset(
     {
         "_ingest",
@@ -63,6 +65,32 @@ _CHAIN_TIP_SHADOWS = frozenset(
         "locate_host",
     }
 )
+_CLASSIFICATION = (
+    "incompatible_resolved_absent",
+    "incompatible_divergent",
+    "security_identical",
+    "security_divergent",
+    "tip_shadow_reviewed",
+    "reviewed_divergent",
+    "body_identical_reviewed",
+    "unknown_divergent",
+    "cross_category",
+    "import_alias_conflict",
+    "import_package_rebind_reviewed",
+    "mutable_global_replacement",
+    "conditional_top_level",
+)
+_CLASSIFICATION_PATH = (
+    Path(__file__).resolve().parents[2] / "docs" / "v2381" / "namespace-collision-classifications.json"
+)
+
+
+def _load_collision_registry() -> dict:
+    import json
+
+    if not _CLASSIFICATION_PATH.is_file():
+        return {}
+    return json.loads(_CLASSIFICATION_PATH.read_text(encoding="utf-8"))
 
 
 def runtime_dir() -> Path:
@@ -100,7 +128,6 @@ def _load_module(name: str, file_path: Path) -> ModuleType:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"runtime_load_failed:{name}")
     mod = importlib.util.module_from_spec(spec)
-    # Register under the dedicated name only — never as app/executor.
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
@@ -151,55 +178,137 @@ def _semantic_body_hash(node: ast.AST) -> str:
     return hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
 
 
+def _name_from_target(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Name):
+        return target.id
+    return None
+
+
 def _audit_artifact(source: str, *, label: str) -> dict:
-    """Full top-level symbol audit for one flattened artifact (FIX-110)."""
+    """Full top-level symbol audit for one flattened artifact."""
     tree = ast.parse(source)
     functions: dict[str, list[ast.AST]] = {}
     classes: dict[str, list[ast.AST]] = {}
     constants: dict[str, list[ast.AST]] = {}
     mutable_globals: dict[str, list[ast.AST]] = {}
     imports: list[dict] = []
+    import_bound: dict[str, list[dict]] = {}
+    conditional_defs: list[dict] = []
 
-    for node in tree.body:
+    def _record_def(node: ast.AST, *, conditional: bool) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             functions.setdefault(node.name, []).append(node)
+            if conditional:
+                conditional_defs.append(
+                    {"kind": "function", "name": node.name, "lineno": getattr(node, "lineno", None)}
+                )
         elif isinstance(node, ast.ClassDef):
             classes.setdefault(node.name, []).append(node)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imports.append(
-                        {
-                            "kind": "import",
-                            "module": alias.name,
-                            "asname": alias.asname,
-                            "lineno": getattr(node, "lineno", None),
-                        }
-                    )
-            else:
-                imports.append(
-                    {
-                        "kind": "from",
-                        "module": node.module,
-                        "names": [a.name for a in node.names],
-                        "lineno": getattr(node, "lineno", None),
-                    }
+            if conditional:
+                conditional_defs.append(
+                    {"kind": "class", "name": node.name, "lineno": getattr(node, "lineno", None)}
                 )
         elif isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name):
-                    name = target.id
-                    # ALL_CAPS / dunder → constant; leading _CACHE-style mutables tracked.
-                    if name.isupper() or (name.startswith("__") and name.endswith("__")):
-                        constants.setdefault(name, []).append(node)
-                    else:
-                        mutable_globals.setdefault(name, []).append(node)
+                name = _name_from_target(target)
+                if not name:
+                    continue
+                if name.isupper() or (name.startswith("__") and name.endswith("__")):
+                    constants.setdefault(name, []).append(node)
+                else:
+                    mutable_globals.setdefault(name, []).append(node)
+                if conditional:
+                    conditional_defs.append(
+                        {"kind": "assign", "name": name, "lineno": getattr(node, "lineno", None)}
+                    )
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             name = node.target.id
             if name.isupper():
                 constants.setdefault(name, []).append(node)
             else:
                 mutable_globals.setdefault(name, []).append(node)
+            if conditional:
+                conditional_defs.append(
+                    {"kind": "annassign", "name": name, "lineno": getattr(node, "lineno", None)}
+                )
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            _record_import(node, conditional=conditional)
+
+    def _record_import(node: ast.AST, *, conditional: bool) -> None:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                row = {
+                    "kind": "import",
+                    "module": alias.name,
+                    "bound": bound,
+                    "asname": alias.asname,
+                    "lineno": getattr(node, "lineno", None),
+                    "conditional": conditional,
+                }
+                imports.append(row)
+                import_bound.setdefault(bound, []).append(row)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                row = {
+                    "kind": "from",
+                    "module": node.module,
+                    "name": alias.name,
+                    "bound": bound,
+                    "asname": alias.asname,
+                    "lineno": getattr(node, "lineno", None),
+                    "conditional": conditional,
+                }
+                imports.append(row)
+                import_bound.setdefault(bound, []).append(row)
+
+    def _walk_conditional(nodes: list[ast.AST]) -> None:
+        for node in nodes:
+            if isinstance(node, (ast.If, ast.Try)):
+                bodies = []
+                if isinstance(node, ast.If):
+                    bodies.extend(node.body)
+                    bodies.extend(node.orelse)
+                else:
+                    bodies.extend(node.body)
+                    for handler in node.handlers:
+                        bodies.extend(handler.body)
+                    bodies.extend(node.orelse)
+                    bodies.extend(node.finalbody)
+                for child in bodies:
+                    if isinstance(
+                        child,
+                        (
+                            ast.FunctionDef,
+                            ast.AsyncFunctionDef,
+                            ast.ClassDef,
+                            ast.Assign,
+                            ast.AnnAssign,
+                            ast.Import,
+                            ast.ImportFrom,
+                        ),
+                    ):
+                        _record_def(child, conditional=True)
+                    elif isinstance(child, (ast.If, ast.Try)):
+                        _walk_conditional([child])
+
+    for node in tree.body:
+        if isinstance(
+            node,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+                ast.Assign,
+                ast.AnnAssign,
+                ast.Import,
+                ast.ImportFrom,
+            ),
+        ):
+            _record_def(node, conditional=False)
+        elif isinstance(node, (ast.If, ast.Try)):
+            _walk_conditional([node])
 
     def _multi(bucket: dict[str, list[ast.AST]]) -> dict[str, int]:
         return {name: len(nodes) for name, nodes in sorted(bucket.items()) if len(nodes) > 1}
@@ -212,6 +321,8 @@ def _audit_artifact(source: str, *, label: str) -> dict:
         "mutable_globals": sorted(mutable_globals),
         "import_count": len(imports),
         "imports_sample": imports[:40],
+        "import_bound": {k: v for k, v in sorted(import_bound.items()) if len(v) > 1 or True},
+        "conditional_defs": conditional_defs,
         "function_count": sum(len(v) for v in functions.values()),
         "class_count": sum(len(v) for v in classes.values()),
         "constant_count": sum(len(v) for v in constants.values()),
@@ -225,27 +336,262 @@ def _audit_artifact(source: str, *, label: str) -> dict:
             "classes": classes,
             "constants": constants,
             "mutable_globals": mutable_globals,
+            "import_bound": import_bound,
         },
     }
 
 
-def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
-    """Audit agent + executor symbols; refuse unresolved incompatible collisions.
+def _classify_multi_defs(
+    *,
+    label: str,
+    source: str,
+    audit: dict,
+    errors: list[str],
+    classifications: list[dict],
+    registry: dict,
+) -> None:
+    """FIX-113: every duplicate must be classified; unknown divergent → hard fail."""
+    tip = set(registry.get("tip_shadow_functions") or list(_CHAIN_TIP_SHADOWS))
+    reviewed_fn = set((registry.get("reviewed_divergent_functions") or {}).get(label) or [])
+    reviewed_const = set((registry.get("reviewed_divergent_constants") or {}).get(label) or [])
+    for kind in ("functions", "classes", "constants", "mutable_globals"):
+        bucket: dict[str, list[ast.AST]] = audit["_buckets"][kind]
+        for name, copies in sorted(bucket.items()):
+            if len(copies) <= 1:
+                continue
+            sem = {_semantic_body_hash(n) for n in copies}
+            identical = len(sem) == 1
+            entry = {
+                "artifact": label,
+                "kind": kind,
+                "name": name,
+                "count": len(copies),
+                "body_identical": identical,
+            }
+            if label == "agent" and name in _INCOMPATIBLE_AGENT:
+                if identical:
+                    entry["classification"] = "incompatible_body_identical_unresolved"
+                    classifications.append(entry)
+                else:
+                    entry["classification"] = "incompatible_divergent"
+                    classifications.append(entry)
+                    errors.append(f"incompatible_divergent:{label}:{name}:count={len(copies)}")
+                continue
+            if name in _SECURITY_KICKOFF:
+                if identical:
+                    entry["classification"] = "security_identical"
+                    classifications.append(entry)
+                else:
+                    entry["classification"] = "security_divergent"
+                    classifications.append(entry)
+                    errors.append(f"security_divergent:{label}:{name}")
+                continue
+            if label == "agent" and name in tip and kind == "functions":
+                entry["classification"] = "tip_shadow_reviewed"
+                classifications.append(entry)
+                continue
+            if identical:
+                entry["classification"] = "body_identical_reviewed"
+                classifications.append(entry)
+                continue
+            if kind == "functions" and name in reviewed_fn:
+                entry["classification"] = "reviewed_divergent"
+                classifications.append(entry)
+                continue
+            if kind == "constants" and name in reviewed_const:
+                entry["classification"] = "reviewed_divergent"
+                classifications.append(entry)
+                continue
+            entry["classification"] = "unknown_divergent"
+            classifications.append(entry)
+            errors.append(f"unknown_divergent:{label}:{kind}:{name}:count={len(copies)}")
 
-    Covers functions, classes, constants, imports, and mutable globals in both
-    artifacts (FIX-110). Does **not** claim complete module isolation.
+
+def _audit_imports_and_cross_category(
+    *,
+    label: str,
+    audit: dict,
+    errors: list[str],
+    classifications: list[dict],
+    registry: dict,
+) -> None:
+    """FIX-114: import aliases, cross-category, mutable replacements, conditionals."""
+    buckets = audit["_buckets"]
+    funcs = set(buckets["functions"])
+    classes = set(buckets["classes"])
+    constants = set(buckets["constants"])
+    mutables = set(buckets["mutable_globals"])
+    import_bound: dict[str, list[dict]] = buckets["import_bound"]
+    package_roots = set(registry.get("reviewed_import_package_roots") or ["urllib"])
+    reviewed_cross = set((registry.get("reviewed_cross_category") or {}).get(label) or [])
+    tip = set(registry.get("tip_shadow_functions") or list(_CHAIN_TIP_SHADOWS))
+    reviewed_fn = set((registry.get("reviewed_divergent_functions") or {}).get(label) or [])
+    reviewed_const = set((registry.get("reviewed_divergent_constants") or {}).get(label) or [])
+
+    for bound, rows in sorted(import_bound.items()):
+        # Explicit as-alias conflicts only, or distinct top-level packages.
+        modules = []
+        for row in rows:
+            mod = row.get("module") or ""
+            if row.get("kind") == "import":
+                modules.append(str(mod).split(".")[0])
+            else:
+                # from X import Y [as Z] — bound is Y/Z, conflict if same bound from different sources
+                modules.append(f"{mod}:{row.get('name')}")
+        uniq = set(modules)
+        if len(rows) > 1 and len(uniq) > 1:
+            roots = {m.split(":")[0].split(".")[0] for m in uniq}
+            if len(roots) == 1 and next(iter(roots)) in package_roots and all(
+                row.get("kind") == "import" and not row.get("asname") for row in rows
+            ):
+                classifications.append(
+                    {
+                        "artifact": label,
+                        "kind": "import",
+                        "name": bound,
+                        "count": len(rows),
+                        "classification": "import_package_rebind_reviewed",
+                    }
+                )
+            else:
+                # from-import rebinds of the same name (e.g. urlsplit) are identical origins OK;
+                # only fail when sources differ.
+                from_names = {
+                    (row.get("module"), row.get("name"), row.get("asname"))
+                    for row in rows
+                    if row.get("kind") == "from"
+                }
+                import_aliases = [row for row in rows if row.get("asname")]
+                if import_aliases or (from_names and len(from_names) > 1):
+                    classifications.append(
+                        {
+                            "artifact": label,
+                            "kind": "import",
+                            "name": bound,
+                            "count": len(rows),
+                            "classification": "import_alias_conflict",
+                        }
+                    )
+                    errors.append(f"import_alias_conflict:{label}:{bound}")
+
+        # Import binding colliding with a defined function/class (not stdlib re-imports).
+        if bound in funcs or bound in classes:
+            classifications.append(
+                {
+                    "artifact": label,
+                    "kind": "import_cross_def",
+                    "name": bound,
+                    "classification": "import_alias_conflict",
+                }
+            )
+            errors.append(f"import_cross_def_collision:{label}:{bound}")
+
+    # Cross-category: function+class is always hard; function+mutable may be reviewed.
+    for name in sorted(
+        (funcs & classes)
+        | (funcs & constants)
+        | (classes & constants)
+        | (funcs & mutables)
+        | (classes & mutables)
+    ):
+        cats = []
+        if name in funcs:
+            cats.append("functions")
+        if name in classes:
+            cats.append("classes")
+        if name in constants:
+            cats.append("constants")
+        if name in mutables and name not in constants:
+            cats.append("mutable_globals")
+        if len(cats) < 2:
+            continue
+        entry = {
+            "artifact": label,
+            "kind": "cross_category",
+            "name": name,
+            "categories": cats,
+        }
+        if name in reviewed_cross:
+            entry["classification"] = "reviewed_divergent"
+            classifications.append(entry)
+            continue
+        entry["classification"] = "cross_category"
+        classifications.append(entry)
+        errors.append(f"cross_category_collision:{label}:{name}:{'+'.join(cats)}")
+
+    for name, copies in sorted(buckets["mutable_globals"].items()):
+        if len(copies) <= 1:
+            continue
+        sem = {_semantic_body_hash(n) for n in copies}
+        if len(sem) > 1:
+            classifications.append(
+                {
+                    "artifact": label,
+                    "kind": "mutable_globals",
+                    "name": name,
+                    "count": len(copies),
+                    "classification": "mutable_global_replacement",
+                }
+            )
+            errors.append(f"mutable_global_replacement:{label}:{name}:count={len(copies)}")
+
+    seen_cond = {(row["kind"], row["name"]) for row in audit.get("conditional_defs") or []}
+    for kind_name, name in sorted(seen_cond):
+        classifications.append(
+            {
+                "artifact": label,
+                "kind": "conditional_top_level",
+                "name": name,
+                "def_kind": kind_name,
+                "classification": "conditional_top_level",
+            }
+        )
+        bucket_key = {
+            "function": "functions",
+            "class": "classes",
+            "assign": "mutable_globals",
+            "annassign": "mutable_globals",
+        }.get(kind_name)
+        if not bucket_key:
+            continue
+        if name in tip or name in reviewed_fn or name in reviewed_const:
+            continue
+        copies = buckets.get(bucket_key, {}).get(name) or []
+        if len(copies) > 1:
+            sem = {_semantic_body_hash(n) for n in copies}
+            if len(sem) > 1:
+                errors.append(f"conditional_top_level_divergent:{label}:{name}")
+
+
+def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
+    """Audit agent + executor; classify every collision; refuse unknown divergents.
+
+    FIX-113/114: all three qualified DB connectors required; import/cross-category/
+    mutable/conditional collisions audited in both artifacts.
     """
     path = directory or ensure_runtime_materialized()
+    registry = _load_collision_registry()
+    if not registry:
+        raise RuntimeError("namespace_collision_classifications_missing")
     agent_src = (path / "app.py").read_text(encoding="utf-8")
     exec_src = (path / "executor.py").read_text(encoding="utf-8")
     agent_audit = _audit_artifact(agent_src, label="agent")
     exec_audit = _audit_artifact(exec_src, label="executor")
     errors: list[str] = []
+    classifications: list[dict] = []
 
     agent_funcs: dict[str, list[ast.AST]] = agent_audit["_buckets"]["functions"]
-    exec_funcs: dict[str, list[ast.AST]] = exec_audit["_buckets"]["functions"]
 
-    # Agent incompatible multi-defs must be body-identical or remediated.
+    # FIX-113: require ALL three qualified connectors.
+    qualified = [n for n in _REQUIRED_QUALIFIED_CONNECT if n in agent_funcs]
+    missing_qualified = [n for n in _REQUIRED_QUALIFIED_CONNECT if n not in agent_funcs]
+    if missing_qualified:
+        errors.append("connect_qualification_incomplete:" + ",".join(missing_qualified))
+    if len(qualified) != 3:
+        errors.append(f"connect_qualification_count:{len(qualified)}")
+    if len(agent_funcs.get("_connect") or []) > 1:
+        errors.append("connect_still_multi_def")
+
     for name in _INCOMPATIBLE_AGENT:
         copies = agent_funcs.get(name) or []
         if len(copies) > 1:
@@ -253,46 +599,38 @@ def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
             if len(hashes) > 1:
                 errors.append(f"incompatible_divergent:agent:{name}:count={len(copies)}")
 
-    # Connect qualification required for remount parity.
-    qualified = [
-        n
-        for n in ("_operator_config_connect", "_hybrid_ai_connect", "_grafana_sync_connect")
-        if n in agent_funcs
-    ]
-    if len(agent_funcs.get("_connect") or []) > 1:
-        errors.append("connect_still_multi_def")
-    if not qualified:
-        errors.append("connect_qualification_missing")
+    _classify_multi_defs(
+        label="agent",
+        source=agent_src,
+        audit=agent_audit,
+        errors=errors,
+        classifications=classifications,
+        registry=registry,
+    )
+    _classify_multi_defs(
+        label="executor",
+        source=exec_src,
+        audit=exec_audit,
+        errors=errors,
+        classifications=classifications,
+        registry=registry,
+    )
+    _audit_imports_and_cross_category(
+        label="agent",
+        audit=agent_audit,
+        errors=errors,
+        classifications=classifications,
+        registry=registry,
+    )
+    _audit_imports_and_cross_category(
+        label="executor",
+        audit=exec_audit,
+        errors=errors,
+        classifications=classifications,
+        registry=registry,
+    )
 
-    # Security kickoff: duplicated defs in either artifact must be body-identical.
-    for name in _SECURITY_KICKOFF:
-        for label, src, bucket in (
-            ("agent", agent_src, agent_funcs),
-            ("executor", exec_src, exec_funcs),
-        ):
-            copies = bucket.get(name) or []
-            if len(copies) > 1:
-                hashes = {_semantic_body_hash(n) for n in copies}
-                if len(hashes) > 1:
-                    errors.append(f"security_divergent:{label}:{name}")
-
-    # Inventory remaining multi-defs (coverage). Incompatible/security already hard-gated.
-    # Tip-shadow allowlist and body-identical refreshes are recorded, not auto-passed as
-    # "resolved incompatible" — only _INCOMPATIBLE_AGENT / _SECURITY_KICKOFF gate pass/fail.
-    soft: list[str] = []
-    for label, audit in (("agent", agent_audit), ("executor", exec_audit)):
-        for kind in ("functions", "classes", "constants", "mutable_globals"):
-            for name, count in (audit.get(f"multi_def_{kind}") or {}).items():
-                if label == "agent" and name in _INCOMPATIBLE_AGENT:
-                    continue
-                if name in _SECURITY_KICKOFF:
-                    continue
-                if label == "agent" and name in _CHAIN_TIP_SHADOWS:
-                    soft.append(f"tip_shadow_multi_def:{label}:{kind}:{name}:count={count}")
-                else:
-                    soft.append(f"multi_def_inventory:{label}:{kind}:{name}:count={count}")
-
-    # Loader hygiene: dedicated names only; short names must stay unloaded.
+    # Loader hygiene.
     for forbidden in _FORBIDDEN_MODULE_NAMES:
         mod = sys.modules.get(forbidden)
         if mod is not None and getattr(mod, "__file__", None):
@@ -303,9 +641,40 @@ def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
     if AGENT_MODULE_NAME == EXECUTOR_MODULE_NAME:
         errors.append("agent_executor_share_module_name")
 
-    # Strip internal AST buckets from returned evidence.
+    # Deduplicate errors while preserving order.
+    deduped: list[str] = []
+    seen_err: set[str] = set()
+    for err in errors:
+        if err not in seen_err:
+            seen_err.add(err)
+            deduped.append(err)
+    errors = deduped
+
     def _public(audit: dict) -> dict:
-        return {k: v for k, v in audit.items() if k != "_buckets"}
+        out = {k: v for k, v in audit.items() if k != "_buckets"}
+        # Shrink import_bound in public evidence.
+        bound = out.get("import_bound") or {}
+        out["import_bound_conflicts"] = {
+            k: v for k, v in bound.items() if isinstance(v, list) and len(v) > 1
+        }
+        out.pop("import_bound", None)
+        return out
+
+    # Ensure every multi-def was classified (no silent soft inventory).
+    expected_multi = 0
+    for audit in (agent_audit, exec_audit):
+        for kind in ("functions", "classes", "constants", "mutable_globals"):
+            expected_multi += len(audit.get(f"multi_def_{kind}") or {})
+    classified_multi = sum(
+        1
+        for row in classifications
+        if row.get("kind") in ("functions", "classes", "constants", "mutable_globals")
+        and int(row.get("count") or 0) > 1
+    )
+    if classified_multi < expected_multi:
+        errors.append(
+            f"unclassified_multi_defs:expected={expected_multi}:classified={classified_multi}"
+        )
 
     evidence = {
         "kind": "v2381_runtime_namespace_safety",
@@ -315,12 +684,18 @@ def assert_runtime_namespace_safety(directory: Path | None = None) -> dict:
         "executor_module": EXECUTOR_MODULE_NAME,
         "runtime_dir": str(path),
         "qualified_connect": qualified,
+        "required_qualified_connect": list(_REQUIRED_QUALIFIED_CONNECT),
         "incompatible_tracked": list(_INCOMPATIBLE_AGENT),
         "security_kickoff_tracked": list(_SECURITY_KICKOFF),
+        "tip_shadows_reviewed": sorted(registry.get("tip_shadow_functions") or _CHAIN_TIP_SHADOWS),
+        "classification_registry": str(_CLASSIFICATION_PATH.relative_to(Path(__file__).resolve().parents[2])),
+        "classifications": classifications,
+        "classification_policy": list(_CLASSIFICATION),
         "agent_audit": _public(agent_audit),
         "executor_audit": _public(exec_audit),
         "executor_symbols_analyzed": True,
-        "soft": soft,
+        "unknown_divergent_fails_ci": True,
+        "soft": [],  # FIX-113: no soft-only inventory for unknown collisions
         "errors": errors,
         "ok": not errors,
     }

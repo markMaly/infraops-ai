@@ -131,8 +131,18 @@ def check_generated(agent: str, executor: str, audit: dict) -> tuple[list[str], 
         for n in ("_operator_config_connect", "_hybrid_ai_connect", "_grafana_sync_connect")
         if n in agent_defs
     ]
+    required_qualified = (
+        "_operator_config_connect",
+        "_hybrid_ai_connect",
+        "_grafana_sync_connect",
+    )
     if not qualified:
         errors.append("connect_qualification_missing_in_generated_agent")
+    missing_q = [n for n in required_qualified if n not in agent_defs]
+    if missing_q:
+        errors.append("connect_qualification_incomplete:" + ",".join(missing_q))
+    if len(qualified) != 3:
+        errors.append(f"connect_qualification_count:{len(qualified)}")
     if len(agent_defs.get("_connect") or []) > 1:
         errors.append("connect_still_multi_def_after_qualification")
     if len(agent_defs.get("_connect") or []) == 0 and not qualified:
