@@ -12,6 +12,9 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "ui"
 
+# When set (e.g. populated gallery scenarios), GET handlers prefer this map.
+ACTIVE_FIXTURES: dict | None = None
+
 FIXTURES = {
     "/health": {"status": "ok", "version": "2.38"},
     "/auth/session": {
@@ -553,6 +556,9 @@ class Handler(BaseHTTPRequestHandler):
             session = (qs.get("session") or ["legacy"])[0] or "legacy"
             rows = CHAT_HISTORY.get(session, [])
             return self._send(200, json.dumps(rows).encode(), "application/json")
+        # Populated gallery scenarios (ACTIVE_FIXTURES) win; else UX-FIX grafana_unavailable overlay.
+        if ACTIVE_FIXTURES is not None and path in ACTIVE_FIXTURES:
+            return self._send(200, json.dumps(ACTIVE_FIXTURES[path]).encode(), "application/json")
         if scenario == "grafana_unavailable" and path in GRAFANA_UNAVAILABLE:
             return self._send(200, json.dumps(GRAFANA_UNAVAILABLE[path]).encode(), "application/json")
         if path in FIXTURES:
@@ -563,6 +569,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length)
         path = urlparse(self.path).path
+        fixtures = ACTIVE_FIXTURES if ACTIVE_FIXTURES is not None else FIXTURES
         if path == "/auth/login":
             body = {
                 "ok": True,
@@ -620,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                 "evidence_authority": "server",
             }
             return self._send(200, json.dumps(answer).encode(), "application/json")
-        if path in FIXTURES or path in {
+        if path in fixtures or path in {
             "/decision",
             "/device-decision",
             "/resolver-local-test",
@@ -628,6 +635,12 @@ class Handler(BaseHTTPRequestHandler):
         }:
             return self._send(200, json.dumps({"status": "ok"}).encode(), "application/json")
         return self._send(404, b'{"error":"not_found"}', "application/json")
+
+
+def set_active_fixtures(fixtures: dict | None) -> None:
+    """Swap fixture map for gallery scenarios (None restores defaults)."""
+    global ACTIVE_FIXTURES
+    ACTIVE_FIXTURES = fixtures
 
 
 def start_mock_server(host: str = "127.0.0.1", port: int = 0) -> tuple[ThreadingHTTPServer, str]:

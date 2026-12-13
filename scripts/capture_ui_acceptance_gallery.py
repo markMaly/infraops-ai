@@ -12,10 +12,11 @@ Outputs under INFRAOPS_UI_GALLERY (default: ./artifacts/pr19-ui-acceptance-galle
 Honesty contract:
   - Playwright green / PNG gallery is baseline evidence, not operator visual acceptance.
   - auth_proof + login-gate fail-closed must stay hard (BUG-FR-050/051).
-  - After PIC redesign lands, future acceptance captures must target the locked
-    Personal Intelligence Center look (homepage + Incident Center), not the
-    rejected multi-panel dashboard. Operator-locked mockups live in the project
-    store under media/ux-direction/.
+  - Populated lane (UX-FIX-05/09/10): labeled SYNTHETIC scenarios via ui_mock_server —
+    not empty-only backends; Grafana unavailable ≠ healthy / invented zeros.
+  - Target locked PIC look (media/ux-direction homepage + Incident Center), not the
+    rejected multi-panel dashboard. Operator rejected empty gallery @4345dbc.
+  - RC-05 stays REOPENED until operator accepts live UI.
 
 Auth/collectors/runtime defects are owned by the residual sibling — this job only
 bootstraps a local admin password so Playwright can exercise authenticated pages.
@@ -41,10 +42,34 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO / "scripts"))
+
+from ui_gallery_scenarios import (  # noqa: E402
+    HEALTHY_FALSE_POSITIVES,
+    POPULATED_ROUTES,
+    POPULATED_VIEWPORTS,
+    SCENARIO_NAMES,
+    apply_scenario,
+)
+from ui_mock_server import FIXTURES, set_active_fixtures, start_mock_server  # noqa: E402
+
 OUT = Path(os.environ.get("INFRAOPS_UI_GALLERY", str(REPO / "artifacts" / "pr19-ui-acceptance-gallery")))
 MAIN_REF = os.environ.get("INFRAOPS_UI_MAIN_REF", "origin/main")
 GALLERY_PASSWORD = os.environ.get("INFRAOPS_UI_GALLERY_PASSWORD", "Rc05GalleryPassw0rd!")
 ADMIN_USER = os.environ.get("JARVIS_ADMIN_USERNAME", "admin")
+# Set INFRAOPS_UI_GALLERY_SKIP_POPULATED=1 to run generated-app lane only.
+SKIP_POPULATED = os.environ.get("INFRAOPS_UI_GALLERY_SKIP_POPULATED", "").strip() in (
+    "1",
+    "true",
+    "yes",
+)
+# Set INFRAOPS_UI_GALLERY_POPULATED_ONLY=1 to skip generated-app lane (local/PIC sync).
+POPULATED_ONLY = os.environ.get("INFRAOPS_UI_GALLERY_POPULATED_ONLY", "").strip() in (
+    "1",
+    "true",
+    "yes",
+)
 
 # Cover phone → ultrawide (RC-05: 390–1920).
 VIEWPORTS = {
@@ -740,13 +765,186 @@ def _unexpected(findings: dict) -> dict:
     return {"failed_requests": failed, "console_errors": console}
 
 
-def main() -> None:
-    _ensure_openai_fixture()
-    main_app, tip_app, provenance = generate_v238_apps()
+def _assert_grafana_unavailable_honesty(
+    page, scenario: str, vp: str, route: str = "home", findings: dict | None = None
+) -> None:
+    """UX-FIX-05/09: Grafana unavailable must not render as healthy / invented zeros.
 
+    Hard-fail on false-healthy copy on home/incidents. Marker gaps recorded for PIC follow-up
+    (RC-05 stays REOPENED; gallery ≠ acceptance).
+    """
+    if scenario != "grafana_unavailable":
+        return
+    text = (page.inner_text("body") or "").lower()
+    for bad in HEALTHY_FALSE_POSITIVES:
+        if bad in text:
+            raise RuntimeError(
+                f"grafana_unavailable honesty fail ({vp}/{route}): page contains false-healthy {bad!r}"
+            )
+    if route not in ("home", "incidents"):
+        return
+    markers = ("nedostup", "unavailable", "neznám", "unknown", "grafana", "all-clear", "viditeľ")
+    if not any(m in text for m in markers) and findings is not None:
+        findings.setdefault("honesty_gaps", []).append(
+            {
+                "scenario": scenario,
+                "viewport": vp,
+                "route": route,
+                "gap": "missing_unavailable_markers",
+                "note": "PIC UX-FIX-09 should surface Grafana unavailable explicitly on home/incidents",
+            }
+        )
+
+
+def _assert_populated_not_empty(
+    page, scenario: str, route: str, vp: str, findings: dict | None = None
+) -> None:
+    """Fail closed if critical populated scenarios render near-empty shells."""
+    if scenario not in ("active", "remediating", "healthy", "verified") or route not in (
+        "home",
+        "incidents",
+    ):
+        return
+    text = (page.inner_text("body") or "").strip()
+    if len(text) < 40:
+        raise RuntimeError(
+            f"populated empty-only fail ({scenario}/{vp}/{route}): body text too short ({len(text)})"
+        )
+    if scenario == "active" and route == "incidents":
+        low = text.lower()
+        if (
+            "technitium" not in low
+            and "dns" not in low
+            and "kritick" not in low
+            and "critical" not in low
+            and "incident" not in low
+            and findings is not None
+        ):
+            findings.setdefault("honesty_gaps", []).append(
+                {
+                    "scenario": scenario,
+                    "viewport": vp,
+                    "route": route,
+                    "gap": "active_incidents_not_visible",
+                    "note": "PIC UX-FIX-05 should render populated incident cards from fixtures",
+                }
+            )
+
+
+def capture_populated(out_root: Path) -> dict:
+    """UX-FIX-10: tip UI against labeled SYNTHETIC scenarios (not empty backends).
+
+    Serves tip `ui/` via ui_mock_server with scenario overlays. Not visual acceptance.
+    """
+    findings: dict = {
+        "label": "populated",
+        "data": "SYNTHETIC labeled scenarios via ui_mock_server + tip ui/ (UX-FIX-05/09/10)",
+        "rc05": "REOPENED — populated gallery ≠ operator visual acceptance",
+        "rejected_prior": "operator rejected empty gallery artifact 16671302423 @4345dbc",
+        "scenarios": {},
+        "honesty": {"grafana_unavailable_not_healthy": True},
+    }
+    server = None
+    try:
+        server, base = start_mock_server(port=0)
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            for scenario in SCENARIO_NAMES:
+                set_active_fixtures(apply_scenario(FIXTURES, scenario))
+                scen_root = out_root / scenario
+                scen_meta: dict = {"pages": [], "viewports": {}}
+                for vp_name, vp in POPULATED_VIEWPORTS.items():
+                    dest = scen_root / vp_name
+                    dest.mkdir(parents=True, exist_ok=True)
+                    context = browser.new_context(
+                        viewport={"width": vp["width"], "height": vp["height"]},
+                        is_mobile=vp["is_mobile"],
+                        has_touch=vp["has_touch"],
+                        color_scheme="dark",
+                        base_url=base,
+                    )
+                    page = context.new_page()
+                    # Mock /auth/session is already authenticated — still hit login POST for cookies.
+                    page.goto(f"{base}/", wait_until="domcontentloaded")
+                    page.wait_for_timeout(500)
+                    try:
+                        page.evaluate(
+                            """async () => {
+                              try {
+                                await fetch('/auth/login', {
+                                  method: 'POST',
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({user: 'admin', password: 'x'}),
+                                  credentials: 'same-origin'
+                                });
+                              } catch (_e) {}
+                              if (typeof ensureSession === 'function') await ensureSession();
+                              if (typeof bootAuthenticated === 'function') await bootAuthenticated();
+                              if (typeof hideLogin === 'function') hideLogin();
+                            }"""
+                        )
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(600)
+                    for route in POPULATED_ROUTES:
+                        if scenario == "topology" and route not in ("topology", "home"):
+                            continue
+                        if scenario == "ai" and route not in ("jarvis", "home"):
+                            continue
+                        page.goto(f"{base}/#{route}", wait_until="domcontentloaded")
+                        page.wait_for_timeout(900)
+                        try:
+                            page.evaluate(
+                                f"() => {{ if (typeof navigate==='function') navigate({route!r}); }}"
+                            )
+                            page.wait_for_timeout(700)
+                        except Exception:
+                            pass
+                        _assert_grafana_unavailable_honesty(
+                            page, scenario, vp_name, route, findings
+                        )
+                        _assert_populated_not_empty(page, scenario, route, vp_name, findings)
+                        path = dest / f"{route}.png"
+                        page.screenshot(path=str(path), full_page=True)
+                        scen_meta["pages"].append(str(path.relative_to(OUT)))
+                    scen_meta["viewports"][vp_name] = True
+                    context.close()
+                findings["scenarios"][scenario] = scen_meta
+            browser.close()
+    finally:
+        set_active_fixtures(None)
+        if server is not None:
+            server.shutdown()
+    return findings
+
+
+def main() -> None:
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
+
+    if POPULATED_ONLY:
+        populated = capture_populated(OUT / "populated")
+        report = {
+            "data_label": "POPULATED_ONLY — SYNTHETIC scenarios (not generated-app lane)",
+            "tip": tip_sha(),
+            "populated": populated,
+            "provenance": {"mock_server": True, "populated_only": True},
+            "ux_fix_05_09_10": "populated SYNTHETIC scenarios + grafana_unavailable honesty; RC-05 REOPENED",
+            "notes": [
+                "POPULATED_ONLY mode — CI full job still runs generated + populated",
+                "Operator rejected empty gallery @4345dbc — RC-05 stays open",
+            ],
+        }
+        (OUT / "manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        pop_pngs = list((OUT / "populated").rglob("*.png"))
+        print(f"populated-only gallery={OUT} tip={report['tip']} pngs={len(pop_pngs)}")
+        if len(pop_pngs) < 40:
+            raise SystemExit(f"expected >=40 populated screenshots, got {len(pop_pngs)}")
+        return
+
+    _ensure_openai_fixture()
+    main_app, tip_app, provenance = generate_v238_apps()
 
     # Sequential boots — Host allowlist is fixed to :8090.
     proc = None
@@ -766,6 +964,9 @@ def main() -> None:
             "main": _assert_authenticated_pngs(OUT / "main", "main"),
             "pr19": _assert_authenticated_pngs(OUT / "pr19", "pr19"),
         }
+        populated = None
+        if not SKIP_POPULATED:
+            populated = capture_populated(OUT / "populated")
         report = {
             "data_label": "REAL generated V2.38 — isolated staging-class (not mock-only)",
             "tip": tip_sha(),
@@ -776,8 +977,10 @@ def main() -> None:
             "main": main_findings,
             "pr19": pr_findings,
             "auth_proof": auth_proof,
+            "populated": populated,
             "unexpected": {"main": _unexpected(main_findings), "pr19": _unexpected(pr_findings)},
             "bug_fr_050_051": "mitigated — login asserted; PNG uniqueness enforced; GET 403 remapped post-login",
+            "ux_fix_05_09_10": "populated SYNTHETIC scenarios + grafana_unavailable honesty; RC-05 REOPENED",
             "notes": [
                 "Apps built via supported upgrade chain → upgrade-infraops-v238.py (embedded HTML)",
                 "INFRAOPS_STAGING=1 + hermetic temp dirs — no NUC / physical writes",
@@ -785,6 +988,8 @@ def main() -> None:
                 "login-gate captured before gallery admin bootstrap login",
                 "Post-login GET 401/403 remapped to [] so SPA does not reopen login (topology/WAN)",
                 "BUG-FR-050/051: fail if home≡login-gate or required route digests collide",
+                "populated/: labeled SYNTHETIC scenarios (not empty-only); Grafana unavailable ≠ healthy",
+                "Operator rejected empty gallery @4345dbc artifact 16671302423 — RC-05 stays open",
             ],
         }
         (OUT / "manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -798,6 +1003,13 @@ def main() -> None:
             "api_guard_remaps",
             len(pr_findings.get("api_guard_remaps") or []),
         )
+        if populated:
+            pop_pngs = list((OUT / "populated").rglob("*.png"))
+            print(f"populated scenarios={len(populated.get('scenarios') or {})} pngs={len(pop_pngs)}")
+            if len(pop_pngs) < 40:
+                raise SystemExit(f"expected >=40 populated screenshots, got {len(pop_pngs)}")
+            if "grafana_unavailable" not in (populated.get("scenarios") or {}):
+                raise SystemExit("missing grafana_unavailable populated scenario")
         if len(pngs) < 80:
             raise SystemExit(f"expected >=80 screenshots, got {len(pngs)}")
         if not report["auth_proof"]["pr19"]["viewports"]:
