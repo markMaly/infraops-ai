@@ -8,7 +8,9 @@ Do **not** run `python -c 'import app; app.daily_backup()'`. Frozen V2.38 Exact
 
 Supported CLI: `scripts/mikrotik_daily_backup.py`. It does not import `app`,
 does not start HTTP or workers, and writes only `/data/daily-backups/<device>/*.rsc`
-plus an optional `audit` row.
+plus an optional `audit` row. Device SSH is Paramiko inside the container
+(Exact has no `/usr/bin/ssh`). `INFRAOPS_MIKROTIK_BACKUP_DEVICES` from the host
+env file is passed with `docker exec -e`.
 
 This does **not** rebuild, rebind, or docker-build Exact. Host git checkout of
 this commit is enough; the wrapper pipes the script into the running container.

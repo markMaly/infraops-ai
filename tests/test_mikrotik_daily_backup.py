@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,11 +44,10 @@ class FakeSSH:
         self.calls: list[list[str]] = []
         self.delay = delay
 
-    def __call__(self, argv: list[str], timeout: float):
-        self.calls.append(argv)
+    def __call__(self, ip: str, command: str, timeout: float):
+        self.calls.append((ip, command, timeout))
         if self.delay:
-            raise subprocess.TimeoutExpired(argv, timeout)
-        ip = argv[-2].split("@", 1)[1]
+            raise subprocess.TimeoutExpired(command, timeout)
         if ip in self.payloads:
             return self.payloads[ip]
         return SimpleNamespace(returncode=0, stdout=EXPORT, stderr="")
@@ -72,7 +72,7 @@ class MikrotikDailyBackupTests(unittest.TestCase):
             self.devices,
             backup_root=self.backup,
             database=self.db,
-            run_ssh=ssh,
+            fetch=ssh,
         )
         self.assertEqual(code, BACKUP.EXIT_OK)
         self.assertEqual(len(results), 3)
@@ -85,7 +85,7 @@ class MikrotikDailyBackupTests(unittest.TestCase):
             self.assertEqual(path.read_text(), EXPORT)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
             self.assertEqual(row["sha256"], __import__("hashlib").sha256(path.read_bytes()).hexdigest())
-            self.assertEqual(ssh.calls[results.index(row)][-1], "/export terse")
+            self.assertEqual(ssh.calls[results.index(row)][1], "/export terse")
         with sqlite3.connect(self.db) as db:
             op, payload = db.execute("select operation, result from audit").fetchone()
         self.assertEqual(op, "scheduled_backup")
@@ -103,7 +103,7 @@ class MikrotikDailyBackupTests(unittest.TestCase):
             self.devices,
             backup_root=self.backup,
             database=self.db,
-            run_ssh=ssh,
+            fetch=ssh,
         )
         self.assertEqual(code, BACKUP.EXIT_PARTIAL)
         statuses = {row["device"]: row["status"] for row in results}
@@ -116,14 +116,14 @@ class MikrotikDailyBackupTests(unittest.TestCase):
         results, code = BACKUP.run_backup(
             {"CCR2004-Core": "192.168.7.1"},
             backup_root=self.backup,
-            run_ssh=ssh,
+            fetch=ssh,
         )
         self.assertEqual(code, BACKUP.EXIT_PARTIAL)
         self.assertEqual(results[0]["status"], "error")
         self.assertEqual(list(self.backup.rglob("*.rsc")), [])
 
     def test_empty_device_map_exit_2(self):
-        results, code = BACKUP.run_backup({}, backup_root=self.backup, run_ssh=FakeSSH())
+        results, code = BACKUP.run_backup({}, backup_root=self.backup, fetch=FakeSSH())
         self.assertEqual(code, BACKUP.EXIT_EMPTY)
         self.assertEqual(results, [])
 
@@ -133,14 +133,14 @@ class MikrotikDailyBackupTests(unittest.TestCase):
         def mono():
             return clock["t"]
 
-        def slow(argv, timeout):
+        def slow(ip, command, timeout):
             clock["t"] += 10
             return SimpleNamespace(returncode=0, stdout=EXPORT, stderr="")
 
         results, code = BACKUP.run_backup(
             self.devices,
             backup_root=self.backup,
-            run_ssh=slow,
+            fetch=slow,
             deadline_seconds=5,
             per_device_timeout=45,
             monotonic=mono,
@@ -153,7 +153,7 @@ class MikrotikDailyBackupTests(unittest.TestCase):
         results, code = BACKUP.run_backup(
             {"CCR2004-Core": "192.168.7.1"},
             backup_root=self.backup,
-            run_ssh=FakeSSH(delay=True),
+            fetch=FakeSSH(delay=True),
         )
         self.assertEqual(code, BACKUP.EXIT_PARTIAL)
         self.assertTrue(results[0]["error"].startswith("timeout:"))
@@ -289,6 +289,8 @@ class MikrotikDailyBackupTests(unittest.TestCase):
             self.assertIn("run_mikrotik_daily_backup.sh", cmd)
             self.assertNotIn("import app", cmd)
         self.assertIn("docker exec -i", wrapper)
+        self.assertIn("INFRAOPS_MIKROTIK_BACKUP_DEVICES", wrapper)
+        self.assertNotIn("/usr/bin/ssh", wrapper)
         self.assertNotIn("import app", wrapper)
 
     def test_install_dry_run_and_apply_to_staging_dir(self):
@@ -317,6 +319,88 @@ class MikrotikDailyBackupTests(unittest.TestCase):
         exec_lines = [line for line in override.splitlines() if line.startswith("ExecStart=") and line != "ExecStart="]
         self.assertEqual(len(exec_lines), 1)
         self.assertNotIn("import app", exec_lines[0])
+
+    def test_openssh_binary_rejected(self):
+        with self.assertRaises(BACKUP.ConfigError):
+            BACKUP.run_backup(
+                {"CCR2004-Core": "192.168.7.1"},
+                backup_root=self.backup,
+                ssh_bin="/usr/bin/ssh",
+            )
+
+    def test_default_transport_is_paramiko(self):
+        ident = self.root / "id_ed25519"
+        hosts = self.root / "known_hosts"
+        ident.write_text("placeholder-key\n", encoding="utf-8")
+        hosts.write_text("192.168.7.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake\n", encoding="utf-8")
+        captured: dict = {}
+
+        class Key:
+            @staticmethod
+            def from_private_key(stream):
+                stream.read()
+                return "key"
+
+        class Chan:
+            def recv_exit_status(self):
+                return 0
+
+        class Stream:
+            channel = Chan()
+
+            def __init__(self, data: bytes):
+                self._data = data
+
+            def read(self):
+                return self._data
+
+        class Client:
+            def load_host_keys(self, path):
+                captured["hosts"] = path
+
+            def set_missing_host_key_policy(self, policy):
+                captured["policy"] = policy.__class__.__name__
+
+            def connect(self, **kwargs):
+                captured["connect"] = kwargs
+
+            def get_transport(self):
+                return SimpleNamespace(is_authenticated=lambda: True)
+
+            def exec_command(self, command, timeout=None):
+                captured["command"] = command
+                captured["timeout"] = timeout
+                return SimpleNamespace(close=lambda: None), Stream(EXPORT.encode()), Stream(b"")
+
+            def close(self):
+                captured["closed"] = True
+
+        class Reject:
+            pass
+
+        fake = SimpleNamespace(
+            Ed25519Key=Key,
+            RSAKey=Key,
+            ECDSAKey=Key,
+            SSHClient=Client,
+            RejectPolicy=Reject,
+            SSHException=Exception,
+        )
+        with mock.patch.dict(sys.modules, {"paramiko": fake}):
+            results, code = BACKUP.run_backup(
+                {"CCR2004-Core": "192.168.7.1"},
+                backup_root=self.backup,
+                identity=str(ident),
+                known_hosts=str(hosts),
+            )
+        self.assertEqual(code, BACKUP.EXIT_OK, results)
+        self.assertEqual(captured["command"], "/export terse")
+        self.assertEqual(captured["policy"], "Reject")
+        self.assertFalse(captured["connect"]["allow_agent"])
+        self.assertFalse(captured["connect"]["look_for_keys"])
+        self.assertTrue(captured["closed"])
+        written = self.backup / "CCR2004-Core" / results[0]["file"]
+        self.assertEqual(written.read_text(encoding="utf-8"), EXPORT)
 
     def test_wrapper_script_syntax(self):
         proc = subprocess.run(["/bin/bash", "-n", str(WRAPPER)], capture_output=True, text=True, timeout=8)
