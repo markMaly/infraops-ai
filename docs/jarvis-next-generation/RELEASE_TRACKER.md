@@ -4,8 +4,8 @@
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
 **AUD-RC-19 consolidator:** Project store `docs/pr19-aud-rc-remediation-report.md` — BUG-FR + AUD-RC + UX-FIX + UX-19 + JI SHA/evidence ledger  
-**Tip (HEAD):** bind `8d87c4d` / content `1dbb281` — **tip CI still open**; do **not** claim green from stale `689edc4`
-**AUD-RC software:** 01…03/06/07 PASS @ FIX-23 E2E 12/12; 04…05/08…18 residual; 12…14 PIC; 19 store ledger refreshed  
+**Tip (HEAD):** measure `7e2f89d` — **tip CI still open**; do **not** claim green from stale `689edc4`
+**AUD-RC software:** 01…18 landed (hermetic); 19 final gate feed `docs/pr19-final-architecture-aud-rc-gate.md` (store) — architecture **PASS**; production **NO-GO**  
 **Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` must share content tip with `deploy/manifest.json` (`release_artifacts.py --write --update-manifest`)  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
