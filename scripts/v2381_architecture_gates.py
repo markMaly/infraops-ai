@@ -127,30 +127,71 @@ def check_connect_collision_remediated() -> list[str]:
 
 
 def check_namespace_audit_consumed() -> list[str]:
-    """If audit JSON is present, require P0 connect remediation landed in source packages."""
-    candidates = [
-        Path("/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/v2381/namespace-audit.json"),
-        ROOT / "docs" / "v2381" / "namespace-audit.json",
-    ]
-    for path in candidates:
-        if not path.is_file():
-            continue
-        # Audit present — hard-require source-side connect remediation (package remount path).
-        return check_connect_collision_remediated()
-    # CI without Project store: still enforce connect remediation from source.
-    return check_connect_collision_remediated()
+    """Require repo-canonical audit + package remediations beyond selected _connect renames."""
+    errors: list[str] = []
+    audit = ROOT / "docs" / "v2381" / "namespace-audit.json"
+    if not audit.is_file():
+        errors.append("repo_namespace_audit_missing")
+    else:
+        text = audit.read_text(encoding="utf-8", errors="ignore")
+        for needle in ("/cursor/", "/agent/repos/", "/home/ubuntu"):
+            if needle in text:
+                errors.append("namespace_audit_absolute_path:" + needle)
+        errors.extend(check_connect_collision_remediated())
+        # Beyond _connect — remount-safe qualified helpers for other incompatible owners.
+        beyond = {
+            ROOT / "resolver" / "network_protocol_transports.py": "transport_normalize_mac",
+            ROOT / "resolver" / "http_security.py": "_http_security_env_int",
+            ROOT / "resolver" / "enrollment_lifecycle.py": "_enrollment_finite",
+        }
+        for path, symbol in beyond.items():
+            if f"def {symbol}(" not in path.read_text(encoding="utf-8"):
+                errors.append(f"incompatible_remediation_missing:{path.relative_to(ROOT)}:{symbol}")
+    return errors
+
+
+def check_package_native_defaults() -> list[str]:
+    errors: list[str] = []
+    agent = (ROOT / "resolver" / "bootstrap" / "agent_main.py").read_text(encoding="utf-8")
+    executor = (ROOT / "resolver" / "bootstrap" / "executor_main.py").read_text(encoding="utf-8")
+    if "DEFAULT_HANDLER_MODULE" not in agent or "agent_handler_module_required" in agent:
+        errors.append("agent_still_requires_handler_module_env")
+    if "DEFAULT_DISPATCH_MODULE" not in executor or "executor_dispatch_module_required" in executor:
+        errors.append("executor_still_requires_dispatch_module_env")
+    for rel in (
+        "resolver/bootstrap/agent_handler.py",
+        "resolver/bootstrap/executor_dispatch.py",
+    ):
+        if not (ROOT / rel).is_file():
+            errors.append(f"artifact_missing:{rel}")
+    return errors
 
 
 def check_remount_helpers() -> list[str]:
     errors: list[str] = []
     for rel in (
         "scripts/v2381_package_remount.py",
+        "scripts/v2381_namespace_collision_gates.py",
         "upgrades/upgrade-infraops-v2381.py",
         "resolver/bootstrap/agent_main.py",
         "resolver/bootstrap/executor_main.py",
+        "resolver/bootstrap/agent_handler.py",
+        "resolver/bootstrap/executor_dispatch.py",
+        "docs/v2381/namespace-audit.json",
     ):
         if not (ROOT / rel).is_file():
             errors.append(f"artifact_missing:{rel}")
+    # Remount recipe must fail hard on pip and default to functional entrypoint.
+    remount = (ROOT / "scripts" / "v2381_package_remount.py").read_text(encoding="utf-8")
+    if "|| true" in remount and "pip install" in remount:
+        # Allow only non-dep cleanup comments; hard-fail if deps line uses || true.
+        for line in remount.splitlines():
+            if "pip install" in line and "|| true" in line:
+                errors.append("remount_dockerfile_masks_pip_failures")
+    if 'CMD ["-m", "resolver.bootstrap.agent_main", "--check-import-safe"]' in remount:
+        errors.append("remount_default_cmd_still_check_import_safe_only")
+    if 'CMD ["-m", "resolver.bootstrap.agent_main"]' not in remount:
+        errors.append("remount_default_cmd_missing_functional_entrypoint")
     return errors
 
 
@@ -164,6 +205,7 @@ def check_operator_config_no_globals_db() -> list[str]:
 def main() -> int:
     errors: list[str] = []
     errors.extend(check_remount_helpers())
+    errors.extend(check_package_native_defaults())
     errors.extend(check_operator_config_no_globals_db())
     errors.extend(check_security_globals())
     errors.extend(check_bootstrap_import_safe())

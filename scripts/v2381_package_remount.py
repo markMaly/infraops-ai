@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a V2.38.1 package-remount image context (no Exact f98a2ed9 rebuild).
+"""Build a V2.38.1 package-remount image context (no Exact f98a2ed9 overwrite).
 
 Copies ``resolver/`` packages + thin entrypoints into a Docker build context that
 uses PYTHONPATH package imports instead of unsafe source flattening.
@@ -33,26 +33,37 @@ FROM cgr.dev/chainguard/python@{CHAINGUARD_PYTHON_DEV_DIGEST} AS builder
 WORKDIR /build
 USER root
 COPY requirements.txt /build/requirements.txt
-RUN python -m pip install --no-cache-dir --upgrade 'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.48.0' \\
+RUN set -euo pipefail \\
+ && python -m pip install --no-cache-dir --upgrade 'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.48.0' \\
  && python -m pip install --no-cache-dir --target /packages -r /build/requirements.txt \\
  && PYTHONPATH=/packages python -c "import paramiko; assert paramiko.__version__=='5.1.0'" \\
- && find /packages -type d -name '__pycache__' -exec rm -rf {{}} + 2>/dev/null || true
+ && python - <<'PY' \\
+from pathlib import Path
+for p in Path('/packages').rglob('__pycache__'):
+    if p.is_dir():
+        import shutil
+        shutil.rmtree(p, ignore_errors=False)
+PY
 COPY resolver /build/resolver
+COPY scripts /build/scripts
 
 FROM cgr.dev/chainguard/python@{CHAINGUARD_PYTHON_DIGEST}
 USER root
 COPY --from=builder /packages /app/packages
 COPY --from=builder /build/resolver /app/resolver
+COPY --from=builder /build/scripts /app/scripts
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH=/app:/app/packages
 ENV INFRAOPS_ALLOW_PHYSICAL_WRITES=0
 ENV INFRAOPS_OPERATING_MODE=shadow
 ENV JARVIS_HTTP_BIND=127.0.0.1
 ENV INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}
+ENV INFRAOPS_AGENT_HTTP_PORT=8090
 WORKDIR /app
 USER {AGENT_UID}:{AGENT_GID}
-# Import-safe default: check only. Operators override command to agent_main after sign-off.
-CMD ["-m", "resolver.bootstrap.agent_main", "--check-import-safe"]
+# Functional production default: package-native agent listen path.
+# Operators may still pass --check-import-safe for preflight.
+CMD ["-m", "resolver.bootstrap.agent_main"]
 """
 
 
@@ -62,15 +73,15 @@ def materialize(context: Path, *, lock: Path) -> dict:
         raise SystemExit("refuse_to_write_remount_into_repo_root")
     (context / "Dockerfile").write_text(REMOUNT_DOCKERFILE, encoding="utf-8")
     shutil.copy2(lock, context / "requirements.txt")
-    dest = context / "resolver"
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(
-        ROOT / "resolver",
-        dest,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-    )
-    # Evidence manifest (no secrets).
+    for name in ("resolver", "scripts"):
+        dest = context / name
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(
+            ROOT / name,
+            dest,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
     files = sorted(p.relative_to(context).as_posix() for p in context.rglob("*") if p.is_file())
     digest = hashlib.sha256()
     for rel in files:
@@ -82,13 +93,20 @@ def materialize(context: Path, *, lock: Path) -> dict:
         "version": "2.38.1",
         "exact_rebuild": False,
         "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+        "new_image_tag": "infraops-ai:2.38.1-remount",
+        "overwrites_f98a2ed9": False,
         "agent_uid": AGENT_UID,
         "physical_writes": False,
         "operating_mode": "shadow",
+        "default_cmd": ["-m", "resolver.bootstrap.agent_main"],
+        "handler_module": "resolver.bootstrap.agent_handler",
+        "dispatch_module": "resolver.bootstrap.executor_dispatch",
         "context_sha256": digest.hexdigest(),
         "file_count": len(files),
         "operator_signoff_required": True,
         "auto_deploy": False,
+        "pip_fail_hard": True,
+        "no_or_true_on_deps": True,
     }
     (context / "remount-manifest.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return meta

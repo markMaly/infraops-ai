@@ -15,3 +15,7 @@
 
 # AUD-R2-02 / scanner working evidence (CI artifact; docs/ holds committed binds)
 security-evidence/
+
+# V2.38.1 remount evidence (CI artifact; keep README only)
+docs/v2381/evidence/**
+!docs/v2381/evidence/README.md

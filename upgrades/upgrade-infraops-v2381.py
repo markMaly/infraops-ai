@@ -195,15 +195,19 @@ def _qualify_connect_collisions(source: str) -> str:
 
 
 def _bump_version(source: str) -> str:
-    source = once_if_present(source, '"version":"2.38"', '"version":"2.38.1"')
-    source = once_if_present(source, "'version': '2.38'", "'version': '2.38.1'")
-    source = once_if_present(source, '"version": "2.38"', '"version": "2.38.1"')
-    source = once_if_present(source, '"installed_version": "2.38"', '"installed_version": "2.38.1"')
-    # Broader replace for health payloads that still say 2.38 uniquely.
-    if '"version":"2.38"' in source:
-        source = source.replace('"version":"2.38"', '"version":"2.38.1"')
-    if re.search(r'"version"\s*:\s*"2\.38"', source) and "2.38.1" not in source:
-        source = re.sub(r'"version"\s*:\s*"2\.38"', '"version":"2.38.1"', source, count=1)
+    """Replace exact 2.38 version tokens with 2.38.1 (idempotent; never touch 2.38.1)."""
+
+    def _sub(pattern: str, repl: str, text: str) -> str:
+        return re.sub(pattern, repl, text)
+
+    # Compact JSON /health style.
+    source = _sub(r'"version"\s*:\s*"2\.38"(?!\.)', '"version":"2.38.1"', source)
+    source = _sub(r"'version'\s*:\s*'2\.38'(?!\.)", "'version': '2.38.1'", source)
+    source = _sub(
+        r'"installed_version"\s*:\s*"2\.38"(?!\.)',
+        '"installed_version":"2.38.1"',
+        source,
+    )
     return source
 
 

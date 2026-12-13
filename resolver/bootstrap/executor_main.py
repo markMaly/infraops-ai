@@ -1,15 +1,21 @@
-"""V2.38.1 package-remount executor entrypoint.
+"""V2.38.1 package-native executor entrypoint.
 
 Separate privilege plane from the public agent. Import must not listen on
 propose.sock. Socket ACL uses umask-before-bind + chmod 0o600 + peer UID auth.
+
+Default dispatch: ``resolver.bootstrap.executor_dispatch`` (no mandatory
+``INFRAOPS_EXECUTOR_DISPATCH_MODULE``). Optional env override remains for labs.
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import socket
 import sys
 from pathlib import Path
+
+DEFAULT_DISPATCH_MODULE = "resolver.bootstrap.executor_dispatch"
 
 
 def propose_sock_path() -> str:
@@ -85,6 +91,16 @@ def serve_forever(dispatch) -> None:
                     pass
 
 
+def resolve_dispatch():
+    override = (os.environ.get("INFRAOPS_EXECUTOR_DISPATCH_MODULE") or "").strip()
+    name = override or DEFAULT_DISPATCH_MODULE
+    mod = importlib.import_module(name)
+    fn = getattr(mod, "dispatch", None)
+    if not callable(fn):
+        raise SystemExit("executor_dispatch_missing")
+    return fn
+
+
 def _default_dispatch(request: dict):
     from resolver.executor_guard import executor_rpc_admitted, executor_rpc_stop_admitted
 
@@ -93,28 +109,17 @@ def _default_dispatch(request: dict):
         return {"error": "emergency_stop_or_quarantine"}
     if not executor_rpc_admitted(op):
         return {"error": "rpc_not_admitted"}
-    # Remount transitional: privileged ops require an injected dispatch module.
-    mod_name = (os.environ.get("INFRAOPS_EXECUTOR_DISPATCH_MODULE") or "").strip()
-    if not mod_name:
-        return {"error": "executor_dispatch_module_required", "op": op}
-    import importlib
-
-    mod = importlib.import_module(mod_name)
-    fn = getattr(mod, "dispatch", None)
-    if not callable(fn):
-        return {"error": "executor_dispatch_missing"}
-    return fn(request)
+    return resolve_dispatch()(request)
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "--check-import-safe":
-        # Touch peer helpers without binding.
         _ = propose_sock_path()
+        importlib.import_module(DEFAULT_DISPATCH_MODULE)
         print("executor_import_safe_ok", flush=True)
         return 0
     if os.geteuid() != 0 and (os.environ.get("INFRAOPS_ALLOW_NONROOT_EXECUTOR") or "") != "1":
-        # Production executor remains the privileged plane; remount hermetic tests may opt in.
         raise SystemExit("executor_requires_root_or_explicit_nonroot_allow")
     serve_forever(_default_dispatch)
     return 0

@@ -132,8 +132,12 @@ class V2381PackageRemount(unittest.TestCase):
             self.assertTrue((out / "Dockerfile").is_file())
             self.assertTrue((out / "resolver" / "bootstrap" / "agent_main.py").is_file())
             self.assertFalse(meta["exact_rebuild"])
+            self.assertFalse(meta.get("overwrites_f98a2ed9", True))
             self.assertTrue(meta["operator_signoff_required"])
             self.assertEqual(meta["physical_writes"], False)
+            dockerfile = (out / "Dockerfile").read_text(encoding="utf-8")
+            self.assertIn('CMD ["-m", "resolver.bootstrap.agent_main"]', dockerfile)
+            self.assertNotIn("--check-import-safe", dockerfile.split("CMD", 1)[-1])
 
 
 class V2381ArchitectureGatesScript(unittest.TestCase):
