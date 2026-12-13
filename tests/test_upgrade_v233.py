@@ -116,7 +116,7 @@ class KernelTests(unittest.TestCase):
 		self.assertEqual(strat3['index'], 3)
 
 	def test_autonomy_gate_enabled(self):
-		"""High confidence and enabled runbook passes autonomy gate."""
+		"""High confidence alone is not authority; independent authz required (SEC-08)."""
 		artifact = self.decision_artifact()
 		artifact.confidence = 0.8
 		strategy = {'name': 'test_strat', 'runbook': 'alloy_start'}
@@ -125,8 +125,17 @@ class KernelTests(unittest.TestCase):
 		gate.set_runbook_config('alloy_start', auto_enabled=True, confidence_threshold=0.7)
 
 		should_auto, reason = gate.should_auto_execute('alloy_start', artifact, strategy)
+		self.assertFalse(should_auto)
+		self.assertIn('independent authz', reason.lower())
+		authz = {
+			'emergency_stop': False,
+			'enrollment_ok': True,
+			'fencing_ok': True,
+			'policy_allows': True,
+		}
+		should_auto, reason = gate.should_auto_execute('alloy_start', artifact, strategy, independent_authz=authz)
 		self.assertTrue(should_auto)
-		self.assertIn('approved', reason.lower())
+		self.assertIn('independent authz ok', reason.lower())
 
 	def test_autonomy_gate_disabled(self):
 		"""Disabled runbook fails autonomy gate."""
@@ -141,15 +150,22 @@ class KernelTests(unittest.TestCase):
 		self.assertFalse(should_auto)
 
 	def test_autonomy_gate_low_confidence(self):
-		"""Low confidence fails autonomy gate."""
+		"""Low confidence fails autonomy gate after independent authz."""
 		artifact = self.decision_artifact()
 		artifact.confidence = 0.5
 		strategy = {'name': 'test_strat'}
 
 		gate = self.autonomy_gate()
 		gate.set_runbook_config('alloy_start', auto_enabled=True, confidence_threshold=0.7)
-
-		should_auto, reason = gate.should_auto_execute('alloy_start', artifact, strategy)
+		authz = {
+			'emergency_stop': False,
+			'enrollment_ok': True,
+			'fencing_ok': True,
+			'policy_allows': True,
+		}
+		should_auto, reason = gate.should_auto_execute(
+			'alloy_start', artifact, strategy, independent_authz=authz
+		)
 		self.assertFalse(should_auto)
 		self.assertIn('threshold', reason.lower())
 
@@ -408,24 +424,42 @@ class ChatExtensionsTests(unittest.TestCase):
 		self.assertIn('observation', wrapped.lower())
 
 	def test_auto_approve_low_confidence(self):
-		"""Low confidence fails auto-approval."""
+		"""Low confidence fails auto-approval after independent authz."""
 		artifact = self.demo_artifact()
 		artifact['confidence'] = 0.5
 
 		settings = {'alloy_start_confidence_threshold': 0.7}
-		approved, reason = self.should_auto_approve_repair(artifact, 'inc1', settings)
+		authz = {
+			'emergency_stop': False,
+			'enrollment_ok': True,
+			'fencing_ok': True,
+			'policy_allows': True,
+		}
+		approved, reason = self.should_auto_approve_repair(
+			artifact, 'inc1', settings, independent_authz=authz
+		)
 
 		self.assertFalse(approved)
 		self.assertIn('threshold', reason.lower())
 
 	def test_auto_approve_high_confidence(self):
-		"""High confidence passes auto-approval."""
+		"""High confidence alone fails; independent authz required (SEC-08)."""
 		artifact = self.demo_artifact()
 		artifact['confidence'] = 0.85
 
 		settings = {'alloy_start_confidence_threshold': 0.7}
 		approved, reason = self.should_auto_approve_repair(artifact, 'inc1', settings)
-
+		self.assertFalse(approved)
+		self.assertIn('independent authz', reason.lower())
+		authz = {
+			'emergency_stop': False,
+			'enrollment_ok': True,
+			'fencing_ok': True,
+			'policy_allows': True,
+		}
+		approved, reason = self.should_auto_approve_repair(
+			artifact, 'inc1', settings, independent_authz=authz
+		)
 		self.assertTrue(approved)
 
 	def test_auto_approve_unsupported_incident(self):
@@ -481,11 +515,19 @@ class IntegrationTests(unittest.TestCase):
 			{'name': 'cold_start', 'runbook': 'alloy_start', 'preconditions': {}}
 		]
 
-		# Step 2: Check autonomy gate
+		# Step 2: Check autonomy gate (SEC-08: independent authz required)
 		gate = self.autonomy_gate()
 		gate.set_runbook_config('alloy_start', auto_enabled=True, confidence_threshold=0.7)
 		strategy = artifact.candidate_strategies[0]
-		should_auto, reason = gate.should_auto_execute('alloy_start', artifact, strategy)
+		authz = {
+			'emergency_stop': False,
+			'enrollment_ok': True,
+			'fencing_ok': True,
+			'policy_allows': True,
+		}
+		should_auto, reason = gate.should_auto_execute(
+			'alloy_start', artifact, strategy, independent_authz=authz
+		)
 		self.assertTrue(should_auto)
 
 		# Step 3: Execute and record outcome

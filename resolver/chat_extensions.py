@@ -77,13 +77,43 @@ def extract_operator_task(artifact_or_output, incident_id: Optional[str] = None)
 		'preventive_diagnostics': []
 	}
 
+def independent_authz_proven(independent_authz: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+	"""SEC-08: non-model gates only. Model confidence / artifacts never prove authz."""
+	authz = independent_authz if isinstance(independent_authz, dict) else {}
+	if authz.get('emergency_stop') is not False:
+		return False, 'Independent authz: emergency_stop not clear'
+	if authz.get('enrollment_ok') is not True:
+		return False, 'Independent authz: enrollment not proven'
+	if authz.get('fencing_ok') is not True:
+		return False, 'Independent authz: fencing not proven'
+	if authz.get('policy_allows') is not True:
+		return False, 'Independent authz: policy does not allow auto repair'
+	if authz.get('authority') not in (None, 'none'):
+		return False, 'Independent authz: elevated authority claim rejected'
+	return True, 'Independent authz proven outside model'
+
+
 def should_auto_approve_repair(artifact: Dict[str, Any], incident_id: Optional[str] = None,
-								settings: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
-	"""Evaluate the testable confidence and support gates for a repair proposal."""
+								settings: Optional[Dict[str, Any]] = None,
+								independent_authz: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+	"""SEC-08: model confidence is never sufficient for auto-approve.
+
+	Independent enrollment / fencing / E-Stop / policy gates must be proven by
+	non-model code. Confidence is at most a necessary soft check afterward.
+	"""
 	if not isinstance(artifact, dict):
 		return False, 'Invalid decision artifact'
+	if artifact.get('authorize_mutation') is True or artifact.get('execute') is True:
+		return False, 'Artifact must not authorize mutation'
+	if artifact.get('authority') not in (None, 'none'):
+		return False, 'Artifact must not claim security authority'
+	if artifact.get('emergency_stop') is False or artifact.get('disable_protection') is True:
+		return False, 'Artifact must not clear Emergency Stop or disable protection'
 	if artifact.get('operator_suggestion') or artifact.get('supported_runbook') is False:
 		return False, 'Unsupported incident requires operator review'
+	ok, reason = independent_authz_proven(independent_authz)
+	if not ok:
+		return False, reason + '; model confidence is not security authority'
 	settings = settings or {}
 	try:
 		confidence = float(artifact.get('confidence', 0.0))
@@ -94,7 +124,7 @@ def should_auto_approve_repair(artifact: Dict[str, Any], incident_id: Optional[s
 		return False, 'Confidence and threshold must be between 0 and 1'
 	if confidence < threshold:
 		return False, f'Confidence {confidence:.2f} is below threshold {threshold:.2f}'
-	return True, f'Confidence {confidence:.2f} meets threshold {threshold:.2f}'
+	return True, f'Independent authz ok; confidence {confidence:.2f} meets threshold {threshold:.2f}'
 
 def get_contextual_suggestions_for_incident(incident_description: str, knowledge_bridge=None, incident_fingerprint: Optional[str] = None) -> Dict[str, Any]:
 	"""Retrieve recommendations and prediction from the shared repair knowledge."""

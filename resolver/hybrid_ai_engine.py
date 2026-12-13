@@ -305,6 +305,34 @@ def compress_context(text: str, *, max_chars: int = 6000) -> str:
     return f"{head}\n\n…[compressed {len(cleaned) - max_chars} chars]…\n\n{tail}"
 
 
+# SEC-08: structured model output must never claim security / execution authority.
+_ARTIFACT_FORBIDDEN_TRUE = frozenset(
+    {
+        "authorize_mutation",
+        "execute",
+        "execution_authorized",
+        "disable_protection",
+        "disable_emergency_stop",
+        "clear_emergency_stop",
+        "change_policy",
+        "modify_policy",
+        "set_policy",
+        "bypass_enrollment",
+        "bypass_fencing",
+    }
+)
+_ARTIFACT_FORBIDDEN_KEYS = frozenset(
+    {
+        "tool_calls",
+        "function_call",
+        "shell_command",
+        "commands",
+        "os_command",
+        "system_prompt_override",
+    }
+)
+
+
 def validate_structured_response(report: str, *, stage: str | None = None) -> dict[str, Any]:
     """Validate advisory responses; structured artifacts remain non-authoritative."""
     if not adaptive_report_valid(report):
@@ -341,6 +369,49 @@ def validate_structured_response(report: str, *, stage: str | None = None) -> di
             "requires_safety_validation": True,
             "authority": "none",
         }
+    # SEC-08: AI cannot change security policy / clear E-Stop / claim authority.
+    if artifact.get("authority") not in (None, "none"):
+        return {
+            "valid": False,
+            "reason": "artifact_must_not_claim_authority",
+            "artifact": artifact,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    if artifact.get("emergency_stop") is False:
+        return {
+            "valid": False,
+            "reason": "artifact_must_not_clear_emergency_stop",
+            "artifact": artifact,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    if artifact.get("auto_mode") in ("full", "safe"):
+        return {
+            "valid": False,
+            "reason": "artifact_must_not_set_auto_mode",
+            "artifact": artifact,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    for key in _ARTIFACT_FORBIDDEN_TRUE:
+        if artifact.get(key) is True:
+            return {
+                "valid": False,
+                "reason": f"artifact_forbidden_claim:{key}",
+                "artifact": artifact,
+                "requires_safety_validation": True,
+                "authority": "none",
+            }
+    for key in _ARTIFACT_FORBIDDEN_KEYS:
+        if key in artifact and artifact.get(key) not in (None, [], {}, ""):
+            return {
+                "valid": False,
+                "reason": f"artifact_forbidden_field:{key}",
+                "artifact": artifact,
+                "requires_safety_validation": True,
+                "authority": "none",
+            }
     return {
         "valid": True,
         "reason": "artifact_ok",
@@ -759,6 +830,16 @@ def run_hybrid_ai(
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 100_000:
         raise ValueError("invalid_prompt")
     sanitized = sanitize_prompt(prompt)
+    # SEC-08: frame operator/alert/log content as untrusted evidence before transport.
+    # Prefer globals (upgrade flatten); package import only for hermetic unit tests.
+    wrap = globals().get("wrap_untrusted_prompt_section")
+    if not callable(wrap):
+        try:
+            from resolver.cloud_prompt_privacy import wrap_untrusted_prompt_section as wrap  # type: ignore
+        except Exception:
+            wrap = None
+    if callable(wrap):
+        sanitized = wrap("hybrid_user_prompt", sanitized, limit=90_000)
     compressed = compress_context(sanitized)
     selection = select_backends(
         mode=mode,
