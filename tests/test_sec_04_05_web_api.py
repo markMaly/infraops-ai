@@ -114,6 +114,10 @@ class ReadyProbeAuthzTests(unittest.TestCase):
         self.assertIn("'error':'auth_unavailable'", patched)
         self.assertIn("'error':'login_failed'", patched)
         self.assertNotIn("hint':'Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN'", patched)
+        # SEC-04-05: logout requires CSRF/Origin (application_admin_authorized) when session present.
+        logout = patched.split("if self.path=='/auth/logout':", 1)[1].split("if self.path=='/auth/password':", 1)[0]
+        self.assertIn("csrf_required", logout)
+        self.assertIn("application_admin_authorized()", logout)
 
 
 class StagingApiAuthTests(unittest.TestCase):

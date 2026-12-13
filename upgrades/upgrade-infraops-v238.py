@@ -186,6 +186,9 @@ AUTH_ROUTE_POST = '''
             cookie=self.headers.get('Cookie')
             sid=parse_cookie_header(cookie,COOKIE_NAME)
             if sid:
+                # SEC-04-05: logout is state-changing — require CSRF/Origin (or M2M Bearer).
+                if not self.application_admin_authorized():
+                    return self.respond(403,json.dumps({'error':'csrf_required'}))
                 revoke_session(sid)
             secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
             return self.respond(200,json.dumps({'ok':True}),headers=[
