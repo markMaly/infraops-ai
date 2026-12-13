@@ -148,24 +148,20 @@ def extract_runtime_alert_instances(runtime: dict[str, Any] | None) -> list[dict
                 if am_fp:
                     fingerprint = am_fp
                 else:
-                    # Match webhook hooks: never alertname-only (site/device collisions).
-                    parts = []
-                    if rule_name and "alertname" not in clean_labels:
-                        parts.append(f"alertname={sanitize_text(rule_name, max_len=200)}")
-                    for key in (
-                        "alertname",
-                        "site",
-                        "location",
-                        "instance",
-                        "device",
-                        "host",
-                        "job",
-                        "exported_instance",
-                    ):
-                        val = clean_labels.get(key)
-                        if val:
-                            parts.append(f"{key}={val}")
-                    fingerprint = "|".join(parts)
+                    # AUD-RC-05: same source-aware SHA-256 canonicalization as webhook hooks.
+                    labels_for_fp = dict(clean_labels)
+                    if rule_name and "alertname" not in labels_for_fp:
+                        labels_for_fp["alertname"] = sanitize_text(rule_name, max_len=200)
+                    try:
+                        from .grafana_incident_hooks import canonical_incident_fingerprint
+                    except Exception:  # pragma: no cover - flatten
+                        canonical_incident_fingerprint = None  # type: ignore[assignment]
+                    fingerprint = ""
+                    if canonical_incident_fingerprint is not None:
+                        fingerprint = canonical_incident_fingerprint(labels_for_fp) or ""
+                    if not fingerprint:
+                        fingerprint = f"unsupported-{uuid.uuid4().hex[:12]}"
+                        clean_labels["infraops_unsupported"] = "missing_fingerprint"
                 if not fingerprint:
                     fingerprint = f"unsupported-{uuid.uuid4().hex[:12]}"
                     clean_labels["infraops_unsupported"] = "missing_fingerprint"
@@ -204,7 +200,13 @@ def runtime_instances_to_inbox_events(
         fingerprint = str(inst.get("fingerprint") or "").strip()
         if not fingerprint:
             continue
-        ident = str(inst.get("activeAt") or inst.get("id") or f"recon-{fingerprint}")[:256]
+        active_at = inst.get("activeAt")
+        try:
+            from .grafana_incident_hooks import _occurrence_identity
+        except Exception:  # pragma: no cover
+            _occurrence_identity = lambda raw: None  # type: ignore[assignment,misc]
+        occurrence = _occurrence_identity({"activeAt": active_at, "startsAt": active_at})
+        ident = str(occurrence or inst.get("id") or f"recon-{fingerprint[:40]}")[:256]
         event = {
             "id": ident,
             "fingerprint": fingerprint[:256],
@@ -213,6 +215,12 @@ def runtime_instances_to_inbox_events(
             "labels": {str(k): str(v) for k, v in labels.items()},
             "annotations": inst.get("annotations") if isinstance(inst.get("annotations"), dict) else {},
             "source": source,
+            "alert_identity": fingerprint[:256],
+            "occurrence_identity": occurrence or ident,
+            "event_identity": f"recon-evt-{fingerprint[:32]}-{ident[:32]}",
+            "active_at": str(active_at)[:128] if active_at is not None else None,
+            "received_at": now,
+            "processing_started_at": now,
             "invented_data": False,
             "authority": "none",
             "reconciliation": True,

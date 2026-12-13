@@ -285,7 +285,9 @@ class CenterFacadeTests(unittest.TestCase):
         self.assertFalse(brief.get("grafana_unavailable_means_healthy"))
         self.assertFalse(brief.get("zero_alerts_assumed"))
         self.assertEqual(brief["briefing"]["evidence"], "empty")
-        self.assertEqual(brief["banner"]["tone"], "healthy")
+        # AUD-RC-11: trusted empty alert feed must not paint infrastructure all-clear.
+        self.assertEqual(brief["banner"]["tone"], "partial")
+        self.assertNotIn("Všetko pod kontrolou", brief["banner"]["headline_sk"])
 
     def test_homepage_brief_degraded_grafana_evidence_contract(self):
         """UX-FIX-05: untrusted visibility ⇒ grafana_visibility_degraded (still not fake overnight)."""

@@ -292,10 +292,15 @@ def homepage_incident_brief(
             "detail_sk": f"Aktívne: {active} · V riešení: {summary.get('in_resolution')}",
         }
     else:
+        # AUD-RC-11: Grafana connectivity + zero alerts ≠ infrastructure all-clear.
+        infra_class = health.get("infra_health_class") or "Partial"
         banner = {
-            "tone": "healthy",
-            "headline_sk": "Všetko pod kontrolou",
-            "detail_sk": "Žiadny kritický incident v evidencii (Grafana viditeľnosť OK).",
+            "tone": "partial",
+            "headline_sk": "Žiadny otvorený Grafana alert v evidencii",
+            "detail_sk": (
+                "Viditeľnosť alertov OK — nie je to dôkaz zdravia služieb/telemetrie "
+                f"(infra_class={infra_class})."
+            ),
         }
 
     if not counts_trusted:

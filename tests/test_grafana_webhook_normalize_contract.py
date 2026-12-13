@@ -72,11 +72,13 @@ class NormalizeContractTests(unittest.TestCase):
         fps = {e["fingerprint"] for e in events}
         self.assertEqual(len(fps), 2)
         for e in events:
-            self.assertIn("alertname=WANLatencyHigh", e["fingerprint"])
-            self.assertIn("site=", e["fingerprint"])
-            self.assertIn("instance=", e["fingerprint"])
-            # Must not collapse to bare alertname.
+            # AUD-RC-05: collision-resistant SHA-256 hex (not truncated concat / bare alertname).
+            self.assertRegex(e["fingerprint"], r"^[a-f0-9]{64}$")
             self.assertNotEqual(e["fingerprint"], "WANLatencyHigh")
+            self.assertEqual(e["alert_identity"], e["fingerprint"])
+            self.assertTrue(e.get("starts_at") is None or isinstance(e.get("starts_at"), str))
+            self.assertIn("received_at", e)
+            self.assertIn("event_identity", e)
 
     def test_accept_grafana_webhook_writes_inbox(self):
         with tempfile.TemporaryDirectory() as tmp:

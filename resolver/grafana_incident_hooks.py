@@ -10,6 +10,7 @@ Grafana alerts must use the inbox path documented here.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -99,11 +100,71 @@ def validate_normalized_event(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def _composite_fingerprint(labels: dict[str, str]) -> str:
-    """Site/device-safe fallback when Alertmanager omits fingerprint.
+def trusted_grafana_source_scope() -> dict[str, str]:
+    """Trusted configured source/tenant/site — never authorization from payload labels."""
+    source = (os.environ.get("INFRAOPS_GRAFANA_SOURCE_ID") or "grafana-default").strip()[:128]
+    tenant = (os.environ.get("INFRAOPS_GRAFANA_TENANT_ID") or "default").strip()[:128]
+    site = (os.environ.get("INFRAOPS_GRAFANA_SITE_ID") or "").strip()[:128]
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", source):
+        source = "grafana-default"
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", tenant):
+        tenant = "default"
+    if site and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", site):
+        site = ""
+    return {"source_id": source, "tenant_id": tenant, "site_id": site}
 
-    alertname-only collides across sites/devices — bind locality + instance.
-    """
+
+def _canonical_fingerprint_material(
+    *,
+    labels: dict[str, str],
+    am_fingerprint: str | None = None,
+    scope: dict[str, str] | None = None,
+) -> str:
+    """Collision-resistant material for source-aware fingerprints (AUD-RC-05)."""
+    scope = scope or trusted_grafana_source_scope()
+    parts: list[str] = [
+        f"source={scope['source_id']}",
+        f"tenant={scope['tenant_id']}",
+    ]
+    if scope.get("site_id"):
+        parts.append(f"cfg_site={scope['site_id']}")
+    if am_fingerprint:
+        parts.append(f"am_fp={am_fingerprint}")
+    else:
+        for key in (
+            "alertname",
+            "site",
+            "location",
+            "instance",
+            "device",
+            "host",
+            "job",
+            "exported_instance",
+        ):
+            val = labels.get(key)
+            if val:
+                parts.append(f"{key}={val}")
+    return "\n".join(parts)
+
+
+def canonical_incident_fingerprint(
+    labels: dict[str, str],
+    *,
+    am_fingerprint: str | None = None,
+    scope: dict[str, str] | None = None,
+) -> str:
+    """SHA-256 hex fingerprint; keeps AM fp as alert_identity separately when present."""
+    material = _canonical_fingerprint_material(
+        labels=labels, am_fingerprint=am_fingerprint, scope=scope
+    )
+    if not material.strip() or material.count("\n") < 1:
+        # Require more than source/tenant alone.
+        return ""
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _composite_fingerprint(labels: dict[str, str]) -> str:
+    """Backward-compatible display string; prefer ``canonical_incident_fingerprint``."""
     parts: list[str] = []
     for key in (
         "alertname",
@@ -121,17 +182,63 @@ def _composite_fingerprint(labels: dict[str, str]) -> str:
     return "|".join(parts)
 
 
-def _stable_event_id(raw: dict[str, Any], fingerprint: str) -> str:
-    """Prefer durable ids; ISO startsAt alone re-fires as duplicate incidents."""
-    starts = raw.get("startsAt")
-    if isinstance(starts, str) and starts.strip():
-        starts = starts.strip()
-        if not _ISO8601_STARTS.match(starts):
-            return starts[:256]
-    gen = raw.get("generatorURL")
-    if isinstance(gen, str) and gen.strip():
-        return gen.strip()[:256]
-    return fingerprint[:256]
+def _parse_optional_timestamp(value: Any) -> str | None:
+    if value is None:
+        return None
+    if type(value) in (int, float) and value == value:
+        return str(float(value))
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:128]
+    return None
+
+
+def _occurrence_identity(raw: dict[str, Any]) -> str | None:
+    """Durable occurrence id — not ISO startsAt alone, not generatorURL-only (AUD-RC-08)."""
+    for key in ("activeAt", "startsAt"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            val = val.strip()
+            if not _ISO8601_STARTS.match(val):
+                return val[:256]
+    return None
+
+
+def _case_incident_id(
+    *,
+    alert_identity: str,
+    occurrence_identity: str | None,
+    status: str,
+    raw: dict[str, Any],
+) -> str:
+    """AutoResolver case/incident id — durable occurrence preferred; never generatorURL-only."""
+    if occurrence_identity:
+        return occurrence_identity[:256]
+    # Compatible with prior AM-fingerprint case keys when occurrence is absent.
+    if alert_identity and not str(raw.get("generatorURL") or "").strip():
+        return alert_identity[:256]
+    gen = raw.get("generatorURL") if isinstance(raw.get("generatorURL"), str) else ""
+    starts = _parse_optional_timestamp(raw.get("startsAt")) or ""
+    # Fold generatorURL into a hash — never use it as the sole identity (AUD-RC-08).
+    material = f"alert={alert_identity}\nstatus={status}\nstarts={starts}\ngen={gen.strip()[:512]}"
+    return "am-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:40]
+
+
+def _event_identity(
+    *,
+    alert_identity: str,
+    occurrence_identity: str | None,
+    case_id: str,
+    status: str,
+    raw: dict[str, Any],
+) -> str:
+    """Per-delivery event identity (distinct from alert / occurrence / recovery claim)."""
+    starts = _parse_optional_timestamp(raw.get("startsAt")) or ""
+    ends = _parse_optional_timestamp(raw.get("endsAt")) or ""
+    material = (
+        f"case={case_id}\nalert={alert_identity}\nocc={occurrence_identity or ''}"
+        f"\nstatus={status}\nstarts={starts}\nends={ends}"
+    )
+    return "evt-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:48]
 
 
 def normalize_alertmanager_webhook(
@@ -152,6 +259,8 @@ def normalize_alertmanager_webhook(
     if len(alerts) > 10000:
         raise ValueError("alerts_cardinality")
     now = time.time() if received is None else float(received)
+    scope = trusted_grafana_source_scope()
+    processing_started = now
     out: list[dict[str, Any]] = []
     for raw in alerts:
         if not isinstance(raw, dict):
@@ -164,17 +273,32 @@ def normalize_alertmanager_webhook(
         if status_raw not in ("firing", "resolved"):
             continue
         am_fp = str(raw.get("fingerprint") or clean_labels.get("fingerprint") or "").strip()
+        # AUD-RC-05: keep Alertmanager fingerprint for compatibility; hash fallbacks.
         if am_fp:
-            fingerprint = am_fp
+            fingerprint = am_fp[:256]
+            alert_identity = am_fp[:256]
         else:
-            fingerprint = _composite_fingerprint(clean_labels)
-        if not fingerprint:
-            continue
-        if len(fingerprint) > 256:
-            fingerprint = fingerprint[:256]
-        ident = _stable_event_id(raw, fingerprint)
-        if not ident:
-            ident = f"am-{uuid.uuid4().hex[:16]}"
+            fingerprint = canonical_incident_fingerprint(clean_labels, scope=scope)
+            if not fingerprint:
+                continue
+            alert_identity = fingerprint
+        occurrence = _occurrence_identity(raw)
+        ident = _case_incident_id(
+            alert_identity=alert_identity,
+            occurrence_identity=occurrence,
+            status=status_raw,
+            raw=raw,
+        )
+        event_identity = _event_identity(
+            alert_identity=alert_identity,
+            occurrence_identity=occurrence,
+            case_id=ident,
+            status=status_raw,
+            raw=raw,
+        )
+        starts_at = _parse_optional_timestamp(raw.get("startsAt"))
+        ends_at = _parse_optional_timestamp(raw.get("endsAt"))
+        active_at = _parse_optional_timestamp(raw.get("activeAt"))
         event = {
             "id": ident,
             "fingerprint": fingerprint,
@@ -183,11 +307,62 @@ def normalize_alertmanager_webhook(
             "labels": clean_labels,
             "annotations": clean_annotations,
             "source": "grafana_alertmanager",
+            "source_id": scope["source_id"],
+            "tenant_id": scope["tenant_id"],
+            "site_id": scope["site_id"] or clean_labels.get("site") or "",
+            "alert_identity": alert_identity,
+            "occurrence_identity": occurrence or ident,
+            "event_identity": event_identity,
+            # Recovery execution identity lives on AutoResolver claims — never forged here.
+            "recovery_execution_identity": None,
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+            "active_at": active_at,
+            "received_at": now,
+            "processing_started_at": processing_started,
             "invented_data": False,
             "authority": "none",
         }
         out.append(validate_normalized_event(event))
     return out
+
+
+def inbox_growth_limits() -> dict[str, int]:
+    """Bound pending inbox growth (AUD-RC-10)."""
+    try:
+        max_pending = int(os.environ.get("INFRAOPS_INCIDENTS_INBOX_MAX_PENDING") or "500")
+    except ValueError:
+        max_pending = 500
+    return {"max_pending_batches": max(1, min(max_pending, 10000))}
+
+
+def write_rejected_batch(
+    reason: str,
+    *,
+    inbox: str | Path | None = None,
+    payload: bytes | None = None,
+) -> Path | None:
+    """Expose rejected/failed batches beside the inbox (AUD-RC-10/17)."""
+    root = incidents_inbox_path(inbox)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        name = f"rejected-{int(time.time())}-{uuid.uuid4().hex[:8]}.bad"
+        dest = root / name
+        body = {
+            "reason": str(reason)[:500],
+            "rejected_at": time.time(),
+            "payload_bytes": len(payload or b""),
+        }
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return dest
+    except OSError:
+        return None
 
 
 def write_inbox_batch(
@@ -198,7 +373,8 @@ def write_inbox_batch(
 ) -> Path:
     """Atomically write a validated event list for ``resolver_ingest``.
 
-    No database access. Existing ``incident_worker`` picks up the batch.
+    AUD-RC-10: exclusive create, 0600, fsync, atomic rename, directory fsync when
+    supported; refuse unbounded pending growth. No database access.
     """
     if not isinstance(events, list) or not events:
         raise ValueError("events_required")
@@ -207,17 +383,35 @@ def write_inbox_batch(
     validated = [validate_normalized_event(e) for e in events]
     root = incidents_inbox_path(inbox)
     root.mkdir(parents=True, exist_ok=True)
+    limits = inbox_growth_limits()
+    pending = list(root.glob("*.json"))
+    if len(pending) >= limits["max_pending_batches"]:
+        write_rejected_batch("inbox_pending_cap", inbox=root)
+        raise ValueError("inbox_pending_cap")
     filename = name or f"grafana-{int(time.time())}-{uuid.uuid4().hex[:10]}.json"
-    if "/" in filename or filename.startswith("."):
+    if "/" in filename or filename.startswith(".") or ".." in filename:
         raise ValueError("invalid_batch_name")
     dest = root / filename
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp = root / (filename + ".tmp")
     payload = json.dumps(validated, separators=(",", ":")).encode("utf-8")
     if len(payload) > 4_194_304:
+        write_rejected_batch("batch_too_large", inbox=root, payload=payload)
         raise ValueError("batch_too_large")
-    tmp.write_bytes(payload)
-    os.chmod(tmp, 0o600)
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     os.replace(tmp, dest)
+    try:
+        dir_fd = os.open(str(root), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
     return dest
 
 

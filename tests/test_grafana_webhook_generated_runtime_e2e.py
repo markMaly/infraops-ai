@@ -665,8 +665,12 @@ raise SystemExit(1)
         self.assertIsNotNone(c_mal)
         self.assertIsNotNone(c_bern2)
         self.assertNotEqual(c_mal["fingerprint"], c_bern2["fingerprint"])
-        self.assertIn("Malachov", c_mal["fingerprint"])
-        self.assertIn("Bernolákovo", c_bern2["fingerprint"])
+        # AUD-RC-05: source-aware SHA-256 fingerprints (site isolation without concat leak).
+        for fp in (c_mal["fingerprint"], c_bern2["fingerprint"]):
+            self.assertTrue(
+                len(fp) == 64 and all(c in "0123456789abcdef" for c in fp),
+                msg=fp,
+            )
         self._mark(
             "cross_site_fingerprints",
             fp_mal=c_mal["fingerprint"],

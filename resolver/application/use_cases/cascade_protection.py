@@ -132,6 +132,7 @@ def cascade_protection_precheck(
         )
 
     if target and isinstance(dependencies, dict):
+        # AUD-RC-04: analysis failure must not collapse to allowed via exception→None.
         try:
             impact = _call(
                 "resolver.change_impact",
@@ -194,6 +195,22 @@ def cascade_protection_precheck(
                         "detail": "impact_policy_gate refused (management verification / risk).",
                     }
                 )
+        else:
+            # _call swallowed errors as None — fail closed (advisory only; still no exec auth).
+            blocks.append(
+                {
+                    "code": "impact_analysis_failed",
+                    "detail": "Dependency/change-impact analysis unavailable — cascade unknown; refuse allow.",
+                }
+            )
+            claims.append(
+                {
+                    "kind": "unknown",
+                    "text": "Blast-radius analysis failed closed; advisory ≠ execution authority.",
+                    "source": "change_impact",
+                }
+            )
+            impact = None
     elif target:
         blocks.append(
             {

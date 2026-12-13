@@ -45,13 +45,14 @@ class GrafanaUnavailableHonestyTests(unittest.TestCase):
                 self.assertIn(brief["banner"]["tone"], ("warn", "unknown", "critical"))
                 self.assertFalse(brief["alert_visibility"]["counts_trusted"])
 
-    def test_trusted_zero_active_can_be_healthy_when_grafana_ok(self):
+    def test_trusted_zero_active_is_not_infra_all_clear(self):
         with mock.patch(
             "resolver.grafana_incident_health.grafana_integration_health",
             return_value={
                 "status": "ok",
                 "note_sk": "Viditeľnosť OK",
                 "infra_implication": "visibility_ok_not_infra_proof",
+                "infra_health_class": "Partial",
                 "authority": "none",
                 "invented_data": False,
             },
@@ -60,7 +61,8 @@ class GrafanaUnavailableHonestyTests(unittest.TestCase):
             brief = homepage_incident_brief([])
         self.assertTrue(snap["summary"]["counts_trusted"])
         self.assertEqual(snap["summary"]["active"], 0)
-        self.assertEqual(brief["banner"]["tone"], "healthy")
+        # AUD-RC-11: zero Grafana alerts ≠ Healthy infrastructure banner.
+        self.assertEqual(brief["banner"]["tone"], "partial")
 
 
 if __name__ == "__main__":
