@@ -12,7 +12,7 @@
       "stream": "AUD-R2-02",
       "cve": "CVE-2026-60002",
       "evidence": "docs/aud-r2-02-production-image-digest.json",
-      "remediation": "openssh-client required at runtime (upgrade-chain agent → /usr/bin/ssh). Cannot remove. No Debian trixie FixedVersion (sid/forky fixed 1:10.6p2-1). Await Debian security rebuild or operator-authorized SSH-stack migration (options A–D in docs/pr19 AUD-R3-01); re-scan. Not waivable by agents (AUD-R3-01 HOLD).",
+      "remediation": "HOLD visible until operator picks path. openssh-client required (upgrade-chain → /usr/bin/ssh). No Debian trixie FixedVersion (sid/forky 1:10.6p2-1; NVD fix ≥10.4). Options A–D (wait DSA / Paramiko-asyncssh / isolated worker / sid pin) + base alternatives fed to DEP readiness — AUD-R3-01; never waive; re-scan after operator path.",
       "proposed_owner": "Operator / release owner (InfraOps prod image)",
       "proposed_expires_at": "2026-03-13",
       "operator_status": "PENDING"
