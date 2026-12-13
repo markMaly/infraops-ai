@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
-"""Labeled SYNTHETIC gallery scenarios for RC-05 populated captures (UX-FIX-05/09/10).
+"""Labeled SYNTHETIC gallery scenarios for RC-05 populated captures (UX-FIX-10/20).
 
 Not production telemetry. Grafana unavailable must never imply healthy infrastructure.
-Used by scripts/capture_ui_acceptance_gallery.py populated lane only.
+
+Shared by:
+  - scripts/capture_pic_fix20_gallery.py → store media/pic-ux-fix-20-gallery (PIC-owned)
+  - scripts/capture_ui_acceptance_gallery.py → GHA artifact pr19-ui-acceptance-gallery/populated/
+
+Do not conflate those output paths. RC-05 stays REOPENED.
 """
 from __future__ import annotations
 
 import copy
 from typing import Any
 
-# iPhone / iPad / desktop for FIX-10 (full gallery still uses 390–1920 elsewhere).
+# GHA acceptance populated lane viewports (artifact keys).
 POPULATED_VIEWPORTS = {
     "phone390": {"width": 390, "height": 844, "is_mobile": True, "has_touch": True},
     "tablet768": {"width": 768, "height": 1024, "is_mobile": True, "has_touch": True},
+    "ipadLand1024": {"width": 1024, "height": 768, "is_mobile": True, "has_touch": True},
     "desktop1440": {"width": 1440, "height": 900, "is_mobile": False, "has_touch": False},
+    "ultrawide1920": {"width": 1920, "height": 1080, "is_mobile": False, "has_touch": False},
 }
 
-# UX-FIX-20 operator matrix: iPhone + iPad port/land + 1440 + 1920.
+# PIC UX-FIX-20 operator matrix viewports (store media/pic-ux-fix-20-gallery keys).
 FIX20_VIEWPORTS = {
     "iphone": {"width": 390, "height": 844, "is_mobile": True, "has_touch": True},
     "ipad-portrait": {"width": 768, "height": 1024, "is_mobile": True, "has_touch": True},
@@ -38,18 +45,49 @@ HEALTHY_FALSE_POSITIVES = (
     "availability: 100",
 )
 
+# Operator FIX-20 state names → fixture implementations.
+SCENARIO_ALIASES = {
+    "critical": "active",
+    "recovering": "remediating",
+}
+
+# Operator-facing FIX-20 state matrix (PIC store gallery + GHA matrix folders).
+FIX20_SCENARIO_NAMES = (
+    "healthy",
+    "degraded",
+    "critical",
+    "recovering",
+    "verified",
+)
+
+# Extra honesty / surface scenarios for GHA acceptance artifact only.
+HONESTY_SCENARIO_NAMES = (
+    "grafana_unavailable",
+    "offline",
+    "topology",
+    "ai",
+)
+
+# GHA capture order: FIX-20 matrix first, then honesty extras.
+SCENARIO_NAMES = FIX20_SCENARIO_NAMES + HONESTY_SCENARIO_NAMES
+
 
 def _deep(base: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(base)
 
 
+def resolve_scenario(name: str) -> str:
+    """Map FIX-20 operator names to fixture implementations."""
+    return SCENARIO_ALIASES.get(name, name)
+
+
 def apply_scenario(base_fixtures: dict[str, Any], name: str) -> dict[str, Any]:
     """Return a deep-copied fixture map for a named populated gallery scenario."""
-    # UX-FIX-20 operator aliases → existing populated overlays.
-    aliases = {"critical": "active", "recovering": "remediating"}
-    name = aliases.get(name, name)
+    folder = name
+    impl = resolve_scenario(name)
     fx = _deep(base_fixtures)
-    label = f"SYNTHETIC gallery scenario={name} — not live / not production"
+    label = f"SYNTHETIC gallery scenario={folder} — not live / not production"
+    name = impl
 
     if name == "healthy":
         fx["/incidents"] = []
@@ -521,25 +559,3 @@ def apply_scenario(base_fixtures: dict[str, Any], name: str) -> dict[str, Any]:
         return fx
 
     raise KeyError(f"unknown gallery scenario: {name}")
-
-
-SCENARIO_NAMES = (
-    "healthy",
-    "active",
-    "remediating",
-    "verified",
-    "degraded",
-    "grafana_unavailable",
-    "offline",
-    "topology",
-    "ai",
-)
-
-# Operator-facing FIX-20 state matrix (aliases resolve in apply_scenario).
-FIX20_SCENARIO_NAMES = (
-    "healthy",
-    "degraded",
-    "critical",
-    "recovering",
-    "verified",
-)

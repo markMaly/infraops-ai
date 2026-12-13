@@ -46,11 +46,13 @@ if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 
 from ui_gallery_scenarios import (  # noqa: E402
+    FIX20_SCENARIO_NAMES,
     HEALTHY_FALSE_POSITIVES,
     POPULATED_ROUTES,
     POPULATED_VIEWPORTS,
     SCENARIO_NAMES,
     apply_scenario,
+    resolve_scenario,
 )
 from ui_mock_server import FIXTURES, set_active_fixtures, start_mock_server  # noqa: E402
 
@@ -800,7 +802,8 @@ def _assert_populated_not_empty(
     page, scenario: str, route: str, vp: str, findings: dict | None = None
 ) -> None:
     """Fail closed if critical populated scenarios render near-empty shells."""
-    if scenario not in ("active", "remediating", "healthy", "verified") or route not in (
+    impl = resolve_scenario(scenario)
+    if impl not in ("active", "remediating", "healthy", "verified") or route not in (
         "home",
         "incidents",
     ):
@@ -810,7 +813,7 @@ def _assert_populated_not_empty(
         raise RuntimeError(
             f"populated empty-only fail ({scenario}/{vp}/{route}): body text too short ({len(text)})"
         )
-    if scenario == "active" and route == "incidents":
+    if impl == "active" and route == "incidents":
         low = text.lower()
         if (
             "technitium" not in low
@@ -831,16 +834,78 @@ def _assert_populated_not_empty(
             )
 
 
+def _write_populated_preview(out_root: Path, tip: str) -> Path:
+    """GHA acceptance populated-lane preview (separate from PIC store interactive-preview.html)."""
+    rows = []
+    for scenario in FIX20_SCENARIO_NAMES:
+        cells = []
+        for vp in POPULATED_VIEWPORTS:
+            rel = f"{scenario}/{vp}/home.png"
+            src = out_root / rel
+            if src.is_file():
+                cells.append(
+                    f'<a class="cell" href="{rel}" target="_blank" rel="noopener">'
+                    f'<img src="{rel}" alt="{scenario} {vp} home" loading="lazy"/>'
+                    f"<span>{vp}</span></a>"
+                )
+            else:
+                cells.append(f'<div class="cell missing"><span>{vp} missing</span></div>')
+        rows.append(
+            f'<section><h2>{scenario}</h2><div class="row">{"".join(cells)}</div></section>'
+        )
+    html = f"""<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GHA acceptance populated gallery — tip {tip}</title>
+<style>
+body{{margin:0;font:14px/1.4 system-ui,sans-serif;background:#0b1220;color:#e8eefc}}
+header{{padding:16px 20px;border-bottom:1px solid #243044}}
+header p{{margin:.35rem 0 0;color:#9fb0cc;max-width:70ch}}
+main{{padding:16px 20px 48px;display:grid;gap:28px}}
+h2{{margin:0 0 10px;font-size:1rem;text-transform:capitalize}}
+.row{{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}}
+.cell{{display:grid;gap:6px;text-decoration:none;color:#c9d7ef;background:#121a2b;border:1px solid #2a3a55;border-radius:12px;padding:8px}}
+.cell img{{width:100%;height:auto;border-radius:8px;background:#000}}
+.cell.missing{{min-height:120px;place-items:center;color:#f59e0b}}
+.badge{{display:inline-block;padding:2px 8px;border-radius:999px;background:#1d4ed8;color:#fff;font-size:12px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="badge">RC-05 REOPENED</div>
+  <h1>GHA acceptance populated gallery</h1>
+  <p>Tip <code>{tip}</code> · artifact <code>pr19-ui-acceptance-gallery/populated/</code> · SYNTHETIC · not operator acceptance.
+  PIC UX-FIX-20 operator matrix lives separately under store <code>media/pic-ux-fix-20-gallery/</code> (do not overwrite).</p>
+</header>
+<main>
+{''.join(rows)}
+</main>
+</body>
+</html>
+"""
+    path = out_root / "gha-populated-preview.html"
+    path.write_text(html, encoding="utf-8")
+    return path
+
+
 def capture_populated(out_root: Path) -> dict:
-    """UX-FIX-10: tip UI against labeled SYNTHETIC scenarios (not empty backends).
+    """UX-FIX-10/20: tip UI against labeled SYNTHETIC scenarios (not empty backends).
 
     Serves tip `ui/` via ui_mock_server with scenario overlays. Not visual acceptance.
     """
     findings: dict = {
         "label": "populated",
-        "data": "SYNTHETIC labeled scenarios via ui_mock_server + tip ui/ (UX-FIX-05/09/10)",
+        "data": "SYNTHETIC labeled scenarios via ui_mock_server + tip ui/ (UX-FIX-10/20)",
         "rc05": "REOPENED — populated gallery ≠ operator visual acceptance",
         "rejected_prior": "operator rejected empty gallery artifact 16671302423 @4345dbc",
+        "ux_fix_20": {
+            "viewports": list(POPULATED_VIEWPORTS),
+            "states": list(FIX20_SCENARIO_NAMES),
+            "interactive_preview": "populated/gha-populated-preview.html",
+            "pic_fix20_store_path": "media/pic-ux-fix-20-gallery (PIC-owned — do not overwrite)",
+        },
         "scenarios": {},
         "honesty": {"grafana_unavailable_not_healthy": True},
     }
@@ -852,7 +917,11 @@ def capture_populated(out_root: Path) -> dict:
             for scenario in SCENARIO_NAMES:
                 set_active_fixtures(apply_scenario(FIXTURES, scenario))
                 scen_root = out_root / scenario
-                scen_meta: dict = {"pages": [], "viewports": {}}
+                scen_meta: dict = {
+                    "pages": [],
+                    "viewports": {},
+                    "impl": resolve_scenario(scenario),
+                }
                 for vp_name, vp in POPULATED_VIEWPORTS.items():
                     dest = scen_root / vp_name
                     dest.mkdir(parents=True, exist_ok=True)
@@ -911,6 +980,8 @@ def capture_populated(out_root: Path) -> dict:
                     context.close()
                 findings["scenarios"][scenario] = scen_meta
             browser.close()
+        preview = _write_populated_preview(out_root, tip_sha())
+        findings["preview"] = str(preview.relative_to(OUT))
     finally:
         set_active_fixtures(None)
         if server is not None:
@@ -918,7 +989,18 @@ def capture_populated(out_root: Path) -> dict:
     return findings
 
 
+def _assert_gha_out_path() -> None:
+    """Never write the PIC-owned UX-FIX-20 store gallery from the GHA harness."""
+    banned = "media/pic-ux-fix-20-gallery"
+    resolved = str(OUT.resolve())
+    if banned in resolved.replace("\\", "/"):
+        raise SystemExit(
+            f"refusing GHA gallery OUT={OUT} — overlaps PIC UX-FIX-20 path {banned}"
+        )
+
+
 def main() -> None:
+    _assert_gha_out_path()
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
@@ -939,8 +1021,10 @@ def main() -> None:
         (OUT / "manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         pop_pngs = list((OUT / "populated").rglob("*.png"))
         print(f"populated-only gallery={OUT} tip={report['tip']} pngs={len(pop_pngs)}")
-        if len(pop_pngs) < 40:
-            raise SystemExit(f"expected >=40 populated screenshots, got {len(pop_pngs)}")
+        if len(pop_pngs) < 100:
+            raise SystemExit(f"expected >=100 populated screenshots, got {len(pop_pngs)}")
+        if not (OUT / "populated" / "gha-populated-preview.html").is_file():
+            raise SystemExit("missing GHA populated preview gha-populated-preview.html")
         return
 
     _ensure_openai_fixture()
@@ -1006,10 +1090,16 @@ def main() -> None:
         if populated:
             pop_pngs = list((OUT / "populated").rglob("*.png"))
             print(f"populated scenarios={len(populated.get('scenarios') or {})} pngs={len(pop_pngs)}")
-            if len(pop_pngs) < 40:
-                raise SystemExit(f"expected >=40 populated screenshots, got {len(pop_pngs)}")
-            if "grafana_unavailable" not in (populated.get("scenarios") or {}):
+            if len(pop_pngs) < 100:
+                raise SystemExit(f"expected >=100 populated screenshots, got {len(pop_pngs)}")
+            scen = populated.get("scenarios") or {}
+            if "grafana_unavailable" not in scen:
                 raise SystemExit("missing grafana_unavailable populated scenario")
+            for state in FIX20_SCENARIO_NAMES:
+                if state not in scen:
+                    raise SystemExit(f"missing UX-FIX-20 state {state}")
+            if not (OUT / "populated" / "gha-populated-preview.html").is_file():
+                raise SystemExit("missing GHA populated preview gha-populated-preview.html")
         if len(pngs) < 80:
             raise SystemExit(f"expected >=80 screenshots, got {len(pngs)}")
         if not report["auth_proof"]["pr19"]["viewports"]:

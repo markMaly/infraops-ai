@@ -276,16 +276,25 @@ jobs:
                   f'BUG-FR-050: {vp} home.png == login-gate.png'
               )
               assert len(set(digests.values())) >= 3, (vp, digests)
-          # UX-FIX-05/09/10: populated SYNTHETIC scenarios (not empty-only); Grafana unavailable honesty.
+          # UX-FIX-10/20: populated SYNTHETIC matrix + Grafana unavailable honesty.
           pop = m.get('populated') or {}
           scenarios = pop.get('scenarios') or {}
+          fix20 = pop.get('ux_fix_20') or {}
+          for state in ('healthy', 'degraded', 'critical', 'recovering', 'verified'):
+              assert state in scenarios, f'missing UX-FIX-20 state {state}'
+          for vp in ('phone390', 'tablet768', 'ipadLand1024', 'desktop1440', 'ultrawide1920'):
+              assert (root / 'populated' / 'critical' / vp / 'home.png').is_file(), f'missing FIX-20 {vp}'
           assert 'grafana_unavailable' in scenarios, 'missing grafana_unavailable populated scenario'
           assert (root / 'populated' / 'grafana_unavailable').is_dir(), 'populated/grafana_unavailable missing'
+          assert (root / 'populated' / 'gha-populated-preview.html').is_file(), 'missing GHA populated preview'
+          # PIC UX-FIX-20 operator matrix is store-only — never ship it as this artifact root.
+          assert 'pic-ux-fix-20-gallery' not in str(root)
           pop_pngs = list((root / 'populated').rglob('*.png'))
-          assert len(pop_pngs) >= 40, f'expected >=40 populated pngs, got {len(pop_pngs)}'
+          assert len(pop_pngs) >= 100, f'expected >=100 populated pngs, got {len(pop_pngs)}'
           assert pop.get('honesty', {}).get('grafana_unavailable_not_healthy') is True
           assert 'REOPENED' in str(pop.get('rc05') or ''), pop.get('rc05')
-          print('gallery-ok', m.get('tip'), 'auth_proof_viewports', list(proof['viewports']), 'populated', len(scenarios))
+          assert set(fix20.get('states') or []) >= {'healthy', 'degraded', 'critical', 'recovering', 'verified'}
+          print('gallery-ok', m.get('tip'), 'auth_proof_viewports', list(proof['viewports']), 'populated', len(scenarios), 'fix20', fix20.get('viewports'))
           "
       - if: always()
         uses: actions/upload-artifact@v4
