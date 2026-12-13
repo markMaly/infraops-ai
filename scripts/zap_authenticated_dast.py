@@ -110,7 +110,8 @@ def _ensure_openai_fixture() -> None:
         return
     secrets.parent.mkdir(parents=True, exist_ok=True)
     try:
-        secrets.write_text("sk-test-hermetic-dast-not-a-real-key\n", encoding="utf-8")
+        # Presence-only hermetic fixture — must NOT match sk- openai_key heuristics.
+        secrets.write_text("ci-fixture\n", encoding="utf-8")
         secrets.chmod(0o644)
     except PermissionError as exc:
         raise SystemExit(

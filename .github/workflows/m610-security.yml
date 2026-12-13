@@ -358,7 +358,8 @@ jobs:
       - name: Hermetic OpenAI + data fixtures (generated RC bootstrap)
         run: |
           sudo mkdir -p /run/secrets /data
-          echo 'sk-test-hermetic-dast-not-a-real-key' | sudo tee /run/secrets/openai >/dev/null
+          # Presence-only fixture — must NOT match sk- openai_key / Semgrep patterns.
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chmod 644 /run/secrets/openai
           sudo touch /data/history.db
           sudo chmod 666 /data/history.db
