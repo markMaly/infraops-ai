@@ -84,10 +84,14 @@ def prefix(c):
       ':if ([:tostr [/system scheduler get $s policy]] != "'+c["policy"]+'") do={ :error "policy" }; ')
 
 def ssh(c,command):
-    r=subprocess.run(["/usr/bin/ssh","-F","/etc/infraops/wan-ssh.conf","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ClearAllForwardings=yes","-o","RequestTTY=no","-o","ConnectTimeout=4","--",c["alias"],command],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=True)
-    if len(r.stdout)>65536:
+    # AUD-R3-01 B+C: Paramiko (or hermetic stub). Never OpenSSH client.
+    from resolver.ssh_transport import run_ssh_alias
+    result=run_ssh_alias(Path("/etc/infraops/wan-ssh.conf"),c["alias"],command,timeout=8,output_limit=65536)
+    if result.timed_out or result.exit_code not in (0,):
+        raise RuntimeError("SSH failed")
+    if len(result.stdout)>65536:
         raise ValueError("Output limit")
-    return r.stdout
+    return result.stdout
 
 def read(c,transport=ssh):
     raw=transport(c,prefix(c)+':put ([:tostr $s].",".[:tostr [/system scheduler get $s disabled]].",".[:tostr [/system scheduler get $s run-count]]); :put [/system script get $p source]')

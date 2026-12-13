@@ -59,10 +59,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 CMD ["python", "app.py"]
 """
-# AUD-R3-01: apply every currently published FixedVersion security update for the
-# pinned base (glibc/openssl/zstd/…). Keep openssh-client (required); do not remove.
-# AUD-R3-02: non-root public agent USER 10001 preserved.
-_LEGACY_DOCKERFILE_NONROOT = """FROM python:3.12-slim
+# Pre-AUD-R3-01-B+C: openssh-client still installed (allowlist until prepare_agent rewrite).
+_LEGACY_DOCKERFILE_NONROOT_WITH_OPENSSH = """FROM python:3.12-slim
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-client \\
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \\
@@ -76,6 +74,26 @@ ENV PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 CMD ["python", "app.py"]
 """
+# AUD-R3-01 B+C: OpenSSH client removed — Paramiko transport in agent/executor.
+# Still apply FixedVersion apt upgrades for the pinned base (no sid mix).
+# AUD-R3-02: non-root public agent USER 10001 preserved.
+_LEGACY_DOCKERFILE_NONROOT = """FROM python:3.12-slim
+RUN apt-get update \\
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \\
+ && groupadd --gid 10001 infraops \\
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin infraops \\
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY app.py /app/app.py
+RUN chown -R 10001:10001 /app
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+CMD ["python", "app.py"]
+"""
+_LEGACY_DOCKERFILE_NONROOT_WITH_OPENSSH_PINNED = _LEGACY_DOCKERFILE_NONROOT_WITH_OPENSSH.replace(
+    "FROM python:3.12-slim",
+    "FROM " + PYTHON_SLIM_IMAGE,
+)
 LEGACY_DOCKERFILE = _LEGACY_DOCKERFILE_NONROOT.replace(
     "FROM python:3.12-slim",
     "FROM " + PYTHON_SLIM_IMAGE,
@@ -259,13 +277,29 @@ def _compose_recipe(config, *, run):
     dockerfile = context / "Dockerfile"
     if dockerfile.is_symlink() or not dockerfile.is_file():
         raise RuntimeDependencyError("compose_dockerfile_missing")
+    _managed_openssh = _LEGACY_DOCKERFILE_NONROOT_WITH_OPENSSH_PINNED.replace(
+        "COPY app.py /app/app.py",
+        "COPY requirements.txt /app/requirements.txt\n"
+        "RUN python -m pip install --no-cache-dir --upgrade "
+        + PIP_BUILD_TOOLS + " \\\n"
+        " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
+        " && python -m pip check \\\n"
+        " && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json \\\n"
+        " && sed -i '/^setuptools==/d' "
+        "/usr/local/lib/python3.12/site-packages/pip/_vendor/vendor.txt\n"
+        "COPY app.py /app/app.py",
+    )
     accepted = {
         LEGACY_DOCKERFILE.strip(),
         LEGACY_DOCKERFILE_FLOATING.strip(),
         _LEGACY_DOCKERFILE_PRE_R302.strip(),
         _LEGACY_DOCKERFILE_NONROOT_PRE_R301_PINNED.strip(),
+        _LEGACY_DOCKERFILE_NONROOT_WITH_OPENSSH_PINNED.strip(),
         MANAGED_DOCKERFILE.strip(),
         MANAGED_DOCKERFILE.replace("python -m pip install", "pip install")
+        .replace(" && python -m pip check", "").strip(),
+        _managed_openssh.strip(),
+        _managed_openssh.replace("python -m pip install", "pip install")
         .replace(" && python -m pip check", "").strip(),
         _MANAGED_DOCKERFILE_NONROOT_PRE_R301.strip(),
         _MANAGED_DOCKERFILE_NONROOT_PRE_R301.replace("python -m pip install", "pip install")

@@ -1125,11 +1125,253 @@ def patch_agent(source: str) -> str:
         "        return out\n"
         "    server=args['server']; host,ip=DNS_SERVERS[server]; name=args['domain'].rstrip('.').encode('idna').decode('ascii'); mode=args['transport']",
     )
+    # AUD-R3-01 operator B+C: Paramiko transport; remove OpenSSH from agent payload.
+    source = _embed_ssh_transport(source)
+    source = _patch_agent_openssh_to_transport(source)
+    compile(source, "app.py", "exec")
+    return source
+
+
+def _embed_ssh_transport(source: str) -> str:
+    """Embed typed Paramiko SSH transport once (AUD-R3-01 operator B+C)."""
+    if "class ParamikoSSHTransport" in source and "def run_ssh_alias(" in source:
+        return source
+    block = _load("ssh_transport")
+    # Prefer enrolled_ssh (executor). Agent uses diagnostic helpers — inject before first SSH site.
+    for anchor in (
+        "def enrolled_ssh(config, command):",
+        "def ssh_diagnostic(operation):",
+    ):
+        if anchor in source:
+            return once(source, anchor, block + "\n\n" + anchor)
+    raise ValueError("ssh_transport embed anchor missing")
+
+
+def _patch_agent_openssh_to_transport(source: str) -> str:
+    """Replace agent /usr/bin/ssh diagnostics with Paramiko transport (no OpenSSH)."""
+    helper = (
+        "def _infraops_agent_ssh(host, command, *, timeout, host_key_algorithms=None):\n"
+        "    target = direct_target(host=host, username='infraops',\n"
+        "        identity_file=Path('/run/infraops-ssh/id_ed25519'),\n"
+        "        known_hosts_file=Path('/run/infraops-ssh/known_hosts'),\n"
+        "        host_key_algorithms=host_key_algorithms)\n"
+        "    result = run_ssh(target, command, timeout=timeout)\n"
+        "    if result.timed_out:\n"
+        "        raise ValueError('SSH command timed out')\n"
+        "    return completed_process_view(result)\n"
+    )
+    if "def _infraops_agent_ssh(" not in source:
+        source = once(
+            source,
+            "def ssh_diagnostic(operation):",
+            helper + "\ndef ssh_diagnostic(operation):",
+        )
+    source = once(
+        source,
+        "def ssh_diagnostic(operation):\n"
+        "    r=subprocess.run(['/usr/bin/ssh','-T','-i','/run/infraops-ssh/id_ed25519',"
+        "'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',"
+        "'-o','UserKnownHostsFile=/run/infraops-ssh/known_hosts','-o','HostKeyAlgorithms=ssh-ed25519',"
+        "'-o','ConnectTimeout=5','infraops@172.19.0.1',operation],capture_output=True,text=True,timeout=15)\n"
+        "    return {'exit_code':r.returncode,'stdout':r.stdout[:3500],'stderr':r.stderr[:1000]}\n",
+        "def ssh_diagnostic(operation):\n"
+        "    r=_infraops_agent_ssh('172.19.0.1',operation,timeout=15,host_key_algorithms=('ssh-ed25519',))\n"
+        "    return {'exit_code':r.returncode,'stdout':r.stdout[:3500],'stderr':r.stderr[:1000]}\n",
+    )
+    source = once(
+        source,
+        "def mt_diagnostic(name):\n"
+        "    r=subprocess.run(['/usr/bin/ssh','-T','-i','/run/infraops-ssh/id_ed25519',"
+        "'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',"
+        "'-o','UserKnownHostsFile=/run/infraops-ssh/known_hosts','-o','ConnectTimeout=5',"
+        "'infraops@192.168.7.1',MT_OPS[name]],capture_output=True,text=True,timeout=20)\n"
+        "    return {'exit_code':r.returncode,'stdout':r.stdout[-3500:] if name in ('mt_logs','mt_wan_status') "
+        "else r.stdout[:3500],'stderr':r.stderr[:700],'truncated':len(r.stdout)>3500 or len(r.stderr)>700}\n",
+        "def mt_diagnostic(name):\n"
+        "    r=_infraops_agent_ssh('192.168.7.1',MT_OPS[name],timeout=20)\n"
+        "    return {'exit_code':r.returncode,'stdout':r.stdout[-3500:] if name in ('mt_logs','mt_wan_status') "
+        "else r.stdout[:3500],'stderr':r.stderr[:700],'truncated':len(r.stdout)>3500 or len(r.stderr)>700}\n",
+    )
+    source = once(
+        source,
+        "def switch_ssh(device,command):\n"
+        "    if device not in DEVICES: raise ValueError('Unknown device')\n"
+        "    return subprocess.run(['/usr/bin/ssh','-T','-i','/run/infraops-ssh/id_ed25519',"
+        "'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',"
+        "'-o','UserKnownHostsFile=/run/infraops-ssh/known_hosts','-o','ConnectTimeout=5',"
+        "'infraops@'+DEVICES[device],command],capture_output=True,text=True,timeout=30)\n",
+        "def switch_ssh(device,command):\n"
+        "    if device not in DEVICES: raise ValueError('Unknown device')\n"
+        "    return _infraops_agent_ssh(DEVICES[device],command,timeout=30)\n",
+    )
+    source = once(
+        source,
+        "def read_device(device,command):\n"
+        "    if device not in ALL_DEVICES: raise ValueError('Unknown device')\n"
+        "    return subprocess.run(['/usr/bin/ssh','-T','-i','/run/infraops-ssh/id_ed25519',"
+        "'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',"
+        "'-o','UserKnownHostsFile=/run/infraops-ssh/known_hosts','-o','ConnectTimeout=5',"
+        "'infraops@'+ALL_DEVICES[device],command],capture_output=True,text=True,timeout=45)\n",
+        "def read_device(device,command):\n"
+        "    if device not in ALL_DEVICES: raise ValueError('Unknown device')\n"
+        "    return _infraops_agent_ssh(ALL_DEVICES[device],command,timeout=45)\n",
+    )
+    # Transport module may mention /usr/bin/ssh in the forbid list — ban argv uses only.
+    if "['/usr/bin/ssh'" in source or '["/usr/bin/ssh"' in source:
+        raise ValueError("agent still invokes /usr/bin/ssh after B+C patch")
+    return source
+
+
+def _patch_executor_openssh_to_transport(source: str) -> str:
+    """Replace executor OpenSSH primitives with Paramiko transport (isolated recovery)."""
+    enrolled_old = (
+        "def enrolled_ssh(config, command):\n"
+        "    alias = config.get('ssh_alias', '')\n"
+        "    if not isinstance(alias, str) or not DEVICE_ID.fullmatch(alias):\n"
+        "        raise ValueError('Invalid enrolled SSH alias')\n"
+        "    try:\n"
+        "        ssh_bin = os.environ.get('INFRAOPS_SSH_BIN') or '/usr/bin/ssh'\n"
+        "        if not isinstance(ssh_bin, str) or not ssh_bin.startswith('/') or len(ssh_bin) > 4096:\n"
+        "            raise ValueError('Invalid INFRAOPS_SSH_BIN')\n"
+        "        result = subprocess.run(\n"
+        "            [ssh_bin, '-F', str(BASE / 'ssh-v222.conf'), '-o', 'BatchMode=yes',\n"
+        "             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o',\n"
+        "             'ClearAllForwardings=yes', '-o', 'RequestTTY=no', '--', alias, command],\n"
+        "            capture_output=True, text=True, timeout=12,\n"
+        "        )\n"
+        "    except subprocess.TimeoutExpired:\n"
+        "        raise ValueError('SSH command timed out') from None\n"
+        "    if result.returncode == 255:\n"
+        "        raise ValueError('SSH connection or host authentication failed')\n"
+        "    return result.returncode, result.stdout[:2000].strip()\n"
+    )
+    enrolled_new = (
+        "def enrolled_ssh(config, command):\n"
+        "    alias = config.get('ssh_alias', '')\n"
+        "    if not isinstance(alias, str) or not DEVICE_ID.fullmatch(alias):\n"
+        "        raise ValueError('Invalid enrolled SSH alias')\n"
+        "    # AUD-R3-01 B+C: Paramiko (or hermetic INFRAOPS_SSH_BIN stub). Never /usr/bin/ssh.\n"
+        "    result = run_ssh_alias(BASE / 'ssh-v222.conf', alias, command, timeout=12)\n"
+        "    if result.timed_out:\n"
+        "        raise ValueError('SSH command timed out')\n"
+        "    code = 255 if result.exit_code is None else int(result.exit_code)\n"
+        "    if code == 255:\n"
+        "        raise ValueError('SSH connection or host authentication failed')\n"
+        "    return code, result.stdout_text[:2000].strip()\n"
+    )
+    source = once(source, enrolled_old, enrolled_new)
+
+    # Replace only the OpenSSH subprocess block inside routeros_cli_run.
+    ros_old = (
+        "        try:\n"
+        "            result = subprocess.run(\n"
+        "                ['/usr/bin/ssh', '-F', str(BASE / 'ssh-v222.conf'), '-o', 'BatchMode=yes',\n"
+        "                 '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o',\n"
+        "                 'ClearAllForwardings=yes', '-o', 'RequestTTY=no', '--', alias, command],\n"
+        "                stdin=subprocess.DEVNULL, stdout=files['stdout'], stderr=files['stderr'], timeout=60,\n"
+        "            )\n"
+        "            code, timed_out = result.returncode, False\n"
+        "        except subprocess.TimeoutExpired:\n"
+        "            code, timed_out = None, True\n"
+    )
+    ros_new = (
+        "        try:\n"
+        "            result = run_ssh_alias(BASE / 'ssh-v222.conf', alias, command, timeout=60)\n"
+        "            files['stdout'].write(result.stdout)\n"
+        "            files['stderr'].write(result.stderr)\n"
+        "            if result.timed_out:\n"
+        "                code, timed_out = None, True\n"
+        "            else:\n"
+        "                code, timed_out = result.exit_code, False\n"
+        "        except ValueError:\n"
+        "            code, timed_out = None, True\n"
+    )
+    source = once(source, ros_old, ros_new)
+
+    managed_old = (
+        "def managed_ssh_run(config, command):\n"
+        "    ssh_command_value(command)\n"
+        "    alias = config.get('ssh_alias', '')\n"
+        "    if not isinstance(alias, str) or not DEVICE_ID.fullmatch(alias):\n"
+        "        raise ValueError('Invalid enrolled SSH alias')\n"
+        "    return managed_command_run(\n"
+        "        ['/usr/bin/ssh', '-F', str(BASE / 'ssh-v222.conf'), '-o', 'BatchMode=yes',\n"
+        "             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', '-o',\n"
+        "             'ClearAllForwardings=yes', '-o', 'RequestTTY=no', '--', alias, command], 'ssh-output')\n"
+    )
+    managed_new = (
+        "def managed_ssh_run(config, command):\n"
+        "    ssh_command_value(command)\n"
+        "    alias = config.get('ssh_alias', '')\n"
+        "    if not isinstance(alias, str) or not DEVICE_ID.fullmatch(alias):\n"
+        "        raise ValueError('Invalid enrolled SSH alias')\n"
+        "    folder = BASE / 'ssh-output'\n"
+        "    folder.mkdir(mode=0o700, exist_ok=True)\n"
+        "    hc3_private_path(folder, directory=True)\n"
+        "    token = secrets.token_hex(16)\n"
+        "    paths = {name: folder / (token + '.' + name) for name in ('stdout', 'stderr')}\n"
+        "    sizes = {name: 0 for name in paths}\n"
+        "    for name, path in paths.items():\n"
+        "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n"
+        "        with os.fdopen(fd, 'wb') as fh:\n"
+        "            pass\n"
+        "    result = run_ssh_alias(BASE / 'ssh-v222.conf', alias, command, timeout=60,\n"
+        "                          output_limit=SSH_OUTPUT_LIMIT)\n"
+        "    for name in paths:\n"
+        "        data = result.stdout if name == 'stdout' else result.stderr\n"
+        "        paths[name].write_bytes(data[:SSH_OUTPUT_LIMIT])\n"
+        "        sizes[name] = len(data)\n"
+        "    code = None if result.timed_out else result.exit_code\n"
+        "    return {'exit_code': code, 'timed_out': result.timed_out, 'capture_error': False,\n"
+        "            'verified': False,\n"
+        "            'output': {name: {'path': str(path), 'bytes': path.stat().st_size,\n"
+        "                              'truncated': sizes[name] > SSH_OUTPUT_LIMIT}\n"
+        "                       for name, path in paths.items()}}\n"
+    )
+    source = once(source, managed_old, managed_new)
+
+    # maintenance_long_ssh may already be Paramiko via flattened enrolled_maintenance.py.
+    maint_old = (
+        'def maintenance_long_ssh(config,kind,resource,command=None):\n'
+        '    import subprocess\n'
+        '    alias=config.get("ssh_alias")\n'
+        '    if kind!="certificate" or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",alias):\n'
+        '        raise ValueError("Invalid renewal SSH binding")\n'
+        '    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes",'
+        '"-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes",'
+        '"-o","RequestTTY=no","--",alias,command if command is not None else "sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource],'
+        'capture_output=True,text=True,timeout=210)\n'
+        '    return result.returncode,result.stdout[:2000].strip()\n'
+    )
+    maint_new = (
+        'def maintenance_long_ssh(config,kind,resource,command=None):\n'
+        '    alias=config.get("ssh_alias")\n'
+        '    if kind!="certificate" or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",alias):\n'
+        '        raise ValueError("Invalid renewal SSH binding")\n'
+        '    cmd=command if command is not None else "sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource\n'
+        '    result=run_ssh_alias(Path(BASE)/"ssh-v222.conf",alias,cmd,timeout=210)\n'
+        '    if result.timed_out:\n'
+        '        raise ValueError("SSH command timed out")\n'
+        '    code=255 if result.exit_code is None else int(result.exit_code)\n'
+        '    return code,result.stdout_text[:2000].strip()\n'
+    )
+    source = once_if_present(source, maint_old, maint_new)
+    if "def maintenance_long_ssh(" in source and "run_ssh_alias(" not in source[source.index("def maintenance_long_ssh("):source.index("def maintenance_long_ssh(")+800]:
+        raise ValueError("maintenance_long_ssh missing run_ssh_alias after B+C patch")
+    if "['/usr/bin/ssh'" in source or '["/usr/bin/ssh"' in source:
+        raise ValueError("executor still invokes /usr/bin/ssh after B+C patch")
+    # enrolled_ssh must not default the OpenSSH binary anymore.
+    if "or '/usr/bin/ssh'" in source or 'or "/usr/bin/ssh"' in source:
+        raise ValueError("executor still defaults INFRAOPS_SSH_BIN to OpenSSH")
     return source
 
 
 def patch_executor(source: str) -> str:
-    return once_if_present(source, '"version":"2.37"', '"version":"2.38"')
+    source = once_if_present(source, '"version":"2.37"', '"version":"2.38"')
+    source = _embed_ssh_transport(source)
+    source = _patch_executor_openssh_to_transport(source)
+    compile(source, "executor.py", "exec")
+    return source
 
 
 def main(argv=None):

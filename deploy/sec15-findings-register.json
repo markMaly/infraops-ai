@@ -8,26 +8,26 @@
       "id": "AUD-R2-02-OS-CRIT-001",
       "severity": "critical",
       "title": "Production image OS CRITICAL CVE-2026-60002 openssh-client (required, unfixed)",
-      "status": "open",
+      "status": "fixed",
       "stream": "AUD-R2-02",
       "cve": "CVE-2026-60002",
       "evidence": "docs/aud-r2-02-production-image-digest.json",
-      "remediation": "HOLD visible until operator picks path. openssh-client required (upgrade-chain → /usr/bin/ssh). No Debian trixie FixedVersion (sid/forky 1:10.6p2-1; NVD fix ≥10.4). Options A–D (wait DSA / Paramiko-asyncssh / isolated worker / sid pin) + base alternatives fed to DEP readiness — AUD-R3-01; never waive; re-scan after operator path.",
+      "remediation": "Operator B+C landed: Paramiko typed transport in isolated recovery executor + agent diagnostics; openssh-client removed from MANAGED image. Trivy CRITICAL=0 (image sha256:102af8e3…; agent 6a600942…). Never reopen via OpenSSH fallback. DEP-02/R3-04 tip digest rebind pending bc-8a0889e5.",
       "proposed_owner": "Operator / release owner (InfraOps prod image)",
       "proposed_expires_at": "2026-03-13",
-      "operator_status": "PENDING"
+      "operator_status": "RESOLVED_B_PLUS_C"
     },
     {
       "id": "AUD-R2-02-OS-HIGH-001",
       "severity": "high",
-      "title": "Production image OS HIGH inventory (52 findings; FixedVersion applied — 0 remaining with fix; 52 unfixed)",
+      "title": "Production image OS HIGH inventory (47 findings; FixedVersion applied — 0 remaining with fix; 47 unfixed on trixie)",
       "status": "open",
       "stream": "AUD-R2-02",
       "evidence": "docs/aud-r2-02-production-image-digest.json",
-      "remediation": "AUD-R3-01 applied apt-get upgrade in MANAGED_DOCKERFILE (cleared glibc/openssl/zstd FixedVersions). Remaining 52 HIGH unfixed on trixie (util-linux/acl/ncurses/sqlite/systemd/perl/openssh HIGH siblings). Await Debian fixes or operator base/SSH decision — agents must not accept/waive.",
+      "remediation": "After B+C openssh removal: OS HIGH=47 (was 52) on util-linux/acl/ncurses/sqlite/systemd/perl — unfixed on Debian trixie; fixed on sid/forky. No stable+unstable mix. Chainguard/Wolfi probe C/H=0 but Python 3.15 + no shell — requires separate operator base decision. Never waive; SECURITY GO blocked until HIGH=0.",
       "proposed_owner": "Operator / release owner",
       "proposed_expires_at": "2026-03-13",
-      "operator_status": "PENDING"
+      "operator_status": "PENDING_BASE_OR_DSA"
     },
     {
       "id": "SEC15-ML-001",

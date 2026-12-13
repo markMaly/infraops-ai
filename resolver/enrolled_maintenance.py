@@ -13,6 +13,7 @@ from contextlib import closing
 from .executor_guard import executor_dispatch_fence
 from .production_device_adapters import production_fence_required,production_maintenance_write
 from .repair_transaction import execute_repair_transaction,reconcile_application_verification,record_blocked_without_write
+from .ssh_transport import run_ssh_alias
 
 MAINTENANCE_COMMANDS={
     "plex":"/usr/local/sbin/infraops-plex-recovery",
@@ -28,12 +29,16 @@ def maintenance_executor_config(device,kind,resource):
     return config
 
 def maintenance_long_ssh(config,kind,resource,command=None):
-    import subprocess
+    # AUD-R3-01 B+C: Paramiko transport (tip also rewrites generated executor). Never /usr/bin/ssh.
     alias=config.get("ssh_alias")
     if kind!="certificate" or not isinstance(alias,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",alias):
         raise ValueError("Invalid renewal SSH binding")
-    result=subprocess.run(["/usr/bin/ssh","-F",str(Path(BASE)/"ssh-v222.conf"),"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ClearAllForwardings=yes","-o","RequestTTY=no","--",alias,command if command is not None else "sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource],capture_output=True,text=True,timeout=210)
-    return result.returncode,result.stdout[:2000].strip()
+    cmd=command if command is not None else "sudo -n "+MAINTENANCE_COMMANDS["certificate"]+" apply "+resource
+    result=run_ssh_alias(Path(BASE)/"ssh-v222.conf",alias,cmd,timeout=210)
+    if result.timed_out:
+        raise ValueError("SSH command timed out")
+    code=255 if result.exit_code is None else int(result.exit_code)
+    return code,result.stdout_text[:2000].strip()
 
 def maintenance_helper_state(config,kind,resource):
     code,raw=enrolled_ssh(config,"sudo -n "+MAINTENANCE_COMMANDS[kind]+" status "+resource)
