@@ -12,12 +12,14 @@ from typing import Any
 def _load_platform(database: str | None) -> dict[str, Any] | None:
     if not database:
         return None
+    fn = globals().get("platform_reliability_snapshot")
+    if not callable(fn):
+        try:
+            from resolver.platform_reliability import platform_reliability_snapshot as fn
+        except ImportError:
+            return None
     try:
-        from resolver.platform_reliability import platform_reliability_snapshot
-    except ImportError:
-        return None
-    try:
-        snap = platform_reliability_snapshot(database)
+        snap = fn(database)
     except Exception:
         return None
     return snap if isinstance(snap, dict) else None

@@ -155,6 +155,15 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(assistant_capabilities(),default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'assistant_unavailable','authority':'none'}))
+        if self.path.split('?',1)[0]=='/digital-twin-brief':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # FR-08: server-side twin briefing; never invent Confirmed from client body.
+                brief=twin_brief(database=DB) if 'twin_brief' in globals() else {'ok':False,'reason':'twin_brief_unavailable','claims':[],'authority':'none','invented_data':False,'physical_writes':False}
+                return self.respond(200,json.dumps(brief,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'twin_brief_unavailable','authority':'none'}))
 '''
 
 V238_INTELLIGENT_POST = '''
@@ -225,6 +234,7 @@ def _intelligent_infrastructure_modules() -> str:
         "hybrid_ai_engine",
         "intelligent_discovery",
         "infrastructure_assistant",
+        "application/use_cases/digital_twin_brief",
     ):
         parts.append(_load(name))
     parts.append(

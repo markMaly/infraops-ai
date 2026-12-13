@@ -12,12 +12,14 @@ from typing import Any
 def _load_snapshot(database: str | None) -> dict[str, Any] | None:
     if not database:
         return None
+    fn = globals().get("digital_twin_snapshot")
+    if not callable(fn):
+        try:
+            from resolver.digital_twin import digital_twin_snapshot as fn
+        except ImportError:
+            return None
     try:
-        from resolver.digital_twin import digital_twin_snapshot
-    except ImportError:
-        return None
-    try:
-        snap = digital_twin_snapshot(database)
+        snap = fn(database)
     except Exception:
         return None
     return snap if isinstance(snap, dict) else None

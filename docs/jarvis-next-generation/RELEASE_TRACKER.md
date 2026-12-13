@@ -39,7 +39,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-05 | Telemetry-gated capacity predictions | `partial` → release-scoped **complete** |
 | FR-06 | Inferred links + live discovery merge | `partial` → release-scoped **complete**; SNMP collectors residual |
 | FR-07 | WAN policy briefing (no V10 overwrite) | `partial` → release-scoped **complete** |
-| FR-08 | Twin briefing loads `digital_twin_snapshot` when DB given | `partial` → release-scoped **complete** |
+| FR-08 | Twin briefing + `/digital-twin-brief` API + Topology card claims | `partial` → release-scoped **complete** |
 | FR-09 | Versioned KB + IMMEDIATE writers; no auto-retrain | `partial` → release-scoped **complete** |
 | FR-10 | Capability matrix + observe-only UI | `partial` → release-scoped **complete**; live adapters residual |
 | FR-11 | Control-plane briefing | `partial` → release-scoped **complete** |

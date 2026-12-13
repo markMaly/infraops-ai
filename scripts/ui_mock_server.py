@@ -233,6 +233,30 @@ FIXTURES = {
         "claim_kinds": ["confirmed", "hypothesis", "unknown"],
         "never": ["smart_home_actuation_without_policy"],
     },
+    "/digital-twin-brief": {
+        "ok": True,
+        "claims": [
+            {
+                "kind": "confirmed",
+                "text": "Observed twin loaded from digital_twin_snapshot.",
+                "source": "digital_twin",
+            },
+            {
+                "kind": "unknown",
+                "text": "Desired state not supplied.",
+                "source": "desired",
+            },
+            {
+                "kind": "unknown",
+                "text": "Blast-radius / change-impact evidence unavailable.",
+                "source": "impact",
+            },
+        ],
+        "authority": "none",
+        "invented_data": False,
+        "physical_writes": False,
+        "requires_simulation_before_apply": True,
+    },
 }
 
 

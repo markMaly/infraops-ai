@@ -623,7 +623,23 @@ infrastructurePage=async function infrastructurePage(root){
   const twin=card('Digital twin','Observed inventory vs desired state. Simulations stay advisory.');
   const inferredLinks=(graph.edges||[]).filter(e=>e.inferred===true||e.confidence==='single_sided'||e.kind==='mapping').length;
   twin.append(el('p',`Observed nodes: ${(graph.nodes||[]).length} · links: ${(graph.edges||[]).length} · inferred: ${inferredLinks}`,'muted'));
-  twin.append(el('p','Desired-state and blast-radius panels load when twin APIs are enrolled — missing evidence stays unavailable.','muted'));
+  try{
+   const brief=await request('/digital-twin-brief');
+   const claims=Array.isArray(brief?.claims)?brief.claims:[];
+   if(!claims.length)twin.append(el('p','Twin briefing returned no claims — evidence unavailable.','muted'));
+   else{
+    const list=el('ul',undefined,'claim-list');
+    for(const c of claims.slice(0,8)){
+     const li=el('li');
+     li.append(statusBadge(String(c.kind||'unknown'),c.kind==='confirmed'?'healthy':(c.kind==='hypothesis'?'warning':'unknown')),' ',el('span',c.text||''));
+     list.append(li);
+    }
+    twin.append(list);
+   }
+   if(brief?.requires_simulation_before_apply)twin.append(el('p','Simulation required before any apply — advisory only.','muted'));
+  }catch(ex){
+   twin.append(el('p','Desired-state and blast-radius panels load when twin APIs are enrolled — missing evidence stays unavailable.','muted'));
+  }
   twin.append(button('Open simulation lab',()=>navigate('simulation'),'primary'));
   panes.topology.append(twin);
   const wifi=card('Wi-Fi associations');
