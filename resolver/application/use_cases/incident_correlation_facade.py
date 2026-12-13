@@ -18,7 +18,11 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from resolver.domain.incident_labels import labels_for_incident, open_incidents
+from resolver.domain.incident_labels import (
+    labels_for_incident,
+    open_incidents,
+    safe_correlation_labels,
+)
 
 # Documented single entry for API / UI / explanations (R3).
 CORRELATION_API_ENTRYPOINT = "resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents"
@@ -73,8 +77,9 @@ def correlate_open_incidents(
         for row in open_rows:
             incident_id = str(row.get("id") or "")
             fingerprint = str(row.get("fingerprint") or incident_id or "unknown")
-            labels = labels_for_incident(row)
-            observation = str(labels.get("alertname") or row.get("summary") or fingerprint)
+            raw_labels = labels_for_incident(row)
+            labels = safe_correlation_labels(raw_labels)
+            observation = str(raw_labels.get("alertname") or row.get("summary") or fingerprint)
             stamp = row.get("observed") or row.get("created") or now or 0.0
             try:
                 engine.add_incident(
@@ -101,11 +106,12 @@ def correlate_open_incidents(
         if engine_used and callable(find_related):
             for member in members:
                 incident_id = str(member.get("id") or "")
-                labels = labels_for_incident(member)
+                raw_labels = labels_for_incident(member)
+                labels = safe_correlation_labels(raw_labels)
                 related = find_related(
                     incident_id,
                     str(member.get("fingerprint") or fp),
-                    str(labels.get("alertname") or member.get("summary") or fp),
+                    str(raw_labels.get("alertname") or member.get("summary") or fp),
                     labels,
                     float(now) if type(now) in (int, float) else time.time(),
                 )

@@ -74,6 +74,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": ("heating", "cameras"),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
     },
     "samsung_tv": {
         "family": "Samsung TV",
@@ -83,6 +84,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": (),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
     },
     "nuki": {
         "family": "Nuki",
@@ -102,6 +104,7 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "policy_required_for": (),
         "live_adapter": False,
         "adapter_status": "observe_stub",
+        "live_http_adapter": "enrollment_gated",
     },
     "homebridge": {
         "family": "Homebridge",

@@ -31,3 +31,17 @@ def open_incidents(rows: list[Any] | None) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         return []
     return [row for row in rows if is_open_incident(row)]
+
+
+_CORRELATION_LABEL_KEYS = frozenset(("service", "instance", "job"))
+
+
+def safe_correlation_labels(labels: Any) -> dict[str, str]:
+    """Bounded label subset for correlation — no free-form alert content."""
+    if not isinstance(labels, dict):
+        return {}
+    safe: dict[str, str] = {}
+    for key, value in labels.items():
+        if key in _CORRELATION_LABEL_KEYS and isinstance(value, str) and len(value) <= 128:
+            safe[str(key)] = value
+    return safe

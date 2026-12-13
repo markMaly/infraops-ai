@@ -836,7 +836,7 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
             reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
             now=now,
         )
-    if adapter_id in ("nanoleaf", "tapo", "nuki"):
+    if adapter_id in ("nanoleaf", "tapo", "nuki", "netatmo", "samsung_tv", "hdhomerun"):
         return collect_smarthome_http_family(
             adapter_id,
             enrollment=ctx.get("enrollment"),

@@ -6,6 +6,7 @@ from resolver.domain.incident_labels import (
     is_open_incident,
     labels_for_incident,
     open_incidents,
+    safe_correlation_labels,
 )
 
 
@@ -32,6 +33,21 @@ class IncidentLabelsTests(unittest.TestCase):
         self.assertFalse(is_open_incident(rows[1]))
         opened = open_incidents(rows)
         self.assertEqual([r["id"] for r in opened], ["1", "4"])
+
+    def test_safe_correlation_labels_bounds(self):
+        safe = safe_correlation_labels(
+            {
+                "service": "dns",
+                "instance": "a.local",
+                "job": "node",
+                "alertname": "WANLatencyHigh",
+                "description": "should drop",
+            }
+        )
+        self.assertEqual(safe, {"service": "dns", "instance": "a.local", "job": "node"})
+        self.assertEqual(safe_correlation_labels(None), {})
+        self.assertEqual(safe_correlation_labels("bad"), {})
+        self.assertNotIn("service", safe_correlation_labels({"service": "x" * 200}))
 
 
 if __name__ == "__main__":

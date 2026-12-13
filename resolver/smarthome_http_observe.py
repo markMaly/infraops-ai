@@ -31,6 +31,24 @@ FAMILY_SPECS: dict[str, dict[str, Any]] = {
         "token_field": "token",
         "inventory_key": "locks",
     },
+    "netatmo": {
+        "path_template": "/api/gethomedata",
+        "auth_header": "Authorization",
+        "token_field": "token",
+        "inventory_key": "devices",
+    },
+    "samsung_tv": {
+        "path_template": "/api/v2/",
+        "auth_header": None,
+        "token_field": "token",
+        "inventory_key": "services",
+    },
+    "hdhomerun": {
+        "path_template": "/discover.json",
+        "auth_header": None,
+        "token_field": "token",
+        "inventory_key": "tuners",
+    },
 }
 
 
@@ -57,6 +75,9 @@ def smarthome_http_enrollment(family: str, entries: list | None) -> list[dict[st
             raise ValueError("Invalid smart-home device id")
         if device in seen:
             raise ValueError("Duplicate smart-home device")
+        # HDHomeRun / some TVs are origin-only observe (token optional placeholder).
+        if token is None and family in ("hdhomerun", "samsung_tv"):
+            token = "anonymous0"
         if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{8,128}", token):
             raise ValueError("Invalid smart-home token")
         if not isinstance(endpoint, str):
@@ -159,6 +180,28 @@ def smarthome_http_project(family: str, payload: Any) -> dict[str, Any]:
                             "battery": row.get("batteryCritical"),
                         }
                     )
+    elif family in ("netatmo", "samsung_tv", "hdhomerun"):
+        key = FAMILY_SPECS[family]["inventory_key"]
+        rows = payload.get(key) if isinstance(payload, dict) else payload
+        if isinstance(rows, list):
+            for row in rows[:256]:
+                if isinstance(row, dict):
+                    items.append(
+                        {
+                            "id": row.get("id") or row.get("DeviceID") or row.get("name"),
+                            "reachable": row.get("reachable")
+                            if isinstance(row.get("reachable"), bool)
+                            else None,
+                        }
+                    )
+        elif isinstance(payload, dict) and family == "hdhomerun":
+            # Single-device discover.json shape.
+            items.append(
+                {
+                    "id": payload.get("DeviceID") or payload.get("FriendlyName"),
+                    "reachable": True if payload.get("DeviceID") else None,
+                }
+            )
     reachable = sum(1 for r in items if r.get("reachable") is True)
     unreachable = sum(1 for r in items if r.get("reachable") is False)
     return {

@@ -290,6 +290,7 @@ def active_incident_hypotheses(database, incident_id, generation, now=None):
             labels=json.loads(event).get('labels',{})
             if not isinstance(labels,dict):
                 continue
+            # Twin of domain.incident_labels.safe_correlation_labels (embed-safe; no package import).
             safe={k:v for k,v in labels.items() if k in ('service','instance','job') and isinstance(v,str) and len(v)<=128}
             key=f'{ident}:{gen}'
             engine.add_incident(key,fp,'',safe,stamp)

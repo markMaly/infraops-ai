@@ -43,39 +43,35 @@ class SmartHomeHttpObserveTests(unittest.TestCase):
 
     def test_observe_and_collect_paths(self):
         def reader(spec):
-            if spec["family"] == "nanoleaf":
+            family = spec["family"]
+            if family == "nanoleaf":
                 return {"panels": [{"id": "a", "reachable": True}]}
-            if spec["family"] == "tapo":
+            if family == "tapo":
                 return {"devices": [{"id": "b", "reachable": True}]}
-            return [{"nukiId": 1, "reachable": True}]
+            if family == "nuki":
+                return [{"nukiId": 1, "reachable": True}]
+            if family == "netatmo":
+                return {"devices": [{"id": "n1", "reachable": True}]}
+            if family == "samsung_tv":
+                return {"services": [{"id": "tv1", "reachable": True}]}
+            return {"DeviceID": "hdhr1", "FriendlyName": "HDHR"}
 
-        for family in ("nanoleaf", "tapo", "nuki"):
-            out = smarthome_http_observe(
-                family,
-                [
-                    {
-                        "device": f"{family}-1",
-                        "endpoint": f"https://{family}.local",
-                        "token": "tokenvalue1",
-                    }
-                ],
-                reader=reader,
-            )
+        for family in ("nanoleaf", "tapo", "nuki", "netatmo", "samsung_tv", "hdhomerun"):
+            enrollment = [
+                {
+                    "device": f"{family}-1",
+                    "endpoint": f"https://{family}.local",
+                    "token": "tokenvalue1",
+                }
+            ]
+            if family == "hdhomerun":
+                enrollment[0].pop("token", None)
+            out = smarthome_http_observe(family, enrollment, reader=reader)
             self.assertEqual(out["status"], "ok", family)
             self.assertTrue(out["live_adapter"])
             self.assertFalse(out["physical_writes"])
             via = run_real_adapter_collection(
-                family,
-                {
-                    "enrollment": [
-                        {
-                            "device": f"{family}-1",
-                            "endpoint": f"https://{family}.local",
-                            "token": "tokenvalue1",
-                        }
-                    ],
-                    "reader": reader,
-                },
+                family, {"enrollment": enrollment, "reader": reader}
             )
             self.assertEqual(via["collector"], "smarthome_http_observe")
             self.assertFalse(via["automatic_write"])
