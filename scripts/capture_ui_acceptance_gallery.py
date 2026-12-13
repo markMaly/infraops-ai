@@ -172,6 +172,25 @@ def _extract_main_tree(dest: Path) -> Path:
     return upgrade
 
 
+def _v237_for_legacy_main_v238(source: str) -> str:
+    """Adapt tip V2.37 for main's older upgrade-infraops-v238 patch_agent.
+
+    Tip SEC dual /ready embeds two spaced `"version": "2.37"` literals. Main still
+    uses once_if_present for that anchor → Ambiguous upgrade (GHA tip `3df3522`).
+    Pre-bump all spaced version/installed_version markers so legacy main finds 0
+    (skip) while its unique compact `"version":"2.37"` bump still runs. Tip's own
+    patch_agent is unchanged and receives the raw chain.
+    """
+    out = source
+    if out.count('"version": "2.37"') > 1:
+        out = out.replace('"version": "2.37"', '"version": "2.38"')
+    if out.count('"installed_version": "2.37"') > 1:
+        out = out.replace(
+            '"installed_version": "2.37"', '"installed_version": "2.38"'
+        )
+    return out
+
+
 def generate_v238_apps() -> tuple[str, str, dict]:
     """Return (main_app_source, tip_app_source, provenance)."""
     print("generating V2.37 chain…", flush=True)
@@ -184,7 +203,7 @@ def generate_v238_apps() -> tuple[str, str, dict]:
     main_root = Path(tempfile.mkdtemp(prefix="ui-gallery-main-tree-"))
     main_upgrade_path = _extract_main_tree(main_root)
     main_upgrade = _load_upgrade(main_upgrade_path)
-    main_app = main_upgrade.patch_agent(v237)
+    main_app = main_upgrade.patch_agent(_v237_for_legacy_main_v238(v237))
     if '"version":"2.38"' not in main_app or "HTML =" not in main_app:
         raise SystemExit("main V2.38 generation failed markers")
 

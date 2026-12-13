@@ -62,6 +62,23 @@ class UnexpectedConsoleFilterTests(unittest.TestCase):
             [{"text": "TypeError: boom", "viewport": "phone390"}],
         )
 
+    def test_v237_legacy_main_prebumps_dual_ready_spaced_versions(self):
+        """Tip SEC dual /ready must not trip main's once_if_present Ambiguous upgrade."""
+        src = (
+            '"version": "2.37"\n'
+            '"installed_version": "2.37"\n'
+            '"version": "2.37"\n'
+            '"installed_version": "2.37"\n'
+            '"version":"2.37"\n'
+        )
+        out = self.mod._v237_for_legacy_main_v238(src)
+        self.assertEqual(out.count('"version": "2.37"'), 0)
+        self.assertGreaterEqual(out.count('"version": "2.38"'), 2)
+        self.assertIn('"version":"2.37"', out)  # compact left for main once bump
+        # Single spaced occurrence stays for main to bump itself.
+        single = self.mod._v237_for_legacy_main_v238('"version": "2.37"\n')
+        self.assertEqual(single, '"version": "2.37"\n')
+
 
 if __name__ == "__main__":
     unittest.main()
