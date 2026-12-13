@@ -260,11 +260,23 @@ def correlation_engine() -> IncidentCorrelation:
 
 	Deprecated for API surfaces — prefer correlate_open_incidents façade.
 	"""
+	import warnings
+	warnings.warn(
+		"correlation_engine() is legacy; use incident_correlation_facade.correlate_open_incidents",
+		DeprecationWarning,
+		stacklevel=2,
+	)
 	return _correlation_engine
 
 def find_correlated_incidents(incident_id: str, fingerprint: str, observation: str, 
 							  labels: Dict[str, str]) -> List[Dict[str, Any]]:
 	"""Legacy wrapper over the process-global engine (not the API entrypoint)."""
+	import warnings
+	warnings.warn(
+		"find_correlated_incidents() is legacy; use incident_correlation_facade.correlate_open_incidents",
+		DeprecationWarning,
+		stacklevel=2,
+	)
 	return _correlation_engine.find_correlations_for_incident(incident_id, fingerprint, observation, labels)
 
 

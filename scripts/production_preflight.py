@@ -148,6 +148,19 @@ def check_release_checksums() -> dict:
     return _pass({"commit": payload.get("commit"), "package_sha256": payload.get("package_sha256")})
 
 
+def check_migrations() -> dict:
+    """Debt #8: migration framework must validate before release/preflight GO."""
+    try:
+        from upgrades.migration_framework import discover_migrations, validate_all
+    except Exception as exc:  # noqa: BLE001
+        return _err("migration_framework_import", type(exc).__name__)
+    errors = validate_all(ROOT)
+    if errors:
+        return _err("migration_validate_failed", ",".join(str(e) for e in errors[:8]))
+    rows = discover_migrations(ROOT)
+    return _pass({"migrations": len(rows), "validate_all": "ok"})
+
+
 def check_production_config(path: Path | None) -> dict:
     if path is None:
         return _err("production_config_required", "Pass --production-config")
@@ -368,6 +381,7 @@ def run_preflight(
         "dependencies": check_dependencies(),
         "jarvis_admin_auth": check_jarvis_admin_auth(),
         "release_checksums": check_release_checksums(),
+        "migrations": check_migrations(),
         "production_config": check_production_config(production_config),
         "authorization": check_authorization(authorization, candidate),
         "signers": check_signers(signers),
