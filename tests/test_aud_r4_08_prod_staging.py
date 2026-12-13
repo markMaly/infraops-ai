@@ -60,6 +60,37 @@ class AudR408ProdStagingTests(unittest.TestCase):
         self.assertIn("AUD-R5-03", text)
         self.assertIn("_failure_report", text)
         self.assertIn("accept_marked_successful", text)
+        self.assertIn("exact-freeze", text)
+        self.assertIn("v2381-hotfix", text)
+        self.assertIn("verify_generation_deterministic", text)
+        self.assertIn("sbom_security_scan", text)
+        self.assertIn("sign_release_evidence", text)
+        self.assertTrue((ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json").is_file())
+
+    def test_exact_freeze_lane_passes_without_tip_regenerate(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory(prefix="aud-r408-exact-") as tmp:
+            report = accept.run_exact_freeze_validation(evidence_dir=pathlib.Path(tmp))
+        self.assertEqual(report.get("status"), "PASS")
+        self.assertEqual(report.get("lane"), "exact-freeze")
+        self.assertEqual(report.get("skipped_count"), 0)
+        self.assertTrue(report.get("accept_marked_successful"))
+        self.assertFalse(report.get("overwrites_f98a2ed9"))
+        self.assertTrue(str(report.get("agent_sha256") or "").startswith("b838674e"))
+
+    def test_v2381_candidate_bind_not_exact(self):
+        bind = json.loads(
+            (ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        exact_id, exact_agent, _ = _exact_from_bind()
+        self.assertFalse(bind.get("overwrites_f98a2ed9"))
+        self.assertEqual(bind.get("exact_image_frozen"), exact_id)
+        inputs = bind.get("build_inputs") or {}
+        self.assertNotEqual(inputs.get("app_py_sha256"), exact_agent)
+        self.assertNotEqual((bind.get("image") or {}).get("id"), exact_id)
 
     def test_digest_bind_matches_expected_payload(self):
         exact_id, exact_agent, exact_executor = _exact_from_bind()
@@ -96,6 +127,9 @@ class AudR408ProdStagingTests(unittest.TestCase):
         self.assertIn("--record-ci-stage python_setup", text)
         self.assertIn("--record-ci-stage dependency_install", text)
         self.assertIn("Ensure accept diagnostics present", text)
+        self.assertIn("--lane exact-freeze", text)
+        self.assertIn("--lane v2381-hotfix", text)
+        self.assertIn("install_trivy_pinned.py", text)
         self.assertNotIn("evidence_json_missing_after_accept_ci_fallback", text)
         # Debian staging compose job remains (separate from prod-equivalent).
         self.assertIn("\n  staging:\n", text)
@@ -175,16 +209,17 @@ class AudR408ProdStagingTests(unittest.TestCase):
 
         from scripts import aud_r4_08_prod_staging_accept as accept
 
-        exact_id, exact_agent, exact_executor = _exact_from_bind()
+        bind_agent = "a" * 64
+        bind_executor = "b" * 64
         with tempfile.TemporaryDirectory() as tmp:
             evidence_dir = pathlib.Path(tmp)
             fake_release = {
                 "agent": b"fake-agent",
                 "agent_sha256": "1" * 64,
-                "executor_sha256": exact_executor,
+                "executor_sha256": bind_executor,
             }
             mod = mock.MagicMock()
-            mod.generate_release_agent_v238.return_value = fake_release
+            mod.generate_release_agent_v2381.return_value = fake_release
             with mock.patch.dict(sys.modules, {"release_agent_artifact": mod}):
                 with mock.patch.object(
                     accept,
@@ -194,12 +229,14 @@ class AudR408ProdStagingTests(unittest.TestCase):
                     with mock.patch.object(accept, "_git_checkout_sha", return_value="c" * 40):
                         with mock.patch.object(
                             accept,
-                            "_load_bind",
+                            "_load_v2381_bind",
                             return_value={
-                                "image": {"id": exact_id},
+                                "overwrites_f98a2ed9": False,
+                                "exact_image_frozen": accept.EXPECTED_IMAGE_ID,
+                                "image": {"id": "sha256:v2381-hotfix-candidate-pending-ci-build"},
                                 "build_inputs": {
-                                    "app_py_sha256": exact_agent,
-                                    "executor_sha256": exact_executor,
+                                    "app_py_sha256": bind_agent,
+                                    "executor_sha256": bind_executor,
                                     "dockerfile_sha256": "d" * 64,
                                     "requirements_sha256": "e" * 64,
                                     "release_content_sha256": "f" * 64,
@@ -208,7 +245,9 @@ class AudR408ProdStagingTests(unittest.TestCase):
                             },
                         ):
                             report = accept.run_acceptance(
-                                evidence_dir=evidence_dir, allow_tip_rebind=True
+                                evidence_dir=evidence_dir,
+                                allow_tip_rebind=True,
+                                lane=accept.LANE_V2381_HOTFIX,
                             )
             self.assertEqual(report["status"], "FAIL")
             self.assertFalse(report["accept_marked_successful"])
@@ -216,7 +255,7 @@ class AudR408ProdStagingTests(unittest.TestCase):
             self.assertIn("agent_sha_drift", report["root_cause"])
             loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
             self.assertEqual(loaded["status"], "FAIL")
-            self.assertEqual(loaded["expected_agent_sha256"], exact_agent)
+            self.assertEqual(loaded["expected_agent_sha256"], bind_agent)
             self.assertEqual(loaded["actual_agent_sha256"], "1" * 64)
             self.assertGreaterEqual(loaded["executed_count"], 1)
             self.assertGreaterEqual(loaded["failed_count"], 1)

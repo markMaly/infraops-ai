@@ -107,7 +107,37 @@ jobs:
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
           test -r /run/secrets/openai
-      - name: AUD-R4-08 production-equivalent staging accept
+      - name: Install Trivy (SBOM + security scan)
+        if: success()
+        run: |
+          set -euo pipefail
+          python3 -B scripts/install_trivy_pinned.py --dest /usr/local/bin/trivy --force
+          trivy --version
+      - name: AUD-R4-08 Exact freeze lane (f98a2ed9 / b838674e)
+        id: aud_r4_08_exact_freeze
+        env:
+          INFRAOPS_REQUIRE_AUD_R4_08_CI: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          python3 -B scripts/aud_r4_08_prod_staging_accept.py \
+            --evidence-dir security-evidence \
+            --lane exact-freeze
+          test -s security-evidence/aud-r4-08-exact-freeze-evidence.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          ev = json.loads(Path("security-evidence/aud-r4-08-exact-freeze-evidence.json").read_text())
+          assert ev.get("status") == "PASS", ev
+          assert ev.get("lane") == "exact-freeze", ev
+          assert ev.get("accept_marked_successful") is True, ev
+          assert ev.get("overwrites_f98a2ed9") is False, ev
+          assert ev.get("skipped_count") == 0, ev
+          assert ev.get("expected_image_id", "").startswith("sha256:f98a2ed9"), ev
+          assert ev.get("agent_sha256", "").startswith("b838674e"), ev
+          print("aud-r4-08-exact-freeze-ok", ev.get("agent_sha256", "")[:12])
+          PY
+      - name: AUD-R4-08 V2.38.1 hotfix candidate accept
         id: aud_r4_08_accept
         env:
           INFRAOPS_REQUIRE_AUD_R4_08_CI: "1"
@@ -117,6 +147,7 @@ jobs:
           set +e
           python3 -B scripts/aud_r4_08_prod_staging_accept.py \
             --evidence-dir security-evidence \
+            --lane v2381-hotfix \
             --allow-tip-rebind
           ACCEPT_RC=$?
           set -e
@@ -138,6 +169,7 @@ jobs:
           import sys
           from pathlib import Path
           path = Path("security-evidence/aud-r4-08-prod-staging-evidence.json")
+          hotfix = Path("security-evidence/aud-r4-08-v2381-hotfix-evidence.json")
           ev = json.loads(path.read_text(encoding="utf-8"))
           # AUD-R5-03: never mark failed accept as successful.
           if ev.get("status") == "PASS" and ev.get("accept_marked_successful") is False:
@@ -146,6 +178,7 @@ jobs:
               print(
                   "aud-r4-08-fail-diagnostics",
                   "status=" + str(ev.get("status")),
+                  "lane=" + str(ev.get("lane")),
                   "failed_stage=" + str(ev.get("failed_stage")),
                   "root_cause=" + str(ev.get("root_cause")),
                   "checkout=" + str(ev.get("checkout_sha") or "")[:12],
@@ -156,10 +189,15 @@ jobs:
                   "skipped=" + str(ev.get("skipped_count")),
               )
               raise SystemExit(1)
+          assert ev.get("lane") == "v2381-hotfix", ev
           assert ev.get("accept_marked_successful") is True, ev
+          assert ev.get("overwrites_f98a2ed9") is False, ev
+          assert ev.get("production_go") is False, ev
+          assert int(ev.get("skipped_count") or 0) == 0, ev
           assert ev.get("debian_staging", {}).get("debian_staging_preserved") is True, ev
           assert ev.get("agent_sha256") or ev.get("actual_agent_sha256"), ev
           assert ev.get("executor_sha256") or ev.get("actual_executor_sha256"), ev
+          assert not str(ev.get("agent_sha256") or "").startswith("b838674e"), ev
           assert ev.get("nuc_deploy") is False, ev
           assert ev.get("production_deploy") is False, ev
           assert ev.get("live_cloudflare") is False, ev
@@ -167,8 +205,11 @@ jobs:
           assert probes.get("paramiko") == "5.1.0", probes
           assert probes.get("openssh_absent") is True, probes
           assert probes.get("euid") == 10001, probes
+          assert (ev.get("sbom") or {}).get("trivy_ran") is True, ev.get("sbom")
+          assert (ev.get("signed_release_evidence") or {}).get("signature_sha256"), ev
+          assert hotfix.is_file() and hotfix.stat().st_size > 0, "missing_v2381_hotfix_evidence"
           print(
-              "aud-r4-08-ok",
+              "aud-r4-08-v2381-hotfix-ok",
               ev.get("accepted_image_id", "")[:19],
               "tip_rebind=" + str(ev.get("tip_rebind")),
               (ev.get("agent_sha256") or "")[:12],
@@ -219,6 +260,12 @@ jobs:
           path: |
             security-evidence/aud-r4-08-prod-staging-evidence.json
             security-evidence/aud-r4-08-prod-staging-redacted.log
+            security-evidence/aud-r4-08-exact-freeze-evidence.json
+            security-evidence/aud-r4-08-v2381-hotfix-evidence.json
+            security-evidence/sbom-v2381-hotfix-image.json
+            security-evidence/trivy-v2381-hotfix-image.json
+            security-evidence/v2381-hotfix-release-attestation.json
+            security-evidence/v2381-hotfix-release-attestation.json.sha256
           if-no-files-found: error
 
   staging:

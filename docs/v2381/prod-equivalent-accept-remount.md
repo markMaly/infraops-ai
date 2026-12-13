@@ -1,34 +1,39 @@
 # Prod-equivalent accept vs remount PRs (FIX-101)
 
-**Exact image:** `sha256:f98a2ed9…` remains the frozen NUC bind. Remount / V2.38.1 parity PRs **must not** rebind Exact to paper over drift.
+**Exact image:** `sha256:f98a2ed9…` remains the frozen NUC bind. Remount / V2.38.1 parity PRs **must not** rebind Exact.
 
-## Observed CI behaviour
+## Dual immutable lanes (AUD-R4-08)
 
-`prod-equivalent-accept` (AUD-R4-08) regenerates the V2.38 flatten agent and compares digests to the Exact bind:
+Staging `prod-equivalent-accept` runs **two hard-fail lanes** (no continue-on-error, no skipped accept stages on PASS):
+
+| Lane | Purpose | Bind | Generator |
+|------|---------|------|-----------|
+| `exact-freeze` | Frozen V2.38 Exact validation | `docs/aud-r2-02-production-image-digest.json` (`f98a2ed9` / `b838674e…`) | Does **not** tip-regenerate into Exact |
+| `v2381-hotfix` | V2.38.1 hotfix candidate full accept | `docs/v2381/aud-r4-08-v2381-candidate-bind.json` | `generate_release_agent_v2381()` (independent of Exact) |
+
+### Exact freeze
+
+Validates Exact bind + `docs/evidence/exact-f98a2ed9/` identity pack + SBOM pin. Confirms remount/hotfix binds never claim Exact overwrite. Tip regenerate drift vs Exact is **expected** and is **not** papered over by rebinding Exact.
+
+### V2.38.1 hotfix candidate
+
+1. Load V2.38.1 candidate bind (agent/executor SHAs ≠ Exact).
+2. Generate V2.38.1 twice → deterministic hash proof.
+3. Verify generated SHAs match candidate bind (SHA verification stays on).
+4. Build managed Chainguard image; tip-rebind of **image Id** allowed only when payload SHAs match.
+5. Run full accept stages (probe, SSO, UI/webhook, recovery, production fail-closed).
+6. SBOM (CycloneDX) + Trivy HIGH/CRITICAL scan + content-addressed signed attestation.
+7. Evidence: `aud-r4-08-v2381-hotfix-evidence.json` (+ SBOM/Trivy/attestation). `skipped_count` must be `0` on PASS.
+
+Exact `f98a2ed9` is never overwritten. Production remains **NO-GO**; no NUC apply.
+
+## Observed historical CI behaviour (pre dual-lane)
 
 ```
 agent_sha_drift:generated=<tip-chain> bind=b838674e…   # Exact agent
 ```
 
-On tip `7c6128d` / FIX-101 (#27) this failure is **expected** for non-Exact remount work:
-
-| Lane | Expected vs Exact agent `b838674e…` |
-|------|--------------------------------------|
-| Exact freeze verification | Must match (or explicit Exact rebuild approval) |
-| Remount / package-native PRs | Drift is **normal** — remount ships `/app/runtime` + `resolver/` packages, not Exact flatten bytes |
-
-Executor pin drift (`8017fc96…` vs tip-generated) follows the same rule.
-
-## Remount-aware path (needed — not Exact rebind)
-
-The gate should grow an explicit remount mode that:
-
-1. Still records Exact bind digests for audit.
-2. Does **not** require `generated == Exact` when `INFRAOPS_ACCEPT_MODE=remount` (or PR path is remount).
-3. Instead verifies remount evidence: `docs/v2381/evidence/v2381-remount-image-evidence.json` with `overwrites_f98a2ed9=false`, `docker.built=true`, and image id ≠ Exact.
-4. Continues to fail closed on Exact overwrite attempts.
-
-Until that mode exists, `prod-equivalent-accept` red on remount PRs is a **known non-GO signal for Exact cutover**, not a license to retag Exact. Production remains **NO-GO**; no NUC apply.
+That failure meant tip V2.38 regenerate ≠ Exact — correct for remount tips. Dual lanes replace “force Exact match on tip” with separate Exact freeze + V2.38.1 candidate accept.
 
 ## FIX-107…120 remount acceptance (PR #27)
 
@@ -51,3 +56,4 @@ Mandatory `scripts/v2381_prod_container_e2e.py` now requires:
 
 - Store GO/NO-GO: Project `docs/v2381/production-go-nogo.md`
 - Remount evidence job: `v2381-remount-image` in `.github/workflows/resolver-tests.yml`
+- V2.38.1 candidate bind: `docs/v2381/aud-r4-08-v2381-candidate-bind.json`
