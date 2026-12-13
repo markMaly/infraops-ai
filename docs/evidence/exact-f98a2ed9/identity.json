@@ -1,0 +1,169 @@
+{
+  "schema": 1,
+  "audit": "FINAL-01",
+  "title": "Exact TAR identity evidence (not a production release)",
+  "timezone_note": "Europe/Bratislava",
+  "generated_at_cet": "2026-12-13 19:56 CET",
+  "pr": 19,
+  "pr_url": "https://github.com/markMaly/infraops-ai/pull/19",
+  "branch": "feature/jarvis-next-generation",
+  "pr_head": "7381255090156b2205504f6f244ddb429e09f7c0",
+  "ci_green_source": "209aa5c1b3b1dfb0a71c9fc190ac833b498a1117",
+  "content_pin": "377bf65d4831955ccf560361fea3374192c7c133",
+  "bind_commit": "9551a72a30eaca068c5c022e2aadd5494c2fb5aa",
+  "verdict": "NO-GO",
+  "exact_image_present": true,
+  "exact_image_rebuilt_this_run": false,
+  "bind_json_rewritten": false,
+  "merge": false,
+  "nuc": false,
+  "identities": {
+    "bind_config_id_docker_image_id": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+    "oci_image_manifest_blob": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+    "oci_config_descriptor": "sha256:673b1d52eb1ecada44c752531288accd4471031719e68166024ec6c845311ee6",
+    "oci_config_descriptor_note": "SHA-256 of image config JSON. Distinct from Docker Image ID. Not the Exact promote Id. Not the CI rebuild Id.",
+    "registry_manifest_digest": null,
+    "tar_gz_sha256": "9950e9fc45691add0552ea1119c4873f70d9537ccc93e787d74bb0641d53e2be",
+    "tar_gz_bytes": 36866833,
+    "tar_gz_mtime_utc": "2026-12-13T17:56:27Z",
+    "agent_sha256": "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a",
+    "executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+    "release_content_sha256": "37b9e56fbb453ebebb5cee038e970044a19d05e824860fa8d3ebb718d0fa1473",
+    "sbom_sha256": "6116da2ad7a6229e9d988f07824e74d6815a99ce53e248a88b997b331c4a9e44",
+    "sbom_path": "docs/aud-r2-02-production-image-sbom.json",
+    "dockerfile_sha256": "068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a",
+    "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
+    "upgrade_script_sha256": "2ca8c66739b64e6d6b435dcf5a9d2b9eb28b48286d68704a074b37be6768d93f",
+    "config_user": "10001:10001",
+    "architecture": "amd64",
+    "os": "linux",
+    "rootfs_layers": 13
+  },
+  "ci_tip_rebind_not_exact": {
+    "workflow_run": 49146605958,
+    "job": "prod-equivalent-accept",
+    "job_url": "https://github.com/markMaly/infraops-ai/actions/runs/49146605958/job/151183643833",
+    "artifact": "https://github.com/markMaly/infraops-ai/actions/runs/49146605958#artifacts",
+    "artifact_id": 16689193415,
+    "artifact_name": "aud-r4-08-prod-staging-evidence",
+    "expires_at": "2027-03-13T18:24:33Z",
+    "gha_checkout_sha_merge_commit": "3c53eb93dde5fe9148dd68a1c1d28d14ca8b0031",
+    "gha_checkout_note": "pull_request workflows set GITHUB_SHA to the ephemeral merge commit of the PR into main, not PR HEAD 7381255.",
+    "expected_image_id": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+    "accepted_image_id": "sha256:02dae7000381c10fd2f11f7b5a67e65c3201e36aa46386bec8516823196c17f9",
+    "exact_digest_match": false,
+    "tip_rebind": true,
+    "allow_tip_rebind": true,
+    "image_source": "docker_build_on_github_actions_ubuntu_24_04",
+    "agent_sha256_match": true,
+    "executor_sha256_match": true,
+    "authorizes_exact_promote": false,
+    "reason": "CI job always --allow-tip-rebind and docker-builds a fresh managed image. That rebuild Id is not the bind config_id. Payload SHA match does not authorize it (AUD-R4-02)."
+  },
+  "not_these_ids": {
+    "ci_rebuild": "sha256:02dae7000381c10fd2f11f7b5a67e65c3201e36aa46386bec8516823196c17f9",
+    "oci_config_descriptor": "sha256:673b1d52eb1ecada44c752531288accd4471031719e68166024ec6c845311ee6",
+    "invalidated": [
+      "sha256:9c57eb69084ca12c84ac46b147428afa612934ca0d4a2a2cb0c8fc646e5b3a76",
+      "sha256:b9433d94",
+      "sha256:5347626e",
+      "sha256:3da85b89",
+      "sha256:0c319f78"
+    ]
+  },
+  "oci": {
+    "imageLayoutVersion": "1.0.0",
+    "index_digest": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+    "manifest_mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "manifest_size": 3154,
+    "config_digest": "sha256:673b1d52eb1ecada44c752531288accd4471031719e68166024ec6c845311ee6",
+    "config_size": 4115,
+    "layers": [
+      {
+        "digest": "sha256:62ed49acd326669b29e1dea4927d9be8adf1d1808aac42e2dc4a6a79b9e99429",
+        "size": 14036006,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:514ec3bc4b9fbdd67d227f4f05fae103f999bdccd22a45eca7796a5ee55f7433",
+        "size": 2957361,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:f881823e6f0c19b0fef1b53486ffd0c01433a13f04fc79e12c886455d916e430",
+        "size": 3361430,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:a0bca4efa6a62f4f7aa9f54a3649b8ddf36201099dd427d36c721f2b88805eb7",
+        "size": 1345869,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:3a320cc0deed6c3dc8a413b3d7d7833bddab0ca0d7520112d38226b888a61aad",
+        "size": 704780,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:a09dbe65390dcbaacb14b23bf3adcba6e438e6e487e57594039d2f57fb16f2f0",
+        "size": 1930111,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:b63a29d4de032e749ecbc42638cfc5c31e3642080401b8da78df8f7abb0b92f3",
+        "size": 1005057,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:4cfb33bd476e1677455c38da2f97e5f4e692847ab1e2b582c774f05bf8ee75bd",
+        "size": 391792,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:2e38665bb8d4fbf9789d87175a946e5502ce8d3247b624783de5e668c7759505",
+        "size": 513546,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:c73f9374dbea6771e9d4957fa7bd86fe6be0703f43d9cf5fa629c345f4400939",
+        "size": 1950701,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:5b158977f82a8a9b7f58829bfd385220b9512d8deacdc7afb5b0c0be5d966d6f",
+        "size": 66081,
+        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"
+      },
+      {
+        "digest": "sha256:09fd03829713fef0afa459e0ce2e2194ae0bfe180e592edca65f2718b966781f",
+        "size": 8236352,
+        "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip"
+      },
+      {
+        "digest": "sha256:593e58f759bb0cca5ac7a5d7de331c1b08b7d4a40fb3538c5396e449fecddf18",
+        "size": 688448,
+        "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip"
+      }
+    ],
+    "tar_member_count": 20,
+    "docker_save_RepoTags": null
+  },
+  "verification_this_run": {
+    "tar_sha256_match": true,
+    "oci_index_equals_bind_config_id": true,
+    "manifest_blob_sha256_equals_bind_config_id": true,
+    "oci_config_descriptor_match": true,
+    "agent_regenerated_match": true,
+    "executor_regenerated_match": true,
+    "sbom_file_sha256_match": true,
+    "aud_r4_02_validate_bind": "PASS",
+    "release_artifacts_verify": "PASS",
+    "docker_load": "not_executed_daemon_absent",
+    "exact_image_rebuild": false
+  },
+  "tar_not_in_git": {
+    "reason": "37 MiB deployable image bytes are out of git by policy. Identity metadata and checksums are in this directory. Full tar is published as a GitHub prerelease asset if the upload succeeds; otherwise it remains Agent-Store-only and this identity pack is the GitHub-inspectable evidence.",
+    "filename": "infraops-f98a2ed9.tar.gz",
+    "bytes": 36866833
+  }
+}
