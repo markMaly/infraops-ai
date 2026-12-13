@@ -9,3 +9,6 @@
 *.py[cod]
 *$py.class
 *.pyc
+
+# Local / CI UI gallery output (uploaded as Actions artifact)
+/artifacts/
