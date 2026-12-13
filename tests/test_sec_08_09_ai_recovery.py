@@ -133,6 +133,14 @@ class Sec08ChatAutoMutationTests(unittest.TestCase):
 
 class Sec09SupervisorAndWriteGuardTests(unittest.TestCase):
 
+    def test_supervisor_is_not_universal_tool_bypass(self):
+        from resolver.agent_orchestrator import agent_tool_allowed
+
+        self.assertTrue(agent_tool_allowed("supervisor", "arbitrate"))
+        self.assertTrue(agent_tool_allowed("supervisor", "review"))
+        self.assertFalse(agent_tool_allowed("supervisor", "change_impact"))
+        self.assertFalse(agent_tool_allowed("supervisor", "dns_udp"))
+
     def test_supervisor_never_selects_writes(self):
         recs = [
             {
