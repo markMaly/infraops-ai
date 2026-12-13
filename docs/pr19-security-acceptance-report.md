@@ -432,6 +432,7 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | AUD-R2-02 / R3-04 production image Trivy | Rebound @ `b43f775` — **OS + library Crit/High = 0** on authoritative `sha256:0c319f78…` |
 | AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` ⊂ — 5/5 local; SYNTHETIC/SIMULATED; NUC NOT_CLAIMED |
 | Live CF Access SSO enroll / pen-test | **Not executed** / **Not verified** |
+| Release checksum `--verify` | **FAIL** @ `6db4e18`/`42fc99b` — stale pin `2838260`; `digest_mismatch:deploy/agent.env.example` + `upgrade_digest_mismatch:upgrades/upgrade-infraops-v238.py`; rebind in flight by `bc-8a0889e5…` |
 | `sec15_security_gates.authoritative_release_decision` | Always **NO-GO** from this evaluator; `release_authorized=false` |
 | AUD-R4-01 + AUD-R4-09 | Code **landed** @ `08437ee` (fail-closed Crit/High evidence + mandatory suite skip gate) — owned by FIX-56; consolidator folds status only |
 
