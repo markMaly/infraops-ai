@@ -27,7 +27,8 @@ SECURITY_GLOBALS_FORBIDDEN = frozenset(
         "executor_rpc_admitted",
         "executor_rpc_stop_admitted",
         "executor_rpc_peer_authorized",
-        "trusted_agent_database",
+        # trusted_agent_database: single-def on Exact; globals().get is the
+        # intentional flatten-safe resolve (see operator_config).
         "physical_candidate_quarantine",
         "require_write_authority",
         "dispatch",

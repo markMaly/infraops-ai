@@ -81,15 +81,20 @@ def _production_trust_required() -> bool:
 def _operator_config_connect(database=None):
     path = database or _db_path()
     # Production / remount: refuse untrusted absolute DB paths (UID/mode contract).
+    # Flatten-safe: avoid package-relative imports here (Exact strip is top-level only).
     if _production_trust_required() and isinstance(path, str) and path.startswith("/"):
-        try:
-            from resolver.executor_guard import trusted_agent_database
-            from pathlib import Path as _Path
+        from pathlib import Path as _Path
 
-            if not trusted_agent_database(_Path(path)):
-                raise RuntimeError("operator_config_database_untrusted")
-        except ImportError:
-            pass
+        trusted_fn = None
+        try:
+            trusted_fn = __import__("importlib").import_module(
+                "resolver.executor_guard"
+            ).trusted_agent_database
+        except Exception:
+            # Exact flattened agent: single-def security helper already embedded.
+            trusted_fn = globals().get("trusted_agent_database")
+        if not callable(trusted_fn) or not trusted_fn(_Path(path)):
+            raise RuntimeError("operator_config_database_untrusted")
     conn = sqlite3.connect(path, timeout=30)
     try:
         conn.execute("PRAGMA busy_timeout=30000")
