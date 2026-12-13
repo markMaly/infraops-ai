@@ -12,7 +12,7 @@
       "stream": "AUD-R2-02",
       "cve": "CVE-2026-60002",
       "evidence": "docs/aud-r2-02-production-image-digest.json",
-      "remediation": "openssh-client required at runtime (source/app.py → /usr/bin/ssh). Cannot remove. No Debian trixie FixedVersion. Await Debian security rebuild or operator-authorized SSH-stack migration; re-scan. Not waivable by agents.",
+      "remediation": "openssh-client required at runtime (upgrade-chain agent → /usr/bin/ssh). Cannot remove. No Debian trixie FixedVersion (sid/forky fixed 1:10.6p2-1). Await Debian security rebuild or operator-authorized SSH-stack migration (options A–D in docs/pr19 AUD-R3-01); re-scan. Not waivable by agents (AUD-R3-01 HOLD).",
       "proposed_owner": "Operator / release owner (InfraOps prod image)",
       "proposed_expires_at": "2026-03-13",
       "operator_status": "PENDING"
@@ -20,11 +20,11 @@
     {
       "id": "AUD-R2-02-OS-HIGH-001",
       "severity": "high",
-      "title": "Production image OS HIGH inventory (61 findings; 9 FixedVersion available, 52 unfixed)",
+      "title": "Production image OS HIGH inventory (52 findings; FixedVersion applied — 0 remaining with fix; 52 unfixed)",
       "status": "open",
       "stream": "AUD-R2-02",
       "evidence": "docs/aud-r2-02-production-image-digest.json",
-      "remediation": "Rebuild MANAGED_DOCKERFILE with apt upgrades for FixedVersion packages (libc6/libc-bin, openssl/libssl3t64, libzstd1); re-scan. Remaining unfixed HIGH await Debian fixes or operator decision — agents must not accept/waive.",
+      "remediation": "AUD-R3-01 applied apt-get upgrade in MANAGED_DOCKERFILE (cleared glibc/openssl/zstd FixedVersions). Remaining 52 HIGH unfixed on trixie (util-linux/acl/ncurses/sqlite/systemd/perl/openssh HIGH siblings). Await Debian fixes or operator base/SSH decision — agents must not accept/waive.",
       "proposed_owner": "Operator / release owner",
       "proposed_expires_at": "2026-03-13",
       "operator_status": "PENDING"
