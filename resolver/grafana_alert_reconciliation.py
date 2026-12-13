@@ -18,12 +18,21 @@ from .grafana_incident_hooks import validate_normalized_event, write_inbox_batch
 FetchRuntime = Callable[[], dict[str, Any]]
 FetchSilences = Callable[[], list[dict[str, Any]] | None]
 
+# BUG-FR-017: busy_timeout on every writer/reader — avoid lock storms under reconcile.
+_BUSY_TIMEOUT_MS = 30_000
+
+
+def _connect(database: str | Path) -> sqlite3.Connection:
+    db = sqlite3.connect(str(database), timeout=_BUSY_TIMEOUT_MS / 1000.0)
+    db.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+    return db
+
 
 def ensure_grafana_sync_schema(database: str | Path | sqlite3.Connection) -> dict[str, Any]:
     """Sync/health metadata in the same agent DB — not a second incident store."""
     own = False
     if isinstance(database, (str, Path)):
-        db = sqlite3.connect(str(database))
+        db = _connect(database)
         own = True
     else:
         db = database
@@ -53,7 +62,7 @@ def record_sync_health(
 ) -> None:
     now = time.time() if now is None else float(now)
     ensure_grafana_sync_schema(database)
-    with sqlite3.connect(str(database)) as db:
+    with _connect(database) as db:
         db.execute(
             "INSERT OR REPLACE INTO grafana_sync_health VALUES (?,?,?,?)",
             ("primary", now, status, json.dumps(detail, separators=(",", ":"), default=str)),
@@ -62,7 +71,7 @@ def record_sync_health(
 
 def load_sync_health(database: str | Path) -> dict[str, Any]:
     ensure_grafana_sync_schema(database)
-    with sqlite3.connect(str(database)) as db:
+    with _connect(database) as db:
         row = db.execute(
             "SELECT observed,status,detail FROM grafana_sync_health WHERE id='primary'"
         ).fetchone()
@@ -199,7 +208,7 @@ def runtime_instances_to_inbox_events(
 
 def local_firing_fingerprints(database: str | Path) -> set[str]:
     """Fingerprints currently marked grafana=firing in AutoResolver cases."""
-    with sqlite3.connect(str(database)) as db:
+    with _connect(database) as db:
         if not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_cases'"
         ).fetchone():
@@ -301,7 +310,7 @@ def reconcile_grafana_alerts(
             }
 
     # Persist last-seen fingerprint map (evidence, not authority).
-    with sqlite3.connect(str(database)) as db:
+    with _connect(database) as db:
         for inst in firing:
             fp = str(inst.get("fingerprint") or "")
             if not fp:
