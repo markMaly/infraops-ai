@@ -15,6 +15,7 @@
 |---------|----------|---------------|------------------|
 | Hermetic UAT after-fix | Project store `media/pr19-ui-ux/pr19/after/` | Desktop/mobile chrome, alerts, chat, search | Interaction fixes proven; **not** visual-identity approval |
 | RC-05 generated gallery | Project store `media/pr19-rc05-generated-gallery/` | Tip vs main across viewports | Tip often collapsed to login-gate (auth harness debt — sibling UI worker); **not** visual acceptance |
+| RC-05 operator glance (latest) | Store `media/pic-rc05-human-review/` + `media/pic-aud-rc-generated-gallery/generated-app-interactive-preview.html` | Generated-app PIC home / Incident Center + 30-shot preview | **Published for operator accept** — harness ≠ PASS; index [`RC05_OPERATOR_ACCEPTANCE.md`](./RC05_OPERATOR_ACCEPTANCE.md) |
 | Concept prototypes | In-repo `docs/ux/concepts/{a,b,c}/` | Interactive original-identity concepts | **Phase B** direction candidates |
 
 Named product routes expected in galleries: `home`, `infrastructure`, `incidents`, `jarvis`, `topology`, `monitoring`, `smarthome`, `network`, `deployment`, `settings`, `more`, `login-gate`, `offline`, `degraded-health`, command palette / search / more drawer.

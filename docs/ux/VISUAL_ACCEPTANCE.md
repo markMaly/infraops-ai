@@ -1,7 +1,9 @@
 # VISUAL_ACCEPTANCE.md — RC-05 visual direction
 
 **RC-05 status: REOPENED** until the **real product UI** matches the operator lock **and** the operator accepts.  
-Playwright green / gallery AUTH-G fix (`80db3af`+) ≠ visual acceptance.
+Playwright green / gallery AUTH-G fix (`80db3af`+) / GHA `ui-acceptance-gallery` **≠** visual acceptance (**harness ≠ human visual pass**).
+
+Operator glance pack (store screenshots + interactive preview — **not** a PASS): [RC05_OPERATOR_ACCEPTANCE.md](./RC05_OPERATOR_ACCEPTANCE.md).
 
 ## Operator lock (authoritative)
 
@@ -46,6 +48,7 @@ These Project-store mockups **supersede** any Concept A / B / C recommendation (
 | Operator visual-direction lock | **YES** (mockups) |
 | Phase C full product implementation | **In progress toward lock** — Incident Center SK/mobile nav (Domov/Opravy) + summary cards on tip; still honesty-gated; no fake APIs/success; RC-05 not closed |
 | RC-05 closed | **NO** — needs real UI match + operator accept |
+| RC-05 operator pack published | **YES** (evidence only) — [RC05_OPERATOR_ACCEPTANCE.md](./RC05_OPERATOR_ACCEPTANCE.md) |
 | Gallery AUTH-G | Fixed on tip `80db3af`+ (sibling) — does not close RC-05 |
 
 ---

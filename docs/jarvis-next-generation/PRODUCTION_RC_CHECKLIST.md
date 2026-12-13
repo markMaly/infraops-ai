@@ -12,7 +12,7 @@
 | 1 | Tip CI green (required jobs incl. Playwright + artifact + generated-runtime) | CI | Re-verify after every tip move |
 | 2 | BUG-FR-001…057 regression green | Software | Suites under `tests/test_bug_fr_*` (028+ assigned; consolidator “none assigned” was wrong) |
 | 3 | Generated runtime independent validation | Software / CI | `v237-artifact-acceptance`, `v237-generated-runtime-recovery`, AST runtime |
-| 4 | Browser UI/UX acceptance + GHA gallery artifact | UI sibling | Artifact `pr19-ui-acceptance-gallery`; interactive staging if supported |
+| 4 | Browser UI/UX + GHA gallery **harness** | UI sibling | Artifact `pr19-ui-acceptance-gallery` **≠ RC-05 human visual pass**. Operator pack: [`docs/ux/RC05_OPERATOR_ACCEPTANCE.md`](../ux/RC05_OPERATOR_ACCEPTANCE.md) |
 | 5 | Admin login + application workflows | Auth + Playwright | Login, password change, CSRF, nav/workflows |
 | 6 | Full regression + security + architecture | CI | `tests`, `source-security`, `dependency-audit`, staging |
 | 7 | Extended stability | Operator host | **72h soak NOT substitutable by unit smoke** — see `STABILITY_72H_PROCEDURE.md` |

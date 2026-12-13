@@ -16,7 +16,7 @@
 **Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **UX-19:** Grafana Incident Intelligence `partial` — Incident Center + honesty (`counts_trusted`) + `POST /grafana-webhook` + generated-runtime E2E (ingest PASS; verified recovery not proven); shared `ux19_ji_shared_v1`  
-**UX-FIX:** 01…20 PIC shell + gallery matrix landed; **RC-05 REOPENED** (operator visual)  
+**UX-FIX:** 01…20 PIC shell + gallery matrix landed; **RC-05 REOPENED** (operator visual — harness ≠ pass). Glance index: `docs/ux/RC05_OPERATOR_ACCEPTANCE.md` (store screenshots + generated-app preview).  
 **JI Engine:** AUD-R6-07 — JI-01…15 are **HTTP façades + advisory panels, none functional vs original DoD**. GET `/cascade-protection` no-target **fail-closed landed** (`7fd616e`). Still **not shipped** as original Intelligence Engine. **No soak.**  
 **Architecture debt:** AUD-R6-08 — `runtime.py` **3820** LOC; TD-08 framework vs `deploy.py` journal; **not blocking**. See store `docs/pr19-aud-r6-08-architecture-debt.md`  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
