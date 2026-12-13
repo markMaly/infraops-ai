@@ -73,7 +73,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 11. Autonomous recovery verification — `recovery_verification.py` independent probe evidence  
 12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
 13. Chrome/nav races — **mitigated** (R8)  
-14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; evidence in store `internal/ux19-acceptance-evidence.*`; operator visual RC-05 still open; no NUC  
+14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; **UX-FIX-05** Grafana unavailable ≠ healthy zeros (`counts_trusted`); **UX-FIX-09** topology/briefing contract notes for PIC gallery; evidence in store `internal/ux19-*`; operator visual RC-05 still open; no NUC  
 15. **JI Intelligence Engine (JI-01…15)** — `partial`: façades extended (JI-02…13 panels on JI-01/12/14/15; JI-06 `/wan-policy-brief`); acceptance `tests/test_ji_acceptance_scenarios.py`; no parallel modules; tip CI pending; no merge/NUC/soak  
 
 ## Status legend

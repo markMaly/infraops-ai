@@ -76,6 +76,8 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 - **Reconciliation:** read-only Grafana runtime pull enqueues inbox diffs; API outage preserves local cases and never assumes zero alerts.
 - **Product implementation:** landed on this tip (visibility + reconcile + Incident Center UI matching locked concept). Concepts remain SYNTHETIC demos only.
 - **JI-* share:** Intelligence Engine consumes `ux19_ji_shared_v1` packs (`GET /incident-evidence-packs`, Incident Center / daily briefing / explain consumers) — same AutoResolver evidence; never a parallel incident store.
+- **UX-FIX-05:** Grafana status ≠ `ok` ⇒ `summary.counts_trusted=false`, active/in_resolution/resolved zeros become `null`, homepage banner tone never `healthy` from empty feed. `grafana_unavailable_means_healthy` always false.
+- **UX-FIX-09 (contract):** `/topology` nodes are **device-id strings** (not site objects); site cards come from JI-01 `/unified-infrastructure-context` or enrollment — not invented from topology node ids. Gallery mock: `INFRAOPS_UI_MOCK_SCENARIO=grafana_unavailable` for degraded Grafana fixtures.
 
 ### Explicit non-goals for product UI
 

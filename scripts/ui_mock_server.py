@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -114,6 +115,8 @@ FIXTURES = {
     "/approvals": [],
     "/knowledge": [],
     "/policy": {"chat_auto": False, "incident_auto": False},
+    # Contract matches resolver.topology_graph: nodes are device-id strings, not site objects.
+    # Site locality is NOT on /topology — UI must not invent sites from bare ids (UX-FIX-09).
     "/topology": {
         "nodes": ["ccr2004", "crs310", "starlink", "technitium"],
         "edges": [
@@ -129,6 +132,9 @@ FIXTURES = {
         ],
         "dependency_status": "observed",
         "wifi_clients": [],
+        "authority": "none",
+        "invented_data": False,
+        "contract_note": "nodes are device ids (strings); site locality comes from JI-01 /unified-infrastructure-context or enrollment — not invented from node ids",
     },
     "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
     "/ai-quality": {"score": 0.9},
@@ -397,6 +403,93 @@ FIXTURES = {
 # Mutable chat transcripts for hermetic UI acceptance (session_id -> [[role, text], ...]).
 CHAT_HISTORY: dict[str, list[list[str]]] = {"legacy": []}
 
+# UX-FIX-05/09: gallery degraded scenario — Grafana unavailable must not look like healthy zeros.
+# Activate with INFRAOPS_UI_MOCK_SCENARIO=grafana_unavailable or ?scenario=grafana_unavailable.
+GRAFANA_UNAVAILABLE = {
+    "/homepage-incident-brief": {
+        "banner": {
+            "tone": "warn",
+            "headline_sk": "Grafana viditeľnosť degradovaná",
+            "detail_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra. Nula ≠ all-clear.",
+        },
+        "briefing": {
+            "headline_sk": "Briefing bez dôveryhodnej Grafana viditeľnosti.",
+            "detail_sk": "Neinterpretujem prázdny feed ako zdravú noc — čakám na sync/dôkazy.",
+            "evidence": "grafana_visibility_degraded",
+        },
+        "summary": {
+            "active": None,
+            "in_resolution": None,
+            "resolved_today": None,
+            "counts_trusted": False,
+            "alert_visibility": "integration_unavailable",
+            "labels_sk": {"active": "Aktívne", "in_resolution": "V riešení", "resolved_today": "Vyriešené dnes"},
+        },
+        "grafana_health": {
+            "status": "integration_unavailable",
+            "note_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+            "infra_implication": "unknown_not_healthy",
+        },
+        "alert_visibility": {
+            "status": "integration_unavailable",
+            "counts_trusted": False,
+            "zero_alerts_means_healthy": False,
+        },
+        "zero_alerts_assumed": False,
+        "grafana_unavailable_means_healthy": False,
+        "authority": "none",
+        "invented_data": False,
+    },
+    "/incident-center": {
+        "ok": True,
+        "summary": {
+            "active": None,
+            "in_resolution": None,
+            "resolved_today": None,
+            "counts_trusted": False,
+            "alert_visibility": "integration_unavailable",
+            "labels_sk": {"active": "Aktívne", "in_resolution": "V riešení", "resolved_today": "Vyriešené dnes"},
+        },
+        "active_incidents": [],
+        "recently_resolved": [],
+        "grafana_health": {
+            "status": "integration_unavailable",
+            "note_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+            "infra_implication": "unknown_not_healthy",
+        },
+        "alert_visibility": {
+            "status": "integration_unavailable",
+            "counts_trusted": False,
+            "zero_alerts_means_healthy": False,
+        },
+        "zero_alerts_assumed": False,
+        "grafana_unavailable_means_healthy": False,
+        "invented_data": False,
+        "authority": "none",
+    },
+    "/grafana-incident-health": {
+        "status": "integration_unavailable",
+        "last_sync_status": "unavailable",
+        "pending_batches": 0,
+        "discrepancies": 0,
+        "note_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+        "infra_implication": "unknown_not_healthy",
+        "authority": "none",
+        "invented_data": False,
+    },
+    "/incident-analytics": {
+        "status": "insufficient_evidence",
+        "mttr_seconds": None,
+        "mttd_seconds": None,
+        "mttr": {"status": "insufficient_evidence"},
+        "mttd": {"status": "insufficient_evidence"},
+        "counts": {"firing": None, "independently_verified": 0, "grafana_resolved_without_repair": 0},
+        "note_sk": "Grafana unavailable — analytics not invented from empty feed.",
+        "authority": "none",
+        "invented_data": False,
+    },
+}
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # noqa: A003
@@ -409,9 +502,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _scenario(self, qs: dict) -> str:
+        env = (os.environ.get("INFRAOPS_UI_MOCK_SCENARIO") or "").strip().lower()
+        q = ((qs.get("scenario") or [""])[0] or "").strip().lower()
+        return q or env or "default"
+
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        qs = parse_qs(parsed.query or "")
+        scenario = self._scenario(qs)
         if path in ("/", "/index.html"):
             return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/sw.js":
@@ -423,10 +523,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/offline.html":
             return self._send(200, (UI / "offline.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/history":
-            qs = parse_qs(parsed.query or "")
             session = (qs.get("session") or ["legacy"])[0] or "legacy"
             rows = CHAT_HISTORY.get(session, [])
             return self._send(200, json.dumps(rows).encode(), "application/json")
+        if scenario == "grafana_unavailable" and path in GRAFANA_UNAVAILABLE:
+            return self._send(200, json.dumps(GRAFANA_UNAVAILABLE[path]).encode(), "application/json")
         if path in FIXTURES:
             return self._send(200, json.dumps(FIXTURES[path]).encode(), "application/json")
         return self._send(404, b'{"error":"not_found"}', "application/json")

@@ -1466,9 +1466,16 @@ homePage=async function homePage(root){
   cell.append(el('div',value==null?'—':String(value),'v'),el('div',label,'l'));
   return cell;
  }
- metrics.append(picMetric('Aktívne',sum.active==null?(openCount==null?null:openCount):sum.active));
- metrics.append(picMetric('V riešení',sum.in_resolution==null?null:sum.in_resolution));
- metrics.append(picMetric('Vyriešené dnes',sum.resolved_today==null?null:sum.resolved_today));
+ // FIX-05: Grafana unavailable → never paint trusted zeros as healthy all-clear.
+ const gh=incidentBrief?.grafana_health||{};
+ const countsTrusted=incidentBrief?.alert_visibility?.counts_trusted===true
+  ||incidentBrief?.summary?.counts_trusted===true
+  ||gh.status==='ok';
+ const activeMetric=(!countsTrusted&&(sum.active==null||sum.active===0))?null
+  :(sum.active==null?(openCount==null?null:openCount):sum.active);
+ metrics.append(picMetric('Aktívne',activeMetric));
+ metrics.append(picMetric('V riešení',(!countsTrusted&&(sum.in_resolution==null||sum.in_resolution===0))?null:sum.in_resolution));
+ metrics.append(picMetric('Vyriešené dnes',(!countsTrusted&&(sum.resolved_today==null||sum.resolved_today===0))?null:sum.resolved_today));
  banner.append(metrics);
  // Devices / AutoResolver honesty line (no fake 42/42 or 99.98%)
  const metaLine=el('p',undefined,'pic-meta muted');
@@ -1520,18 +1527,34 @@ homePage=async function homePage(root){
    }
   }
  }
+ let topologyPartialOnly=false;
  if(!siteRows.length&&Array.isArray(topology?.nodes)){
-  const locs=[...new Set(topology.nodes.map(n=>n&&(n.site||n.location||n.zone)).filter(Boolean))].slice(0,4);
+  // Contract: /topology nodes are often string device ids (topology_graph), not site objects.
+  const locs=[...new Set(topology.nodes.map(n=>{
+   if(!n)return null;
+   if(typeof n==='string')return null; // device id ≠ site locality
+   return n.site||n.location||n.zone||null;
+  }).filter(Boolean))].slice(0,4);
   for(const name of locs)siteRows.push({name:String(name),kind:'topology',online:null,freshness:null});
+  if(!locs.length&&topology.nodes.length){
+   // Honest partial: graph present, site locality not in contract — do not invent sites.
+   topologyPartialOnly=true;
+   const partial=el('div',undefined,'pic-site pic-site-empty');
+   partial.append(
+    el('strong','Topology (partial)'),
+    el('p',`${topology.nodes.length} device node(s) observed — site locality not in /topology contract.`,'muted')
+   );
+   sites.append(partial);
+  }
  }
- if(!siteRows.length){
+ if(!siteRows.length&&!topologyPartialOnly){
   const emptySites=el('div',undefined,'pic-site pic-site-empty');
   const miss=Array.isArray(unifiedCtx?.missing_sites)&&unifiedCtx.missing_sites.length
    ?('Missing required sites: '+unifiedCtx.missing_sites.join(', ')+'.')
    :'Zobrazia sa po enrollovaní dôkazov — nič sa nevymýšľa.';
   emptySites.append(el('strong','Lokality'),el('p',miss,'muted'));
   sites.append(emptySites);
- }else{
+ }else if(siteRows.length){
   for(const s of siteRows){
    const cardEl=el('div',undefined,'pic-site');
    cardEl.append(el('div',s.name,'name'),el('div',s.kind+(s.freshness?(' · '+s.freshness):''),'kind'));
@@ -2005,10 +2028,19 @@ resolverIncidents=async function resolverIncidents(root){
   }
   const labels=center.summary?.labels_sk||{active:'Aktívne',in_resolution:'V riešení',resolved_today:'Vyriešené dnes'};
   summaryRow.replaceChildren();
+  const visOk=(center.summary?.counts_trusted===true)
+   ||(center.alert_visibility?.counts_trusted===true)
+   ||(health&&health.status==='ok');
+  if(!visOk){
+   summaryRow.append(el('p','Grafana viditeľnosť nie je dôveryhodná — nuly sa nezobrazujú ako zdravý stav.','warning'));
+  }
   for(const [key,tone] of [['active','critical'],['in_resolution','warning'],['resolved_today','healthy']]){
    const mc=el('div',undefined,'ds-metric-card incident-summary-metric');
-   const val=center.summary?.[key];
-   mc.append(el('div',val==null?'—':String(val),'metric '+(tone==='critical'?'critical':(tone==='warning'?'warn':'ok'))));
+   let val=center.summary?.[key];
+   // FIX-05: untrusted zero → em dash (never "0 = healthy").
+   if(!visOk&&(val==null||val===0))val=null;
+   const metricTone=(!visOk)?'warn':(tone==='critical'?'critical':(tone==='warning'?'warn':'ok'));
+   mc.append(el('div',val==null?'—':String(val),'metric '+metricTone));
    mc.append(el('div',labels[key]||key,'muted'));
    summaryRow.append(mc);
   }
@@ -2017,6 +2049,9 @@ resolverIncidents=async function resolverIncidents(root){
    const hc=card('Grafana integration health',health.note_sk||'Nedostupný Grafana ≠ zdravá infra.');
    hc.append(el('p',`Status: ${health.status||'unknown'} · sync: ${health.last_sync_status||'—'} · pending batches: ${health.pending_batches??'—'} · discrepancies: ${health.discrepancies??'—'}`));
    if(health.infra_implication)hc.append(el('p','Infra implication: '+health.infra_implication,'muted'));
+   if(health.status&&health.status!=='ok'){
+    hc.append(el('p','Zero local alerts are not an all-clear while Grafana visibility is degraded.','warning'));
+   }
    healthPanel.append(hc);
   }else{
    healthPanel.append(el('p','Grafana health panel unavailable — not assumed healthy.','warning'));

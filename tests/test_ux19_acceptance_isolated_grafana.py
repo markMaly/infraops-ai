@@ -488,6 +488,31 @@ class Ux19AcceptanceIsolatedGrafana(unittest.TestCase):
             pack_count=packs.get("count"),
         )
 
+    def test_17_grafana_unavailable_never_healthy_zeros(self):
+        """UX-FIX-05: empty local feed + Grafana down ≠ healthy all-clear."""
+        from unittest import mock
+
+        from resolver.application.use_cases.grafana_incident_center import homepage_incident_brief
+
+        with mock.patch(
+            "resolver.grafana_incident_health.grafana_integration_health",
+            return_value={
+                "status": "integration_unavailable",
+                "note_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+                "infra_implication": "unknown_not_healthy",
+                "authority": "none",
+                "invented_data": False,
+            },
+        ):
+            snap = incident_center_snapshot([])
+            brief = homepage_incident_brief([])
+        self.assertFalse(snap["summary"]["counts_trusted"])
+        self.assertIsNone(snap["summary"]["active"])
+        self.assertNotEqual(brief["banner"]["tone"], "healthy")
+        self.assertIs(brief.get("grafana_unavailable_means_healthy"), False)
+        self._mark("grafana_unavailable_never_healthy_zeros", tone=brief["banner"]["tone"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

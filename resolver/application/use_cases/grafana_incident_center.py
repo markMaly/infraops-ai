@@ -23,6 +23,46 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
+# Grafana statuses where zero local firing rows must NOT read as "healthy / all clear".
+_GRAFANA_VISIBILITY_DEGRADED = frozenset(
+    {
+        "integration_unavailable",
+        "unavailable",
+        "auth_failed",
+        "stale",
+        "unknown",
+        "degraded",
+        "parse_error",
+        "never_synced",
+    }
+)
+
+
+def _alert_visibility(health: dict[str, Any] | None) -> dict[str, Any]:
+    """Classify whether alert counts may be treated as complete."""
+    if not isinstance(health, dict):
+        return {
+            "status": "unavailable",
+            "counts_trusted": False,
+            "zero_alerts_means_healthy": False,
+            "note_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+        }
+    status = str(health.get("status") or "unknown").strip() or "unknown"
+    trusted = status == "ok"
+    return {
+        "status": status,
+        "counts_trusted": trusted,
+        "zero_alerts_means_healthy": False,
+        "infra_implication": health.get("infra_implication") or "unknown_not_healthy",
+        "note_sk": health.get("note_sk")
+        or (
+            "Nedostupný Grafana ≠ zdravá infraštruktúra."
+            if status in _GRAFANA_VISIBILITY_DEGRADED or not trusted
+            else "Viditeľnosť alertov OK — nie je to dôkaz zdravia zariadení."
+        ),
+    }
+
+
 def incident_center_snapshot(
     rows: list[dict[str, Any]] | None,
     *,
@@ -77,6 +117,9 @@ def incident_center_snapshot(
             "invented_data": False,
             "infra_implication": "unknown_not_healthy",
         }
+    # FIX-05: only status "ok" means alert visibility is trustworthy enough to
+    # present zero active as an all-clear. Everything else must not look healthy.
+    visibility = _alert_visibility(health)
     items = summary.get("items") or []
     active_items = []
     resolved_items = []
@@ -109,18 +152,35 @@ def incident_center_snapshot(
             "contract": "ux19_ji_shared_v1",
         }
 
+    active_count = summary.get("active")
+    in_resolution = summary.get("in_resolution")
+    resolved_today = summary.get("resolved_today")
+    # When Grafana visibility is degraded, never advertise authoritative zeros.
+    if not visibility["counts_trusted"]:
+        if active_count == 0:
+            active_count = None
+        if in_resolution == 0:
+            in_resolution = None
+        if resolved_today == 0:
+            resolved_today = None
+
     return {
         "ok": bool(summary.get("ok")),
         "summary": {
-            "active": summary.get("active"),
-            "in_resolution": summary.get("in_resolution"),
-            "resolved_today": summary.get("resolved_today"),
+            "active": active_count,
+            "in_resolution": in_resolution,
+            "resolved_today": resolved_today,
             "labels_sk": summary.get("labels_sk"),
+            "counts_trusted": visibility["counts_trusted"],
+            "alert_visibility": visibility["status"],
         },
         "active_incidents": active_items,
         "recently_resolved": resolved_items[:20],
         "analytics": analytics,
         "grafana_health": health,
+        "alert_visibility": visibility,
+        "zero_alerts_assumed": False,
+        "grafana_unavailable_means_healthy": False,
         "evidence_packs": evidence,
         "authority": "none",
         "invented_data": False,
@@ -194,17 +254,30 @@ def homepage_incident_brief(
         if isinstance(i, dict) and i.get("severity") == "critical"
     ]
 
-    if active is None:
+    visibility = center.get("alert_visibility") or _alert_visibility(health)
+    counts_trusted = visibility.get("counts_trusted") is True
+
+    if active is None and not counts_trusted:
+        banner = {
+            "tone": "warn",
+            "headline_sk": "Grafana viditeľnosť degradovaná",
+            "detail_sk": visibility.get("note_sk")
+            or "Nula lokálnych alertov pri nedostupnom Grafana nie je zdravá infra.",
+        }
+    elif active is None:
         banner = {
             "tone": "unknown",
             "headline_sk": "Stav incidentov nedostupný",
             "detail_sk": "Incident feed nie je overený — neprehlasujem zdravú infra.",
         }
-    elif health.get("status") in ("integration_unavailable", "auth_failed"):
+    elif not counts_trusted:
+        # FIX-05: never "Všetko pod kontrolou" / healthy zeros when Grafana is down.
         banner = {
             "tone": "warn",
             "headline_sk": "Grafana viditeľnosť degradovaná",
-            "detail_sk": health.get("note_sk") or "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+            "detail_sk": visibility.get("note_sk")
+            or health.get("note_sk")
+            or "Nedostupný Grafana ≠ zdravá infraštruktúra. Nula ≠ all-clear.",
         }
     elif critical_active:
         banner = {
@@ -222,10 +295,16 @@ def homepage_incident_brief(
         banner = {
             "tone": "healthy",
             "headline_sk": "Všetko pod kontrolou",
-            "detail_sk": "Žiadny kritický incident v evidencii.",
+            "detail_sk": "Žiadny kritický incident v evidencii (Grafana viditeľnosť OK).",
         }
 
-    if verified:
+    if not counts_trusted:
+        briefing = {
+            "headline_sk": "Briefing bez dôveryhodnej Grafana viditeľnosti.",
+            "detail_sk": "Neinterpretujem prázdny feed ako zdravú noc — čakám na sync/dôkazy.",
+            "evidence": "grafana_visibility_degraded",
+        }
+    elif verified:
         title = verified[0].get("title") or "Incident"
         briefing = {
             "headline_sk": "Počas sledovaného obdobia bola overená obnova.",
@@ -265,9 +344,13 @@ def homepage_incident_brief(
         "summary": summary,
         "grafana_health": {
             "status": health.get("status"),
-            "note_sk": health.get("note_sk"),
-            "infra_implication": health.get("infra_implication"),
+            "note_sk": health.get("note_sk") or visibility.get("note_sk"),
+            "infra_implication": health.get("infra_implication")
+            or visibility.get("infra_implication"),
         },
+        "alert_visibility": visibility,
+        "zero_alerts_assumed": False,
+        "grafana_unavailable_means_healthy": False,
         "evidence_packs": center.get("evidence_packs"),
         "ji_contract": "ux19_ji_shared_v1",
         "authority": "none",
