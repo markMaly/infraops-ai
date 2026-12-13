@@ -267,10 +267,42 @@ class AnalyticsSanitizeHealthTests(unittest.TestCase):
 
 class CenterFacadeTests(unittest.TestCase):
     def test_homepage_brief_no_fake_overnight(self):
-        brief = homepage_incident_brief([])
+        """Trusted Grafana + empty feed ⇒ empty evidence (not invented overnight)."""
+        from unittest import mock
+
+        with mock.patch(
+            "resolver.grafana_incident_health.grafana_integration_health",
+            return_value={
+                "status": "ok",
+                "note_sk": "Viditeľnosť OK",
+                "infra_implication": "visibility_ok_not_infra_proof",
+                "authority": "none",
+                "invented_data": False,
+            },
+        ):
+            brief = homepage_incident_brief([])
         self.assertFalse(brief["invented_data"])
         self.assertEqual(brief["briefing"]["evidence"], "empty")
         self.assertEqual(brief["banner"]["tone"], "healthy")
+
+    def test_homepage_brief_degraded_grafana_evidence_contract(self):
+        """UX-FIX-05: untrusted visibility ⇒ grafana_visibility_degraded (still not fake overnight)."""
+        from unittest import mock
+
+        with mock.patch(
+            "resolver.grafana_incident_health.grafana_integration_health",
+            return_value={
+                "status": "integration_unavailable",
+                "note_sk": "Nedostupný Grafana ≠ zdravá infraštruktúra.",
+                "infra_implication": "unknown_not_healthy",
+                "authority": "none",
+                "invented_data": False,
+            },
+        ):
+            brief = homepage_incident_brief([])
+        self.assertFalse(brief["invented_data"])
+        self.assertEqual(brief["briefing"]["evidence"], "grafana_visibility_degraded")
+        self.assertNotEqual(brief["banner"]["tone"], "healthy")
 
     def test_center_snapshot_parallel_flags(self):
         snap = incident_center_snapshot([_case()])

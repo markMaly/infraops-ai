@@ -144,13 +144,28 @@ def extract_runtime_alert_instances(runtime: dict[str, Any] | None) -> list[dict
                 clean_labels = sanitize_mapping(labels, max_len=4096)
                 if rule_name and "alertname" not in clean_labels:
                     clean_labels["alertname"] = sanitize_text(rule_name, max_len=200)
-                fingerprint = str(
-                    alert.get("fingerprint")
-                    or clean_labels.get("fingerprint")
-                    or clean_labels.get("alertname")
-                    or rule_name
-                    or ""
-                ).strip()
+                am_fp = str(alert.get("fingerprint") or clean_labels.get("fingerprint") or "").strip()
+                if am_fp:
+                    fingerprint = am_fp
+                else:
+                    # Match webhook hooks: never alertname-only (site/device collisions).
+                    parts = []
+                    if rule_name and "alertname" not in clean_labels:
+                        parts.append(f"alertname={sanitize_text(rule_name, max_len=200)}")
+                    for key in (
+                        "alertname",
+                        "site",
+                        "location",
+                        "instance",
+                        "device",
+                        "host",
+                        "job",
+                        "exported_instance",
+                    ):
+                        val = clean_labels.get(key)
+                        if val:
+                            parts.append(f"{key}={val}")
+                    fingerprint = "|".join(parts)
                 if not fingerprint:
                     fingerprint = f"unsupported-{uuid.uuid4().hex[:12]}"
                     clean_labels["infraops_unsupported"] = "missing_fingerprint"

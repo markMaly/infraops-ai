@@ -67,6 +67,38 @@ def _load(name):
 
 
 AUTH_ROUTE_POST = '''
+        # UX-19: Grafana Alertmanager webhook — dedicated token, before CSRF/admin gate.
+        # Preserves inbox hooks: accept_grafana_webhook → write_inbox_batch → resolver_ingest.
+        if self.path.split('?',1)[0] in ('/grafana-webhook','/grafana-alertmanager-webhook'):
+            try:
+                auth_vals=self.headers.get_all('Authorization') or []
+                authorized=grafana_webhook_token_authorized(auth_vals) if 'grafana_webhook_token_authorized' in globals() else False
+                if not authorized:
+                    return self.respond(401,json.dumps({'error':'unauthorized','hint':'Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN'}))
+                if self.headers.get('Transfer-Encoding') is not None:
+                    return self.respond(400,json.dumps({'error':'transfer_encoding_forbidden'}))
+                lengths=self.headers.get_all('Content-Length') or []
+                if len(lengths)!=1 or not lengths[0].isdigit():
+                    return self.respond(400,json.dumps({'error':'content_length_required'}))
+                size=int(lengths[0])
+                if not 0<=size<=1048576:
+                    return self.respond(400,json.dumps({'error':'payload_size'}))
+                raw=self.rfile.read(size) if size else b'{}'
+                try:
+                    body=json.loads(raw.decode('utf-8') or '{}')
+                except Exception:
+                    return self.respond(400,json.dumps({'error':'invalid_json'}))
+                if not isinstance(body,dict):
+                    return self.respond(400,json.dumps({'error':'invalid_payload'}))
+                result=accept_grafana_webhook(body) if 'accept_grafana_webhook' in globals() else {'ok':False,'error':'webhook_hooks_unavailable','status':503}
+                code=int(result.get('status') or (202 if result.get('ok') else 503))
+                if code==204:
+                    self.send_response(204);self.send_header('Cache-Control','no-store');self.end_headers();return
+                return self.respond(code,json.dumps(result,default=str))
+            except ValueError as exc:
+                return self.respond(400,json.dumps({'ok':False,'error':str(exc),'invented_data':False}))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'error':'grafana_webhook_unavailable','invented_data':False}))
         if self.path=='/auth/login':
             try:
                 require_auth_ready()

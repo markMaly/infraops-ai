@@ -73,6 +73,7 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 - **Remediation state** (resolver phase / AI action) is adjacent metadata — never a second namespace named Alerts/Cases/Problems.
 - **Grafana health** (can we reach Grafana/Prometheus?) belongs with observability honesty — **≠** infrastructure health and **≠** “zero firing.”
 - **Ingest path:** `grafana_incident_hooks` → inbox → `resolver_ingest` / `incident_worker` only (no `POST /intelligent-discovery` for alerts).
+- **Webhook HTTP:** `POST /grafana-webhook` (Bearer `INFRAOPS_GRAFANA_WEBHOOK_TOKEN` ≥32, before CSRF/admin gate) → `accept_grafana_webhook` → inbox. External `infraops-webhook` contact-point preserved as alternate ingress to the same inbox. Never use admin/session tokens for Grafana.
 - **Reconciliation:** read-only Grafana runtime pull enqueues inbox diffs; API outage preserves local cases and never assumes zero alerts.
 - **Product implementation:** landed on this tip (visibility + reconcile + Incident Center UI matching locked concept). Concepts remain SYNTHETIC demos only.
 - **JI-* share:** Intelligence Engine consumes `ux19_ji_shared_v1` packs (`GET /incident-evidence-packs`, Incident Center / daily briefing / explain consumers) — same AutoResolver evidence; never a parallel incident store.
