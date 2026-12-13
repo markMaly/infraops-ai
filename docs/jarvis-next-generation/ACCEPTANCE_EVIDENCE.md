@@ -2,9 +2,9 @@
 
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Tip verified green:** `647c0fc` (11/11)  
-**Prior feature tip green:** `38fd608` / `7a3a813` / `662ab1a` (11/11)  
-**Checksum content tip:** `647c0fc`  
+**Tip verified green:** `e01527a` (11/11)  
+**Prior feature tip green:** `647c0fc` / `38fd608` / `7a3a813` (11/11)  
+**Checksum content tip:** `e01527a`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
 
 This document separates **release-scoped complete** work from **honest residuals**. Simulated/hermetic evidence is never equated with live hardware verification.
@@ -71,4 +71,5 @@ This document separates **release-scoped complete** work from **honest residuals
 | Tip CI (Hue observe + FR-06 honesty) | Green @ `7a3a813` (11/11) |
 | Tip CI (Nanoleaf/Tapo/Nuki observe) | Green @ `38fd608` (11/11) |
 | Tip CI (Netatmo/TV/HDHomeRun + labels; NUC dedupe) | Green @ `647c0fc` (11/11) |
+| Tip CI (FR-08/11 honesty + R1 episode_recurrence) | Green @ `e01527a` (11/11) |
 | Finite software FR residuals | Exhausted for draft #19 — remaining are blocked or deferred debt |

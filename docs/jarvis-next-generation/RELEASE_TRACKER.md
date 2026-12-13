@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** green @ `647c0fc` (11/11) — Netatmo/TV/HDHomeRun observe + safe_correlation_labels; NUC rows deduped  
-**Prior verified tip:** green @ `38fd608` (11/11)  
-**Checksum bind:** `deploy/release-checksums.json` → content tip `647c0fc`  
+**Tip CI:** green @ `e01527a` (11/11) — FR-08/11 honesty + R1 `episode_recurrence` + tracker readiness  
+**Prior verified tip:** green @ `647c0fc` (11/11)  
+**Checksum bind:** `deploy/release-checksums.json` → content tip `e01527a`  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,13 +18,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** — tip CI green @ `647c0fc`; BUG-FR + R1–R8 + UX acceptance + smart-home observe + FR-08/11 honesty on branch |
+| Draft PR ready for operator review? | **Yes** — tip CI green @ `e01527a`; BUG-FR + R1–R8 + UX acceptance + smart-home observe + FR-08/11 honesty on branch |
 | Production merge ready? | **No** — keep draft; freeze; blocked residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Verified green tip (11/11) | `647c0fccd73bd373a1ca00e3a638da03fbd14cff` |
+| Verified green tip (11/11) | `e01527a947e540819e2387193ef0ee06ba3a8625` |
 | Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
-| Content tip recorded in release-checksums | `647c0fc` (see latest bind commit on branch) |
+| Content tip recorded in release-checksums | `e01527a` (see latest bind commit on branch) |
 | Finite software FR residuals left? | **No** — remaining items are NUC/voice/policy-blocked or deferred architecture debt (not draft-blocking) |
 
 ## Complete vs residual (release-scoped)
@@ -47,7 +47,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-12 | Daily briefing + assistant bridge (server evidence only) | `partial` → release-scoped **complete**; voice **blocked** |
 | FR-13 | Hybrid bridge + IMMEDIATE budget reserve + UI status | `partial` → release-scoped **complete**; provider stubs residual |
 | FR-14 | 2.38 align + freeze-true checksums + notes | `partial` → release-scoped **complete**; signing external |
-| FR-15 | Tip CI + acceptance + mandatory Playwright job | `partial` → release-scoped **complete**; tip CI re-verify after push |
+| FR-15 | Tip CI + acceptance + mandatory Playwright job | `partial` → release-scoped **complete**; tip green @ `e01527a` |
 
 ### Residuals (not claimed production-complete)
 
@@ -99,7 +99,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-12 | Personal AI assistant | `partial` | `daily_briefing.py`, bridge | assistant + BUG-FR-010 | Voice / personal_* **blocked** |
 | FR-13 | Hybrid AI | `partial` | bridge, reserve_cloud_budget | hybrid + BUG-FR-014 | Provider recommend stubs mitigated (R5) |
 | FR-14 | Release engineering | `partial` | preflight 2.38, checksums, notes | `test_phase39_release_engineering.py` | Signing = operator git tags (**blocked** to operator) |
-| FR-15 | Quality & acceptance | `partial` | CI + Playwright job + evidence | BUG-FR-001…017 suites; `ui-playwright-e2e` | Tip green @ `647c0fc`; re-verify after push |
+| FR-15 | Quality & acceptance | `partial` | CI + Playwright job + evidence | BUG-FR-001…017 suites; `ui-playwright-e2e` | Tip green @ `e01527a` (11/11) |
 
 ## Bug ledger (software)
 
@@ -124,7 +124,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [ ] All 15 epics `done` or explicitly `blocked` with reason *(all `partial` release-scoped complete; blocked vs deferred residuals listed)*
 - [ ] No duplicated implementations for the same responsibility *(known deferred debt documented)*
 - [x] No known unresolved critical/high-severity defects on tip (BUG-FR-001…020 addressed locally)
-- [x] All required CI checks green on tip @ `647c0fc` (re-verify after residual push)
+- [x] All required CI checks green on tip @ `e01527a`
 - [x] Existing production behavior preserved (safety gates, empty PRODUCTION_* registries)
 - [x] Feature-specific acceptance evidence attached
 - [x] Live hardware verification clearly distinguished from simulated testing
@@ -132,7 +132,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
-- 2026-12-13: Tip CI green @ `647c0fc` (11/11). FR-08/11 honesty (`full_twin_platform`, `cluster_control_plane`) + R1 `episode_recurrence` twin; finite software FR residuals exhausted — remaining are NUC/voice/policy-blocked or deferred architecture debt; draft ready for operator review; **no merge/NUC**.
+- 2026-12-13: Tip CI green @ `e01527a` (11/11). Honesty/R1 follow-up verified; finite software FR residuals exhausted; draft ready for operator review; **no merge/NUC**.
+- 2026-12-13: Tip CI green @ `647c0fc` (11/11). Prior content tip before honesty/R1; Netatmo/TV/HDHomeRun observe + safe_correlation_labels.
 - 2026-12-13: Tip CI green @ `38fd608` (11/11). Extend observe to Netatmo/Samsung TV/HDHomeRun; `safe_correlation_labels` in façade; voice + NUC explicitly blocked; no merge.
 - 2026-12-13: Tip CI green @ `7a3a813` (11/11). R6+ Nanoleaf/Tapo/Nuki enrollment-gated observe (`smarthome_http_observe`); NUC still blocked; no merge.
 - 2026-12-13: Tip CI green @ `662ab1a` (11/11). R6+ Hue enrollment-gated observe (`hue_health`) + FR-06 SNMP/ARP honesty; UI acceptance PASS stands; no merge/NUC.
