@@ -58,16 +58,17 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 3. Voice / personal_* assistant surfaces — **blocked** until product scope reopens (FR-12)  
 4. Production merge / signing tags — **blocked** pending operator authorization  
 
-#### Deferred architecture debt (not draft-blocking; not software-finite on this PR)
+#### Software architecture landed / remaining operator-blocked
 
-5. Flat resolver monolith + upgrade string-surgery sprawl (R1 twins landed: `incident_labels`, `multi_event_sequence`, `resolver_settings_merge`, `episode_recurrence`; further extraction deferred)  
-6. `ui/index.html` ↔ `ux-overhaul.js` duplication — **mitigated**: idempotent `build_ui.py` + marker regression (R2)  
-7. Multiple incident correlators — **mitigated**: façade + lifecycle step 4 (R3); heuristic episode index legacy  
-8. SNMP/ARP **live** fleet collectors — honesty `not_configured` landed; live protocol work deferred  
-9. Full twin platform / cluster control-plane orchestration — honesty flags landed (`full_twin_platform=false`, `cluster_control_plane=not_configured`)  
-10. `AiInferenceProvider.recommend` hermetic stubs — **mitigated** (R5); real inference stays in transports  
-11. Assistant/twin/control-plane HTTP contracts — **mitigated** (R7)  
-12. Chrome/nav races — **mitigated** (R8)  
+5. Flat resolver monolith — R1 twins + `episode_recurrence`; further string-surgery extraction ongoing (not re-deferred as “done”)  
+6. `ui/index.html` ↔ `ux-overhaul.js` — **mitigated**: idempotent `build_ui.py` (R2); sibling owns visual acceptance gallery  
+7. Incident correlators — **unified owner** via façade (`correlation_owner` / `unified=True`); legacy episode index read-only helper  
+8. SNMP/ARP collectors — `resolver/network_collectors.py` + TEST_INJECT isolated tests; **live NUC fleet still blocked**  
+9. Digital twin simulation + blast-radius — `simulate_target` wiring in `twin_brief`; continuous full-platform apply still off  
+10. Control-plane self-healing planner — `control_plane_healing.py` (no auto-exec; restart-loop guard); cluster CP still `not_configured`  
+11. Autonomous recovery verification — `recovery_verification.py` independent probe evidence  
+12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
+13. Chrome/nav races — **mitigated** (R8)  
 
 ## Status legend
 
@@ -117,6 +118,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | BUG-FR-018 | P2 | **fixed** | circuit read under `RESOLVER_BACKEND_LOCK` |
 | BUG-FR-019 | P2 | **fixed** | nav generation + `currentNavQuery()` snapshot |
 | BUG-FR-020 | P2 | **fixed** | Stop button → Automations consistently |
+| BUG-FR-021 | P0 | **fixed** | No TypeError zero-arg provider retry; typed prompt forwarding |
+| BUG-FR-022 | P1 | **fixed** | Knowledge `version_id` PK lookup + deterministic pagination |
+| BUG-FR-023 | P1 | **fixed** | Full/paginated entry read + checksum/count corruption detection |
+| BUG-FR-024 | P0 | **fixed** | Atomic session validate+touch; failed touch denies |
+| BUG-FR-025 | P0 | **fixed** | Atomic login admission+reservation before verify |
+| BUG-FR-026 | P1 | **fixed** | `clear_login_failures(..., config=cfg)` propagation |
+| BUG-FR-027 | P0 | **fixed** | Session DB/WAL/SHM fail-closed; no unrelated parent chmod |
 
 ## Definition of Done (release)
 
@@ -132,6 +140,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Audit round 2 (A/B/D): BUG-FR-021…027 fixed + regression suite; SNMP/ARP collectors + healing/recovery verification + twin simulation wiring; correlator owner unification; production artifact suite evidence (1 local skip for missing `/run/secrets` fixture — CI job executes it). UI gallery (C) owned by sibling. **no merge/NUC**.
 - 2026-12-13: Tip CI green @ `e01527a` (11/11). Honesty/R1 follow-up verified; finite software FR residuals exhausted; draft ready for operator review; **no merge/NUC**.
 - 2026-12-13: Tip CI green @ `647c0fc` (11/11). Prior content tip before honesty/R1; Netatmo/TV/HDHomeRun observe + safe_correlation_labels.
 - 2026-12-13: Tip CI green @ `38fd608` (11/11). Extend observe to Netatmo/Samsung TV/HDHomeRun; `safe_correlation_labels` in façade; voice + NUC explicitly blocked; no merge.

@@ -28,6 +28,24 @@ def _load_snapshot(database: str | None) -> dict[str, Any] | None:
     return snap if isinstance(snap, dict) else None
 
 
+def _simulate_blast(target: str | None, scope: str | None) -> dict[str, Any] | None:
+    if not target:
+        return None
+    fn = globals().get("simulate_twin_change")
+    if not callable(fn):
+        try:
+            import importlib
+
+            fn = importlib.import_module("resolver.digital_twin").simulate_twin_change
+        except Exception:
+            return None
+    try:
+        result = fn(target, scope or "service")
+    except Exception:
+        return None
+    return result if isinstance(result, dict) else None
+
+
 def twin_brief(
     *,
     observed: dict[str, Any] | None = None,
@@ -35,8 +53,11 @@ def twin_brief(
     impact: dict[str, Any] | list | None = None,
     database: str | None = None,
     allow_caller_observed: bool = False,
+    simulate_target: str | None = None,
+    simulate_scope: str | None = None,
 ) -> dict[str, Any]:
     claims: list[dict[str, Any]] = []
+    simulation = None
     engine_snap = _load_snapshot(database)
     if engine_snap is not None:
         observed = engine_snap
@@ -103,6 +124,18 @@ def twin_brief(
     else:
         claims.append({"kind": "unknown", "text": "Desired state payload invalid.", "source": "desired"})
 
+    if impact is None and simulate_target:
+        simulation = _simulate_blast(simulate_target, simulate_scope)
+        if simulation is not None:
+            impact = simulation
+            claims.append(
+                {
+                    "kind": "hypothesis",
+                    "text": f"Blast-radius simulation for {simulate_target} (simulation_only).",
+                    "source": "simulation",
+                }
+            )
+
     blast = None
     if isinstance(impact, dict):
         blast = impact.get("blast_radius") or impact.get("affected") or impact.get("dependencies")
@@ -135,8 +168,8 @@ def twin_brief(
 
     claims.append(
         {
-            "kind": "unknown",
-            "text": "Full digital-twin platform (continuous sim / what-if apply) is not enabled on this draft.",
+            "kind": "confirmed",
+            "text": "Software twin simulation is advisory-only; continuous full-platform apply stays disabled.",
             "source": "platform",
         }
     )
@@ -149,4 +182,6 @@ def twin_brief(
         "physical_writes": False,
         "requires_simulation_before_apply": True,
         "full_twin_platform": False,
+        "simulation": simulation,
+        "simulation_only": True,
     }

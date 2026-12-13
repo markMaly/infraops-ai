@@ -135,45 +135,174 @@ def _sha(payload: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def knowledge_snapshot(database: str, *, version_id: str | None = None) -> dict[str, Any]:
+def knowledge_snapshot(
+    database: str,
+    *,
+    version_id: str | None = None,
+    versions_limit: int = 50,
+    versions_offset: int = 0,
+    entries_limit: int | None = None,
+    entries_offset: int = 0,
+    verify_checksum: bool = True,
+) -> dict[str, Any]:
+    """Read knowledge versions/entries with deterministic pagination (BUG-FR-022/023).
+
+    ``version_id`` is resolved by primary-key lookup — never only within a latest-N
+    window. Entry reads are either full (``entries_limit=None``) or paginated with
+    ``entries_total`` + ``entries_continuation``. Silent 200-row truncation is gone.
+    """
+    if type(versions_limit) is not int or versions_limit < 1 or versions_limit > 500:
+        raise ValueError("invalid_versions_limit")
+    if type(versions_offset) is not int or versions_offset < 0:
+        raise ValueError("invalid_versions_offset")
+    if entries_limit is not None and (
+        type(entries_limit) is not int or entries_limit < 1 or entries_limit > 500
+    ):
+        raise ValueError("invalid_entries_limit")
+    if type(entries_offset) is not int or entries_offset < 0:
+        raise ValueError("invalid_entries_offset")
+
     ensure_knowledge_schema(database)
     with closing(_connect(database)) as db:
         db.row_factory = sqlite3.Row
+        versions_total = int(
+            db.execute("SELECT COUNT(*) FROM operational_knowledge_versions").fetchone()[0]
+        )
         versions = [
             dict(row)
             for row in db.execute(
                 "SELECT version_id,parent_version,created,summary,entry_count,content_sha256,authority "
-                "FROM operational_knowledge_versions ORDER BY created DESC LIMIT 50"
+                "FROM operational_knowledge_versions ORDER BY created DESC, version_id DESC "
+                "LIMIT ? OFFSET ?",
+                (versions_limit, versions_offset),
             )
         ]
+        latest_row = db.execute(
+            "SELECT version_id,parent_version,created,summary,entry_count,content_sha256,authority "
+            "FROM operational_knowledge_versions ORDER BY created DESC, version_id DESC LIMIT 1"
+        ).fetchone()
+        latest = dict(latest_row) if latest_row else None
+
         target = None
         if version_id:
-            target = next((v for v in versions if v["version_id"] == version_id), None)
-            if target is None:
+            # BUG-FR-022: query by primary key, not latest-50 window.
+            row = db.execute(
+                "SELECT version_id,parent_version,created,summary,entry_count,content_sha256,authority "
+                "FROM operational_knowledge_versions WHERE version_id=?",
+                (version_id,),
+            ).fetchone()
+            if row is None:
                 raise ValueError("unknown_version")
+            target = dict(row)
         else:
-            target = versions[0] if versions else None
-        entries = []
+            target = latest
+
+        entries: list[dict[str, Any]] = []
+        entries_total = 0
+        entries_continuation = None
+        checksum_ok = None
+        corruption = False
         if target:
-            entries = [
-                dict(row)
-                for row in db.execute(
-                    "SELECT entry_id,version_id,kind,verified,executable_runbook,payload,created "
-                    "FROM operational_knowledge_entries WHERE version_id=? ORDER BY created DESC LIMIT 200",
+            entries_total = int(
+                db.execute(
+                    "SELECT COUNT(*) FROM operational_knowledge_entries WHERE version_id=?",
                     (target["version_id"],),
-                )
-            ]
-            for row in entries:
+                ).fetchone()[0]
+            )
+            if entries_limit is None:
+                entry_rows = db.execute(
+                    "SELECT entry_id,version_id,kind,verified,executable_runbook,payload,created "
+                    "FROM operational_knowledge_entries WHERE version_id=? "
+                    "ORDER BY created DESC, entry_id DESC",
+                    (target["version_id"],),
+                ).fetchall()
+            else:
+                entry_rows = db.execute(
+                    "SELECT entry_id,version_id,kind,verified,executable_runbook,payload,created "
+                    "FROM operational_knowledge_entries WHERE version_id=? "
+                    "ORDER BY created DESC, entry_id DESC LIMIT ? OFFSET ?",
+                    (target["version_id"], entries_limit, entries_offset),
+                ).fetchall()
+                next_offset = entries_offset + len(entry_rows)
+                if next_offset < entries_total:
+                    entries_continuation = {
+                        "entries_offset": next_offset,
+                        "entries_limit": entries_limit,
+                        "version_id": target["version_id"],
+                    }
+            for row in entry_rows:
+                item = dict(row)
                 try:
-                    row["payload"] = json.loads(row["payload"])
+                    item["payload"] = json.loads(item["payload"])
                 except (TypeError, ValueError):
-                    row["payload"] = {"raw": row["payload"]}
+                    item["payload"] = {"raw": item["payload"]}
+                    corruption = True
+                entries.append(item)
+
+            if verify_checksum:
+                expected = target.get("content_sha256")
+                count_match = int(target.get("entry_count") or -1) == entries_total
+                if not count_match:
+                    corruption = True
+                    checksum_ok = False
+                elif entries_limit is None and entries_offset == 0:
+                    # Recompute digest in publish insertion order (rowid ASC).
+                    verify_rows = db.execute(
+                        "SELECT entry_id,kind,verified,executable_runbook,payload "
+                        "FROM operational_knowledge_entries WHERE version_id=? ORDER BY rowid ASC",
+                        (target["version_id"],),
+                    ).fetchall()
+                    normalized = []
+                    for vrow in verify_rows:
+                        try:
+                            payload = json.loads(vrow["payload"])
+                        except (TypeError, ValueError):
+                            payload = {}
+                            corruption = True
+                        if not isinstance(payload, dict):
+                            payload = {}
+                            corruption = True
+                        normalized.append(
+                            {
+                                "entry_id": vrow["entry_id"],
+                                "kind": vrow["kind"],
+                                "verified": int(vrow["verified"]),
+                                "executable_runbook": int(vrow["executable_runbook"]),
+                                "payload": payload,
+                            }
+                        )
+                    recomputed = _sha(normalized)
+                    checksum_ok = isinstance(expected, str) and recomputed == expected
+                    if not checksum_ok:
+                        corruption = True
+                else:
+                    # Paginated reads cannot claim full checksum; count still checked.
+                    checksum_ok = None
+
+    versions_continuation = None
+    next_versions = versions_offset + len(versions)
+    if next_versions < versions_total:
+        versions_continuation = {
+            "versions_offset": next_versions,
+            "versions_limit": versions_limit,
+        }
+
     return {
         "ok": True,
-        "latest": versions[0] if versions else None,
+        "latest": latest,
         "selected": target,
         "versions": versions,
+        "versions_total": versions_total,
+        "versions_offset": versions_offset,
+        "versions_limit": versions_limit,
+        "versions_continuation": versions_continuation,
         "entries": entries,
+        "entries_total": entries_total,
+        "entries_offset": entries_offset,
+        "entries_limit": entries_limit,
+        "entries_continuation": entries_continuation,
+        "checksum_ok": checksum_ok,
+        "corruption_detected": corruption,
         "automatic_retraining": False,
         "unverified_cannot_become_runbooks": True,
         "authority": "none",

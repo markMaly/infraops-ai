@@ -165,4 +165,9 @@ def correlate_open_incidents(
         "advisory_only": True,
         "request_local_engine": engine_used,
         "entrypoint": CORRELATION_API_ENTRYPOINT,
+        # Audit R2 B: single owner for open-incident clustering; legacy episode
+        # heuristics remain read-only helpers and must not be called from API/UI.
+        "correlation_owner": CORRELATION_API_ENTRYPOINT,
+        "legacy_episode_index": "read_only_helper",
+        "unified": True,
     }

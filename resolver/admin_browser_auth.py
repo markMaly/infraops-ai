@@ -298,16 +298,84 @@ def _client_key(remote: str | None) -> str:
     return (remote or "unknown")[:128]
 
 
-def _secure_db_permissions(path: Path) -> None:
-    """Ensure session DB and parent directory are not world-readable."""
+def _mode_bits(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+def _assert_secure_file(path: Path, *, label: str) -> None:
+    """Fail closed when a session DB artifact is group/world accessible (BUG-FR-027)."""
+    if not path.exists():
+        return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if hasattr(os, "chmod"):
-            os.chmod(path.parent, 0o700)
-            if path.exists():
-                os.chmod(path, 0o600)
-    except OSError:
-        pass
+        mode = _mode_bits(path)
+    except OSError as exc:
+        raise AuthConfigError(f"{label} permissions unreadable") from exc
+    if mode & 0o077:
+        raise AuthConfigError(f"{label} permissions insecure:{oct(mode)}")
+    if hasattr(os, "geteuid"):
+        try:
+            owner = path.stat().st_uid
+        except OSError as exc:
+            raise AuthConfigError(f"{label} ownership unreadable") from exc
+        if owner != os.geteuid():
+            raise AuthConfigError(f"{label} ownership mismatch")
+
+
+def _secure_path_mode(path: Path, mode: int) -> None:
+    if not hasattr(os, "chmod"):
+        return
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        raise AuthConfigError(f"unable to secure {path.name} permissions") from exc
+
+
+def _secure_db_permissions(path: Path) -> None:
+    """Secure session DB (+ WAL/SHM). Never chmod unrelated existing parents (BUG-FR-027)."""
+    parent = path.parent
+    created_parent = False
+    try:
+        if not parent.exists():
+            parent.mkdir(parents=True, exist_ok=True)
+            created_parent = True
+        elif not parent.is_dir():
+            raise AuthConfigError("session database parent is not a directory")
+    except OSError as exc:
+        raise AuthConfigError("session database parent unavailable") from exc
+
+    if created_parent:
+        _secure_path_mode(parent, 0o700)
+    else:
+        # Existing parents (shared /var/lib/...) are inspected, not rewritten.
+        try:
+            parent_mode = _mode_bits(parent)
+        except OSError as exc:
+            raise AuthConfigError("session database parent permissions unreadable") from exc
+        if parent_mode & 0o002:  # world-writable parent is unacceptable
+            raise AuthConfigError(f"session database parent world-writable:{oct(parent_mode)}")
+
+    if path.exists():
+        # Existing DB must already be private — never silently ignore world/group bits.
+        try:
+            mode = _mode_bits(path)
+        except OSError as exc:
+            raise AuthConfigError("session database permissions unreadable") from exc
+        if mode & 0o077:
+            raise AuthConfigError(f"session database permissions insecure:{oct(mode)}")
+        _assert_secure_file(path, label="session database")
+
+
+def _secure_created_db_artifacts(path: Path) -> None:
+    """After SQLite create/WAL, force private modes then fail closed if still wrong."""
+    if path.exists():
+        _secure_path_mode(path, 0o600)
+        _assert_secure_file(path, label="session database")
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(path) + suffix)
+        if not side.exists():
+            continue
+        _secure_path_mode(side, 0o600)
+        _assert_secure_file(side, label=f"session {suffix.lstrip('-')}")
 
 
 def _connect_sessions(cfg: AuthConfig) -> sqlite3.Connection:
@@ -319,6 +387,7 @@ def _connect_sessions(cfg: AuthConfig) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
+    _secure_created_db_artifacts(cfg.session_db)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS sessions (
@@ -368,7 +437,7 @@ def _connect_sessions(cfg: AuthConfig) -> sqlite3.Connection:
         )
         # Do not migrate plaintext ids — force re-login (session fixation / storage fix).
         conn.execute("DROP TABLE sessions_legacy_plain")
-    _secure_db_permissions(cfg.session_db)
+    _secure_created_db_artifacts(cfg.session_db)
     return conn
 
 
@@ -546,6 +615,46 @@ def revoke_all_sessions(username: str, config: AuthConfig | None = None) -> int:
     return count
 
 
+def _reserve_login_attempt(remote: str | None, cfg: AuthConfig) -> None:
+    """Atomically admit+reserve a login attempt under SQLite IMMEDIATE (BUG-FR-025)."""
+    key = _client_key(remote)
+    now = time.time()
+    with _LOCK:
+        conn = _connect_sessions(cfg)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM login_failures WHERE client_key=? AND failed_at < ?",
+                (key, now - cfg.lockout_seconds),
+            )
+            count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM login_failures WHERE client_key=?",
+                    (key,),
+                ).fetchone()[0]
+            )
+            if count >= cfg.max_login_attempts:
+                conn.execute("COMMIT")
+                audit("admin_login_rate_limited", remote=remote)
+                raise AuthDenied("too many failed login attempts; try again later")
+            # Reservation counts toward the limit until success clears the key.
+            conn.execute(
+                "INSERT INTO login_failures(client_key, failed_at) VALUES (?,?)",
+                (key, now),
+            )
+            conn.execute("COMMIT")
+        except AuthDenied:
+            raise
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
 def authenticate_password(
     username: str,
     password: str,
@@ -554,9 +663,8 @@ def authenticate_password(
     config: AuthConfig | None = None,
 ) -> dict[str, str]:
     cfg = require_auth_ready(config)
-    if login_rate_limited(remote, cfg):
-        audit("admin_login_rate_limited", remote=remote)
-        raise AuthDenied("too many failed login attempts; try again later")
+    # BUG-FR-025: atomic admission+reservation before password verify.
+    _reserve_login_attempt(remote, cfg)
     state = _read_state(cfg.state_path) or {}
     expected_user = state.get("username") or cfg.username
     user_ok = hmac.compare_digest(str(expected_user), str(username or ""))
@@ -566,10 +674,11 @@ def authenticate_password(
         hash_value = _hasher().hash("timing-pad-value!!")
     pass_ok = verify_password(hash_value, password or "")
     if not (user_ok and pass_ok and state.get("password_hash")):
-        register_login_failure(remote, cfg)
+        # Reservation already recorded as a failure row.
         audit("admin_login_failed", username=username, remote=remote)
         raise AuthDenied("invalid username or password")
-    clear_login_failures(remote)
+    # BUG-FR-026: always propagate the active cfg.
+    clear_login_failures(remote, config=cfg)
     return create_session(expected_user, remote=remote, config=cfg)
 
 
@@ -580,25 +689,62 @@ def validate_session(
     require_csrf: bool = False,
     config: AuthConfig | None = None,
 ) -> dict[str, Any] | None:
+    """Atomically validate + touch; reject revoked/expired mid-flight (BUG-FR-024)."""
     if not session_id:
         return None
     cfg = config or load_auth_config()
-    row = _load_session(session_id, cfg)
-    if not row or row.get("revoked"):
-        return None
+    session_hash = _hash_session_id(session_id)
     now = int(time.time())
-    if int(row["expires_at"]) < now:
-        return None
-    if now - int(row["last_seen"]) > cfg.idle_timeout_seconds:
-        revoke_session(session_id, config=cfg)
-        audit("admin_session_idle_expired", session_prefix=session_id[:8])
-        return None
-    if require_csrf:
-        if not csrf or not hmac.compare_digest(str(row["csrf"]), str(csrf)):
-            audit("admin_csrf_rejected", session_prefix=session_id[:8])
-            return None
-    touch_session(session_id, config=cfg)
-    return {"username": row["username"], "csrf": row["csrf"], "session_id": session_id}
+    with _LOCK:
+        conn = _connect_sessions(cfg)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id_hash,username,csrf,created_at,last_seen,expires_at,revoked "
+                "FROM sessions WHERE id_hash=?",
+                (session_hash,),
+            ).fetchone()
+            if not row:
+                conn.execute("COMMIT")
+                return None
+            keys = ("id_hash", "username", "csrf", "created_at", "last_seen", "expires_at", "revoked")
+            data = dict(zip(keys, row))
+            if data.get("revoked"):
+                conn.execute("COMMIT")
+                return None
+            if int(data["expires_at"]) < now:
+                conn.execute("COMMIT")
+                return None
+            if now - int(data["last_seen"]) > cfg.idle_timeout_seconds:
+                conn.execute(
+                    "UPDATE sessions SET revoked=1 WHERE id_hash=?",
+                    (session_hash,),
+                )
+                conn.execute("COMMIT")
+                audit("admin_session_idle_expired", session_prefix=session_id[:8])
+                return None
+            if require_csrf:
+                if not csrf or not hmac.compare_digest(str(data["csrf"]), str(csrf)):
+                    conn.execute("COMMIT")
+                    audit("admin_csrf_rejected", session_prefix=session_id[:8])
+                    return None
+            cur = conn.execute(
+                "UPDATE sessions SET last_seen=? WHERE id_hash=? AND revoked=0 AND expires_at>=?",
+                (now, session_hash, now),
+            )
+            if cur.rowcount != 1:
+                conn.execute("COMMIT")
+                return None
+            conn.execute("COMMIT")
+            return {"username": data["username"], "csrf": data["csrf"], "session_id": session_id}
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
 
 
 def parse_cookie_header(header: str | None, name: str) -> str | None:

@@ -85,7 +85,27 @@ class DiscoveredAsset:
 
 
 def discovery_catalog() -> dict[str, Any]:
-    # FR-06 honesty: SNMP/ARP live fleet collectors are not configured in this draft.
+    # FR-06: prefer network_collectors (TEST_INJECT / enrollment honesty).
+    collectors: dict[str, Any] | None = None
+    try:
+        from resolver.network_collectors import discovery_live_collectors
+
+        collectors = discovery_live_collectors()
+    except Exception:
+        collectors = None
+    live = (
+        collectors.get("live_collectors")
+        if isinstance(collectors, dict)
+        else {
+            "snmp": {"status": "not_configured", "reason": "live_collector_not_configured"},
+            "arp": {"status": "not_configured", "reason": "live_collector_not_configured"},
+        }
+    )
+    status = (
+        collectors.get("collector_status")
+        if isinstance(collectors, dict)
+        else "not_configured"
+    )
     return {
         "schema": 1,
         "feature": "F2",
@@ -96,11 +116,8 @@ def discovery_catalog() -> dict[str, Any]:
         "device_classes": sorted(DEVICE_CLASSES),
         "authority": "none",
         "invented_data": False,
-        "live_collectors": {
-            "snmp": {"status": "not_configured", "reason": "live_collector_not_configured"},
-            "arp": {"status": "not_configured", "reason": "live_collector_not_configured"},
-        },
-        "collector_status": "not_configured",
+        "live_collectors": live,
+        "collector_status": status,
     }
 
 

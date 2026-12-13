@@ -54,24 +54,22 @@ def _load_ground_answer() -> Callable[..., Any] | None:
 
 
 def _wrap_provider_call(call: Callable[..., str] | None) -> Callable[[str], str] | None:
-    """Ensure providers receive the engine's sanitized prompt (BUG-FR-003).
+    """Ensure providers receive the engine's sanitized prompt (BUG-FR-003/021).
 
-    Legacy zero-arg transports remain supported but are marked as prompt-blind
-    and must not be used to claim privacy-preserving delivery.
+    Typed providers must accept the sanitized prompt string. TypeError is never
+    retried with a zero-arg call — that path skipped privacy projection and could
+    double-bill when a failing transport was re-entered.
     """
     if call is None:
         return None
 
     def wrapped(prompt: str) -> str:
+        if not isinstance(prompt, str):
+            raise TypeError("provider_requires_sanitized_prompt_str")
         try:
             return call(prompt)
         except TypeError as exc:
-            # Zero-arg legacy transport — still invoke, but do not pretend the
-            # sanitized prompt was delivered to the model endpoint.
-            try:
-                return call()
-            except TypeError:
-                raise TypeError("provider_call_rejects_sanitized_prompt") from exc
+            raise TypeError("provider_call_rejects_sanitized_prompt") from exc
 
     return wrapped
 
@@ -264,13 +262,15 @@ def hybrid_runtime_policy() -> dict[str, Any]:
         "execution_bypass": False,
         "recommendations_authorize_mutation": False,
         "requires_safety_validation": True,
-        "legacy_transport_fallback": True,
+        "legacy_transport_fallback": False,
         "legacy_fallback_blocked_on": (
             "budget_exceeded",
             "local_only_cloud_forbidden",
             "offline_backends_forbidden",
         ),
         "provider_recommend_stubs_remain": True,
+        "typed_prompt_providers_required": True,
+        "typeerror_zero_arg_retry": False,
         "sanitized_prompt_forwarded": True,
         "local_only_blocks_cloud": True,
         "typed_provider_failures": True,

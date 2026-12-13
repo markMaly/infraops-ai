@@ -31,7 +31,7 @@ class JarvisAiBridgeTests(unittest.TestCase):
             incident={"labels": {"alertname": "WANLatencyHigh", "severity": "critical"}},
             database=self.db,
             local_call=None,
-            cloud_call=lambda: (
+            cloud_call=lambda _prompt: (
                 "Diagnostika: observed WAN latency on enrolled probe; "
                 "no mutation authorized here."
             ),
@@ -79,7 +79,7 @@ class JarvisAiBridgeTests(unittest.TestCase):
                     mode="hybrid",
                     incident={},
                     database=None,
-                    local_call=lambda: "ok",
+                    local_call=lambda _prompt: "ok",
                     cloud_call=None,
                     local_configured=True,
                     cloud_configured=False,
@@ -106,7 +106,9 @@ class JarvisAiBridgeTests(unittest.TestCase):
         self.assertFalse(policy["execution_bypass"])
         self.assertFalse(policy["recommendations_authorize_mutation"])
         self.assertTrue(policy["cloud_only_without_gpu_supported"])
-        self.assertTrue(policy["legacy_transport_fallback"])
+        self.assertFalse(policy["legacy_transport_fallback"])
+        self.assertFalse(policy["typeerror_zero_arg_retry"])
+        self.assertTrue(policy["typed_prompt_providers_required"])
         self.assertTrue(policy["provider_recommend_stubs_remain"])
         self.assertTrue(policy["sanitized_prompt_forwarded"])
         self.assertTrue(policy["local_only_blocks_cloud"])
@@ -114,6 +116,29 @@ class JarvisAiBridgeTests(unittest.TestCase):
         self.assertTrue(policy["runtime_prefers_hybrid_advisory_execute"])
         self.assertIn("budget_exceeded", policy["legacy_fallback_blocked_on"])
         self.assertEqual(policy["authority"], "none")
+
+    def test_zero_arg_provider_rejected_without_retry(self):
+        outcome = hybrid_advisory_execute(
+            prompt="Diagnostika: WAN latency evidence only; no mutation authorized here.",
+            stage="analysis",
+            mode="cloud_only",
+            incident={"labels": {"alertname": "WANLatencyHigh"}},
+            database=self.db,
+            local_call=None,
+            cloud_call=lambda: "should-not-run",  # type: ignore[arg-type,return-value]
+            local_configured=False,
+            cloud_configured=True,
+        )
+        self.assertFalse(outcome.ok)
+        failures = " ".join(
+            f"{f.get('error_type','')}:{f.get('reason','')}" for f in outcome.provider_failures
+        )
+        self.assertTrue(
+            "provider_call_rejects_sanitized_prompt" in failures
+            or outcome.error_type in ("TypeError", "HybridEngineRejected")
+            or (outcome.reason or "").find("provider") >= 0
+            or outcome.provider_failures
+        )
 
 
 if __name__ == "__main__":

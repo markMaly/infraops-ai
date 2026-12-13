@@ -14,7 +14,9 @@ class DigitalTwinBriefTests(unittest.TestCase):
         self.assertIs(out["full_twin_platform"], False)
         kinds = {c["kind"] for c in out["claims"]}
         self.assertIn("unknown", kinds)
-        self.assertTrue(any("full digital-twin" in c["text"].lower() for c in out["claims"]))
+        self.assertTrue(
+            any("simulation" in c["text"].lower() or "twin" in c["text"].lower() for c in out["claims"])
+        )
 
     def test_observed_desired_impact(self):
         out = twin_brief(

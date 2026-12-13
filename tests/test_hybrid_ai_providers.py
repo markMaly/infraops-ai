@@ -52,10 +52,12 @@ class HybridAiProviderTests(unittest.TestCase):
 
     def test_wrap_transport_rejects_null(self):
         with self.assertRaises(ValueError):
-            wrap_transport("local", "null", lambda: "x")
-        wrapped = wrap_transport("local", "ollama", lambda: "ok-report-text")
-        self.assertEqual(wrapped.invoke(), "ok-report-text")
+            wrap_transport("local", "null", lambda _p: "x")
+        wrapped = wrap_transport("local", "ollama", lambda prompt: f"ok:{prompt[:8]}")
+        self.assertEqual(wrapped.invoke("sanitized-prompt"), "ok:sanitize")
         self.assertEqual(wrapped.transport_kind, "openai_compat_chat_completions")
+        with self.assertRaises(TypeError):
+            wrapped.invoke(None)  # type: ignore[arg-type]
 
     def test_recommendations_always_require_safety(self):
         for builder in (
