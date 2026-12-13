@@ -73,6 +73,7 @@
 | Tip CI @ `b43f775` | **21/21 SUCCESS** (software acceptance) — **does not** authorize production |
 | AUD Round 4 (R4-01…09) | **CODE/DOCS LANDED** — R4-01…09 remeds on tip; tip CI after remeds pending; still ≠ Final GO (see consolidation) |
 | Merge / NUC / freeze lift | **Not authorized** |
+| Release checksum `--verify` @ tip | **FAIL** — stale pin `2838260`; mismatches `deploy/agent.env.example` + `upgrades/upgrade-infraops-v238.py` (rebind in flight by exact-artifact lane) |
 
 ### Evidence matrix (derived status — fail closed)
 
@@ -96,9 +97,10 @@
 | Live Cloudflare Access SSO Verified | **No** (Not verified) — primary browser IdP mandate | **YES** (P0 / operator-only) |
 | RC-05 human visual | **REOPENED** / PENDING | **YES** (Final) |
 | AUD-R4-01…09 remeds | **CODE/DOCS LANDED** on tip — tip CI after remeds still required; ≠ production GO | **YES** if treated as Final without CI+operator gates |
+| Release checksum `--verify` | **FAIL** @ `6db4e18` — pin `2838260`; `agent.env.example` + `upgrade-infraops-v238.py` digest mismatch; rebind in flight | **YES** |
 | Missing / stale / inconsistent evidence | Fail-closed; do not claim clear without machine-readable proof | fail-closed policy active |
 
-**Why NO-GO (still):** Exact-image Trivy now shows CRITICAL=0 and HIGH=0 on `sha256:0c319f78…` @ `b43f775` (Chainguard; not waived). That clears the historical OS Crit/High hold as **current exact-image evidence**, but **does not** authorize production. Remaining blockers: **live Cloudflare Access enrollment Not verified** (operator-only P0), **operator Medium/Low acceptance PENDING**, **RC-05 human visual REOPENED**, **R4 remeds code-landed but tip CI after remeds + operator gates still open**, and policy that **tip CI green ≠ production readiness**. No Crit/High waiver path exists (clear is by remediation + re-scan only).
+**Why NO-GO (still):** Exact-image Trivy now shows CRITICAL=0 and HIGH=0 on `sha256:0c319f78…` @ `b43f775` (Chainguard; not waived). That clears the historical OS Crit/High hold as **current exact-image evidence**, but **does not** authorize production. Remaining blockers: **live Cloudflare Access enrollment Not verified** (operator-only P0), **operator Medium/Low acceptance PENDING**, **RC-05 human visual REOPENED**, **`--verify` FAIL** (stale pin `2838260`) · **R4 remeds code-landed but tip CI after remeds + operator gates still open**, and policy that **tip CI green ≠ production readiness**. No Crit/High waiver path exists (clear is by remediation + re-scan only).
 
 **This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, Crit/High waiver, or operator residual-risk acceptance. Tip CI ≠ ready for production.**
 
@@ -121,6 +123,7 @@
 | Operator Crit/High residual acceptance | **N/A / FORBIDDEN** — must be fixed + re-scanned; never waived | — |
 | Operator Medium/Low residual acceptance | **PENDING** — `operator_approved[]` empty | Operator-only |
 | AUD Round 4 | **CODE/DOCS LANDED** — see consolidation skeleton; tip CI after remeds pending | Software remeds landed |
+| Release checksum `--verify` | **FAIL** @ `6db4e18` — pin `2838260`; exact-artifact rebind in flight | Software / release integrity |
 | Confidence | High that exact-image Crit/High are **0** on `sha256:0c319f78…`; authoritative production decision remains **NO-GO** | Production authorization |
 
 ---
@@ -162,6 +165,24 @@ Digests of this report are recorded in §1c after they land on tip.
 | `sha256:50f2d8d5…` | SEC-15 claim | claimed 0 | claimed 0 | **Not authoritative** (Id not reproduced) |
 | `sha256:8155fd1e…` | `8536112` | 0 | 47 | Historical / superseded |
 | `sha256:c48d94df…` | `b63b1a9` / `f51080a` | 1 | 52 | Historical / superseded (OpenSSH present) |
+
+---
+
+
+### Release checksum verify (honest status @ tip)
+
+| Field | Value |
+|-------|-------|
+| Command | `python3 scripts/release_artifacts.py --verify` |
+| Tip audited | `6db4e1833a582075cd95b7e64934d40d580e45e7` (`6db4e18`) |
+| Result | **FAIL** |
+| Stale pin commit | `2838260ed12dc3a75663d3f99369c8a513f3d129` (`2838260`) |
+| Errors | `digest_mismatch:deploy/agent.env.example` · `upgrade_digest_mismatch:upgrades/upgrade-infraops-v238.py` |
+| Rebind owner | Exact production artifact lane (`bc-8a0889e5…`) — checksum rebind **in flight**; this consolidator does **not** rewrite pins |
+| Production impact | **Blocks** software release integrity / Final GO until `--verify` **ok** on same HEAD |
+| Authoritative decision | Remains **NO-GO** (Final stays NO-GO) |
+
+> Historical note: tip CI **21/21 SUCCESS** was claimed at image-bind tip `b43f775` with `--verify` **ok** @ pin `2838260`. That claim does **not** transfer to HEAD `6db4e18` while verify is **FAIL**.
 
 ---
 
@@ -443,6 +464,7 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | Public password recovery | **Cancelled / superseded** by Access SSO |
 | Offline NUC CLI | **Retained** |
 | Tip CI | **21/21 SUCCESS** @ `b43f775` — **≠** production authorization |
+| Release checksum `--verify` | **FAIL** @ `6db4e18` (pin `2838260`) — **≠** ready; rebind in flight |
 | Operator Medium/Low acceptance | **PENDING**; Crit/High never waived |
 | AUD Round 4 | **CODE/DOCS LANDED** — consolidation skeleton; tip CI after remeds pending |
 | Library report | store `docs/pr19-independent-security-review.md` |
@@ -492,7 +514,8 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 - [x] AUD-R4-03 SSH hermetic test-mode isolation landed @ `b949694`
 - [x] AUD-R4-08 prod-equivalent accept code landed @ `900e1b2`
 - [x] AUD-R4-04…06 Access JWKS/MFA/RBAC code landed @ `bdeff4f`
-- [ ] Tip CI green re-claimed on post-R4 HEAD (still ≠ Final GO)
+- [ ] Release checksum `--verify` **ok** on same post-R4 HEAD (currently **FAIL** @ pin `2838260`; rebind in flight)
+- [ ] Tip CI green re-claimed on post-R4 HEAD after verify ok (still ≠ Final GO)
 - [ ] Separate Final merge / NUC deploy GO by operator
 
 ---
@@ -534,3 +557,4 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | `deploy/sec15-findings-register.json` | `6215e392804a68db1f07746c89e872d2d6a982168bfc41029b1d58269fdab6b0` |
 | `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` |
 | 2026-12-13 ~17:40 CET | Fold R4-04…06 (`bdeff4f`) — all R4-01…09 code/docs on tip `26bd67c`; digest still Crit 0 High 0 on `sha256:0c319f78…`; production **NO-GO**; tip CI after remeds pending |
+| 2026-12-13 ~17:45 CET | **AUD-R4-07 honesty:** tip `6db4e18` `--verify` **FAIL** (stale pin `2838260`; `agent.env.example` + `upgrade-infraops-v238.py`); exact-artifact lane rebinding; Final / authoritative **NO-GO** kept |
