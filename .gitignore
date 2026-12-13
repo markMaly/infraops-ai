@@ -19,3 +19,4 @@ security-evidence/
 # V2.38.1 remount evidence (CI artifact; keep README only)
 docs/v2381/evidence/**
 !docs/v2381/evidence/README.md
+build/

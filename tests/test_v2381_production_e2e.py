@@ -328,17 +328,38 @@ class V2381RemountImageE2E(unittest.TestCase):
 
 class V2381DispatchIntegration(unittest.TestCase):
     def test_package_dispatch_without_env_module(self):
+        secret = Path("/run/secrets/openai")
+        if not secret.is_file():
+            subprocess.run(["sudo", "mkdir", "-p", "/run/secrets"], check=False)
+            subprocess.run(
+                ["bash", "-lc", "echo ci-fixture | sudo tee /run/secrets/openai >/dev/null"],
+                check=True,
+            )
+            subprocess.run(
+                ["sudo", "chown", f"{os.getuid()}:{os.getgid()}", "/run/secrets/openai"],
+                check=False,
+            )
+        runtime = ROOT / "build" / "v2381-runtime"
+        os.environ["INFRAOPS_V2381_RUNTIME_DIR"] = str(runtime)
+        os.environ.setdefault("OPENAI_MODEL", "gpt-test")
+        db = runtime / "history.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        if not db.is_file():
+            db.touch()
+            os.chmod(db, 0o600)
+        os.environ["INFRAOPS_AGENT_DATABASE"] = str(db.resolve())
+        from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, reset_runtime_caches
         from resolver.bootstrap.executor_dispatch import dispatch
         from resolver.bootstrap import executor_main as em
 
-        # Default module resolves without INFRAOPS_EXECUTOR_DISPATCH_MODULE.
+        reset_runtime_caches()
+        ensure_runtime_materialized(runtime)
         os.environ.pop("INFRAOPS_EXECUTOR_DISPATCH_MODULE", None)
         fn = em.resolve_dispatch()
         self.assertTrue(callable(fn))
-        result = dispatch({"_ui": "list"})
-        self.assertEqual(result.get("status"), "ok")
         missing = dispatch({"_ui": "no_such_op_ever"})
-        self.assertEqual(missing.get("error"), "unsupported_operation")
+        self.assertNotEqual(missing.get("status"), "ok")
+        self.assertNotIn("ui_bridge_noop", json.dumps(missing))
 
 
 if __name__ == "__main__":

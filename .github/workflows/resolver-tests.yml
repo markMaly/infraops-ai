@@ -477,12 +477,25 @@ jobs:
           assert r['production_go'] is False
           print('v2381_remount_evidence_ok', r['docker']['image_id'][:19])
           PY
-      - name: Package-native process E2E (HTTP + ACL)
+      - name: Package-native process E2E + FIX-101 parity/security
         env:
           PYTHONPATH: 'tests:.'
+          OPENAI_MODEL: gpt-test
         run: |
           set -euo pipefail
-          python -B -m unittest tests.test_v2381_production_e2e -v
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          python -B scripts/v2381_materialize_runtime.py --out build/v2381-runtime
+          export INFRAOPS_V2381_RUNTIME_DIR="$PWD/build/v2381-runtime"
+          export INFRAOPS_AGENT_DATABASE="$PWD/build/v2381-runtime/history.db"
+          touch "$INFRAOPS_AGENT_DATABASE" && chmod 600 "$INFRAOPS_AGENT_DATABASE"
+          python -B -m unittest \
+            tests.test_v2381_parity_security \
+            tests.test_v2381_production_e2e \
+            -v
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:

@@ -211,16 +211,78 @@ def _bump_version(source: str) -> str:
     return source
 
 
+def _inject_infraops_main_startup(source: str) -> str:
+    """Expose worker/migration startup without HTTP listen for package-native remount.
+
+    Converts ``if __name__ == '__main__':`` body into ``infraops_main_startup()`` plus a
+    thin ``__main__`` that calls it then serves HTTP. Idempotent when already present.
+    """
+    if "\ndef infraops_main_startup(" in source or "\ndef infraops_main_startup (" in source:
+        return source
+    marker = "if __name__ == '__main__':"
+    alt = 'if __name__ == "__main__":'
+    if marker in source:
+        anchor = marker
+    elif alt in source:
+        anchor = alt
+    else:
+        raise ValueError("v2381_main_anchor_missing")
+    idx = source.rfind(anchor)
+    if idx < 0:
+        raise ValueError("v2381_main_anchor_missing")
+    block = source[idx:]
+    lines = block.splitlines(keepends=True)
+    header = lines[0]
+    body: list[str] = []
+    serve: list[str] = []
+    for line in lines[1:]:
+        stripped = line.lstrip(" \t")
+        if stripped.startswith("ThreadingHTTPServer(") or stripped.startswith("HTTPServer("):
+            serve.append(line)
+        elif ".serve_forever()" in stripped and not body:
+            serve.append(line)
+        else:
+            # Split trailing serve_forever chained on ThreadingHTTPServer same line already handled.
+            if "ThreadingHTTPServer(" in line and "serve_forever" in line:
+                serve.append(line)
+            else:
+                body.append(line)
+    if not serve:
+        # Entire remainder may be indented serve; keep last non-empty as serve candidate.
+        for i in range(len(body) - 1, -1, -1):
+            if "serve_forever" in body[i] or "ThreadingHTTPServer(" in body[i]:
+                serve = body[i:]
+                body = body[:i]
+                break
+    if not serve:
+        raise ValueError("v2381_main_serve_missing")
+    # Dedent body one level for function definition contents — keep original indent inside fn.
+    startup = ["def infraops_main_startup():\n"]
+    if body:
+        startup.extend(body)
+    else:
+        startup.append("    return None\n")
+    startup.append("\n")
+    startup.append(header)
+    startup.append("    infraops_main_startup()\n")
+    startup.extend(serve)
+    if not startup[-1].endswith("\n"):
+        startup.append("\n")
+    return source[:idx] + "".join(startup)
+
+
 def patch_agent(source: str) -> str:
     if '"version":"2.38.1"' in source or "'version': '2.38.1'" in source:
         # Idempotent re-entry.
         source = _fix_import_time_http(source)
         source = _qualify_connect_collisions(source)
+        source = _inject_infraops_main_startup(source)
         compile(source, "app.py", "exec")
         return source
     source = _fix_import_time_http(source)
     source = _qualify_connect_collisions(source)
     source = _bump_version(source)
+    source = _inject_infraops_main_startup(source)
     compile(source, "app.py", "exec")
     return source
 

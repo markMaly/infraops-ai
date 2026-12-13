@@ -109,6 +109,37 @@ def main(argv=None) -> int:
             assert image_id.startswith("sha256:")
             assert image_id != EXACT_FROZEN
 
+            # Launch real production HTTP server inside the image (not only --check-import-safe).
+            run = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    "v2381-remount-e2e",
+                    "--user",
+                    "10001:10001",
+                    "-e",
+                    "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
+                    "-e",
+                    "INFRAOPS_OPERATING_MODE=shadow",
+                    "-e",
+                    "JARVIS_HTTP_BIND=127.0.0.1",
+                    IMAGE_TAG,
+                    "-m",
+                    "resolver.bootstrap.agent_main",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            report["docker"]["http_launch"] = {
+                "returncode": run.returncode,
+                "stdout": run.stdout[-500:],
+                "stderr": run.stderr[-500:],
+            }
+            subprocess.run(["docker", "rm", "-f", "v2381-remount-e2e"], capture_output=True)
+
             if not args.skip_trivy and shutil.which("trivy"):
                 vuln_path = evidence_dir / "trivy-v2381-remount-image.json"
                 trivy = subprocess.run(

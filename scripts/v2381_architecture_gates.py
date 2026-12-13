@@ -172,15 +172,29 @@ def check_remount_helpers() -> list[str]:
     for rel in (
         "scripts/v2381_package_remount.py",
         "scripts/v2381_namespace_collision_gates.py",
+        "scripts/v2381_materialize_runtime.py",
         "upgrades/upgrade-infraops-v2381.py",
         "resolver/bootstrap/agent_main.py",
         "resolver/bootstrap/executor_main.py",
         "resolver/bootstrap/agent_handler.py",
         "resolver/bootstrap/executor_dispatch.py",
+        "resolver/bootstrap/runtime_loader.py",
         "docs/v2381/namespace-audit.json",
+        "docs/v2381/endpoint-parity-matrix.json",
+        "docs/v2381/worker-parity-matrix.json",
+        "docs/v2381/executor-ops-parity-matrix.json",
     ):
         if not (ROOT / rel).is_file():
             errors.append(f"artifact_missing:{rel}")
+    # Placeholder UI must not remain the production Handler body.
+    handler = (ROOT / "resolver" / "bootstrap" / "agent_handler.py").read_text(encoding="utf-8")
+    if "accepted_shadow" in handler or "Package-native agent {" in handler:
+        errors.append("agent_handler_still_placeholder_ui")
+    if "runtime bundle" not in handler.lower() and "runtime_loader" not in handler:
+        errors.append("agent_handler_not_runtime_facade")
+    dispatch = (ROOT / "resolver" / "bootstrap" / "executor_dispatch.py").read_text(encoding="utf-8")
+    if 'note": "ui_bridge_noop_under_estop_or_shadow"' in dispatch or "note': 'ui_bridge_noop_under_estop_or_shadow'" in dispatch:
+        errors.append("executor_dispatch_still_has_placeholder_noop")
     # Remount recipe must fail hard on pip and default to functional entrypoint.
     remount = (ROOT / "scripts" / "v2381_package_remount.py").read_text(encoding="utf-8")
     if "|| true" in remount and "pip install" in remount:
