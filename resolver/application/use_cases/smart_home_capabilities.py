@@ -10,6 +10,8 @@ from typing import Any
 from resolver.intelligent_discovery import discovery_catalog, smart_home_actuation_blocked
 
 # capability: observe | configure_safe | actuate_sensitive | unsupported
+# live_adapter: True only when a dedicated production adapter exists.
+# Non-Fibaro families remain observe_stub until live adapters ship (R6).
 SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
     "fibaro": {
         "family": "Fibaro HC3",
@@ -17,6 +19,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": True,
         "policy_required_for": ("locks", "security", "heating"),
+        "live_adapter": True,
+        "adapter_status": "observe_adapter",
     },
     "hue": {
         "family": "Philips Hue",
@@ -24,6 +28,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": False,
         "policy_required_for": (),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "nanoleaf": {
         "family": "Nanoleaf",
@@ -31,6 +37,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": False,
         "policy_required_for": (),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "tapo": {
         "family": "Tapo",
@@ -38,6 +46,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": True,
         "policy_required_for": ("cameras",),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "netatmo": {
         "family": "Netatmo",
@@ -45,6 +55,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": True,
         "policy_required_for": ("heating", "cameras"),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "samsung_tv": {
         "family": "Samsung TV",
@@ -52,6 +64,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": False,
         "policy_required_for": (),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "nuki": {
         "family": "Nuki",
@@ -59,6 +73,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": True,
         "policy_required_for": ("locks", "access_control"),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "hdhomerun": {
         "family": "HDHomeRun",
@@ -66,6 +82,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "writes": "unsupported",
         "sensitive": False,
         "policy_required_for": (),
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
     "homebridge": {
         "family": "Homebridge",
@@ -74,6 +92,8 @@ SMART_HOME_CAPABILITIES: dict[str, dict[str, Any]] = {
         "sensitive": True,
         "policy_required_for": ("locks", "security", "heating"),
         "optional": True,
+        "live_adapter": False,
+        "adapter_status": "observe_stub",
     },
 }
 
@@ -95,6 +115,8 @@ def smart_home_capability_matrix() -> dict[str, Any]:
                 if target_id != "homebridge"
                 else True,
                 "optional": bool(meta.get("optional")),
+                "live_adapter": bool(meta.get("live_adapter")),
+                "adapter_status": meta.get("adapter_status") or "observe_stub",
             }
         )
     return {
@@ -105,6 +127,7 @@ def smart_home_capability_matrix() -> dict[str, Any]:
         "authority": "none",
         "invented_data": False,
         "physical_writes": False,
+        "non_fibaro_live_adapters": False,
     }
 
 

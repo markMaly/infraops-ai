@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** pending verify on post-CI-fix tip (Playwright + provenance fixed @ `c70b885`); prior green @ `01aaa12` (11/11)  
-**Prior verified tip:** green @ `01aaa12` (11/11); CI-fix chain `1328d6a`→`c70b885`  
-**Checksum bind:** `deploy/release-checksums.json` → retip to current branch HEAD after green  
+**Tip CI:** green @ `015bd95` (11/11) — CI-fix + R4/R5 residuals  
+**Prior verified tip:** green @ `015bd952918a224380de666744016182744122c8` (11/11)  
+**Checksum bind:** `deploy/release-checksums.json` → retip to current branch HEAD after next content push  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,11 +18,11 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Partial** — BUG-FR-001…020 + R4/R5 residual polish; tip CI re-verify after push |
+| Draft PR ready for operator review? | **Partial** — tip was green @ `015bd95`; R1–R3/R6–R8 residual batch pending tip CI |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Last verified green tip (11/11) | `01aaa122d267f6cf63fd73a806a04264b9999387` (pre–BUG-FR-010…020 push) |
+| Last verified green tip (11/11) | `015bd952918a224380de666744016182744122c8` (CI-fix + R4/R5) |
 | Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
 | Content tip recorded in release-checksums | `53fec10` (artifacts); branch HEAD awaits CI |
 
@@ -50,12 +50,14 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 ### Residuals (not claimed production-complete)
 
-1. Flat resolver monolith + upgrade string-surgery sprawl  
-2. `ui/index.html` ↔ `ux-overhaul.js` duplication (mitigated by `build_ui.py`)  
-3. Multiple incident correlators beyond the request-local façade  
-4. Hue/Nanoleaf/Tapo/Nuki dedicated live adapters  
-5. `AiInferenceProvider.recommend` hermetic stubs  
-6. Live hardware / NUC acceptance (blocked by freeze)
+1. Flat resolver monolith + upgrade string-surgery sprawl (R1: `incident_labels` extracted; more remains)  
+2. `ui/index.html` ↔ `ux-overhaul.js` duplication — **mitigated**: idempotent `build_ui.py` + marker regression (R2)  
+3. Multiple incident correlators — **mitigated**: façade documented as sole API entrypoint (R3); engine singleton legacy-only  
+4. Hue/Nanoleaf/Tapo/Nuki dedicated **live** adapters — observe stubs honest (R6); live adapters still residual  
+5. `AiInferenceProvider.recommend` hermetic stubs — **mitigated** (R5 landed)  
+6. Live hardware / NUC acceptance (blocked by freeze)  
+7. Assistant/twin/control-plane HTTP contracts — **mitigated**: `/control-plane-brief` + route contract tests (R7)  
+8. Chrome/nav races — **mitigated**: SIDEBAR from NAV_GROUPS + single enhanceSearch guard (R8)
 
 ## Status legend
 
@@ -120,6 +122,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Residual batch R1/R2/R3/R6/R7/R8 on draft #19 after tip green @ `015bd95` (incident_labels extract, build_ui idempotence, correlator entrypoint, smart-home observe_stub honesty, control-plane-brief route, nav dedupe).
+- 2026-12-13: Tip CI green @ `015bd95` (11/11). Continue R1/R2/R3/R6/R7/R8 software residuals on draft #19 only; no merge/NUC.
 - 2026-12-13: Tip CI red @ `7892d71` fixed (`1328d6a` provenance import strip; `c70b885` Playwright unhealthy hero). R4 capacity freshness UI + R5 hermetic recommend stub honesty landed on draft #19 only.
 
 

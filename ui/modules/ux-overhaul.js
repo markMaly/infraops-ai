@@ -1267,14 +1267,12 @@ Object.assign(renderers,{
  settings:resolverSettingsPage,
  more:morePage
 });
-const SIDEBAR_NAV=[
- ['home','Overview'],['incidents','Incidents'],['infrastructure','Infrastructure'],['topology','Topology'],
- ['jarvis','AI Assistant'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
- ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
-];
+// R8: single source for sidebar — derived from NAV_GROUPS (no duplicate lists).
+const SIDEBAR_NAV=(NAV_GROUPS.find(g=>g.title==='Command Center')||{items:[]}).items.slice();
 const MOBILE_NAV=[
  ['home','Overview'],['incidents','Incidents'],['infrastructure','Infra'],['jarvis','AI'],['more','More']
 ];
+const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],['integrations','Integrations']];
 (function rebuildNavigation(){
  const nav=document.getElementById('navigation');
  if(nav){
@@ -1283,19 +1281,23 @@ const MOBILE_NAV=[
    document.getElementById('sidebar')?.classList.toggle('collapsed');
   },'nav-collapse');
   nav.append(collapse);
+  const seen=new Set();
   for(const group of NAV_GROUPS){
    if(group.title!=='Command Center')continue;
    nav.append(el('div',group.title,'nav-section'));
    for(const [id,title] of group.items){
+    if(seen.has(id))continue;seen.add(id);
     const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);
    }
   }
-  // Preserve legacy labels required by contracts (JARVIS AI / Automations remain reachable).
+  // Preserve legacy labels required by contracts without double-binding the same page id.
+  // Omit data-page so wireChrome does not attach a second navigate handler (R8).
   nav.append(el('div','Also available','nav-section'));
-  for(const [id,title] of [['jarvis','JARVIS AI'],['automations','Automations'],['integrations','Integrations']]){
-   const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);
+  for(const [id,title] of LEGACY_NAV_ALIASES){
+   const b=button(title,()=>navigate(id),'nav-button');
+   b.dataset.navAlias=id;b.dataset.bound='1';nav.append(b);
   }
- }
+}
 
  const bottom=document.getElementById('bottom-nav');
  if(bottom){
@@ -1307,10 +1309,13 @@ const MOBILE_NAV=[
    bottom.append(b);
   }
  }
+ // wireChrome binds [data-page] once via dataset.bound — aliases use explicit listeners.
  wireChrome();
 })();
-// Replace global search handler
+// Replace global search / stop handlers once (cloneNode drops prior listeners — R8).
 (function enhanceSearch(){
+ if(window.__jarvisChromeEnhanced)return;
+ window.__jarvisChromeEnhanced=true;
  const prev=document.getElementById('global-search');
  const results=document.getElementById('search-results');
  if(!prev||!results)return;
@@ -1325,8 +1330,9 @@ const MOBILE_NAV=[
   }
  });
  const stop=document.getElementById('stop-button');
- if(stop){
-  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';
+ if(stop&&!stop.dataset.boundStop){
+  stop.dataset.boundStop='1';
+  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';next.dataset.boundStop='1';
   next.addEventListener('click',()=>navigate('automations'));
  }
 })();

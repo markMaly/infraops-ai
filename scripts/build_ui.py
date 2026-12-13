@@ -9,28 +9,36 @@ UI = ROOT / "ui"
 MODULES = UI / "modules"
 MARKER_CSS = "/* __UX_OVERHAUL_CSS__ */"
 MARKER_JS = "/* __UX_OVERHAUL_JS__ */"
+MARKER_CSS_END = "/* __UX_OVERHAUL_CSS_END__ */"
+MARKER_JS_END = "/* __UX_OVERHAUL_JS_END__ */"
+MARKER_SEARCH = "/* __UX_SEARCH_REBIND__ */"
+MARKER_SEARCH_END = "/* __UX_SEARCH_REBIND_END__ */"
+
+
+def _strip_block(base: str, start: str, end: str) -> str:
+    """Remove a marked injection block without leaving blank-line drift."""
+    if start not in base:
+        return base
+    pre, rest = base.split(start, 1)
+    _, post = rest.split(end, 1)
+    return pre.rstrip("\n") + "\n" + post.lstrip("\n")
 
 
 def build() -> Path:
     base = (UI / "index.html").read_text(encoding="utf-8")
-    css = (MODULES / "ux-overhaul.css").read_text(encoding="utf-8")
-    js = (MODULES / "ux-overhaul.js").read_text(encoding="utf-8")
+    css = (MODULES / "ux-overhaul.css").read_text(encoding="utf-8").strip("\n")
+    js = (MODULES / "ux-overhaul.js").read_text(encoding="utf-8").strip("\n")
 
-    # Strip previous overhaul injections if re-run.
-    if MARKER_CSS in base:
-        pre, rest = base.split(MARKER_CSS, 1)
-        _, post = rest.split("/* __UX_OVERHAUL_CSS_END__ */", 1)
-        base = pre + post
-    if MARKER_JS in base:
-        pre, rest = base.split(MARKER_JS, 1)
-        _, post = rest.split("/* __UX_OVERHAUL_JS_END__ */", 1)
-        base = pre + post
+    # Strip previous overhaul injections if re-run (must stay idempotent — R2).
+    base = _strip_block(base, MARKER_CSS, MARKER_CSS_END)
+    base = _strip_block(base, MARKER_JS, MARKER_JS_END)
+    base = _strip_block(base, MARKER_SEARCH, MARKER_SEARCH_END)
 
     if "</style>" not in base or "</script>" not in base:
         raise SystemExit("ui/index.html missing style/script anchors")
 
-    css_block = f"\n{MARKER_CSS}\n{css}\n/* __UX_OVERHAUL_CSS_END__ */\n"
-    js_block = f"\n{MARKER_JS}\n{js}\n/* __UX_OVERHAUL_JS_END__ */\n"
+    css_block = f"\n{MARKER_CSS}\n{css}\n{MARKER_CSS_END}\n"
+    js_block = f"\n{MARKER_JS}\n{js}\n{MARKER_JS_END}\n"
 
     base = base.replace("</style>", css_block + "</style>", 1)
     # Replace legacy 5-tab boot with overhaul (keeps later wireChrome/navigate boot).
@@ -53,29 +61,25 @@ def build() -> Path:
     base = base.replace(legacy, js_block + "const PRIMARY_NAV=SIDEBAR_NAV;", 1)
 
     # Rebind global search after legacy boot attaches page-only handlers.
-    if "/* __UX_SEARCH_REBIND__ */" in base:
-        pre, rest = base.split("/* __UX_SEARCH_REBIND__ */", 1)
-        _, post = rest.split("/* __UX_SEARCH_REBIND_END__ */", 1)
-        base = pre + post
-    rebind = """
-/* __UX_SEARCH_REBIND__ */
-(function(){
- const prev=document.getElementById('global-search');
- const results=document.getElementById('search-results');
- if(!prev||!results||typeof renderSearchResults!=='function')return;
- const search=prev.cloneNode(true);
- prev.parentNode.replaceChild(search,prev);
- search.id='global-search';
- search.placeholder='Search devices, incidents, settings…  ⌘K';
- search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
- const stop=document.getElementById('stop-button');
- if(stop){
-  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';
-  next.addEventListener('click',()=>navigate('automations'));
- }
-})();
-/* __UX_SEARCH_REBIND_END__ */
-"""
+    rebind = (
+        f"\n{MARKER_SEARCH}\n"
+        "(function(){\n"
+        " const prev=document.getElementById('global-search');\n"
+        " const results=document.getElementById('search-results');\n"
+        " if(!prev||!results||typeof renderSearchResults!=='function')return;\n"
+        " const search=prev.cloneNode(true);\n"
+        " prev.parentNode.replaceChild(search,prev);\n"
+        " search.id='global-search';\n"
+        " search.placeholder='Search devices, incidents, settings…  ⌘K';\n"
+        " search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));\n"
+        " const stop=document.getElementById('stop-button');\n"
+        " if(stop){\n"
+        "  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';\n"
+        "  next.addEventListener('click',()=>navigate('automations'));\n"
+        " }\n"
+        "})();\n"
+        f"{MARKER_SEARCH_END}\n"
+    )
     base = base.replace("</script>", rebind + "</script>", 1)
 
     # Keep hybrid AI mode strings discoverable for contract tests even if core changes.

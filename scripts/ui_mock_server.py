@@ -267,6 +267,25 @@ FIXTURES = {
         "physical_writes": False,
         "requires_simulation_before_apply": True,
     },
+    "/control-plane-brief": {
+        "ok": True,
+        "claims": [
+            {
+                "kind": "unknown",
+                "text": "/ready evidence unavailable.",
+                "source": "ready",
+            },
+            {
+                "kind": "hypothesis",
+                "text": "Caller-supplied platform snapshot is untrusted until loaded from platform_reliability_snapshot.",
+                "source": "platform",
+            },
+        ],
+        "authority": "none",
+        "invented_data": False,
+        "physical_writes": False,
+        "automatic_repairs_authorized": False,
+    },
 }
 
 

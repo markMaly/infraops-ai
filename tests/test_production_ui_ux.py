@@ -114,6 +114,41 @@ class ProductionUiUxTests(unittest.TestCase):
         self.assertIn("device-card", MODULES_CSS)
         self.assertIn("/* __UX_OVERHAUL_JS__ */", UI)
         self.assertIn("/* __UX_OVERHAUL_CSS__ */", UI)
+        self.assertIn("/* __UX_OVERHAUL_JS_END__ */", UI)
+        self.assertIn("/* __UX_OVERHAUL_CSS_END__ */", UI)
+
+    def test_build_ui_markers_embed_module_bodies(self):
+        """R2: index.html overhaul block must match modules; build_ui is sole sync path."""
+        js_start = UI.index("/* __UX_OVERHAUL_JS__ */")
+        js_end = UI.index("/* __UX_OVERHAUL_JS_END__ */")
+        embedded_js = UI[js_start:js_end]
+        self.assertIn("Capacity forecasts", embedded_js)
+        self.assertIn("NAV_GROUPS", embedded_js)
+        # Module source must appear inside markers (not only as a dangling duplicate).
+        self.assertIn("function statusBadge", embedded_js)
+        css_start = UI.index("/* __UX_OVERHAUL_CSS__ */")
+        css_end = UI.index("/* __UX_OVERHAUL_CSS_END__ */")
+        embedded_css = UI[css_start:css_end]
+        self.assertIn("device-card", embedded_css)
+        # Outside markers, legacy PRIMARY_NAV boot is replaced by the overhaul injection.
+        self.assertIn("const PRIMARY_NAV=SIDEBAR_NAV;", UI)
+
+    def test_build_ui_roundtrip_is_idempotent(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "build_ui", ROOT / "scripts" / "build_ui.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # Stabilize once, then assert a second rebuild is byte-identical (R2).
+        mod.build()
+        once = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        mod.build()
+        twice = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(once, twice)
+        self.assertEqual(once.count("/* __UX_OVERHAUL_JS__ */"), 1)
+        self.assertEqual(once.count("/* __UX_OVERHAUL_CSS__ */"), 1)
 
     def test_settings_categories(self):
         for section in (

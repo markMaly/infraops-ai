@@ -1,5 +1,10 @@
 """FR-04 / FR-07 — façade over the existing IncidentCorrelation engine.
 
+**Single API entrypoint for open-incident clustering:** ``correlate_open_incidents``.
+Do not call ``resolver.incident_correlation.correlation_engine()`` from HTTP/UI
+paths — that process-global singleton is reserved for low-level engine tests and
+legacy helpers. This façade always builds a request-local ``IncidentCorrelation``.
+
 Does not create a parallel correlator. Groups open incidents by shared
 fingerprint / service / temporal window and ranks a single root-cause
 candidate when downstream symptoms share an upstream dependency.
@@ -13,15 +18,10 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from resolver.domain.incident_labels import labels_for_incident, open_incidents
 
-def _labels_for(row: dict[str, Any]) -> dict[str, str]:
-    labels: dict[str, Any] = {}
-    event = row.get("event")
-    if isinstance(event, dict) and isinstance(event.get("labels"), dict):
-        labels = event["labels"]
-    elif isinstance(row.get("labels"), dict):
-        labels = row["labels"]
-    return {str(k): str(v) for k, v in labels.items()}
+# Documented single entry for API / UI / explanations (R3).
+CORRELATION_API_ENTRYPOINT = "resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents"
 
 
 def correlate_open_incidents(
@@ -38,6 +38,7 @@ def correlate_open_incidents(
             "authority": "none",
             "invented_data": False,
             "physical_writes": False,
+            "entrypoint": CORRELATION_API_ENTRYPOINT,
         }
     if not isinstance(incidents, list):
         return {
@@ -47,15 +48,10 @@ def correlate_open_incidents(
             "authority": "none",
             "invented_data": False,
             "physical_writes": False,
+            "entrypoint": CORRELATION_API_ENTRYPOINT,
         }
 
-    open_rows = [
-        row
-        for row in incidents
-        if isinstance(row, dict)
-        and str(row.get("state") or row.get("status") or "").lower()
-        not in ("resolved", "closed", "test")
-    ]
+    open_rows = open_incidents(incidents)
 
     by_fp: dict[str, list[dict[str, Any]]] = {}
     for row in open_rows:
@@ -77,7 +73,7 @@ def correlate_open_incidents(
         for row in open_rows:
             incident_id = str(row.get("id") or "")
             fingerprint = str(row.get("fingerprint") or incident_id or "unknown")
-            labels = _labels_for(row)
+            labels = labels_for_incident(row)
             observation = str(labels.get("alertname") or row.get("summary") or fingerprint)
             stamp = row.get("observed") or row.get("created") or now or 0.0
             try:
@@ -105,7 +101,7 @@ def correlate_open_incidents(
         if engine_used and callable(find_related):
             for member in members:
                 incident_id = str(member.get("id") or "")
-                labels = _labels_for(member)
+                labels = labels_for_incident(member)
                 related = find_related(
                     incident_id,
                     str(member.get("fingerprint") or fp),
@@ -134,7 +130,7 @@ def correlate_open_incidents(
             member = next((r for r in open_rows if str(r.get("id")) == mid), None)
             if not isinstance(member, dict):
                 continue
-            labels = _labels_for(member)
+            labels = labels_for_incident(member)
             alert = str(labels.get("alertname") or "").lower()
             if any(tok in alert for tok in ("router", "wan", "core", "gateway", "dns")):
                 root_id = mid
@@ -162,4 +158,5 @@ def correlate_open_incidents(
         "parallel_correlator": False,
         "advisory_only": True,
         "request_local_engine": engine_used,
+        "entrypoint": CORRELATION_API_ENTRYPOINT,
     }

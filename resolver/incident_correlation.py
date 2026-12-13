@@ -249,16 +249,22 @@ class IncidentCorrelation:
 		}
 
 
-# Global instance
+# Global instance — legacy/low-level only.
+# API / UI / explanations MUST use
+# resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents
+# (request-local engine). Do not grow new HTTP callers on this singleton (R3).
 _correlation_engine = IncidentCorrelation()
 
 def correlation_engine() -> IncidentCorrelation:
-	"""Get the global incident correlation engine."""
+	"""Legacy process-global engine (tests / internal helpers only).
+
+	Deprecated for API surfaces — prefer correlate_open_incidents façade.
+	"""
 	return _correlation_engine
 
 def find_correlated_incidents(incident_id: str, fingerprint: str, observation: str, 
 							  labels: Dict[str, str]) -> List[Dict[str, Any]]:
-	"""Find incidents correlated with the given incident."""
+	"""Legacy wrapper over the process-global engine (not the API entrypoint)."""
 	return _correlation_engine.find_correlations_for_incident(incident_id, fingerprint, observation, labels)
 
 

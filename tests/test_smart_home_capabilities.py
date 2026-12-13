@@ -24,6 +24,16 @@ class SmartHomeCapabilitiesTests(unittest.TestCase):
         for row in matrix["integrations"]:
             self.assertEqual(row["writes"], "unsupported")
             self.assertTrue(row["actuation_blocked"])
+        # R6: non-Fibaro families stay observe stubs — never claim live adapters.
+        self.assertFalse(matrix["non_fibaro_live_adapters"])
+        self.assertFalse(matrix["physical_writes"])
+        for row in matrix["integrations"]:
+            if row["id"] == "fibaro":
+                self.assertTrue(row["live_adapter"])
+                self.assertEqual(row["adapter_status"], "observe_adapter")
+            else:
+                self.assertFalse(row["live_adapter"])
+                self.assertEqual(row["adapter_status"], "observe_stub")
 
     def test_observations_map_without_fabrication(self):
         unavailable = discover_smart_home_capabilities(None)

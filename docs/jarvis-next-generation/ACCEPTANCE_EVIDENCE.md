@@ -60,5 +60,5 @@ This document separates **release-scoped complete** work from **honest residuals
 | Merge | **Blocked** until operator authorization |
 | NUC deploy | **Blocked** |
 | Physical writes | **Blocked** |
-| Tip CI (prior verified) | Green @ `50db0c7` (11/11) |
-| Tip CI (BUG-FR-010…020) | Pending after push |
+| Tip CI (prior verified) | Green @ `015bd95` (11/11) — CI-fix + R4/R5 |
+| Tip CI (R1–R8 residual batch) | Pending after push |
