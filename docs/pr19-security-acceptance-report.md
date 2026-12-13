@@ -71,7 +71,7 @@
 | Local password-recovery public surface | **Cancelled / superseded** — not a production path when Access SSO verified |
 | Offline NUC CLI recovery | **Retained** (`scripts/jarvis_admin_init.py --force`) — out-of-band only |
 | Tip CI @ `b43f775` | **21/21 SUCCESS** (software acceptance) — **does not** authorize production |
-| AUD Round 4 (R4-01…09) | **PARTIAL** — R4-01/02/03/08/09 **code landed**; R4-04…06 still OPEN; R4-07 docs LANDED (see consolidation) |
+| AUD Round 4 (R4-01…09) | **CODE/DOCS LANDED** — R4-01…09 remeds on tip; tip CI after remeds pending; still ≠ Final GO (see consolidation) |
 | Merge / NUC / freeze lift | **Not authorized** |
 
 ### Evidence matrix (derived status — fail closed)
@@ -95,10 +95,10 @@
 | Medium/Low `operator_approved[]` | **Empty** | **YES** (production residuals) |
 | Live Cloudflare Access SSO Verified | **No** (Not verified) — primary browser IdP mandate | **YES** (P0 / operator-only) |
 | RC-05 human visual | **REOPENED** / PENDING | **YES** (Final) |
-| AUD-R4-01…09 remeds | **PARTIAL** — R4-01+09 / R4-02 / R4-03 / R4-08 code landed; R4-04…06 OPEN; docs R4-07 LANDED | **YES** until remaining lanes clear |
+| AUD-R4-01…09 remeds | **CODE/DOCS LANDED** on tip — tip CI after remeds still required; ≠ production GO | **YES** if treated as Final without CI+operator gates |
 | Missing / stale / inconsistent evidence | Fail-closed; do not claim clear without machine-readable proof | fail-closed policy active |
 
-**Why NO-GO (still):** Exact-image Trivy now shows CRITICAL=0 and HIGH=0 on `sha256:0c319f78…` @ `b43f775` (Chainguard; not waived). That clears the historical OS Crit/High hold as **current exact-image evidence**, but **does not** authorize production. Remaining blockers: **live Cloudflare Access enrollment Not verified** (operator-only P0), **operator Medium/Low acceptance PENDING**, **RC-05 human visual REOPENED**, **remaining AUD-R4 lanes (04…06) OPEN**, and policy that **tip CI green ≠ production readiness**. No Crit/High waiver path exists (clear is by remediation + re-scan only).
+**Why NO-GO (still):** Exact-image Trivy now shows CRITICAL=0 and HIGH=0 on `sha256:0c319f78…` @ `b43f775` (Chainguard; not waived). That clears the historical OS Crit/High hold as **current exact-image evidence**, but **does not** authorize production. Remaining blockers: **live Cloudflare Access enrollment Not verified** (operator-only P0), **operator Medium/Low acceptance PENDING**, **RC-05 human visual REOPENED**, **R4 remeds code-landed but tip CI after remeds + operator gates still open**, and policy that **tip CI green ≠ production readiness**. No Crit/High waiver path exists (clear is by remediation + re-scan only).
 
 **This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, Crit/High waiver, or operator residual-risk acceptance. Tip CI ≠ ready for production.**
 
@@ -120,7 +120,7 @@
 | Offline NUC CLI password recovery | **Retained** — audited break-glass only | Operator-only |
 | Operator Crit/High residual acceptance | **N/A / FORBIDDEN** — must be fixed + re-scanned; never waived | — |
 | Operator Medium/Low residual acceptance | **PENDING** — `operator_approved[]` empty | Operator-only |
-| AUD Round 4 | **PARTIAL** — see consolidation skeleton (01/02/03/09 code landed) | Software remeds partial |
+| AUD Round 4 | **CODE/DOCS LANDED** — see consolidation skeleton; tip CI after remeds pending | Software remeds landed |
 | Confidence | High that exact-image Crit/High are **0** on `sha256:0c319f78…`; authoritative production decision remains **NO-GO** | Production authorization |
 
 ---
@@ -129,7 +129,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Branch tip / report tip** | `f3256c3023c3b0b441b7fa9f0a83caf9bf4e127a` (`f3256c3`) — AUD-R4-07 fold atop R4-01/02/03/08/09 code (image bind still `b43f775` ⊂) |
+| **Branch tip / report tip** | `26bd67c21a1474a6f1375cc436cf24f66ec869fd` (`26bd67c`) — AUD-R4-07 fold; R4-01…09 code/docs landed (image bind still `b43f775` ⊂) |
 | **Audited image evidence** | Machine-readable `docs/aud-r2-02-production-image-digest.json` · tip_sha `758a7f7` ⊂ · push/bind tip `b43f775` |
 | **SSO software tip** | `fa92c31` ⊂ — `resolver/access_sso.py` + admin/UI/v238 wiring; evidence store `docs/pr19-cloudflare-access-sso.md` |
 | **Authoritative production image** | `sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d` · Crit **0** · High **0** · euid **10001** · Paramiko **5.1.0** · OpenSSH **absent** |
@@ -316,7 +316,7 @@ Public paths (DAST-stable): `GET /auth/session` (SSO bootstrap), `POST /auth/log
 | Host forge / `__Host-` / baseline `source/app.py` | Low–Med | Residual / **proposed** | Access + never deploy baseline bare |
 | Prod Compose root UID | Low–Med | Residual / **proposed** | Staging non-root Closed; R3-02 forces 10001 on candidate |
 | SEC15-ML-001 / ML-003 | Low | **Proposed (CI register)** | Audit≠HSM; RBAC residual — **not** operator-approved |
-| AUD-R4-01…09 | Mixed | **PARTIAL** | R4-01/02/03/08/09 code landed; R4-04…06 OPEN — consolidation skeleton |
+| AUD-R4-01…09 | Mixed | **CODE/DOCS LANDED** | All R4 lanes code/docs on tip — consolidation skeleton; tip CI ≠ Final GO |
 
 Software F-01/F-02/F-03 Crit/High remain **Closed**. Medium/Low above are **proposed** only until operator signs §6a `operator_approved[]`.
 
@@ -444,7 +444,7 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | Offline NUC CLI | **Retained** |
 | Tip CI | **21/21 SUCCESS** @ `b43f775` — **≠** production authorization |
 | Operator Medium/Low acceptance | **PENDING**; Crit/High never waived |
-| AUD Round 4 | **PARTIAL** — consolidation skeleton (01/02/03/09 code landed) |
+| AUD Round 4 | **CODE/DOCS LANDED** — consolidation skeleton; tip CI after remeds pending |
 | Library report | store `docs/pr19-independent-security-review.md` |
 
 ---
@@ -491,7 +491,8 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 - [x] AUD-R4-02 exact-image integrity code landed @ `d9d7cbb`
 - [x] AUD-R4-03 SSH hermetic test-mode isolation landed @ `b949694`
 - [x] AUD-R4-08 prod-equivalent accept code landed @ `900e1b2`
-- [ ] AUD-R4-04…06 remeds folded clear
+- [x] AUD-R4-04…06 Access JWKS/MFA/RBAC code landed @ `bdeff4f`
+- [ ] Tip CI green re-claimed on post-R4 HEAD (still ≠ Final GO)
 - [ ] Separate Final merge / NUC deploy GO by operator
 
 ---
@@ -532,3 +533,4 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | `docs/aud-r2-02-production-image-digest.json` | `f9565e5f423c0e251b7e6b89b9b19470bf37a9a915e2d2300bc25440a02cc694` |
 | `deploy/sec15-findings-register.json` | `6215e392804a68db1f07746c89e872d2d6a982168bfc41029b1d58269fdab6b0` |
 | `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` |
+| 2026-12-13 ~17:40 CET | Fold R4-04…06 (`bdeff4f`) — all R4-01…09 code/docs on tip `26bd67c`; digest still Crit 0 High 0 on `sha256:0c319f78…`; production **NO-GO**; tip CI after remeds pending |
