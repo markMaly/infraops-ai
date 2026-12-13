@@ -337,6 +337,8 @@ def _login(page, base: str) -> None:
     page.goto(f"{base}/", wait_until="domcontentloaded")
     page.wait_for_timeout(400)
 
+    # Cookie-only login first — do NOT bootAuthenticated yet (dashboard GETs can
+    # 403 and SPA showLogin('Session expired') before the API guard is installed).
     ok = page.evaluate(
         """async ({user, password}) => {
           const r = await fetch('/auth/login', {
@@ -346,22 +348,11 @@ def _login(page, base: str) -> None:
             body: JSON.stringify({username: user, password: password}),
           });
           if (!r.ok) return {ok:false, status:r.status, body: await r.text()};
-          const body = await r.json();
-          // Drive SPA the same way the Sign-in handler does after cookies land.
-          if (typeof ensureSession === 'function') {
-            const ready = await ensureSession();
-            if (ready && typeof bootAuthenticated === 'function') {
-              await bootAuthenticated((body && body.next) || '#home');
-            }
-            return {ok: !!ready, body};
-          }
-          if (typeof hideLogin === 'function') hideLogin();
-          return {ok:true, body};
+          return {ok:true, body: await r.json()};
         }""",
         {"user": ADMIN_USER, "password": GALLERY_PASSWORD},
     )
     if not (isinstance(ok, dict) and ok.get("ok")):
-        # Form fallback — triggers the real Sign-in handler path.
         user = page.locator("#login-user, input[name=username], input[autocomplete=username]")
         pw = page.locator("#login-pass, input[type=password]")
         if not pw.count():
@@ -369,14 +360,40 @@ def _login(page, base: str) -> None:
         if user.count():
             user.first.fill(ADMIN_USER)
         pw.first.fill(GALLERY_PASSWORD)
-        submit = page.locator("#login-submit, button[type=submit], button:has-text('Sign in')")
-        if submit.count():
-            submit.first.click()
-        else:
-            pw.first.press("Enter")
-        page.wait_for_timeout(1500)
+        # Prefer programmatic login over clicking Sign-in (avoids navigate-before-guard).
+        ok2 = page.evaluate(
+            """async ({user, password}) => {
+              const r = await fetch('/auth/login', {
+                method: 'POST', credentials: 'same-origin',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({username: user, password: password}),
+              });
+              return {ok: r.ok, status: r.status};
+            }""",
+            {"user": ADMIN_USER, "password": GALLERY_PASSWORD},
+        )
+        if not (isinstance(ok2, dict) and ok2.get("ok")):
+            raise RuntimeError(f"login failed: {ok!r} / {ok2!r}")
 
-    # Hard gate: named-route gallery is useless while the login card remains.
+    if not _session_authenticated(page):
+        raise RuntimeError("gallery login cookies did not authenticate /auth/session")
+
+
+def _boot_authenticated_shell(page, findings: dict) -> None:
+    """Install API guard, then hideLogin + bootAuthenticated under protection."""
+    _install_post_login_api_guard(page, findings)
+    page.evaluate(
+        """async () => {
+          if (typeof ensureSession === 'function') {
+            const ready = await ensureSession();
+            if (!ready) return false;
+            if (typeof bootAuthenticated === 'function') await bootAuthenticated('#home');
+            return true;
+          }
+          if (typeof hideLogin === 'function') hideLogin();
+          return true;
+        }"""
+    )
     deadline = time.time() + 15
     while time.time() < deadline:
         gate = page.locator("#login-gate")
@@ -386,13 +403,8 @@ def _login(page, base: str) -> None:
         if _session_authenticated(page) and gate_visible:
             page.evaluate(
                 """async () => {
-                  if (typeof ensureSession === 'function') {
-                    const ready = await ensureSession();
-                    if (ready && typeof bootAuthenticated === 'function') await bootAuthenticated('#home');
-                    return ready;
-                  }
                   if (typeof hideLogin === 'function') hideLogin();
-                  return true;
+                  if (typeof bootAuthenticated === 'function') await bootAuthenticated('#home');
                 }"""
             )
             page.wait_for_timeout(400)
@@ -601,9 +613,8 @@ def capture(base: str, out_root: Path, label: str) -> dict:
                 findings["pages"].append(str((dest / "login-password.png").relative_to(OUT)))
 
             _login(page, base)
+            _boot_authenticated_shell(page, findings)
             _assert_no_login_gate(page, f"{label}/{vp_name}/post-login")
-            # After real session: remap feature GET 401/403 so SPA does not tear chrome down.
-            _install_post_login_api_guard(page, findings)
 
             for route in PAGES:
                 _goto_route(page, base, route)
