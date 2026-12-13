@@ -4,9 +4,9 @@
   "artifact_checksums": {
     "note": "Filled by scripts/release_artifacts.py for the release commit.",
     "upgrade_infraops_v237_py": "bd1ec6384979cda122c816cd2117fc6a298e80078eb566616cd7d04aa0856c99",
-    "deploy_package": "ae6a6d34cf98525af6ec9d14eed1e828d05d3b55a8133a8a967e889b6b5e6fe0",
+    "deploy_package": "cee058bc04796882b7b60747f4a75cb07e6baf25ecff9c6288c1e00df79859a2",
     "release_checksums_path": "deploy/release-checksums.json",
-    "commit": "86d2e92f58b64c1067cd87eef6bf90577b7e6dc2"
+    "commit": "8b17a128aaea756c1feca94ba425d25c69559a7b"
   },
   "upgrades": [
     {
