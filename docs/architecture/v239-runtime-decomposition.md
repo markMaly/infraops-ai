@@ -1,6 +1,6 @@
 # V2.39 runtime decomposition (M1 design)
 
-**Implementation remains** `resolver/runtime.py` (~3820 LOC at V2.38 freeze SHA `1def006`).
+**Implementation remains** `resolver/runtime.py` (~3820 LOC at V2.38 freeze; this branch is rebased on `origin/main` `762e8ad`).
 
 This document is the **contract**, not the extract. Dump-splitting the monolith in one change is forbidden.
 
@@ -27,7 +27,7 @@ Admission, fencing, Emergency Stop, and Hybrid budget **stay** in their existing
 
 ## Lane
 
-Work stays on draft **PR #23** (`feature/jarvis-v239-autonomous-intelligence`). Do not land this tree into #19. V2.38 auto-deploy must not pick this branch (it tracks `origin/main` only).
+Work stays on draft **PR #23** (`feature/jarvis-v239-autonomous-intelligence`). Do not merge #23 to `main`. Auto-deploy tracks `origin/main` (V2.38 after #19). Do not enable auto-deploy of V2.39.
 
 ## Invariants
 

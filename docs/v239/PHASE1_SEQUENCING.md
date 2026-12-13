@@ -1,10 +1,10 @@
 # V2.39 Phase 1 sequencing (Lane B)
 
 **Branch:** `feature/jarvis-v239-autonomous-intelligence`  
-**Base:** frozen V2.38 HEAD `1def006` (`feature/jarvis-next-generation` / PR #19)  
-**PR:** **#23 only** (draft). Do not cherry-pick into #19. Do not merge. Do not duplicate PRs.
+**Base:** `origin/main` after PR #19 merge `762e8ad` (V2.38 tip `791a4f8`).  
+**PR:** **#23 only** (draft). Do not merge #23. Do not duplicate PRs.
 
-V2.38 auto-deploy (`scripts/auto_deploy.py`) fetches **only** `origin/main`. It **must not pick this branch**. Keep this PR draft. Do not merge to `main` or `feature/jarvis-next-generation`.
+V2.38 auto-deploy (`scripts/auto_deploy.py`) fetches **only** `origin/main`, which now **is** V2.38. It **must not pick this branch**. Do **not** enable auto-deploy of V2.39. Keep this PR draft. Do not merge to `main`.
 
 ## Distinct from V2.38 Exact
 
