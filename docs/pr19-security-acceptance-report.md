@@ -1,7 +1,7 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
 **Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:36 CET  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:50 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **AUD-R2-04:** agents must not approve residual risks for the operator · **never waive Crit/High**
@@ -24,6 +24,8 @@
 | Staging image / compose | `staging/Dockerfile.agent`, `staging/docker-compose.yml` |
 | Independent review (Library) | store `docs/pr19-independent-security-review.md` |
 | AUD-R2-04 feed (Library) | store `internal/aud-r2-04-risk-governance-feed.md` |
+| AUD-R2-05/06 feed (Library) | store `internal/aud-r2-05-06-feed.md` |
+| Scanner pin manifest | `deploy/security-scanner-pins.json` |
 
 ---
 
@@ -31,15 +33,15 @@
 
 | Decision | Verdict |
 |----------|---------|
-| **SECURITY GO (Crit/High clear)** | **GO** (holds; report in-tree on tip; evidence `8e9f3c8`) |
-| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `8e9f3c8` + AUD-R2-04 governance on branch HEAD |
+| **SECURITY GO (Crit/High clear)** | **GO** (holds; report in-tree on tip; evidence `0a6ba39`) |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `0a6ba39` (AUD-R2-05/06 pins) + AUD-R2-04 governance |
 | Operator residual-risk acceptance (AUD-R2-04) | **PENDING** — no operator-approved rows; agents propose only |
 | Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual proposed only |
 | Confidence | High for Crit/High software clear; Medium residuals await operator |
 
 **Unresolved Critical/High:** **none**. **Crit/High waivers:** **forbidden** (never).
 
-**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP). AUD-04 embed + checksum rebind through `8e9f3c8` — Access/bind/staging digests unchanged vs prior control tip — **not** Crit/High reopen. AUD-R2-04 separates CI **proposed** Medium/Low register entries from **operator-approved** acceptance.
+**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP). AUD-R2-05/06 tip `0a6ba39` digest-pins scanners/images only — Access/http digests unchanged; Dockerfile/compose still `USER 10001` + agent NNP — **not** Crit/High reopen. AUD-R2-04 separates CI **proposed** Medium/Low from **operator-approved**.
 
 **This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, or operator residual-risk acceptance.**
 
@@ -49,26 +51,27 @@
 
 | Field | Value |
 |-------|-------|
-| **Evidence tip (controls)** | `8e9f3c80e83a7b0373be0de8fd498f56d592bd88` (`8e9f3c8`) — AUD-04 docs re-attest atop `552bed1` checksum/manifest digest rebind |
-| **Report tip (this file on #19)** | Branch HEAD (AUD-05 series after `8e9f3c8`) — retrieve `docs/pr19-security-acceptance-report.md` from tip |
-| Prior evidence tip | `552bed1` — digest rebind; `06d51cb` — AUD-04 capacity embed; `431b01c` — AUD-03 |
+| **Evidence tip (controls)** | `0a6ba39777582c3e27b4c542c22ff31e0529320b` (`0a6ba39`) — AUD-R2-05/06 continuous scan + digest-pinned scanners/images |
+| **Report tip (this file on #19)** | Branch HEAD (consolidator re-attest after `0a6ba39`) — retrieve `docs/pr19-security-acceptance-report.md` from tip |
+| Prior evidence tip | `8e9f3c8` — AUD-04 docs+checksum; `552bed1` digest rebind; `06d51cb` AUD-04; `431b01c` AUD-03 |
 | Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
 | F-03 / bind default | `cfb7fb6` |
 
-### 1b. Artifact digests (SHA-256 @ evidence tip `8e9f3c8`)
+### 1b. Artifact digests (SHA-256 @ evidence tip `0a6ba39`)
 
 | Artifact | SHA-256 |
 |----------|---------|
 | `deploy/release-checksums.json` | `ddeaf4b89c5974337bfb4eed5a8fa64153aa536f067c777358e5da593449f3af` |
 | `deploy/manifest.json` | `c38ca755e10aeafb847a10bd2d50af6fb6c5fcfb922b9eada20ab95cd7294a61` |
 | `deploy/sec15-findings-register.json` | `6358953676f045facdc8a7c63960c6e6915aedd9765889f2e1018482e0ce2321` |
-| `deploy/sec15-medium-low-acceptances.json` | See tip (AUD-R2-04 schema 2 @ report tip — was `9a92c8c3…` @ `8e9f3c8`) |
+| `deploy/sec15-medium-low-acceptances.json` | `42092e4946f09bbdd0cc6647ba088864a5981e464eb7e11b6abf9fca4ae77e1a` |
+| `deploy/security-scanner-pins.json` | `5fc6d9ca4b490be25cd0c9eed3306a4fb46aaad8c4a9132db3ffeea123cc2a62` |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
 | `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
-| `staging/Dockerfile.agent` | `6afe6c59ab0a9cc00f6c9b5a14bdfdde87b7d29e3e3bdbe06a561bb28594c79f` |
-| `staging/docker-compose.yml` | `94bb9047feedf978b6421ea8ed094d3e1bebf25ad4c4bb27953c2b6798f5bd8a` |
+| `staging/Dockerfile.agent` | `ad8e02cb34d9f363d9a7e19004cc15283189981e5d60c2321922c3bd1aa186b0` |
+| `staging/docker-compose.yml` | `843d28dcc1517ec14926d7b0da20bfae9b128f4a15aaa0bb8716ed2176bcdd67` |
 | `.semgrep.yml` | `757a3e35fdff59622e5e3a4e39cfcd8745c142d209965499cff822b6f31d0540` |
 | `.gitleaks.toml` | `b8750a28a9ca5f69aa023cc75165a562daa671e7066ac5233dfe76b1534eba4e` |
 | `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` | `7f5a6cbda9d0cfdcb87b3301030d6b4d6b3fb6131695ee45ed3e492be34cc3f1` |
@@ -298,6 +301,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | 2026-12-13 ~14:29 CET | Evidence tip → actual HEAD `8e9f3c8` (AUD-04 docs + checksum); control digests identical to `552bed1`; Crit/High still **zero**; **GO holds** |
 | 2026-12-13 ~14:36 CET | **AUD-R2-04:** proposed vs operator-approved risk acceptance; agents cannot approve; Crit/High never waived; **AUD-R2-06** pinning stub (await sibling feeds); Crit/High **GO holds** |
 | 2026-12-13 ~14:45 CET | **AUD-R2-05/06:** daily continuous scan workflow; scanner version + image digest pins; ZAP `:stable` removed; vuln-DB/timestamp artifacts; §6b filled from sibling feed; no auto-merge/deploy; Crit/High **GO holds** |
+| 2026-12-13 ~14:50 CET | Consolidator confirm: in-repo §6b **matches** `internal/aud-r2-05-06-feed.md`; evidence tip → `0a6ba39`; staging digests updated (digest pins only; F-03 posture retained); Crit/High still **zero**; **GO holds** |
 
 ---
 
