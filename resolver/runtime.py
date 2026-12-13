@@ -244,7 +244,7 @@ def _resolver_settings_from_row(row):
 	Missing or non-boolean emergency_stop is treated as engaged (True).
 
 	Package twin (hermetic/unit): resolver.domain.resolver_settings_merge
-	— keep this body for v235 raw embed; do not add ``from resolver.`` here.
+	— keep this body for v235 raw embed; do not add package imports here.
 	"""
 	raw = {}
 	if row:
