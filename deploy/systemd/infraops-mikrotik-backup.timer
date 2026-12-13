@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily InfraOps MikroTik configuration export
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=infraops-mikrotik-backup.service
+
+[Install]
+WantedBy=timers.target
