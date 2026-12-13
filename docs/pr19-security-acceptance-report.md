@@ -1,0 +1,239 @@
+# PR #19 — JARVIS public security acceptance (SEC-01…17)
+
+**Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:25  
+**Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
+**Branch:** `feature/jarvis-next-generation`  
+**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report**
+
+**Library mirror (consolidator store):** `/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/pr19-security-acceptance-report.md` (kept in sync with this in-tree file)
+
+### Canonical inputs
+
+| Kind | Path |
+|------|------|
+| This report (in-tree) | `docs/pr19-security-acceptance-report.md` |
+| Manual CF | `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` |
+| SEC-15 register | `deploy/sec15-findings-register.json` |
+| SEC-15 ML acceptances | `deploy/sec15-medium-low-acceptances.json` |
+| Release checksums | `deploy/release-checksums.json` |
+| CycloneDX SBOM | `docs/sec-12-cyclonedx-sbom.json` |
+| Access gate | `resolver/cloudflare_access.py` |
+| HTTP hygiene | `resolver/http_security.py` |
+| Staging image / compose | `staging/Dockerfile.agent`, `staging/docker-compose.yml` |
+| Independent review (Library) | store `docs/pr19-independent-security-review.md` |
+
+---
+
+## Final SECURITY GO / NO-GO
+
+| Decision | Verdict |
+|----------|---------|
+| **SECURITY GO (Crit/High clear)** | **GO** |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `3a25e27` + this report commit |
+| Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
+| Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
+
+**Unresolved Critical/High:** **none**.
+
+**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP) — **not** Crit/High reopen.
+
+**This report does not authorize merge, NUC deploy, freeze lift, or live Cloudflare/prod mutation.**
+
+---
+
+## 1. Exact audited SHA
+
+| Field | Value |
+|-------|-------|
+| **Evidence tip (controls)** | `3a25e27c0476e37c3d3802f5b6fcb25b20ee9ddc` (`3a25e27`) |
+| **Report tip (this file on #19)** | _(bound in follow-up commit after first landing; see §1b / iteration log)_ |
+| Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
+| F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
+| F-01 content | `dde15f7` |
+| F-03 / bind default | `cfb7fb6` |
+
+### 1b. Artifact digests (SHA-256 @ evidence tip `3a25e27`)
+
+| Artifact | SHA-256 |
+|----------|---------|
+| `deploy/release-checksums.json` | `0c1bbedf2aed42c57bc7c880ec7a20a36a27bd093a3ce24dd12d9e973bfbc2d7` |
+| `deploy/manifest.json` | `d687fe47b7732256c81b635242fe2fb66cc0b79d9cdc8c46672005e1897c47dd` |
+| `deploy/sec15-findings-register.json` | `6358953676f045facdc8a7c63960c6e6915aedd9765889f2e1018482e0ce2321` |
+| `deploy/sec15-medium-low-acceptances.json` | `9a92c8c350437e1e0ae7d4c4c6730d5485ccc5c7fa94aacbf8109d0e8026d4c3` |
+| `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
+| `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
+| `staging/Dockerfile.agent` | `6afe6c59ab0a9cc00f6c9b5a14bdfdde87b7d29e3e3bdbe06a561bb28594c79f` |
+| `staging/docker-compose.yml` | `d7ddc28607ca479a0f18e8628d78b045f3ecc295a6c6ffc2c90d14e49f514a32` |
+| `.semgrep.yml` | `757a3e35fdff59622e5e3a4e39cfcd8745c142d209965499cff822b6f31d0540` |
+| `.gitleaks.toml` | `b8750a28a9ca5f69aa023cc75165a562daa671e7066ac5233dfe76b1534eba4e` |
+| `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` | `f8cdf39a70ee1c79d8e6d24cf5a8671efeefda06e5817fe5b7ae91fda3f34e7e` |
+| `upgrades/upgrade-infraops-v237.py` | `bd1ec6384979cda122c816cd2117fc6a298e80078eb566616cd7d04aa0856c99` |
+| `upgrades/upgrade-infraops-v238.py` | `332dbe98fc8c60f32239809edeccd49eaa55887babc623ff15e0de1862b9d190` |
+
+Digests of `docs/pr19-security-acceptance-report.md` and `docs/sec-12-cyclonedx-sbom.json` are recorded in §1c after they land on tip.
+
+---
+
+## 2. F-01 / F-02 / F-03 evidence
+
+| ID | Was | Status | Evidence |
+|----|-----|--------|----------|
+| **IR-F01** | High | **Closed** | Unauth `GET /ready` probe-only (`probe:true`, `detail:auth_required`); no public `openai_secret_*` / stop / safety. Full posture behind `application_admin_authorized()`. Content `dde15f7`. `tests.test_sec_04_05_web_api` ReadyProbeAuthzTests OK. |
+| **IR-F02** | High | **Closed (software Crit/High)** — fail-closed **Verified** | Production/release: `access_required()`; missing TEAM+AUD → `access_misconfigured()` → `origin_access_gate` deny (`cloudflare_access_misconfigured`); `JARVIS_CF_ACCESS_REQUIRED=0` ignored under prod. JWT when configured. Webhooks bypass JWT (Host+Bearer/HMAC). Default `JARVIS_HTTP_BIND=127.0.0.1`. Tests: `test_sec16_f02_access_failclosed` + `test_cloudflare_access_origin`. **Live CF Not verified.** |
+| **IR-F03** | Med-High | **Closed** | Staging `USER 10001:10001` + `INFRAOPS_STAGING_BIND=127.0.0.1`; generated-runtime + deploy inject + `agent.env.example` loopback (`cfb7fb6`). `test_sec_1012_hardening` / `sec_1012_contracts` OK. |
+
+### Medium residual (does **not** block Crit/High GO)
+
+- **Live Cloudflare Access / Zero Trust enrollment Not verified** (`SEC15-ML-002`).
+- **Staging CoreDNS omit NNP** — `dns1`/`dns2` only (`dns_hardening`: still `cap_drop: ALL` + `NET_BIND_SERVICE` + `read_only`); **agent retains** `no-new-privileges` — **not** F-03 reopen.
+- Manual checklist §10 / `CLOUDFLARE_ZERO_TRUST_MANUAL.md` — complementary ops, never sole control.
+
+---
+
+## 3. Threat model (SEC-01) — trust boundaries
+
+```
+Browser / Grafana / remote-site
+  → Cloudflare Tunnel (+ Access — live enroll Medium residual)
+      → Agent HTTP (JARVIS_HTTP_BIND defaults 127.0.0.1)
+          ├─ Production/release: Access TEAM+AUD mandatory (fail-closed if missing)
+          ├─ /ready: public probe-only; full posture admin-gated
+          ├─ Session+CSRF+RBAC+TOTP OR admin Bearer (+ Access JWT when enforced)
+          ├─ Grafana webhook: Bearer≠admin + Host + HMAC opt + allowlist
+          │     recovery_authorized_by_webhook: false (always)
+          └─ Privileged APIs → authorized recovery under RBAC / E-Stop / fencing
+```
+
+AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connecting-IP` never grant auth.
+
+---
+
+## 4. Production configuration
+
+| Control | Tip evidence | Operator |
+|---------|--------------|----------|
+| **`JARVIS_HTTP_BIND`** | Default **`127.0.0.1`** | Keep loopback; no WAN `0.0.0.0` |
+| **Tunnel (docs)** | `CLOUDFLARE_ZERO_TRUST_MANUAL.md` → `http://127.0.0.1:8090` | Operator-only; not live-verified |
+| **No public origin** | Loopback default + prod Access fail-closed | Confirm :8090 unreachable without tunnel |
+| **Access env** | Prod requires TEAM+AUD or deny | Set before serving interactive traffic |
+| **Grafana webhook** | `POST /grafana-webhook` (+ alias) | Split hooks host; never admin token |
+| **Authorized recovery** | Webhook never authorizes recovery | Freeze/shadow until recovery acceptance elsewhere |
+
+---
+
+## 5. SEC-01…17 rollup
+
+| ID | Theme | Result |
+|----|-------|--------|
+| SEC-01 | Threat model | **PASS** |
+| SEC-02 | AuthN (Argon2id, TOTP MFA, lockout) | **PASS software** |
+| SEC-03 | AuthZ RBAC | **PASS software** |
+| SEC-04 | Web ASVS (headers, logout CSRF) | **PASS software** |
+| SEC-05 | API (rate, errors, staging Bearer, `/ready` probe) | **PASS software** |
+| SEC-06 | CF Access / edge | **PASS software** — fail-closed Verified; live CF **Not verified** (Medium) |
+| SEC-07 | Webhooks M2M | **PASS software** |
+| SEC-08 | AI / agentic authz | **PASS software** |
+| SEC-09 | Recovery / supervisor ACL | **PASS software** |
+| SEC-10 | Secrets / rotation | **PASS software** |
+| SEC-11 | Containers | **PASS software** — F-03 Closed; CoreDNS NNP residual Medium scoped |
+| SEC-12 | Supply / SBOM / scanners | **PASS software** — tip CI fail-closed |
+| SEC-13 | Security monitoring | **PASS** |
+| SEC-14 | Mandatory E2E | **PASS** |
+| SEC-15 | CI gates + register | **No unresolved Crit/High** |
+| SEC-16 | Independent review | **GO** — F-02 fail-closed Verified |
+| SEC-17 | Consolidated acceptance | **This document — SECURITY GO** |
+
+---
+
+## 6. Remaining findings (non-blocking)
+
+| ID | Sev | Status | Note |
+|----|-----|--------|------|
+| Live CF enroll / attest | **Medium** | Residual | Not verified; prod deny without TEAM+AUD |
+| Staging CoreDNS omit NNP | **Medium (scoped)** | Residual | dns1/dns2 only; agent retains NNP; contracts PASS |
+| SEC15-ML-002 | Medium | Accepted | No live CF in CI |
+| IR-F04 webhook neg. HTTP | Medium | Partial | Follow-on coverage |
+| Tip CI scanners | Medium | Partial | Fail-closed; do not waive |
+| Host forge / `__Host-` / baseline `source/app.py` | Low–Med | Residual | Access + never deploy baseline bare |
+| Prod Compose root UID | Low–Med | Residual | Staging non-root Closed |
+| SEC15-ML-001 / ML-003 | Low | Accepted | Audit≠HSM; RBAC residual |
+
+**No unresolved Critical or High.**
+
+---
+
+## 7. Scanners / consolidator evidence
+
+| Control | Result |
+|---------|--------|
+| `tests.test_sec16_f02_access_failclosed` | **OK** (12) |
+| `tests.test_cloudflare_access_origin` | **OK** (9) |
+| `tests.test_sec_04_05_web_api` | **OK** (7) |
+| `tests.test_sec_1012_hardening` | **OK** |
+| `scripts/sec_1012_contracts.py` | **PASS** |
+| SEC-15 register | No Crit/High (`deploy/sec15-findings-register.json`) |
+| Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; ZAP targets public `/health` (isolated RC) |
+| Live CF / pen-test | **Not executed** |
+
+---
+
+## 8. SBOM
+
+| Item | Path / status |
+|------|---------------|
+| CycloneDX 1.6 (8 components) | `docs/sec-12-cyclonedx-sbom.json` |
+| Lockfile | `requirements-integrations.lock.txt` pinned |
+| npm | N/A |
+
+---
+
+## 9. Independent verification (SEC-16)
+
+| Field | Value |
+|-------|-------|
+| Verdict | **SECURITY GO (Crit/High)** |
+| F-01 / F-02 / F-03 | **Closed** (F-02 fail-closed Verified) |
+| Live CF | Explicitly **Not verified** |
+| Library report | store `docs/pr19-independent-security-review.md` |
+
+---
+
+## 10. Manual Cloudflare checklist (docs only)
+
+Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
+
+- [ ] Tunnel → loopback only (`JARVIS_HTTP_BIND=127.0.0.1`)
+- [ ] Confirm :8090 **not** WAN-reachable without tunnel
+- [ ] Access app + MFA; set `JARVIS_CF_ACCESS_TEAM` + `JARVIS_CF_ACCESS_AUD`
+- [ ] Split webhook hostname; Bearer≠admin; optional HMAC
+- [ ] WAF/rate limits; firewall deny direct :8090; `JARVIS_COOKIE_SECURE=1`
+- [ ] Audit retention; rotate offline — **never paste secrets**
+
+---
+
+## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
+
+- [x] Crit/High SECURITY GO documented and **committed on #19**
+- [ ] Tip CI scanners green or documented residuals
+- [ ] §10 CF checklist with operator evidence (Medium residual)
+- [ ] Separate Final merge / NUC deploy GO
+
+---
+
+## 12. Iteration log (Europe/Bratislava)
+
+| When | Change |
+|------|--------|
+| 2026-12-13 13:35–14:55 | Iterative consolidator folds → Crit/High **GO** @ `93631fc` |
+| 2026-12-13 ~14:55–15:17 | Tip re-attests through `3a25e27` (CoreDNS NNP Medium scoped); **GO holds** |
+| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19 tip so GitHub audit can retrieve it; Library mirror synced |
+
+---
+
+## 1c. Report/SBOM digests (filled after landing)
+
+| Artifact | SHA-256 |
+|----------|---------|
+| `docs/pr19-security-acceptance-report.md` | _(bound after commit)_ |
+| `docs/sec-12-cyclonedx-sbom.json` | _(bound after commit)_ |
