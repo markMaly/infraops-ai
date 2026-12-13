@@ -330,42 +330,19 @@ class Aud04CodexGeneratedRuntimeTests(unittest.TestCase):
         self.assertEqual(report.get("evidence_availability"), "available")
         self.assertGreaterEqual(len(report.get("forecasts") or []), 1)
 
-        # Authenticated production route on patched agent source (Bearer M2M).
-        admin = "a" * 32
-        agent = (
-            "class Handler(BaseHTTPRequestHandler):\n"
-            "    def respond(self,status,data,ctype='application/json'):\n"
-            "        self.send_response(status);self.send_header('Content-Type',ctype);"
-            "self.send_header('Cache-Control','no-store');"
-            "self.send_header('X-Content-Type-Options','nosniff');"
-            "self.end_headers();self.wfile.write(data.encode() if isinstance(data,str) else data)\n"
-            "    def valid(self):\n"
-            "        return True\n"
-            "    def application_admin_authorized(self):\n"
-            "        import hmac\n"
-            "        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
-            "        supplied=self.headers.get_all('Authorization') or []\n"
-            "        return self.valid() and len(admin)>=32 and len(supplied)==1 and "
-            "hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())\n"
-            "    def do_GET(self):\n"
-            "        public=self.path in ('/health','/health/inventory','/offline.html',"
-            "'/manifest.webmanifest','/sw.js','/ui-icon.svg') or self.path.split('?',1)[0]=='/'\n"
-            "        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))\n"
-            "        pass\n"
-            "    def do_POST(self):\n"
-            "        if not self.application_admin_authorized():\n"
-            "            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')\n"
-            "        if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))\n"
-            "HTML = \"<html>old</html>\"\n"
-            '{"status":"ok","version":"2.37"}\n'
+        # Route injection: assert upgrade payload (not a synthetic mini-agent patch_agent).
+        # AUD-R3-01 Paramiko SSH embed requires enrolled_ssh/ssh_diagnostic anchors that
+        # stub agents lack — full-chain process proof lives in AUD-R2-03.
+        self.assertIn(
+            "if self.path.split('?',1)[0]=='/capacity-predictions':",
+            self.upgrade.V238_INTELLIGENT_GET,
         )
-        patched = self.upgrade.patch_agent(agent)
-        self.assertIn("if self.path.split('?',1)[0]=='/capacity-predictions':", patched)
-        self.assertIn("capacity_predictions_report(", patched)
-        self.assertIn("def capacity_snapshot", patched)
+        self.assertIn("capacity_predictions_report(", self.upgrade.V238_INTELLIGENT_GET)
+        self.assertIn("def capacity_snapshot", self.block)
+        self.assertIn("application_admin_authorized()", self.upgrade.V238_INTELLIGENT_GET)
 
-        # Serve patched agent with DB + Bearer auth (keep Bearer gate path for hermetic M2M).
-        # Use flatten ns + route snippet rather than exec full patched (Access/RBAC size).
+        # Serve flatten symbols via Bearer M2M route (supplemental to AUD-R2-03 process).
+        admin = "a" * 32
         token = admin
         route_ns = dict(self.ns)
         route_ns["DB"] = db
