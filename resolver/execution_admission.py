@@ -1253,10 +1253,14 @@ def reconcile_orphaned_claims(database, *, startup_instance_id=None, active_exec
                 (startup_instance_id, stamp),
             )
         rows = db.execute(
-            """SELECT dispatch,executor_id FROM recovery_execution_claims
+            """SELECT dispatch,executor_id,incident,generation FROM recovery_execution_claims
                WHERE state IN ('executing','verifying')"""
         ).fetchall()
-        for dispatch, owner in rows:
+        orphan_detail = (
+            "Interrupted execution claim quarantined at startup; "
+            "inspect journal and executor audit before retrying."
+        )
+        for dispatch, owner, incident, generation in rows:
             if owner in active:
                 retained.append({"dispatch": dispatch, "executor_id": owner, "reason": "owner_still_active"})
                 continue
@@ -1287,6 +1291,26 @@ def reconcile_orphaned_claims(database, *, startup_instance_id=None, active_exec
                 ),
             )
             quarantined.append(dispatch)
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_cases'"
+            ).fetchone():
+                case_cols = {
+                    row[1] for row in db.execute("PRAGMA table_info(resolver_cases)")
+                }
+                if "detail" in case_cols:
+                    db.execute(
+                        """UPDATE resolver_cases SET phase='escalated', detail=?
+                           WHERE id=? AND generation=?
+                             AND phase IN ('dispatching','executing','verifying')""",
+                        (orphan_detail, incident, generation),
+                    )
+                else:
+                    db.execute(
+                        """UPDATE resolver_cases SET phase='escalated'
+                           WHERE id=? AND generation=?
+                             AND phase IN ('dispatching','executing','verifying')""",
+                        (incident, generation),
+                    )
         db.commit()
     return {
         "status": "ok",

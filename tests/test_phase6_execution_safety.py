@@ -308,6 +308,11 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(claim_state, "quarantined")
         self.assertEqual(res_state, "quarantined")
+        with sqlite3.connect(self.db) as db:
+            phase = db.execute(
+                "SELECT phase FROM resolver_cases WHERE id='INC-1' AND generation=1"
+            ).fetchone()[0]
+        self.assertEqual(phase, "escalated")
 
 
 class Phase6LabMutationTests(unittest.TestCase):

@@ -55,13 +55,13 @@ def resolver_init():
 		# Acquire the writer reservation before reading interrupted generations.
 		if not db.in_transaction:
 			db.execute('BEGIN IMMEDIATE')
-		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
+		interrupted=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching','executing','verifying')").fetchall()
 		for ident,generation,fingerprint,attempts,operation in interrupted:
 			if _resume_completed_forward_dispatch(db,ident,generation,operation):
 				resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
 				continue
 			detail='Interrupted stage; inspect journal and executor audit before retrying.'
-			if db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",(detail,ident,generation)).rowcount!=1:
+			if db.execute("UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching','executing','verifying')",(detail,ident,generation)).rowcount!=1:
 				continue
 			db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',(ident,generation,fingerprint,'escalated',attempts,operation,detail,time.time()))
 			resolver_log(db,ident,'startup_recovery',{'generation':generation,'detail':detail})
@@ -158,7 +158,7 @@ def resolver_worker_restarted(worker):
 	if worker=='incident':
 		with resolver_database.connect(DB) as db:
 			db.execute('BEGIN IMMEDIATE')
-			rows=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching')").fetchall()
+			rows=db.execute("SELECT id,generation,fingerprint,attempts,operation FROM resolver_cases WHERE phase IN ('analysis_running','planning_running','review_running','dispatching','executing','verifying')").fetchall()
 			for ident,generation,fingerprint,attempts,operation in rows:
 				if _resume_completed_forward_dispatch(db,ident,generation,operation):
 					resolver_log(db,ident,'watchdog_recovery',{'generation':generation,'detail':'resume_forward_terminal','sequence':operation})
@@ -166,7 +166,7 @@ def resolver_worker_restarted(worker):
 				detail='Worker terminated during active stage; inspect audit before retrying.'
 				# RES-003: phase CAS so a concurrent resume/move is not overwritten.
 				escalated=db.execute(
-					"UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching')",
+					"UPDATE resolver_cases SET phase='escalated',detail=? WHERE id=? AND generation=? AND phase IN ('analysis_running','planning_running','review_running','dispatching','executing','verifying')",
 					(detail,ident,generation),
 				).rowcount==1
 				if not escalated:
