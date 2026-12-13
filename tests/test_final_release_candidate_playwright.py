@@ -71,17 +71,9 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
     def test_01_overview_and_sidebar_workspaces(self):
         self._goto("home")
         # Phase C lock: Domov primary + Domov/Infra/JARVIS/Opravy/Viac (+ desktop secondary).
+        # UX-FIX-01: primary PIC nav only (secondary under Viac).
         expect(self.page.locator("#navigation")).to_contain_text("Domov")
-        for label in (
-            "Infra",
-            "Opravy",
-            "JARVIS",
-            "Viac",
-            "Automatic Recovery",
-            "Integrations",
-            "Deployment",
-            "Settings",
-        ):
+        for label in ("Infra", "Opravy", "JARVIS", "Viac"):
             expect(self.page.locator("#navigation")).to_contain_text(label)
         # BUG-FR-006/011: mock fixtures include critical open incidents, so the hero
         # must NOT claim Operational — agent reachability ≠ infrastructure health.
@@ -95,6 +87,8 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_02_find_device_in_infrastructure(self):
         self._goto("infrastructure")
+        # Topology is primary; inventory is the secondary tab for device catalog.
+        self.page.get_by_role("button", name="Inventár").click()
         expect(self.page.locator("#main")).to_contain_text("MikroTik CCR2004")
         self.page.locator("#main .filter-bar input[type=search]").fill("Technitium")
         expect(self.page.locator("#main")).to_contain_text("Technitium DNS")

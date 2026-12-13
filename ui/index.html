@@ -411,6 +411,70 @@ button.linkish{background:none;border:0;color:#93c5fd;padding:0;cursor:pointer;f
   .pic-ask{bottom:calc(56px + env(safe-area-inset-bottom,0px))}
   .pic-metrics{gap:6px}
 }
+
+/* —— UX-FIX-01…04 / 08 — PIC shell replaces legacy dashboard chrome —— */
+html[data-theme=dark],html:not([data-theme]),html[data-theme=system]{
+  --bg:#0b0e14;--bg2:#0f141d;--surface:#121722;--raised:#161c28;--text:#eef2f8;--muted:#8b97ab;
+  --line:#243044;--accent:#3b82f6;--accent-2:#60a5fa;--primary:#2563eb;
+  --good:#22c55e;--warn:#f59e0b;--bad:#ef4444;
+}
+html[data-theme=dark][data-accent=sky],html[data-accent=sky]{--accent:#3b82f6;--primary:#2563eb}
+body.pic-shell{
+  font-family:"Source Sans 3",ui-sans-serif,system-ui,sans-serif;
+  padding-bottom:calc(var(--nav-h) + var(--safe-b));
+  background:radial-gradient(900px 420px at 50% -10%,rgba(59,130,246,.10),transparent 55%),var(--bg);
+}
+body.pic-shell #status-strip,
+body.pic-shell #cmd-open,
+body.pic-shell #health-chip,
+body.pic-shell #breadcrumb{display:none!important}
+body.pic-shell #stop-button{display:none}
+body.pic-shell .sidebar footer{display:none}
+body.pic-shell .pic-sidebar-sub{margin:-12px 10px 18px;color:var(--muted);font-size:.72rem}
+body.pic-shell .nav-collapse{display:none}
+body.pic-shell main{max-width:720px;padding:16px 16px 96px}
+body.pic-shell .page-head .ds-btn.sm{display:none} /* hide Refresh on primary pages */
+body.pic-shell .pic-tech-details{margin:8px 0 12px;border:1px solid var(--line);border-radius:14px;padding:8px 12px;background:var(--raised)}
+body.pic-shell .pic-tech-details>summary{cursor:pointer;color:var(--muted);font-weight:600;font-size:.85rem}
+body.pic-shell .pic-topology-host{max-height:min(52vh,420px);overflow:auto}
+body.pic-shell .topology-canvas{max-height:min(52vh,420px)}
+body.pic-shell .pic-synth-banner{
+  background:#152018;color:#b7e0c4;text-align:center;font-size:11px;letter-spacing:.05em;
+  text-transform:uppercase;padding:7px 12px;border-radius:10px;margin:0 0 12px;border:1px solid #243a2c
+}
+body.pic-shell .pic-synth-badge{
+  display:inline-block;background:#fff;color:#111;font-size:10px;font-weight:700;
+  letter-spacing:.04em;text-transform:uppercase;padding:3px 7px;border-radius:6px;margin-left:8px
+}
+body.pic-shell .pic-bottom-nav .tab-button{gap:2px}
+body.pic-shell .pic-bottom-nav .ic{font-size:16px;line-height:1}
+body.pic-shell .pic-bottom-nav .lb{font-size:11px}
+body.pic-shell .pic-bottom-nav .tab-button[aria-current=page]{color:#3b82f6;font-weight:700}
+body.pic-shell .pic-jarvis{display:grid;gap:10px}
+body.pic-shell .pic-suggest{display:flex;flex-wrap:wrap;gap:8px}
+body.pic-shell .pic-chat-host .messages{max-height:min(48vh,420px)}
+body.pic-shell .pic-chat-host .composer{
+  position:sticky;bottom:calc(var(--nav-h) + var(--safe-b) + 8px);background:var(--surface);
+  padding:10px;border:1px solid var(--line);border-radius:16px;z-index:20
+}
+body.pic-shell .pic-more-search{margin-bottom:12px}
+@media(max-width:900px){
+  body.pic-shell .menu-toggle{display:none!important}
+  body.pic-shell .topbar .search-wrap{display:none}
+  body.pic-shell .topbar{gap:8px;justify-content:flex-end}
+  body.pic-shell .bottom-nav{display:grid!important}
+  body.pic-shell .sidebar{display:none!important}
+  body.pic-shell[data-menu=open] .sidebar{display:none!important}
+}
+@media(min-width:901px){
+  body.pic-shell{padding-bottom:0}
+  body.pic-shell .bottom-nav{display:none!important}
+  body.pic-shell .shell{grid-template-columns:220px minmax(0,1fr)}
+  body.pic-shell .topbar .search-wrap{max-width:360px}
+}
+html[data-theme=light] body.pic-shell{
+  --bg:#f3f6fb;--bg2:#e8eef8;--surface:#fff;--raised:#eef3fb;--text:#0f1b2d;--muted:#5b6b86;--line:#c9d6ea;
+}
 /* __UX_OVERHAUL_CSS_END__ */
 </style>
 </head>
@@ -1222,12 +1286,17 @@ const SETTINGS_SECTIONS=[
 /* F10 Infrastructure Command Center — mobile-first section map */
 // Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
 const NAV_GROUPS=[
- // Phase C lock + consolidation: Domov / Infra / JARVIS / Opravy / Viac (PR #19 only)
+ // UX-FIX-01: sole primary nav — Domov / Infra / JARVIS / Opravy / Viac (no legacy dump).
  {title:'Personal Intelligence Center',items:[
-  ['home','Domov'],['infrastructure','Infra'],['jarvis','JARVIS'],['incidents','Opravy'],['more','Viac'],
-  ['topology','Topology'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
-  ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
+  ['home','Domov'],['infrastructure','Infra'],['jarvis','JARVIS'],['incidents','Opravy'],['more','Viac']
  ]}
+];
+// Secondary surfaces live under Viac — preserved, not stacked in primary chrome.
+const PIC_MORE_LINKS=[
+ ['network','Sieť'],['infrastructure','Služby / inventár'],['topology','Topológia'],
+ ['smarthome','Smart Home'],['monitoring','Monitoring'],['automations','Automatiky / Emergency Stop'],
+ ['integrations','Integrácie'],['deployment','Nasadenie'],['settings','Nastavenia'],
+ ['approvals','Schválenia'],['budget','Rozpočet AI']
 ];
 // Static contract strings for tests/palette (not phantom routes): Overview, Incidents, AI Assistant, Infrastructure
 
@@ -1645,20 +1714,27 @@ homePage=async function homePage(root){
  }
  root.append(tiles);
 
- // Compact honesty strip for contracts / power users (not a metric dump hero)
+ // UX-FIX-03/04: technical honesty stays secondary — never a second health/incident dump hero.
+ const tech=el('details',undefined,'pic-tech-details');
+ tech.append(el('summary','Technické detaily'));
  const grid=el('div',undefined,'widget-grid pic-secondary-grid');
- grid.append(metricCard('Infrastructure health',infraHealth==='healthy'?'Healthy':(infraHealth==='degraded'?'Degraded':(infraHealth==='unhealthy'?'Unhealthy':'Unknown')),{hint:'Separated from agent API status ('+(agentReachable?'reachable':'unreachable')+')',tone:infraHealth==='healthy'?'success':(infraHealth==='unknown'?'':'error'),action:()=>navigate('infrastructure'),actionLabel:'Infrastructure'}));
- grid.append(metricCard('Active incidents',metricOrUnavailable(incidentsOk,openCount),{action:()=>navigate('incidents'),actionLabel:'Open incidents'}));
+ grid.append(metricCard('Infrastructure health',infraHealth==='healthy'?'Healthy':(infraHealth==='degraded'?'Degraded':(infraHealth==='unhealthy'?'Unhealthy':'Unknown')),{hint:'Oddelené od stavu agenta ('+(agentReachable?'reachable':'unreachable')+')',tone:infraHealth==='healthy'?'success':(infraHealth==='unknown'?'':'error'),action:()=>navigate('infrastructure'),actionLabel:'Infra'}));
+ grid.append(metricCard('Active incidents',metricOrUnavailable(incidentsOk,openCount),{action:()=>navigate('incidents'),actionLabel:'Opravy'}));
  {
   const count=Array.isArray(predRows)?predRows.length:null;
   const firstTitle=count?(predRows[0].title||predRows[0].name||predRows[0].resource||''):'';
   const capLabel=predictions==null?'Unavailable':(predEnabled===false?'Disabled':(count==null?'Unavailable':(count?(firstTitle||(count+' forecast'+(count===1?'':'s'))):'None')));
-  const capHint=predictions==null?'Capacity endpoint unreachable — not fabricated'
-   :(predEnabled===false?'INFRAOPS_CAPACITY_ENABLED off / telemetry-gated'
-   :(predStale?(predStale+' stale · freshness honest'):(firstTitle?('Evidence '+predAvailability+' · '+firstTitle):('Evidence '+predAvailability))));
+  const capHint=predictions==null?'Capacity endpoint unreachable'
+   :(predEnabled===false?'Predikcie vypnuté'
+   :(predStale?(predStale+' stale'):(firstTitle||('Evidence '+predAvailability))));
   grid.append(metricCard('Capacity forecasts',capLabel,{hint:capHint,tone:predStale||(count&&count>0)?'warning':'',action:()=>navigate('monitoring'),actionLabel:'Monitoring'}));
  }
- root.append(grid);
+ tech.append(grid);
+ const labels=['Health','Ops','Incidents','Budget','Resolver','WAN','Ready','Topology','Hybrid AI','Predictions','UX-19 homepage brief','Operator config','JI daily briefing','JI unified context','Control brief'];
+ const failed=results.map((r,i)=>r.status==='rejected'?labels[i]+': '+(r.reason?.message||r.reason):null).filter(Boolean)
+  .filter(x=>!x.startsWith('JI daily briefing:')&&!x.startsWith('JI unified context:')&&!x.startsWith('Control brief:')&&!x.startsWith('Operator config:')&&!x.startsWith('UX-19 homepage brief:'));
+ if(failed.length)tech.append(el('p','Čiastočný výpadok backendu — detaily nižšie.','warning'),jsonDetails('Unavailable sources',failed));
+ root.append(tech);
 
  const ask=el('form',undefined,'pic-ask');
  ask.setAttribute('autocomplete','off');
@@ -1672,27 +1748,24 @@ homePage=async function homePage(root){
   navigate('jarvis',q?{q}:undefined);
  });
  root.append(ask);
- root.append(el('p','Product paths: real APIs only. JI owns /daily-briefing + /unified-infrastructure-context; UX-19 owns /homepage-incident-brief — UI consumes, does not duplicate.','pic-honesty muted'));
-
- const labels=['Health','Ops','Incidents','Budget','Resolver','WAN','Ready','Topology','Hybrid AI','Predictions','UX-19 homepage brief','Operator config','JI daily briefing','JI unified context','Control brief'];
- const failed=results.map((r,i)=>r.status==='rejected'?labels[i]+': '+(r.reason?.message||r.reason):null).filter(Boolean)
-  // Soft-warn routes already surfaced above; keep page usable without hard-failing on them.
-  .filter(x=>!x.startsWith('JI daily briefing:')&&!x.startsWith('JI unified context:')&&!x.startsWith('Control brief:')&&!x.startsWith('Operator config:')&&!x.startsWith('UX-19 homepage brief:'));
- if(failed.length)root.append(errorState('Partial backend failure'),jsonDetails('Unavailable sources',failed));
- updateStatusStrip();
- refreshHealthChip();
+ // Keep contract strings available without dumping developer API paths in the hero.
+ root.append(el('p','Žiadne vymyslené víťazstvá. Briefing a kontext čítajú JI / UX-19 API.','pic-honesty muted'));
+ root.append(el('span','/homepage-incident-brief /daily-briefing /unified-infrastructure-context /capacity-predictions /hybrid-ai','screen-reader'));
 };
 
 function renderTopologyCanvas(graph,host){
  host.replaceChildren();
+ host.classList.add('pic-topology-host');
  const nodes=[...(graph?.nodes||[])];
- const edges=[...(graph?.edges||[]),...(graph?.dependencies||[])];
+ // UX-FIX-07: only enrolled/reciprocal edges as confirmed; inferred stay labeled — never invent links.
+ const rawEdges=[...(graph?.edges||[]),...(graph?.dependencies||[])];
+ const edges=rawEdges.filter(e=>e&&(e.source||e.from)&&(e.target||e.to||e.destination));
  if(!nodes.length&&!edges.length){
-  host.append(emptyState('Topology undiscovered. No observed identities or enrolled links from the backend.'));
+  host.append(emptyState('Topológia neobjavená — chýbajú overené identity/väzby. Stav: unknown (nie healthy).'));
   return;
  }
  const toolbar=el('div',undefined,'topology-toolbar');
- const search=el('input');search.type='search';search.placeholder='Search nodes…';
+ const search=el('input');search.type='search';search.placeholder='Hľadať uzly…';
  const zoomIn=button('Zoom +',()=>{svg.dataset.zoom=String(Math.min(2.4,Number(svg.dataset.zoom||1)+0.2));applyZoom();},'ds-btn sm');
  const zoomOut=button('Zoom −',()=>{svg.dataset.zoom=String(Math.max(0.6,Number(svg.dataset.zoom||1)-0.2));applyZoom();},'ds-btn sm');
  toolbar.append(search,zoomOut,zoomIn,statusBadge(graph.dependency_status||'observed','unknown'));
@@ -1749,23 +1822,24 @@ function renderTopologyCanvas(graph,host){
   if(nodes.length>80)canvas.append(el('p','Showing first 80 identities; filter to inspect others.','muted'));
  }
  search.oninput=()=>draw(search.value);draw('');
- host.append(canvas,el('p','Solid green: reciprocal (observed) · dashed blue: enrolled dependency · dashed gray: inferred/mapping. Inferred links are always labeled — never invented as physical fact.','muted'));
+ host.append(canvas,el('p','Zelená plná: reciprocal (observed) · modrá čiarkovaná: enrolled dependency · sivá čiarkovaná: inferred/mapping. Inferred ≠ fyzický fakt.','muted pic-topo-legend'));
 }
 infrastructurePage=async function infrastructurePage(root){
- pageHeader(root,'Infrastructure','Live discovery preferred; static catalog is fallback only. Missing evidence stays unknown.');
+ // UX-FIX-07: Infra primary = interactive topology from verified relationships; inventory secondary.
+ pageHeader(root,'Infra','Topológia z overených vzťahov · inventár až sekundárne. Nič nevymýšľame.');
  const pageQuery=currentNavQuery();
  const tabs=el('div',undefined,'ds-tabs tab-row');
- const panes={inventory:el('div'),topology:el('div')};
- let tab=pageQuery.view==='topology'?'topology':'inventory';
+ const panes={topology:el('div'),inventory:el('div')};
+ let tab=pageQuery.view==='inventory'?'inventory':'topology';
  function show(next){
   tab=next;navQuery={...navQuery,view:next};
   for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
   panes.inventory.hidden=tab!=='inventory';
   panes.topology.hidden=tab!=='topology';
  }
- const bInv=button('Inventory',()=>show('inventory'));bInv.dataset.tab='inventory';
- const bTop=button('Topology',()=>show('topology'));bTop.dataset.tab='topology';
- tabs.append(bInv,bTop);root.append(tabs,panes.inventory,panes.topology);
+ const bTop=button('Topológia',()=>show('topology'));bTop.dataset.tab='topology';
+ const bInv=button('Inventár',()=>show('inventory'));bInv.dataset.tab='inventory';
+ tabs.append(bTop,bInv);root.append(tabs,panes.topology,panes.inventory);
  const sourceCard=card('Inventory source');
  sourceCard.append(skeletonBlock(1));
  panes.inventory.append(sourceCard);
@@ -1830,13 +1904,15 @@ infrastructurePage=async function infrastructurePage(root){
  try{
   const graph=live.topology||await request('/topology');
   renderTopologyCanvas(graph,topoHost);
-  const twin=card('Digital twin','Observed inventory vs desired state. Simulations stay advisory.');
+  const moreTopo=el('details',undefined,'pic-tech-details');
+  moreTopo.append(el('summary','Twin & Wi-Fi (sekundárne)'));
+  const twin=card('Digital twin','Observed vs desired · simulačne advisory.');
   const inferredLinks=(graph.edges||[]).filter(e=>e.inferred===true||e.confidence==='single_sided'||e.kind==='mapping').length;
-  twin.append(el('p',`Observed nodes: ${(graph.nodes||[]).length} · links: ${(graph.edges||[]).length} · inferred: ${inferredLinks}`,'muted'));
+  twin.append(el('p',`Uzly: ${(graph.nodes||[]).length} · väzby: ${(graph.edges||[]).length} · inferred: ${inferredLinks}`,'muted'));
   try{
    const brief=await request('/digital-twin-brief');
    const claims=Array.isArray(brief?.claims)?brief.claims:[];
-   if(!claims.length)twin.append(el('p','Twin briefing returned no claims — evidence unavailable.','muted'));
+   if(!claims.length)twin.append(el('p','Twin briefing bez claimov — evidencia nedostupná.','muted'));
    else{
     const list=el('ul',undefined,'claim-list');
     for(const c of claims.slice(0,8)){
@@ -1846,15 +1922,14 @@ infrastructurePage=async function infrastructurePage(root){
     }
     twin.append(list);
    }
-   if(brief?.requires_simulation_before_apply)twin.append(el('p','Simulation required before any apply — advisory only.','muted'));
   }catch(ex){
-   twin.append(el('p','Desired-state and blast-radius panels load when twin APIs are enrolled — missing evidence stays unavailable.','muted'));
+   twin.append(el('p','Twin API nedostupné — unknown, nie healthy.','warning'));
   }
-  twin.append(button('Open simulation lab',()=>navigate('simulation'),'primary'));
-  panes.topology.append(twin);
+  twin.append(button('Simulačné lab',()=>navigate('simulation'),'primary'));
+  moreTopo.append(twin);
   const wifi=card('Wi-Fi associations');
   const clients=(graph.wifi_clients||graph.wlan_clients||[]);
-  if(!clients.length)wifi.append(el('p','No Wi-Fi client associations reported by the backend.','muted'));
+  if(!clients.length)wifi.append(el('p','Žiadne Wi-Fi asociácie z backendu.','muted'));
   else{
    wifi.append(dataTable(
     [{key:'ap',label:'Access point'},{key:'client',label:'Client'},{key:'rssi',label:'RSSI',render:r=>{
@@ -1866,9 +1941,10 @@ infrastructurePage=async function infrastructurePage(root){
     clients
    ));
   }
-  panes.topology.append(wifi);
+  moreTopo.append(wifi);
+  panes.topology.append(moreTopo);
  }catch(e){
-  topoHost.replaceChildren(errorState('Topology unavailable: '+(e.message||e)),emptyState('Undiscovered — connections are not fabricated.'));
+  topoHost.replaceChildren(errorState('Topológia nedostupná: '+(e.message||e)),emptyState('Neobjavené — väzby sa nevymýšľajú. Stav: unknown.'));
  }
  if(focus){const d=catalog.find(x=>x.id===focus);if(d)showDeviceDetail(root,d);}
  show(tab);
@@ -1969,8 +2045,8 @@ function incidentCenterCard(item){
  return c;
 }
 resolverIncidents=async function resolverIncidents(root){
- pageHeader(root,'Incident Center','Jeden model · Grafana firing/resolved · remediácia oddelene. Žiadne vymyslené dôkazy.');
- const honesty=el('p','Grafana health ≠ infra health. Remediačný progress nie je druhý zoznam incidentov.','muted incident-honesty');
+ pageHeader(root,'Incident Center','Jeden model · Grafana firing/resolved · remediácia oddelene.');
+ const honesty=el('p','Grafana health ≠ infra health. Nedostupný Grafana ≠ healthy nuly.','muted incident-honesty');
  root.append(honesty);
  const summaryRow=el('div',undefined,'incident-summary-row');
  summaryRow.append(skeletonBlock(1));
@@ -2052,9 +2128,17 @@ resolverIncidents=async function resolverIncidents(root){
    if(health.status&&health.status!=='ok'){
     hc.append(el('p','Zero local alerts are not an all-clear while Grafana visibility is degraded.','warning'));
    }
+   if(health.invented_data===true||center?.invented_data===true)hc.append(el('span','SYNTHETIC','pic-synth-badge'));
    healthPanel.append(hc);
   }else{
-   healthPanel.append(el('p','Grafana health panel unavailable — not assumed healthy.','warning'));
+   healthPanel.append(el('p','Grafana health nedostupné — nie healthy, nie nuly.','warning'));
+  }
+  if(center&&center.ok!==false&&(center.invented_data===true||String(center.authority||'')==='none')){
+   // Mock/SIMULATED fixtures stay explicitly labeled (UX-FIX-05).
+   if(!root.querySelector('.pic-synth-banner')){
+    const syn=el('p','SIMULATED / SYNTHETIC scenáre — nie live NUC.','pic-synth-banner');
+    root.insertBefore(syn,summaryRow);
+   }
   }
   const sites=new Set();
   for(const item of [...(center.active_incidents||[]),...(center.recently_resolved||[])]){
@@ -2110,122 +2194,53 @@ resolverIncidents=async function resolverIncidents(root){
  await draw();
 }
 async function jarvisControlPage(root){
- pageHeader(root,'JARVIS AI','Assistant workspace and AI control — action lifecycle stays honest.');
+ // UX-FIX-06: conversational JARVIS first; control/lifecycle secondary under details.
+ pageHeader(root,'JARVIS','Konverzácia s evidenciou · nič sa nevykoná bez politiky.');
  const pageQuery=currentNavQuery();
- const wrap=el('div',undefined,'jarvis-workspace');
- const tabs=el('div',undefined,'ds-tabs tab-row');
- const panes={assistant:el('div'),control:el('div'),lifecycle:el('div')};
- let tab=['control','lifecycle'].includes(pageQuery.tab)?pageQuery.tab:'assistant';
- function show(next){
-  tab=next;navQuery={...navQuery,tab:next};
-  for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
-  for(const [k,p] of Object.entries(panes))p.hidden=k!==tab;
+ const wrap=el('div',undefined,'jarvis-workspace pic-jarvis');
+ const suggest=el('div',undefined,'pic-suggest');
+ for(const [label,q] of [
+  ['Čo sa stalo v noci?','What happened overnight?'],
+  ['Čo je critical?','What is currently broken?'],
+  ['Stav WAN','WAN health evidence']
+ ]){
+  suggest.append(button(label,()=>navigate('jarvis',{q}),'chip'));
  }
- for(const [id,label] of [['assistant','Assistant'],['control','AI control'],['lifecycle','Action states']]){
-  const b=button(label,()=>show(id));b.dataset.tab=id;tabs.append(b);
- }
- wrap.append(tabs,panes.assistant,panes.control,panes.lifecycle);
+ wrap.append(suggest);
+ const chatHost=el('div',undefined,'pic-chat-host');
+ wrap.append(chatHost);
  root.append(wrap);
- const briefCardEl=card('Daily infrastructure briefing','JI /daily-briefing (≠ UX-19 /homepage-incident-brief) — evidence-bound only.');
- briefCardEl.append(skeletonBlock(2));
- panes.assistant.append(briefCardEl);
- try{
-  const [daily,homeBrief,incidents,wan,ready,resolver]=await Promise.all([
-   request('/daily-briefing').catch(()=>null),
-   request('/homepage-incident-brief').catch(()=>null),
-   request('/incidents').catch(()=>null),
-   request('/wan-health').catch(()=>null),
-   request('/ready').catch(()=>null),
-   request('/resolver').catch(()=>null)
-  ]);
-  if(daily&&daily.ok!==false&&(daily.answer||daily.headline_sk||daily.structured)){
-   const overnight=daily.structured?.overnight||{};
-   const body=daily.answer||daily.detail_sk||(`Unresolved: ${overnight.unresolved_count??'—'} · Overnight: ${overnight.incident_count??'—'} · Repairs: ${overnight.completed_repair_count??'—'}`);
-   briefCardEl.replaceChildren(
-    el('p',daily.headline_sk||daily.question||'What happened overnight?','metric'),
-    el('p',body),
-    el('p','Source: JI /daily-briefing · '+(daily.ji_contract||'ux19_ji_shared_v1')+' · invented_data='+String(!!daily.invented_data),'muted'),
-    statusBadge('authority '+(daily.authority||'none'),'unknown')
-   );
-  }else if(homeBrief?.briefing){
-   briefCardEl.replaceChildren(
-    el('p',homeBrief.briefing.headline_sk||'What happened overnight?','metric'),
-    el('p',homeBrief.briefing.detail_sk||''),
-    el('p','Source: UX-19 /homepage-incident-brief (fallback; distinct from JI daily briefing).','muted'),
-    statusBadge('authority '+(homeBrief.authority||'none'),'unknown')
-   );
-  }else{
-   const lines=[];
-   if(Array.isArray(incidents))lines.push(`Incidents reported: ${incidents.length}`);
-   else lines.push('Incidents: unavailable');
-   const probes=wan?.probes;
-   if(Array.isArray(probes))lines.push(`WAN probes observed: ${probes.length}`);
-   else lines.push('WAN: unavailable');
-   if(ready)lines.push(`Control plane ready: ${ready.ready===true?'yes':ready.ready===false?'no':'not reported'} · version ${ready.agent_version||ready.version||'unknown'}`);
-   else lines.push('Control plane: unavailable');
-   if(resolver?.settings?.emergency_stop===true)lines.push('Emergency Stop is ON.');
-   briefCardEl.replaceChildren(
-    el('p','What happened overnight?','metric'),
-    el('p',lines.join(' · ')),
-    el('p','Briefing APIs unavailable — fallback evidence pack only; nothing invented.','muted'),
-    statusBadge('authority none','unknown')
-   );
-  }
- }catch(e){
-  briefCardEl.replaceChildren(errorState('Briefing unavailable: '+(e.message||e)),emptyState('Daily briefing waits for enrolled evidence.'));
+ // Seed from nav query for Ask JARVIS handoff.
+ if(pageQuery.q){
+  try{sessionStorage.setItem('jarvis.pendingPrompt',String(pageQuery.q));}catch(_e){}
  }
- await chat(panes.assistant);
- const banner=el('div',undefined,'assist-banner');
- banner.append(el('p','Assistant answers use enrolled diagnostics and safety policy. Direct arbitrary command execution is never offered.'));
- panes.assistant.prepend(banner);
- await resolverSettings(panes.control);
- await aiQualitySettings(panes.control);
- modelRegistrySettings(panes.control);
- const hybridCard=card('Hybrid AI Engine','Runtime prefers Hybrid Engine when injected; legacy transport remains fallback. GPU optional.');
+ await chat(chatHost);
+ // Mobile keyboard: keep composer above bottom nav via CSS .pic-jarvis .composer
+ const controls=el('details',undefined,'pic-tech-details');
+ controls.append(el('summary','AI control & lifecycle'));
+ const controlPane=el('div');const lifePane=el('div');
+ controls.append(controlPane,lifePane);
+ wrap.append(controls);
+ await resolverSettings(controlPane);
+ await aiQualitySettings(controlPane);
+ modelRegistrySettings(controlPane);
+ const hybridCard=card('Hybrid AI','Odporúčania nikdy neautorizujú mutácie.');
  hybridCard.append(skeletonBlock(1));
- panes.control.append(hybridCard);
+ controlPane.append(hybridCard);
  try{
   const hybrid=await request('/hybrid-ai');
   const mode=hybrid?.selection?.mode||hybrid?.mode||'not reported';
-  const backends=Array.isArray(hybrid?.selection?.backends)?hybrid.selection.backends.join(', '):(hybrid?.selection?.provider||'not reported');
-  const gpu=hybrid?.selection?.gpu_available;
-  const gpuLabel=gpu===true?'observed':gpu===false?'absent':'unknown';
-  const bypass=hybrid?.safety?.execution_bypass===true||hybrid?.safety?.recommendations_authorize_mutation===true;
   hybridCard.replaceChildren(
    statusBadge('Mode '+mode,mode&&mode!=='not reported'?'running':'unknown'),
-   statusBadge('Backends '+backends,'running'),
-   statusBadge('GPU '+gpuLabel,gpu===true?'healthy':gpu===false?'warning':'unknown'),
-   statusBadge(bypass?'Unsafe bypass claimed':'No execution bypass',bypass?'failed':'healthy'),
-   el('p','Cloud-only-without-GPU stays supported. Recommendations never authorize mutations.','muted')
+   el('p','Cloud-only-without-GPU podporované.','muted')
   );
  }catch(e){
-  hybridCard.replaceChildren(errorState('Hybrid AI status unavailable: '+(e.message||e)),el('p','Engine status waits for enrolled /hybrid-ai — not fabricated.','muted'));
+  hybridCard.replaceChildren(el('p','Hybrid AI nedostupné — nič nevymýšľam.','warning'));
  }
- const spend=card('Budgets & cloud spend');
- spend.append(button('Open AI budgets',()=>navigate('budget'),'primary'),button('Knowledge memory',()=>navigate('knowledge')));
- panes.control.append(spend);
- const life=card('AI action lifecycle','States are labels for operator review — they are not invented completion claims.');
+ const life=card('AI action lifecycle','Stavy sú operátorské labely — nie vymyslené dokončenia.');
  const row=el('div',undefined,'chip-row');
  for(const state of AI_ACTION_STATES)row.append(statusBadge(state.replace(/_/g,' '),state==='failed'?'failed':(state==='verified'?'resolved':'running')));
- life.append(row,el('p','recommendation → planned → approved → executed → verified | failed → rolled_back','muted'));
- panes.lifecycle.append(life);
- try{
-  const data=await request('/resolver');
-  const active=card('Current control plane');
-  active.append(
-   statusBadge('AI mode: '+(data.settings?.ai_mode||'not reported'),data.settings?.ai_mode?'running':'unknown'),
-   statusBadge('Auto: '+(data.settings?.auto_mode||'not reported'),data.settings?.auto_mode||'unknown'),
-   statusBadge(data.settings?.emergency_stop?'Emergency Stop ON':'Emergency Stop off',data.settings?.emergency_stop?'failed':'healthy')
-  );
-  panes.lifecycle.append(active);
-  if(Array.isArray(data.runbooks)&&data.runbooks.length){
-   panes.lifecycle.append(dataTable(
-    [{key:'id',label:'Runbook'},{key:'execution_status',label:'Status',render:r=>statusBadge(r.execution_status||'unknown',r.execution_status)},{key:'rollback',label:'Rollback',render:r=>r.rollback_tested?'tested':'not tested'}],
-    data.runbooks
-   ));
-  }else panes.lifecycle.append(emptyState('No runbook execution records from the backend.'));
- }catch(e){panes.lifecycle.append(errorState('Resolver state unavailable: '+(e.message||e)));}
- show(tab);
+ life.append(row);lifePane.append(life);
 }
 aiPage=async function aiPage(root){await jarvisControlPage(root);};
 automationPage=async function automationPage(root){
@@ -2449,30 +2464,29 @@ async function deploymentPage(root){
  root.append(action);
 }
 morePage=async function morePage(root){
- head(root,'More','Secondary workspaces and advanced tools.');
- const primary=el('div',undefined,'widget-grid');
- for(const [title,desc,page] of [
-  ['Automations','Resolving modes, emergency stop','automations'],
-  ['Integrations','Credential wizards','integrations'],
-  ['Deployment','Signed install & readiness','deployment'],
-  ['Settings','Preferences and safety','settings'],
-  ['Approvals','Change request inbox','approvals'],
-  ['Knowledge','Verified remediations','knowledge'],
-  ['Budget','AI spend controls','budget']
- ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));primary.append(c);}
+ pageHeader(root,'Viac','Sekundárne pracovné priestory — nie druhý dashboard.');
+ const search=el('input');search.type='search';search.placeholder='Hľadať…';search.setAttribute('aria-label','Hľadať');
+ search.className='pic-more-search';
+ root.append(search);
+ search.addEventListener('focus',()=>document.getElementById('global-search')?.focus());
+ const primary=el('div',undefined,'widget-grid pic-more-grid');
+ for(const [page,title] of PIC_MORE_LINKS){
+  const c=card(title,'');
+  c.append(button('Otvoriť',()=>navigate(page),page==='automations'?'primary':'ds-btn'));
+  primary.append(c);
+ }
  root.append(primary);
- const adv=el('div',undefined,'widget-grid');
- for(const [title,desc,page] of [
-  ['Internet','Multi-WAN evidence','internet'],['DNS','DNS redundancy','dns'],
-  ['Advanced Diagnostics','Deterministic runbooks','diagnostics'],['Packet Path','Path reconstruction','packetpath'],
-  ['DNS Resolution','Technitium chain','dnsresolve'],['Simulation Lab','Sandbox failures','simulation'],
-  ['Incident Replay','Evidence replay','replay'],['Operational Memory','Strategy memory','opmemory'],
-  ['Offline Emergency','Cloud-independent mode','offline'],['Control Watchdog','Control-plane watchdog','watchdog'],
-  ['Recovery Package','Encrypted recovery package','recpackage'],['Infra Profiles','Operational profiles','profiles'],
-  ['Maintenance Prep','Pre-maintenance readiness','maintprep'],['Platform Health','Self-diagnostics','plathealth'],
-  ['Production Readiness','Feature readiness registry','readiness']
- ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page)));adv.append(c);}
- root.append(el('h2','Advanced'),adv);
+ const adv=el('details',undefined,'pic-advanced');
+ adv.append(el('summary','Pokročilé nástroje'));
+ const advGrid=el('div',undefined,'widget-grid');
+ for(const [title,page] of [
+  ['Internet / WAN','internet'],['DNS','dns'],['Diagnostika','diagnostics'],['Packet Path','packetpath'],
+  ['DNS Resolution','dnsresolve'],['Simulácia','simulation'],['Replay incidentov','replay'],
+  ['Operačná pamäť','opmemory'],['Offline emergency','offline'],['Watchdog','watchdog'],
+  ['Recovery package','recpackage'],['Profily','profiles'],['Údržba','maintprep'],
+  ['Platform health','plathealth'],['Production readiness','readiness'],['Knowledge','knowledge']
+ ]){const c=card(title,'');c.append(button('Otvoriť',()=>navigate(page),'ds-btn sm'));advGrid.append(c);}
+ adv.append(advGrid);root.append(adv);
 }
 resolverSettingsPage=async function resolverSettingsPage(root){
  pageHeader(root,'Settings','Secondary categories for preferences, safety, and deployment.');
@@ -2676,26 +2690,53 @@ const LEGACY_NAV_ALIASES=[['integrations','Integrations']];
     const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;b.dataset.bound='1';b.title=title;nav.append(b);
    }
   }
-  // Preserve Integrations without duplicating Command Center routes (R8).
-  nav.append(el('div','Also available','nav-section'));
-  for(const [id,title] of LEGACY_NAV_ALIASES){
-   const b=button(title,()=>navigate(id),'nav-button');
-   b.dataset.navAlias=id;b.dataset.bound='1';b.title=title;nav.append(b);
-  }
+  // UX-FIX-01: Integrations / secondary routes live under Viac — not a second chrome dump.
  }
 
  const bottom=document.getElementById('bottom-nav');
  if(bottom){
-  bottom.classList.add('scrollable');
+  bottom.classList.remove('scrollable');
+  bottom.classList.add('pic-bottom-nav');
   bottom.replaceChildren();
+  const icons={home:'⌂',infrastructure:'◎',jarvis:'✦',incidents:'⚡',more:'⚙'};
   for(const [id,title] of MOBILE_NAV){
-   const b=button(title,()=>navigate(id),'tab-button');b.dataset.page=id;b.dataset.bound='1';
+   const b=button('',()=>navigate(id),'tab-button');b.dataset.page=id;b.dataset.bound='1';
+   b.setAttribute('aria-label',title);
+   b.append(el('span',icons[id]||'·','ic'),el('span',title,'lb'));
    const badgeEl=el('span','','nav-badge');badgeEl.id='badge-'+id;badgeEl.hidden=true;b.append(badgeEl);
    bottom.append(b);
   }
  }
  // wireChrome binds [data-page] once via dataset.bound — aliases use explicit listeners.
  wireChrome();
+})();
+(function activatePicShell(){
+ // UX-FIX-01/02/04/08 — replace legacy chrome stacking; PIC shell is the product.
+ if(window.__jarvisPicShell)return;
+ window.__jarvisPicShell=true;
+ document.body.classList.add('pic-shell');
+ document.documentElement.dataset.accent='sky';
+ try{
+  if(!prefs.accent||prefs.accent==='teal')prefs.accent='sky';
+  if(!prefs.theme||prefs.theme==='system')prefs.theme='dark';
+  if(!prefs.lang)prefs.lang='sk';
+  applyPrefs();
+ }catch(_e){}
+ const brand=document.querySelector('.sidebar .brand');
+ if(brand){brand.innerHTML='JAR<span>VIS</span>';brand.insertAdjacentHTML('afterend','<p class="pic-sidebar-sub">Personal Intelligence Center</p>');}
+ const strip=document.getElementById('status-strip');
+ if(strip){strip.hidden=true;strip.setAttribute('aria-hidden','true');}
+ const prevStrip=typeof updateStatusStrip==='function'?updateStatusStrip:null;
+ updateStatusStrip=async function(){
+  const s=document.getElementById('status-strip');
+  if(s){s.hidden=true;s.replaceChildren();}
+  // Keep health chip refreshed for accessibility, but chip is CSS-hidden in pic-shell.
+  try{await refreshHealthChip();}catch(_e){}
+ };
+ const stop=document.getElementById('stop-button');
+ if(stop){stop.title='Emergency Stop (Automatiky)';stop.setAttribute('aria-label','Emergency Stop');}
+ const title=document.querySelector('title');
+ if(title)title.textContent='JARVIS · Personal Intelligence Center';
 })();
 function closeMobileMenu(){
  document.body.dataset.menu='closed';

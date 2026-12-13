@@ -12,23 +12,22 @@ MODULES_JS = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="ut
 
 class CommandCenterV238Tests(unittest.TestCase):
     def test_command_center_sections_present(self):
-        # Phase C lock: Domov / Infra / JARVIS / Opravy / Viac (+ desktop secondary).
+        # UX-FIX-01: primary PIC nav + secondary under Viac (PIC_MORE_LINKS).
+        for label in ("Domov", "Opravy", "Infra", "JARVIS", "Viac"):
+            self.assertIn(label, MODULES_JS)
+            self.assertIn(label, UI)
         for label in (
-            "Domov",
-            "Opravy",
-            "Infra",
-            "JARVIS",
-            "Viac",
-            "Topology",
+            "Topológia",
             "Automatic Recovery",
             "Monitoring",
             "Smart Home",
             "Network",
             "Deployment",
             "Settings",
+            "PIC_MORE_LINKS",
+            "pic-shell",
         ):
             self.assertIn(label, MODULES_JS)
-            self.assertIn(label, UI)
         # Static contract aliases retained for palette / legacy strings.
         for label in ("Overview", "Incidents", "AI Assistant", "Infrastructure"):
             self.assertTrue(label in MODULES_JS or label in UI, label)

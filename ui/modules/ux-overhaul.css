@@ -305,3 +305,67 @@ button.linkish{background:none;border:0;color:#93c5fd;padding:0;cursor:pointer;f
   .pic-ask{bottom:calc(56px + env(safe-area-inset-bottom,0px))}
   .pic-metrics{gap:6px}
 }
+
+/* —— UX-FIX-01…04 / 08 — PIC shell replaces legacy dashboard chrome —— */
+html[data-theme=dark],html:not([data-theme]),html[data-theme=system]{
+  --bg:#0b0e14;--bg2:#0f141d;--surface:#121722;--raised:#161c28;--text:#eef2f8;--muted:#8b97ab;
+  --line:#243044;--accent:#3b82f6;--accent-2:#60a5fa;--primary:#2563eb;
+  --good:#22c55e;--warn:#f59e0b;--bad:#ef4444;
+}
+html[data-theme=dark][data-accent=sky],html[data-accent=sky]{--accent:#3b82f6;--primary:#2563eb}
+body.pic-shell{
+  font-family:"Source Sans 3",ui-sans-serif,system-ui,sans-serif;
+  padding-bottom:calc(var(--nav-h) + var(--safe-b));
+  background:radial-gradient(900px 420px at 50% -10%,rgba(59,130,246,.10),transparent 55%),var(--bg);
+}
+body.pic-shell #status-strip,
+body.pic-shell #cmd-open,
+body.pic-shell #health-chip,
+body.pic-shell #breadcrumb{display:none!important}
+body.pic-shell #stop-button{display:none}
+body.pic-shell .sidebar footer{display:none}
+body.pic-shell .pic-sidebar-sub{margin:-12px 10px 18px;color:var(--muted);font-size:.72rem}
+body.pic-shell .nav-collapse{display:none}
+body.pic-shell main{max-width:720px;padding:16px 16px 96px}
+body.pic-shell .page-head .ds-btn.sm{display:none} /* hide Refresh on primary pages */
+body.pic-shell .pic-tech-details{margin:8px 0 12px;border:1px solid var(--line);border-radius:14px;padding:8px 12px;background:var(--raised)}
+body.pic-shell .pic-tech-details>summary{cursor:pointer;color:var(--muted);font-weight:600;font-size:.85rem}
+body.pic-shell .pic-topology-host{max-height:min(52vh,420px);overflow:auto}
+body.pic-shell .topology-canvas{max-height:min(52vh,420px)}
+body.pic-shell .pic-synth-banner{
+  background:#152018;color:#b7e0c4;text-align:center;font-size:11px;letter-spacing:.05em;
+  text-transform:uppercase;padding:7px 12px;border-radius:10px;margin:0 0 12px;border:1px solid #243a2c
+}
+body.pic-shell .pic-synth-badge{
+  display:inline-block;background:#fff;color:#111;font-size:10px;font-weight:700;
+  letter-spacing:.04em;text-transform:uppercase;padding:3px 7px;border-radius:6px;margin-left:8px
+}
+body.pic-shell .pic-bottom-nav .tab-button{gap:2px}
+body.pic-shell .pic-bottom-nav .ic{font-size:16px;line-height:1}
+body.pic-shell .pic-bottom-nav .lb{font-size:11px}
+body.pic-shell .pic-bottom-nav .tab-button[aria-current=page]{color:#3b82f6;font-weight:700}
+body.pic-shell .pic-jarvis{display:grid;gap:10px}
+body.pic-shell .pic-suggest{display:flex;flex-wrap:wrap;gap:8px}
+body.pic-shell .pic-chat-host .messages{max-height:min(48vh,420px)}
+body.pic-shell .pic-chat-host .composer{
+  position:sticky;bottom:calc(var(--nav-h) + var(--safe-b) + 8px);background:var(--surface);
+  padding:10px;border:1px solid var(--line);border-radius:16px;z-index:20
+}
+body.pic-shell .pic-more-search{margin-bottom:12px}
+@media(max-width:900px){
+  body.pic-shell .menu-toggle{display:none!important}
+  body.pic-shell .topbar .search-wrap{display:none}
+  body.pic-shell .topbar{gap:8px;justify-content:flex-end}
+  body.pic-shell .bottom-nav{display:grid!important}
+  body.pic-shell .sidebar{display:none!important}
+  body.pic-shell[data-menu=open] .sidebar{display:none!important}
+}
+@media(min-width:901px){
+  body.pic-shell{padding-bottom:0}
+  body.pic-shell .bottom-nav{display:none!important}
+  body.pic-shell .shell{grid-template-columns:220px minmax(0,1fr)}
+  body.pic-shell .topbar .search-wrap{max-width:360px}
+}
+html[data-theme=light] body.pic-shell{
+  --bg:#f3f6fb;--bg2:#e8eef8;--surface:#fff;--raised:#eef3fb;--text:#0f1b2d;--muted:#5b6b86;--line:#c9d6ea;
+}
