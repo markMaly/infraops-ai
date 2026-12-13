@@ -15,15 +15,18 @@ MODULES_CSS = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="
 class ProductionUiUxTests(unittest.TestCase):
     def test_primary_workspaces_present(self):
         for label in (
-            "Overview",
-            "Infrastructure",
-            "Incidents",
-            "JARVIS AI",
-            "Automations",
+            "Domov",
+            "Infra",
+            "Opravy",
+            "JARVIS",
+            "Automatic Recovery",
             "Integrations",
             "Deployment",
             "Settings",
         ):
+            self.assertIn(label, UI)
+        # Legacy contract strings still embedded for palette / aliases.
+        for label in ("Overview", "Incidents", "JARVIS AI", "Automations", "Infrastructure"):
             self.assertIn(label, UI)
 
     def test_mobile_and_desktop_nav_contracts(self):

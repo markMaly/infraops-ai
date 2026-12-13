@@ -243,6 +243,40 @@ FIXTURES = {
         "claim_kinds": ["confirmed", "hypothesis", "unknown"],
         "never": ["smart_home_actuation_without_policy"],
     },
+    "/homepage-incident-brief": {
+        "banner": {"tone": "critical", "headline_sk": "Kritický incident aktívny", "detail_sk": "1 kritických · Agent reachable; infrastructure unhealthy."},
+        "briefing": {"headline_sk": "Aktívne incidenty v Incident Center.", "detail_sk": "WANLatencyHigh · Grafana firing. Remediácia oddelená.", "evidence": "active_incidents"},
+        "summary": {"active": 1, "in_resolution": 1, "resolved_today": 0},
+        "grafana_health": {"status": "ok", "note_sk": "Grafana platform health ≠ infrastructure health.", "infra_implication": "unknown_not_healthy"},
+        "authority": "none",
+        "invented_data": False,
+    },
+    "/incident-center": {
+        "ok": True,
+        "summary": {"active": 1, "in_resolution": 1, "resolved_today": 0, "labels_sk": {"active": "Aktívne", "in_resolution": "V riešení", "resolved_today": "Vyriešené dnes"}},
+        "active_incidents": [{
+            "id": "inc-1", "title": "WANLatencyHigh", "severity": "critical", "alert_state": "firing",
+            "remediation_state": "in_resolution", "site": "Bernolákovo",
+            "jarvis_activity": {"mode": "diagnosing", "detail_sk": "Planning multi-WAN fail-over verification.", "progress": 0.4, "steps_label": "Diagnostika · 2/5 krokov"},
+            "visibility_tags": ["firing"], "safe_labels": {"alertname": "WANLatencyHigh"},
+            "independently_verified": False
+        }],
+        "recently_resolved": [],
+        "invented_data": False,
+        "authority": "none",
+    },
+    "/grafana-incident-health": {
+        "status": "ok", "last_sync_status": "ok", "pending_batches": 0, "discrepancies": 0,
+        "note_sk": "Grafana dostupný — nie je to stav infraštruktúry.",
+        "infra_implication": "unknown_not_healthy", "authority": "none", "invented_data": False
+    },
+    "/incident-analytics": {
+        "status": "insufficient_evidence", "mttr_seconds": None, "mttd_seconds": None,
+        "mttr": {"status": "insufficient_evidence"}, "mttd": {"status": "insufficient_evidence"},
+        "counts": {"firing": 1, "independently_verified": 0, "grafana_resolved_without_repair": 0},
+        "note_sk": "Nedostatok vzoriek pre MTTD/MTTR.", "authority": "none", "invented_data": False
+    },
+
     "/digital-twin-brief": {
         "ok": True,
         "claims": [
@@ -307,8 +341,11 @@ FIXTURES = {
         "ok": True,
         "feature": "JI-14",
         "consumer": "homepage",
+        "question": "What happened overnight?",
+        "headline_sk": "Overnight briefing (SIMULATED fixture)",
+        "answer": "Unresolved problems (open): 1\nCompleted repairs in window: 0\nSIMULATED — not live.",
         "structured": {
-            "overnight": {"incident_count": 0, "unresolved_count": 0, "completed_repair_count": 0},
+            "overnight": {"incident_count": 1, "unresolved_count": 1, "completed_repair_count": 0},
             "wan": {"active_wan": None, "overwrites_multiwan_v10": False},
             "evidence": {"pack_count": 0, "contract": "ux19_ji_shared_v1", "parallel_db": False},
         },

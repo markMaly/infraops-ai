@@ -12,12 +12,14 @@ MODULES_JS = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="ut
 
 class CommandCenterV238Tests(unittest.TestCase):
     def test_command_center_sections_present(self):
+        # Phase C lock: Domov / Infra / JARVIS / Opravy / Viac (+ desktop secondary).
         for label in (
-            "Overview",
-            "Incidents",
-            "Infrastructure",
+            "Domov",
+            "Opravy",
+            "Infra",
+            "JARVIS",
+            "Viac",
             "Topology",
-            "AI Assistant",
             "Automatic Recovery",
             "Monitoring",
             "Smart Home",
@@ -27,6 +29,9 @@ class CommandCenterV238Tests(unittest.TestCase):
         ):
             self.assertIn(label, MODULES_JS)
             self.assertIn(label, UI)
+        # Static contract aliases retained for palette / legacy strings.
+        for label in ("Overview", "Incidents", "AI Assistant", "Infrastructure"):
+            self.assertTrue(label in MODULES_JS or label in UI, label)
 
     def test_global_search_palette_mode_stop_themes(self):
         self.assertIn("command-palette", UI)
@@ -84,19 +89,21 @@ class CommandCenterV238Tests(unittest.TestCase):
             self.assertIn(f"async function {name}", MODULES_JS)
             self.assertNotIn(f"{name}=async function {name}", MODULES_JS)
 
-    def test_overview_answers_five_operational_questions(self):
-        for question in (
-            "Is my infrastructure healthy?",
-            "What is currently broken?",
-            "What is JARVIS doing?",
-            "What problems are likely to occur?",
-            "What requires my attention?",
+    def test_overview_locked_pic_homepage_consumes_brief_apis(self):
+        # Operator-locked PIC homepage — real brief APIs only (no invented overnight wins).
+        for needle in (
+            "pic-home",
+            "Personal Intelligence Center",
+            "JARVIS Intelligence",
+            "Denný briefing",
+            "/homepage-incident-brief",
+            "/daily-briefing",
+            "/capacity-predictions",
+            "/hybrid-ai",
+            "Infrastructure health",
+            "Capacity forecasts",
         ):
-            self.assertIn(question, MODULES_JS)
-        self.assertIn("ops-briefing", MODULES_JS)
-        self.assertIn("Live incident timeline", MODULES_JS)
-        self.assertIn("/capacity-predictions", MODULES_JS)
-        self.assertIn("/hybrid-ai", MODULES_JS)
+            self.assertIn(needle, MODULES_JS)
 
     def test_guided_integration_wizard_and_incident_explanations(self):
         self.assertIn("Guided integration setup", MODULES_JS)

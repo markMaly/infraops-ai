@@ -70,12 +70,13 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_01_overview_and_sidebar_workspaces(self):
         self._goto("home")
-        expect(self.page.locator("#navigation")).to_contain_text("Overview")
+        # Phase C lock: Domov primary + Domov/Infra/JARVIS/Opravy/Viac (+ desktop secondary).
+        expect(self.page.locator("#navigation")).to_contain_text("Domov")
         for label in (
-            "Infrastructure",
-            "Incidents",
-            # Nav labels after UX acceptance rename (pages still use JARVIS AI / Automations titles).
-            "AI Assistant",
+            "Infra",
+            "Opravy",
+            "JARVIS",
+            "Viac",
             "Automatic Recovery",
             "Integrations",
             "Deployment",
@@ -86,9 +87,10 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         # must NOT claim Operational — agent reachability ≠ infrastructure health.
         expect(self.page.locator("#main")).to_contain_text("infrastructure unhealthy")
         expect(self.page.locator("#main")).to_contain_text("Infrastructure health")
-        # R4: capacity forecasts surface status/freshness honestly on Overview.
+        # R4: capacity forecasts surface status/freshness honestly on Overview/PIC home.
         expect(self.page.locator("#main")).to_contain_text("Capacity forecasts")
         expect(self.page.locator("#main")).to_contain_text("QNAP volume growth")
+        expect(self.page.locator("#main")).to_contain_text("Personal Intelligence Center")
         self._shot("desktop-overview")
 
     def test_02_find_device_in_infrastructure(self):
