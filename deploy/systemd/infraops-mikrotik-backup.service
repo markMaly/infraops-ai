@@ -1,0 +1,19 @@
+[Unit]
+Description=InfraOps MikroTik scheduled configuration export
+Documentation=docs/mikrotik-daily-backup.md
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/opt/infraops-auto/scripts/mikrotik_daily_backup.py
+ConditionPathExists=/opt/infraops-auto/scripts/run_mikrotik_daily_backup.sh
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Environment=INFRAOPS_MIKROTIK_BACKUP_CONTAINER=infraops-ai-agent-1
+Environment=INFRAOPS_MIKROTIK_BACKUP_SCRIPT=/opt/infraops-auto/scripts/mikrotik_daily_backup.py
+EnvironmentFile=-/etc/infraops/mikrotik-backup.env
+ExecStart=/bin/bash /opt/infraops-auto/scripts/run_mikrotik_daily_backup.sh
+TimeoutStartSec=10min
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -31,6 +31,8 @@ UNITS = (
     "infraops-auto-deploy.timer",
     "infraops-independent-watchdog.service",
     "infraops-sqlite-backup.timer",
+    "infraops-mikrotik-backup.timer",
+    "infraops-backup-v27.service",
     "infraops-device-helpers.timer",
     "infraops-executor-v24.service",
     "infraops-executor.service",
