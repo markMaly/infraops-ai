@@ -11,12 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class V2381LiveInventorySimulation(unittest.TestCase):
     def test_mock_stack_collects_and_fresh_sync(self):
+        from hermetic_openai_secret import ensure_hermetic_openai_secret
         from scripts.v2381_mock_integrations import (
             run_live_inventory_collection,
             start_mock_stack,
             stop_mock_stack,
         )
 
+        ensure_hermetic_openai_secret()
         runtime = Path(
             __import__("os").environ.get("INFRAOPS_V2381_RUNTIME_DIR")
             or (ROOT / "build" / "v2381-runtime")

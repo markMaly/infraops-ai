@@ -94,6 +94,52 @@ def _chown(path: Path, uid: int, gid: int) -> None:
         )
 
 
+def _chmod(path: Path, mode: int) -> None:
+    """chmod with sudo fallback (needed after chown to non-runner UIDs)."""
+    try:
+        os.chmod(path, mode)
+    except PermissionError:
+        subprocess.run(
+            ["sudo", "chmod", f"{mode:o}", str(path)],
+            check=True,
+            capture_output=True,
+        )
+
+
+def _chown_tree(path: Path, uid: int, gid: int) -> None:
+    for root, dirnames, filenames in os.walk(path, topdown=False):
+        for name in filenames + dirnames:
+            _chown(Path(root) / name, uid, gid)
+    _chown(path, uid, gid)
+
+
+def _cleanup_fixture_tree(path: Path) -> dict:
+    """Privileged cleanup so chowned fixture trees do not break harness exit."""
+    detail: dict = {"path": str(path), "ok": True, "error": None}
+    if not path.exists():
+        return detail
+    try:
+        # Prefer sudo rm so UID 10001 / root-owned trees are removable by runner.
+        proc = subprocess.run(
+            ["sudo", "rm", "-rf", str(path)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 and path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            detail["ok"] = False
+            detail["error"] = (proc.stderr or proc.stdout or "cleanup_incomplete").strip()[:500]
+    except Exception as exc:  # noqa: BLE001 — always report; never hide evidence write
+        detail["ok"] = False
+        detail["error"] = f"{type(exc).__name__}:{exc}"
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+        except Exception:
+            pass
+    return detail
+
+
 def _seed_db(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -191,20 +237,19 @@ def _make_jwt_and_jwks(*, team: str, aud: str) -> tuple[dict, str, str]:
 
 
 def _prepare_dirs(tmp_path: Path) -> dict[str, Path]:
-    """FIX-112: separate data dirs for configured vs misconfigured CF instances."""
+    """FIX-112/122: separate data dirs; chmod while runner-owned, chown after writes.
+
+    Keeps NUC security profile (750 trees, no 0777). Caller writes files then
+    calls ``finalize_fixture_ownership``.
+    """
     data_ok = tmp_path / "data-ok"
     data_mis = tmp_path / "data-miscfg"
     sock_dir = tmp_path / "sock"
     secret_dir = tmp_path / "secrets"
     jwks_dir = tmp_path / "jwks"
     for d in (data_ok, data_mis, sock_dir, secret_dir, jwks_dir):
-        d.mkdir(mode=0o750)
-    for d in (data_ok, data_mis, secret_dir, jwks_dir):
-        _chown(d, AGENT_UID, AGENT_GID)
-        os.chmod(d, 0o750)
-    # Root-owned sock dir (NUC model); agent gets ACL from executor bind.
-    os.chmod(sock_dir, 0o750)
-    _chown(sock_dir, 0, 0)
+        d.mkdir(parents=True, exist_ok=True)
+        _chmod(d, 0o750)
     return {
         "data_ok": data_ok,
         "data_mis": data_mis,
@@ -212,6 +257,16 @@ def _prepare_dirs(tmp_path: Path) -> dict[str, Path]:
         "secrets": secret_dir,
         "jwks": jwks_dir,
     }
+
+
+def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
+    """Apply agent/root ownership after fixture files are written (FIX-122)."""
+    for key in ("data_ok", "data_mis", "secrets", "jwks"):
+        _chown_tree(dirs[key], AGENT_UID, AGENT_GID)
+        _chmod(dirs[key], 0o750)
+    # Root-owned sock dir (NUC model); agent gets ACL from executor bind.
+    _chmod(dirs["sock"], 0o750)
+    _chown_tree(dirs["sock"], 0, 0)
 
 
 def _prometheus_schema_ok(body: str) -> bool:
@@ -335,49 +390,56 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(ROOT))
     from scripts import v2381_package_remount as remount
 
-    with tempfile.TemporaryDirectory(prefix="v2381-prod-e2e-") as tmp:
-        tmp_path = Path(tmp)
-        dirs = _prepare_dirs(tmp_path)
-        db_ok = dirs["data_ok"] / "history.db"
-        db_mis = dirs["data_mis"] / "history.db"
-        _seed_db(db_ok)
-        _seed_db(db_mis)
-        (dirs["secrets"] / "openai").write_text("ci-fixture\n", encoding="utf-8")
-        os.chmod(dirs["secrets"] / "openai", 0o600)
-        _chown(dirs["secrets"] / "openai", AGENT_UID, AGENT_GID)
+    # FIX-122: mkdtemp + privileged cleanup (TemporaryDirectory fails on chowned trees).
+    tmp_path = Path(tempfile.mkdtemp(prefix="v2381-prod-e2e-"))
+    report["checks"]["fixture_root"] = str(tmp_path)
+    try:
+        try:
+            dirs = _prepare_dirs(tmp_path)
+            db_ok = dirs["data_ok"] / "history.db"
+            db_mis = dirs["data_mis"] / "history.db"
+            _seed_db(db_ok)
+            _seed_db(db_mis)
+            secret_path = dirs["secrets"] / "openai"
+            secret_path.write_text("ci-fixture\n", encoding="utf-8")
+            _chmod(secret_path, 0o600)
 
-        # Filesystem E-Stop marker (canonical path) — must exist before executor start.
-        stop_host = dirs["sock"] / "emergency-stop"
-        stop_host.write_text("engaged\n", encoding="utf-8")
-        os.chmod(stop_host, 0o644)
-        _chown(stop_host, 0, 0)
+            # Filesystem E-Stop marker (canonical path) — must exist before executor start.
+            stop_host = dirs["sock"] / "emergency-stop"
+            stop_host.write_text("engaged\n", encoding="utf-8")
+            _chmod(stop_host, 0o644)
 
-        team, aud = "v2381-e2e", "aud-v2381-e2e"
-        jwks_doc, valid_token, _kid = _make_jwt_and_jwks(team=team, aud=aud)
-        jwks_path = dirs["jwks"] / "certs.json"
-        jwks_path.write_text(json.dumps(jwks_doc) + "\n", encoding="utf-8")
-        os.chmod(jwks_path, 0o640)
-        _chown(jwks_path, AGENT_UID, AGENT_GID)
-        invalid_token = valid_token[:-4] + "dead"
-        role_map = "operator@example.com:admin,sub:v2381-e2e:admin"
+            team, aud = "v2381-e2e", "aud-v2381-e2e"
+            jwks_doc, valid_token, _kid = _make_jwt_and_jwks(team=team, aud=aud)
+            jwks_path = dirs["jwks"] / "certs.json"
+            jwks_path.write_text(json.dumps(jwks_doc) + "\n", encoding="utf-8")
+            _chmod(jwks_path, 0o640)
+            invalid_token = valid_token[:-4] + "dead"
+            role_map = "operator@example.com:admin,sub:v2381-e2e:admin"
 
-        for label, path in (
-            ("data_ok", dirs["data_ok"]),
-            ("data_mis", dirs["data_mis"]),
-            ("sock", dirs["sock"]),
-            ("secrets", dirs["secrets"]),
-        ):
-            mode = path.stat().st_mode & 0o777
-            if mode & 0o002:
-                return _fail(f"world_writable_mount:{label}:{oct(mode)}")
-        report["checks"]["mount_perms"] = {
-            "data_ok": oct(dirs["data_ok"].stat().st_mode & 0o777),
-            "data_mis": oct(dirs["data_mis"].stat().st_mode & 0o777),
-            "sock": oct(dirs["sock"].stat().st_mode & 0o777),
-            "secrets": oct(dirs["secrets"].stat().st_mode & 0o777),
-            "isolated_databases": True,
-            "ok": True,
-        }
+            finalize_fixture_ownership(dirs)
+
+            for label, path in (
+                ("data_ok", dirs["data_ok"]),
+                ("data_mis", dirs["data_mis"]),
+                ("sock", dirs["sock"]),
+                ("secrets", dirs["secrets"]),
+            ):
+                mode = path.stat().st_mode & 0o777
+                if mode & 0o002:
+                    return _fail(f"world_writable_mount:{label}:{oct(mode)}")
+            report["checks"]["mount_perms"] = {
+                "data_ok": oct(dirs["data_ok"].stat().st_mode & 0o777),
+                "data_mis": oct(dirs["data_mis"].stat().st_mode & 0o777),
+                "sock": oct(dirs["sock"].stat().st_mode & 0o777),
+                "secrets": oct(dirs["secrets"].stat().st_mode & 0o777),
+                "isolated_databases": True,
+                "ok": True,
+            }
+        except Exception as exc:  # noqa: BLE001 — always emit evidence on fixture failure
+            report["error"] = f"fixture_setup:{type(exc).__name__}:{exc}"
+            report["checks"]["fixture_setup"] = {"ok": False, "error": str(exc)}
+            return _write(1)
 
         if not args.skip_build:
             ctx = tmp_path / "ctx"
@@ -1150,6 +1212,23 @@ print(json.dumps(info))
 
         report["error"] = None
         return _write(0)
+    finally:
+        # FIX-122: always attempt privileged cleanup; never raise out of finally.
+        cleanup = _cleanup_fixture_tree(tmp_path)
+        report.setdefault("checks", {})["fixture_cleanup"] = cleanup
+        ev = evidence_dir / "v2381-prod-container-e2e-evidence.json"
+        if ev.is_file():
+            try:
+                data = json.loads(ev.read_text(encoding="utf-8"))
+                data.setdefault("checks", {})["fixture_cleanup"] = cleanup
+                payload = json.dumps(data, indent=2) + "\n"
+                ev.write_text(payload, encoding="utf-8")
+                (evidence_dir / "v2381-prod-container-e2e-evidence.sha256").write_text(
+                    f"{hashlib.sha256(payload.encode()).hexdigest()}  {ev.name}\n",
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

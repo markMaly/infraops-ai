@@ -21,29 +21,9 @@ RUNTIME = ROOT / "build" / "v2381-runtime"
 
 
 def _ensure_secret_fixture() -> None:
-    path = Path("/run/secrets/openai")
-    if path.is_file():
-        return
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("ci-fixture\n", encoding="utf-8")
-        os.chmod(path, 0o600)
-    except PermissionError:
-        # Fall back to sudo like CI artifact jobs.
-        subprocess.run(
-            ["sudo", "mkdir", "-p", "/run/secrets"],
-            check=False,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["bash", "-lc", "echo ci-fixture | sudo tee /run/secrets/openai >/dev/null"],
-            check=True,
-        )
-        subprocess.run(
-            ["sudo", "chown", f"{os.getuid()}:{os.getgid()}", "/run/secrets/openai"],
-            check=False,
-        )
-        subprocess.run(["sudo", "chmod", "600", "/run/secrets/openai"], check=False)
+    from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+    ensure_hermetic_openai_secret()
 
 
 def _ensure_runtime():

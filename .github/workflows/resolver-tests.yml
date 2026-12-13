@@ -21,6 +21,26 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - run: pip install coverage
+      # FIX-121/125: isolated test secret — owner=runner, mode 0600; dir traversable.
+      # Do not weaken production secret policy (never world-readable).
+      - name: Prepare hermetic runtime fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          test -r /run/secrets/openai
+          python3 - <<'PY'
+          import os, stat
+          st = os.stat("/run/secrets/openai")
+          assert st.st_uid == os.getuid(), (st.st_uid, os.getuid())
+          assert stat.S_IMODE(st.st_mode) == 0o600, oct(st.st_mode)
+          assert not (st.st_mode & 0o077), "secret must not be group/world accessible"
+          open("/run/secrets/openai", "r", encoding="utf-8").read()
+          print("hermetic-openai-secret-ok")
+          PY
       # BUG-FR-034 / AUD-R2-03: Net-SNMP agent for RFC SNMPv3 USM interop (mandatory; no silent skip).
       - name: Install Net-SNMP for protocol interop
         run: |
@@ -117,7 +137,8 @@ jobs:
           set -euo pipefail
           # Fixture must be readable by the non-root unittest process (PR12-AUD-006).
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -152,7 +173,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -204,7 +226,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -253,7 +276,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -371,7 +395,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -523,7 +548,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           # NUC-like data dir: owner-only write (no 0777).
@@ -582,7 +608,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           python -B scripts/v2381_materialize_runtime.py --out build/v2381-runtime

@@ -57,6 +57,9 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
         ``package_native`` field). Docker production-container evidence is mandatory
         separately via ``scripts/v2381_prod_container_e2e.py``.
         """
+        from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+        ensure_hermetic_openai_secret()
         port = _free_port()
         with tempfile.TemporaryDirectory(prefix="v2381-e2e-") as tmp:
             tmp_path = Path(tmp)
@@ -422,17 +425,9 @@ class V2381RemountImageE2E(unittest.TestCase):
 
 class V2381DispatchIntegration(unittest.TestCase):
     def test_package_dispatch_without_env_module(self):
-        secret = Path("/run/secrets/openai")
-        if not secret.is_file():
-            subprocess.run(["sudo", "mkdir", "-p", "/run/secrets"], check=False)
-            subprocess.run(
-                ["bash", "-lc", "echo ci-fixture | sudo tee /run/secrets/openai >/dev/null"],
-                check=True,
-            )
-            subprocess.run(
-                ["sudo", "chown", f"{os.getuid()}:{os.getgid()}", "/run/secrets/openai"],
-                check=False,
-            )
+        from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+        ensure_hermetic_openai_secret()
         runtime = ROOT / "build" / "v2381-runtime"
         os.environ["INFRAOPS_V2381_RUNTIME_DIR"] = str(runtime)
         os.environ.setdefault("OPENAI_MODEL", "gpt-test")
