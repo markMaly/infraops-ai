@@ -85,8 +85,14 @@ class BugFr056GalleryHonestyHelpers(unittest.TestCase):
 
         assert_degraded_honesty("Agent reachable; infrastructure degraded.", "ok")
         assert_degraded_honesty("Application status unavailable.", "ok-unavail")
+        assert_degraded_honesty("Stav neznámy — Grafana nedostupná", "ok-sk")
         with self.assertRaisesRegex(RuntimeError, "BUG-FR-056"):
             assert_degraded_honesty("All under control Healthy", "false-green")
+        capture = (ROOT / "scripts" / "capture_ui_acceptance_gallery.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("data-hero-lede", capture)
+        self.assertIn('label != "main"', capture)
 
     def test_offline_requires_offline_url(self):
         from scripts.ui_gallery_honesty import assert_offline_static_shell

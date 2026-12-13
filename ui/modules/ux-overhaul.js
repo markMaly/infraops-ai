@@ -532,13 +532,15 @@ homePage=async function homePage(root){
   :(agentReachable
    ?(infraHealth==='healthy'?t('operational'):(infraHealth==='degraded'?'Agent reachable; infrastructure degraded.':'Agent reachable; infrastructure unhealthy.'))
    :'Application status unavailable.');
- const bannerTone=incidentBrief?.banner?.tone||(infraHealth==='healthy'?'healthy':(infraHealth==='degraded'?'warn':(infraHealth==='unhealthy'?'critical':'unknown')));
+ // BUG-FR-056: never paint Grafana "all under control" when /health is not ok.
+ const briefBannerOk=agentReachable&&agentEvidence!=='missing';
+ const bannerTone=(briefBannerOk&&incidentBrief?.banner?.tone)||(infraHealth==='healthy'?'healthy':(infraHealth==='degraded'?'warn':(infraHealth==='unhealthy'?'critical':'unknown')));
  const banner=el('section',undefined,'health-banner health-banner-'+bannerTone+' pic-health pic-block-health');
- const headline=incidentBrief?.banner?.headline_sk||(
+ const headline=(briefBannerOk&&incidentBrief?.banner?.headline_sk)||(
   infraHealth==='healthy'?t('healthHealthy'):(infraHealth==='degraded'?t('healthDegraded'):(infraHealth==='unhealthy'?t('healthCritical'):t('healthUnknown')))
  );
- // Prefer UX-19 banner detail; else honest heroLede (never /health ok → operational alone).
- const detail=incidentBrief?.banner?.detail_sk||heroLede;
+ // Prefer UX-19 banner only when the agent is reachable; else honest heroLede.
+ const detail=(briefBannerOk&&incidentBrief?.banner?.detail_sk)||heroLede;
  banner.append(el('h2',headline),el('p',detail,'pic-health-sub'));
  // Compat hook for static CI / gallery probes (hidden; PIC shell is the visible hero).
  const compatHero=el('p',heroLede,'screen-reader hero-lede-compat');
