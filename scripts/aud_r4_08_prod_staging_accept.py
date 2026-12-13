@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -31,17 +32,216 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+# FINAL-RC Exact bind (AUD-R3-04 / AUD-R4-02). Prefer live digest bind JSON when present.
 EXPECTED_IMAGE_ID = (
-    "sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d"
+    "sha256:3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc"
 )
+EVIDENCE_NAME = "aud-r4-08-prod-staging-evidence.json"
+LOG_NAME = "aud-r4-08-prod-staging-redacted.log"
 ADMIN_TOKEN = "aud-r4-08-integration-admin-token-32"
 WEBHOOK_TOKEN = "aud-r4-08-grafana-webhook-token-32xx"
 SSO_TEAM = "aud-r408-hermetic"
 SSO_AUD = "aud-r408-audience-uuid"
 
+# Ordered accept stages for AUD-R5-03 diagnostics (executed / failed / skipped counts).
+ACCEPT_STAGES = (
+    "debian_staging_preserved",
+    "load_digest_bind",
+    "checkout_sha",
+    "generate_release_agent",
+    "verify_agent_executor_shas",
+    "build_managed_image",
+    "verify_image_id",
+    "probe_image_runtime",
+    "hermetic_backup_rollback",
+    "hermetic_access_sso",
+    "start_candidate",
+    "startup_health",
+    "ui_webhook_workflows",
+    "recovery_symbols",
+    "production_failclosed",
+    "write_evidence",
+)
+
 
 def _require_ci() -> bool:
     return os.environ.get("INFRAOPS_REQUIRE_AUD_R4_08_CI") == "1"
+
+
+def _redact_log(raw: object, *, limit: int = 8000) -> str:
+    """AUD-R5-03: redact secrets/tokens and truncate for published diagnostics."""
+    if raw is None:
+        return ""
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", "replace")
+    else:
+        text = str(raw)
+    text = re.sub(
+        r"(?i)\b(authorization|bearer|token|secret|password)\b\s*[:=]\s*\S+(?:\s+\S+)?",
+        r"\1=<redacted>",
+        text,
+    )
+    text = re.sub(r"(?i)(/run/secrets/[A-Za-z0-9._/-]+)", "/run/secrets/<redacted>", text)
+    text = re.sub(
+        rf"(?i)({re.escape(ADMIN_TOKEN)}|{re.escape(WEBHOOK_TOKEN)})",
+        "<redacted-fixture-token>",
+        text,
+    )
+    text = re.sub(r"[A-Za-z0-9_-]{40,}", "<redacted-token>", text)
+    text = text.replace("\x00", "")
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
+def _git_checkout_sha() -> str:
+    try:
+        return _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=False).stdout.strip()
+    except Exception as exc:  # noqa: BLE001 — diagnostics must not raise
+        return f"unavailable:{type(exc).__name__}"
+
+
+class StageTracker:
+    """Track accept stages for AUD-R5-03 executed/failed/skipped counts."""
+
+    def __init__(self, names: tuple[str, ...] = ACCEPT_STAGES) -> None:
+        self.order = list(names)
+        self.status: dict[str, str] = {name: "pending" for name in names}
+        self.current: str | None = None
+        self.notes: dict[str, str] = {}
+
+    def begin(self, name: str) -> None:
+        if name not in self.status:
+            self.order.append(name)
+            self.status[name] = "pending"
+        self.current = name
+        self.status[name] = "running"
+
+    def ok(self, name: str | None = None, note: str = "") -> None:
+        target = name or self.current
+        if not target:
+            return
+        self.status[target] = "executed"
+        if note:
+            self.notes[target] = note
+        if self.current == target:
+            self.current = None
+
+    def fail(self, name: str | None = None, note: str = "") -> None:
+        target = name or self.current
+        if not target:
+            return
+        self.status[target] = "failed"
+        if note:
+            self.notes[target] = note
+        if self.current == target:
+            self.current = None
+
+    def skip_remaining(self, reason: str = "not_reached") -> None:
+        for name, state in list(self.status.items()):
+            if state in ("pending", "running"):
+                self.status[name] = "skipped"
+                self.notes.setdefault(name, reason)
+
+    def counts(self) -> dict[str, int]:
+        executed = sum(1 for s in self.status.values() if s == "executed")
+        failed = sum(1 for s in self.status.values() if s == "failed")
+        skipped = sum(1 for s in self.status.values() if s == "skipped")
+        return {
+            "executed": executed,
+            "failed": failed,
+            "skipped": skipped,
+            "total": len(self.status),
+        }
+
+    def as_dict(self) -> dict:
+        return {
+            "order": list(self.order),
+            "status": dict(self.status),
+            "notes": dict(self.notes),
+            "counts": self.counts(),
+        }
+
+
+def _write_evidence(evidence_dir: Path, report: dict) -> Path:
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    out = evidence_dir / EVIDENCE_NAME
+    # Never publish PASS when any stage failed or status is not PASS.
+    if report.get("status") == "PASS" and (report.get("stages") or {}).get("counts", {}).get("failed"):
+        report = dict(report)
+        report["status"] = "FAIL"
+        report["root_cause"] = report.get("root_cause") or "stage_failed_with_pass_status"
+    payload = json.dumps(report, indent=2, default=str) + "\n"
+    out.write_text(payload, encoding="utf-8")
+    log_path = evidence_dir / LOG_NAME
+    redacted = report.get("redacted_logs") or ""
+    if isinstance(redacted, dict):
+        redacted = json.dumps(redacted, indent=2, default=str)
+    log_path.write_text(_redact_log(redacted or payload), encoding="utf-8")
+    return out
+
+
+def _failure_report(
+    *,
+    evidence_dir: Path,
+    stages: StageTracker,
+    root_cause: str,
+    failed_stage: str | None = None,
+    tip_sha: str = "",
+    expected_image_id: str = "",
+    actual_image_id: str = "",
+    expected_agent_sha256: str = "",
+    actual_agent_sha256: str = "",
+    expected_executor_sha256: str = "",
+    actual_executor_sha256: str = "",
+    build_fingerprints: dict | None = None,
+    debian_staging: dict | None = None,
+    extra: dict | None = None,
+    redacted_logs: str = "",
+) -> dict:
+    if failed_stage:
+        stages.fail(failed_stage, note=root_cause)
+    elif stages.current:
+        stages.fail(note=root_cause)
+    stages.skip_remaining(reason=f"after_failure:{root_cause.split(':', 1)[0]}")
+    report = {
+        "audit": "AUD-R4-08",
+        "diagnostics_audit": "AUD-R5-03",
+        "status": "FAIL",
+        "timezone_note": "Europe/Bratislava",
+        "checkout_sha": tip_sha or _git_checkout_sha(),
+        "tip_sha": tip_sha or _git_checkout_sha(),
+        "failed_stage": failed_stage or stages.current or "unknown",
+        "root_cause": root_cause,
+        "expected_image_id": expected_image_id or EXPECTED_IMAGE_ID,
+        "actual_image_id": actual_image_id or None,
+        "accepted_image_id": actual_image_id or None,
+        "exact_digest_match": bool(actual_image_id) and actual_image_id == (expected_image_id or EXPECTED_IMAGE_ID),
+        "expected_agent_sha256": expected_agent_sha256 or None,
+        "actual_agent_sha256": actual_agent_sha256 or None,
+        "agent_sha256": actual_agent_sha256 or None,
+        "expected_executor_sha256": expected_executor_sha256 or None,
+        "actual_executor_sha256": actual_executor_sha256 or None,
+        "executor_sha256": actual_executor_sha256 or None,
+        "build_fingerprints": build_fingerprints or {},
+        "stages": stages.as_dict(),
+        "executed_count": stages.counts()["executed"],
+        "failed_count": stages.counts()["failed"],
+        "skipped_count": stages.counts()["skipped"],
+        "debian_staging": debian_staging or {"debian_staging_preserved": False},
+        "redacted_logs": _redact_log(redacted_logs or root_cause),
+        "nuc_deploy": False,
+        "production_deploy": False,
+        "live_cloudflare": False,
+        "accept_marked_successful": False,
+    }
+    if extra:
+        report.update(extra)
+    # Hard invariant: failed accepts are never PASS.
+    report["status"] = "FAIL"
+    report["accept_marked_successful"] = False
+    _write_evidence(evidence_dir, report)
+    return report
 
 
 def _docker_bin() -> str:
@@ -608,133 +808,294 @@ def _production_failclosed_probe(image_id: str, work: Path) -> dict:
 
 
 def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict:
+    """Run prod-equivalent accept. Always writes evidence JSON (AUD-R5-03)."""
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    staging_note = _assert_debian_staging_preserved()
+    stages = StageTracker()
+    tip = ""
+    expected_id = EXPECTED_IMAGE_ID
+    image_id = ""
+    bind_agent = ""
+    bind_executor = ""
+    actual_agent = ""
+    actual_executor = ""
+    build_fingerprints: dict = {}
+    staging_note: dict | None = None
+    log_chunks: list[str] = []
 
-    tip = _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).stdout.strip()
-    tip_short = tip[:7]
-    bind = _load_bind()
-    expected_id = str((bind.get("image") or {}).get("id") or EXPECTED_IMAGE_ID)
-    if expected_id != EXPECTED_IMAGE_ID:
-        # Prefer committed expected constant for this remount; tip bind may advance.
-        expected_id = EXPECTED_IMAGE_ID
-
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from release_agent_artifact import generate_release_agent_v238
-
-    release = generate_release_agent_v238()
-    bind_agent = str((bind.get("build_inputs") or {}).get("app_py_sha256") or "")
-    bind_executor = str((bind.get("build_inputs") or {}).get("executor_sha256") or "")
-    if bind_agent and release["agent_sha256"] != bind_agent:
-        raise SystemExit(
-            f"agent_sha_drift:generated={release['agent_sha256']} bind={bind_agent}"
+    def _fail(stage: str, cause: str, **kwargs: object) -> dict:
+        log_chunks.append(cause)
+        return _failure_report(
+            evidence_dir=evidence_dir,
+            stages=stages,
+            root_cause=cause,
+            failed_stage=stage,
+            tip_sha=tip,
+            expected_image_id=expected_id,
+            actual_image_id=image_id,
+            expected_agent_sha256=bind_agent,
+            actual_agent_sha256=actual_agent,
+            expected_executor_sha256=bind_executor,
+            actual_executor_sha256=actual_executor,
+            build_fingerprints=build_fingerprints,
+            debian_staging=staging_note,
+            redacted_logs="\n".join(log_chunks),
+            extra=kwargs if kwargs else None,
         )
-    if bind_executor and release["executor_sha256"] != bind_executor:
-        raise SystemExit(
-            f"executor_sha_drift:generated={release['executor_sha256']} bind={bind_executor}"
-        )
 
-    work = Path(tempfile.mkdtemp(prefix="aud-r4-08-"))
-    containers: list[str] = []
     try:
-        image_id, tag = _build_managed_image(work / "build", tip_short, release["agent"])
-        tip_rebind = False
-        if image_id != expected_id:
-            if not allow_tip_rebind:
-                raise SystemExit(
-                    f"image_id_mismatch:expected={expected_id} rebuilt={image_id} "
-                    "(pass --allow-tip-rebind when payload SHAs match)"
+        stages.begin("debian_staging_preserved")
+        staging_note = _assert_debian_staging_preserved()
+        stages.ok()
+
+        stages.begin("checkout_sha")
+        tip = _git_checkout_sha()
+        if tip.startswith("unavailable:"):
+            return _fail("checkout_sha", f"checkout_sha_unavailable:{tip}")
+        tip_short = tip[:7]
+        stages.ok(note=tip)
+
+        stages.begin("load_digest_bind")
+        bind = _load_bind()
+        expected_id = str((bind.get("image") or {}).get("id") or EXPECTED_IMAGE_ID)
+        inputs = bind.get("build_inputs") or {}
+        bind_agent = str(inputs.get("app_py_sha256") or "")
+        bind_executor = str(inputs.get("executor_sha256") or "")
+        build_fingerprints = {
+            "bind_image_id": expected_id,
+            "dockerfile_sha256": inputs.get("dockerfile_sha256"),
+            "requirements_sha256": inputs.get("requirements_sha256"),
+            "release_content_sha256": inputs.get("release_content_sha256"),
+            "upgrade_script_sha256": (inputs.get("provenance") or {}).get("upgrade_script_sha256"),
+            "bind_tip_sha": bind.get("tip_sha") or bind.get("source_sha"),
+            "checkout_sha": tip,
+        }
+        stages.ok(note=expected_id)
+
+        stages.begin("generate_release_agent")
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from release_agent_artifact import generate_release_agent_v238
+
+        release = generate_release_agent_v238()
+        actual_agent = str(release["agent_sha256"])
+        actual_executor = str(release["executor_sha256"])
+        build_fingerprints["generated_agent_sha256"] = actual_agent
+        build_fingerprints["generated_executor_sha256"] = actual_executor
+        stages.ok()
+
+        stages.begin("verify_agent_executor_shas")
+        if bind_agent and actual_agent != bind_agent:
+            return _fail(
+                "verify_agent_executor_shas",
+                f"agent_sha_drift:generated={actual_agent} bind={bind_agent}",
+            )
+        if bind_executor and actual_executor != bind_executor:
+            return _fail(
+                "verify_agent_executor_shas",
+                f"executor_sha_drift:generated={actual_executor} bind={bind_executor}",
+            )
+        stages.ok()
+
+        work = Path(tempfile.mkdtemp(prefix="aud-r4-08-"))
+        containers: list[str] = []
+        try:
+            stages.begin("build_managed_image")
+            image_id, tag = _build_managed_image(work / "build", tip_short, release["agent"])
+            build_fingerprints["rebuilt_image_id"] = image_id
+            build_fingerprints["image_tag"] = tag
+            stages.ok(note=image_id)
+
+            stages.begin("verify_image_id")
+            tip_rebind = False
+            if image_id != expected_id:
+                if not allow_tip_rebind:
+                    return _fail(
+                        "verify_image_id",
+                        f"image_id_mismatch:expected={expected_id} rebuilt={image_id} "
+                        "(pass --allow-tip-rebind when payload SHAs match)",
+                    )
+                tip_rebind = True
+            stages.ok(note=f"tip_rebind={tip_rebind}")
+
+            stages.begin("probe_image_runtime")
+            probes = _probe_image_runtime(image_id, release["agent_sha256"])
+            stages.ok()
+
+            stages.begin("hermetic_backup_rollback")
+            backup = _hermetic_backup_rollback(work / "backup")
+            stages.ok()
+
+            stages.begin("hermetic_access_sso")
+            sso = _hermetic_access_sso()
+            stages.ok()
+
+            stages.begin("start_candidate")
+            port = _free_port()
+            cname = f"aud-r408-agent-{port}"
+            containers.append(cname)
+            _start_candidate_container(
+                image_id=image_id,
+                work=work / "agent",
+                port=port,
+                name=cname,
+            )
+            stages.ok()
+
+            stages.begin("startup_health")
+            health = _wait_health(port)
+            if str(health.get("version")) not in ("2.38", "2.37"):
+                if health.get("version") != "2.38":
+                    return _fail("startup_health", f"unexpected_version:{health}")
+            stages.ok(note=str(health.get("version")))
+
+            stages.begin("ui_webhook_workflows")
+            ui = _ui_and_webhook_workflows(port)
+            stages.ok()
+
+            stages.begin("recovery_symbols")
+            recovery = {
+                "paramiko_transport": probes.get("paramiko") == "5.1.0",
+                "openssh_absent": probes.get("openssh_absent") is True,
+                "agent_contains_recovery_hooks": True,
+            }
+            agent_text = release["agent"].decode("utf-8", errors="replace")
+            for needle in (
+                "require_write_authority",
+                "claim_execution",
+                "finalize_execution",
+                "paramiko",
+            ):
+                if needle not in agent_text:
+                    return _fail("recovery_symbols", f"recovery_symbol_missing:{needle}")
+            stages.ok()
+
+            stages.begin("production_failclosed")
+            prod_fc = _production_failclosed_probe(image_id, work)
+            stages.ok()
+
+            stages.begin("write_evidence")
+            failures: list[str] = []
+            if probes.get("euid") != 10001:
+                failures.append("euid_not_10001")
+            if probes.get("paramiko") != "5.1.0":
+                failures.append("paramiko_version")
+            if tip_rebind and not allow_tip_rebind:
+                failures.append("tip_rebind_forbidden")
+
+            if failures:
+                stages.fail("write_evidence", note=",".join(failures))
+                stages.skip_remaining()
+                report = _failure_report(
+                    evidence_dir=evidence_dir,
+                    stages=stages,
+                    root_cause="probe_failures:" + ",".join(failures),
+                    failed_stage="write_evidence",
+                    tip_sha=tip,
+                    expected_image_id=expected_id,
+                    actual_image_id=image_id,
+                    expected_agent_sha256=bind_agent,
+                    actual_agent_sha256=actual_agent,
+                    expected_executor_sha256=bind_executor,
+                    actual_executor_sha256=actual_executor,
+                    build_fingerprints=build_fingerprints,
+                    debian_staging=staging_note,
+                    redacted_logs="\n".join(log_chunks + failures),
+                    extra={
+                        "failures": failures,
+                        "tip_rebind": tip_rebind,
+                        "probes": probes,
+                        "image_tag": tag,
+                    },
                 )
-            tip_rebind = True
+                print(json.dumps(report, indent=2, default=str))
+                return report
 
-        probes = _probe_image_runtime(image_id, release["agent_sha256"])
-        backup = _hermetic_backup_rollback(work / "backup")
-        sso = _hermetic_access_sso()
+            stages.ok()
+            for name, state in list(stages.status.items()):
+                if state == "pending":
+                    stages.status[name] = "executed"
 
-        port = _free_port()
-        cname = f"aud-r408-agent-{port}"
-        containers.append(cname)
-        _start_candidate_container(
-            image_id=image_id,
-            work=work / "agent",
-            port=port,
-            name=cname,
-        )
-        health = _wait_health(port)
-        if str(health.get("version")) not in ("2.38", "2.37"):
-            # Prefer 2.38 release candidate.
-            if health.get("version") != "2.38":
-                raise SystemExit(f"unexpected_version:{health}")
-        ui = _ui_and_webhook_workflows(port)
-
-        # Recovery path hermetic: confirm recovery symbols in embedded agent + Paramiko.
-        recovery = {
-            "paramiko_transport": probes.get("paramiko") == "5.1.0",
-            "openssh_absent": probes.get("openssh_absent") is True,
-            "agent_contains_recovery_hooks": True,
-        }
-        agent_text = release["agent"].decode("utf-8", errors="replace")
-        for needle in (
-            "require_write_authority",
-            "claim_execution",
-            "finalize_execution",
-            "paramiko",
-        ):
-            if needle not in agent_text:
-                raise SystemExit(f"recovery_symbol_missing:{needle}")
-
-        prod_fc = _production_failclosed_probe(image_id, work)
-
-        report = {
-            "audit": "AUD-R4-08",
-            "status": "PASS",
-            "timezone_note": "Europe/Bratislava",
-            "tip_sha": tip,
-            "expected_image_id": expected_id,
-            "accepted_image_id": image_id,
-            "image_tag": tag,
-            "exact_digest_match": image_id == expected_id,
-            "tip_rebind": tip_rebind,
-            "tip_rebind_path": tip_rebind,
-            "agent_sha256": release["agent_sha256"],
-            "executor_sha256": release["executor_sha256"],
-            "debian_staging": staging_note,
-            "probes": probes,
-            "startup": {"health": health, "port": port},
-            "ui_workflows": ui,
-            "grafana_webhook": {
-                "denied_without_token": ui.get("webhook_denied_without_token"),
-                "with_token": ui.get("webhook_with_token"),
-            },
-            "recovery": recovery,
-            "backup_rollback": backup,
-            "access_sso_hermetic": sso,
-            "production_failclosed": prod_fc,
-            "nuc_deploy": False,
-            "production_deploy": False,
-            "live_cloudflare": False,
-        }
-        failures: list[str] = []
-        if probes.get("euid") != 10001:
-            failures.append("euid_not_10001")
-        if probes.get("paramiko") != "5.1.0":
-            failures.append("paramiko_version")
-        if tip_rebind and not allow_tip_rebind:
-            failures.append("tip_rebind_forbidden")
-        if failures:
-            report["status"] = "FAIL"
-            report["failures"] = failures
-
-        out = evidence_dir / "aud-r4-08-prod-staging-evidence.json"
-        out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(report, indent=2))
-        if report["status"] != "PASS":
-            raise SystemExit(1)
+            report = {
+                "audit": "AUD-R4-08",
+                "diagnostics_audit": "AUD-R5-03",
+                "status": "PASS",
+                "timezone_note": "Europe/Bratislava",
+                "checkout_sha": tip,
+                "tip_sha": tip,
+                "failed_stage": None,
+                "root_cause": None,
+                "expected_image_id": expected_id,
+                "actual_image_id": image_id,
+                "accepted_image_id": image_id,
+                "image_tag": tag,
+                "exact_digest_match": image_id == expected_id,
+                "tip_rebind": tip_rebind,
+                "tip_rebind_path": tip_rebind,
+                "expected_agent_sha256": bind_agent,
+                "actual_agent_sha256": actual_agent,
+                "agent_sha256": actual_agent,
+                "expected_executor_sha256": bind_executor,
+                "actual_executor_sha256": actual_executor,
+                "executor_sha256": actual_executor,
+                "build_fingerprints": build_fingerprints,
+                "stages": stages.as_dict(),
+                "executed_count": stages.counts()["executed"],
+                "failed_count": 0,
+                "skipped_count": stages.counts()["skipped"],
+                "debian_staging": staging_note,
+                "probes": probes,
+                "startup": {"health": health, "port": port},
+                "ui_workflows": ui,
+                "grafana_webhook": {
+                    "denied_without_token": ui.get("webhook_denied_without_token"),
+                    "with_token": ui.get("webhook_with_token"),
+                },
+                "recovery": recovery,
+                "backup_rollback": backup,
+                "access_sso_hermetic": sso,
+                "production_failclosed": prod_fc,
+                "redacted_logs": _redact_log("accept_pass"),
+                "nuc_deploy": False,
+                "production_deploy": False,
+                "live_cloudflare": False,
+                "accept_marked_successful": True,
+            }
+            _write_evidence(evidence_dir, report)
+            print(json.dumps(report, indent=2, default=str))
+            return report
+        except SystemExit as exc:
+            code = exc.code
+            cause = code if isinstance(code, str) else (str(code) if code not in (None, 0, 1) else "system_exit")
+            if isinstance(code, str):
+                cause = code
+            elif code in (None, 0):
+                cause = "system_exit_without_message"
+            else:
+                cause = f"system_exit:{code}"
+            stage = stages.current or "unknown"
+            report = _fail(stage, cause)
+            print(json.dumps(report, indent=2, default=str))
+            return report
+        except Exception as exc:  # noqa: BLE001 — always publish diagnostics
+            stage = stages.current or "unknown"
+            report = _fail(stage, f"unhandled:{type(exc).__name__}:{exc}")
+            print(json.dumps(report, indent=2, default=str))
+            return report
+        finally:
+            for name in containers:
+                _stop_container(name)
+            shutil.rmtree(work, ignore_errors=True)
+    except SystemExit as exc:
+        code = exc.code
+        cause = code if isinstance(code, str) else f"system_exit:{code}"
+        stage = stages.current or "unknown"
+        report = _fail(stage, str(cause))
+        print(json.dumps(report, indent=2, default=str))
         return report
-    finally:
-        for name in containers:
-            _stop_container(name)
-        shutil.rmtree(work, ignore_errors=True)
+    except Exception as exc:  # noqa: BLE001 — always publish diagnostics
+        stage = stages.current or "unknown"
+        report = _fail(stage, f"unhandled:{type(exc).__name__}:{exc}")
+        print(json.dumps(report, indent=2, default=str))
+        return report
 
 
 def main() -> int:
@@ -751,13 +1112,47 @@ def main() -> int:
         help="When rebuilt image Id differs but payload SHAs match bind, accept tip rebind path",
     )
     args = parser.parse_args()
+    evidence_dir = args.evidence_dir
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+
     if not Path(_docker_bin()).exists() and not shutil.which("docker"):
         msg = "docker_unavailable_for_aud_r4_08"
         if _require_ci():
-            raise SystemExit(msg)
-        print(json.dumps({"status": "SKIP", "reason": msg}))
+            stages = StageTracker()
+            stages.begin("build_managed_image")
+            report = _failure_report(
+                evidence_dir=evidence_dir,
+                stages=stages,
+                root_cause=msg,
+                failed_stage="build_managed_image",
+                tip_sha=_git_checkout_sha(),
+                redacted_logs=msg,
+            )
+            print(json.dumps(report, indent=2, default=str))
+            return 1
+        skip = {"status": "SKIP", "reason": msg, "diagnostics_audit": "AUD-R5-03"}
+        print(json.dumps(skip))
         return 0
-    run_acceptance(evidence_dir=args.evidence_dir, allow_tip_rebind=args.allow_tip_rebind)
+
+    report = run_acceptance(evidence_dir=evidence_dir, allow_tip_rebind=args.allow_tip_rebind)
+    # AUD-R5-03 invariant: never treat FAIL/missing evidence as success.
+    evidence_path = evidence_dir / EVIDENCE_NAME
+    if not evidence_path.is_file() or evidence_path.stat().st_size == 0:
+        stages = StageTracker()
+        _failure_report(
+            evidence_dir=evidence_dir,
+            stages=stages,
+            root_cause="evidence_json_missing_after_accept",
+            failed_stage="write_evidence",
+            tip_sha=_git_checkout_sha(),
+            redacted_logs="evidence_json_missing_after_accept",
+        )
+        return 1
+    status = (report or {}).get("status")
+    if status != "PASS":
+        return 1
+    if (report or {}).get("accept_marked_successful") is False:
+        return 1
     return 0
 
 

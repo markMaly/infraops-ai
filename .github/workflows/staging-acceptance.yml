@@ -28,23 +28,87 @@ jobs:
           sudo chmod 777 /data
           test -r /run/secrets/openai
       - name: AUD-R4-08 production-equivalent staging accept
+        id: aud_r4_08_accept
         env:
           INFRAOPS_REQUIRE_AUD_R4_08_CI: "1"
         run: |
           set -euo pipefail
           mkdir -p security-evidence
+          set +e
           python3 -B scripts/aud_r4_08_prod_staging_accept.py \
             --evidence-dir security-evidence \
             --allow-tip-rebind
-          test -s security-evidence/aud-r4-08-prod-staging-evidence.json
+          ACCEPT_RC=$?
+          set -e
+          # AUD-R5-03: if the harness crashed before writing JSON, emit a FAIL skeleton
+          # so upload-artifact always has expected diagnostics (never silent empty upload).
+          if [[ ! -s security-evidence/aud-r4-08-prod-staging-evidence.json ]]; then
+            python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          tip = ""
+          try:
+              tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          except Exception as exc:  # noqa: BLE001
+              tip = f"unavailable:{type(exc).__name__}"
+          report = {
+              "audit": "AUD-R4-08",
+              "diagnostics_audit": "AUD-R5-03",
+              "status": "FAIL",
+              "checkout_sha": tip,
+              "tip_sha": tip,
+              "failed_stage": "write_evidence",
+              "root_cause": "evidence_json_missing_after_accept_ci_fallback",
+              "expected_image_id": None,
+              "actual_image_id": None,
+              "build_fingerprints": {},
+              "executed_count": 0,
+              "failed_count": 1,
+              "skipped_count": 0,
+              "redacted_logs": "evidence_json_missing_after_accept_ci_fallback",
+              "nuc_deploy": False,
+              "production_deploy": False,
+              "live_cloudflare": False,
+              "accept_marked_successful": False,
+              "ci_run_id": os.environ.get("GITHUB_RUN_ID"),
+          }
+          Path("security-evidence/aud-r4-08-prod-staging-evidence.json").write_text(
+              json.dumps(report, indent=2) + "\n", encoding="utf-8"
+          )
+          Path("security-evidence/aud-r4-08-prod-staging-redacted.log").write_text(
+              report["redacted_logs"] + "\n", encoding="utf-8"
+          )
+          print(json.dumps(report, indent=2))
+          PY
+            ACCEPT_RC=1
+          fi
           python3 - <<'PY'
           import json
+          import sys
           from pathlib import Path
-          ev = json.loads(Path("security-evidence/aud-r4-08-prod-staging-evidence.json").read_text())
-          assert ev.get("status") == "PASS", ev
+          path = Path("security-evidence/aud-r4-08-prod-staging-evidence.json")
+          ev = json.loads(path.read_text(encoding="utf-8"))
+          # AUD-R5-03: never mark failed accept as successful.
+          if ev.get("status") == "PASS" and ev.get("accept_marked_successful") is False:
+              raise SystemExit(f"pass_with_accept_marked_successful_false:{ev}")
+          if ev.get("status") != "PASS":
+              print(
+                  "aud-r4-08-fail-diagnostics",
+                  "status=" + str(ev.get("status")),
+                  "failed_stage=" + str(ev.get("failed_stage")),
+                  "root_cause=" + str(ev.get("root_cause")),
+                  "checkout=" + str(ev.get("checkout_sha") or "")[:12],
+                  "expected=" + str(ev.get("expected_image_id") or "")[:19],
+                  "actual=" + str(ev.get("actual_image_id") or "")[:19],
+                  "executed=" + str(ev.get("executed_count")),
+                  "failed=" + str(ev.get("failed_count")),
+                  "skipped=" + str(ev.get("skipped_count")),
+              )
+              raise SystemExit(1)
+          assert ev.get("accept_marked_successful") is True, ev
           assert ev.get("debian_staging", {}).get("debian_staging_preserved") is True, ev
-          assert ev.get("agent_sha256"), ev
-          assert ev.get("executor_sha256"), ev
+          assert ev.get("agent_sha256") or ev.get("actual_agent_sha256"), ev
+          assert ev.get("executor_sha256") or ev.get("actual_executor_sha256"), ev
           assert ev.get("nuc_deploy") is False, ev
           assert ev.get("production_deploy") is False, ev
           assert ev.get("live_cloudflare") is False, ev
@@ -56,19 +120,55 @@ jobs:
               "aud-r4-08-ok",
               ev.get("accepted_image_id", "")[:19],
               "tip_rebind=" + str(ev.get("tip_rebind")),
-              ev.get("agent_sha256", "")[:12],
+              (ev.get("agent_sha256") or "")[:12],
           )
           PY
+          exit "${ACCEPT_RC}"
       - name: AUD-R4-08 contract unit tests
+        if: always()
         run: |
           set -euo pipefail
           PYTHONPATH=tests:. python3 -B -m unittest tests.test_aud_r4_08_prod_staging -v
+      - name: Ensure accept diagnostics present
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s security-evidence/aud-r4-08-prod-staging-evidence.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          ev = json.loads(Path("security-evidence/aud-r4-08-prod-staging-evidence.json").read_text())
+          required = (
+              "status",
+              "checkout_sha",
+              "failed_stage",
+              "root_cause",
+              "expected_image_id",
+              "actual_image_id",
+              "build_fingerprints",
+              "executed_count",
+              "failed_count",
+              "skipped_count",
+              "redacted_logs",
+          )
+          # On PASS, failed_stage/root_cause may be null — still require keys.
+          missing = [k for k in required if k not in ev]
+          if missing:
+              raise SystemExit(f"diagnostics_missing_keys:{missing}")
+          if ev.get("status") == "PASS" and ev.get("accept_marked_successful") is not True:
+              raise SystemExit("pass_without_accept_marked_successful")
+          if ev.get("status") != "PASS" and ev.get("accept_marked_successful") is True:
+              raise SystemExit("fail_marked_successful")
+          print("aud-r5-03-diagnostics-ok", ev.get("status"), ev.get("failed_stage"))
+          PY
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: aud-r4-08-prod-staging-evidence
-          path: security-evidence/aud-r4-08-prod-staging-evidence.json
-          if-no-files-found: ignore
+          path: |
+            security-evidence/aud-r4-08-prod-staging-evidence.json
+            security-evidence/aud-r4-08-prod-staging-redacted.log
+          if-no-files-found: error
 
   staging:
     runs-on: ubuntu-latest

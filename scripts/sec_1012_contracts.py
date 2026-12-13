@@ -55,7 +55,7 @@ def check_aud_r4_08_prod_staging() -> list[str]:
     text = script.read_text(encoding="utf-8")
     for needle, code in (
         ("EXPECTED_IMAGE_ID", "aud_r4_08_missing_expected_image_id"),
-        ("0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d", "aud_r4_08_missing_authoritative_digest"),
+        ("3da85b89535162ad486444a98093c995ece3b86e16d68a5a0e335369ab88d7fc", "aud_r4_08_missing_authoritative_digest"),
         ("tip_rebind", "aud_r4_08_missing_tip_rebind_path"),
         ("INFRAOPS_REQUIRE_AUD_R4_08_CI", "aud_r4_08_missing_ci_require_flag"),
         ("_hermetic_access_sso", "aud_r4_08_missing_access_sso_hermetic"),
@@ -63,6 +63,14 @@ def check_aud_r4_08_prod_staging() -> list[str]:
         ("_ui_and_webhook_workflows", "aud_r4_08_missing_ui_webhook"),
         ("_probe_image_runtime", "aud_r4_08_missing_image_probes"),
         ("debian_staging_preserved", "aud_r4_08_missing_debian_preserve_check"),
+        # AUD-R5-03: failure diagnostics must always be published.
+        ("AUD-R5-03", "aud_r4_08_missing_aud_r5_03_diagnostics"),
+        ("_failure_report", "aud_r4_08_missing_failure_report_helper"),
+        ("failed_stage", "aud_r4_08_missing_failed_stage_field"),
+        ("root_cause", "aud_r4_08_missing_root_cause_field"),
+        ("build_fingerprints", "aud_r4_08_missing_build_fingerprints"),
+        ("redacted_logs", "aud_r4_08_missing_redacted_logs"),
+        ("accept_marked_successful", "aud_r4_08_missing_accept_success_guard"),
     ):
         if needle not in text:
             errors.append(code)
@@ -73,6 +81,10 @@ def check_aud_r4_08_prod_staging() -> list[str]:
         errors.append("aud_r4_08_ci_script_not_wired")
     if "INFRAOPS_REQUIRE_AUD_R4_08_CI" not in workflow:
         errors.append("aud_r4_08_ci_require_flag_missing")
+    if "if-no-files-found: error" not in workflow:
+        errors.append("aud_r4_08_ci_missing_upload_fail_closed")
+    if "AUD-R5-03" not in workflow and "aud-r5-03" not in workflow:
+        errors.append("aud_r4_08_ci_missing_aud_r5_03_wiring")
     bind = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
     if not bind.is_file():
         errors.append("aud_r4_08_digest_bind_missing")
