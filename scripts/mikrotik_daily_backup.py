@@ -4,6 +4,9 @@
 Does not import app.py. Frozen V2.38 Exact app.py binds ThreadingHTTPServer at
 import (BUG-V238-PROD-001); scheduled jobs must not load it.
 
+SSH uses Paramiko (present in Exact; OpenSSH is not). Same posture as the
+frozen agent: RejectPolicy, enrolled known_hosts, no agent, exec only.
+
 Read-only except intended backup artifact writes and an optional audit insert.
 """
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -46,8 +50,12 @@ DEFAULT_DEVICES = {
 
 DEFAULT_IDENTITY = "/run/infraops-ssh/id_ed25519"
 DEFAULT_KNOWN_HOSTS = "/run/infraops-ssh/known_hosts"
-DEFAULT_SSH_BIN = "/usr/bin/ssh"
 DEFAULT_SSH_USER = "infraops"
+# Frozen Exact has no OpenSSH client. These paths are never a fallback.
+FORBIDDEN_SSH_BINS = frozenset(
+    {"/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh", "/usr/sbin/ssh", "/sbin/ssh"}
+)
+Fetch = Callable[[str, str, float], subprocess.CompletedProcess[str]]
 DEFAULT_BACKUP_ROOT = "/data/daily-backups"
 DEFAULT_DATABASE = "/data/history.db"
 DEFAULT_PER_DEVICE_TIMEOUT = 45
@@ -90,6 +98,13 @@ def validate_export(stdout: str, stderr: str, returncode: int) -> None:
         raise RuntimeError("Export failed or incomplete")
 
 
+def reject_openssh(ssh_bin: str) -> None:
+    if ssh_bin in FORBIDDEN_SSH_BINS:
+        raise ConfigError("OpenSSH is not in the frozen image; backup uses Paramiko")
+    if not ssh_bin.startswith("/") or len(ssh_bin) > 4096:
+        raise ConfigError("Invalid ssh binary path")
+
+
 def ssh_argv(
     *,
     ssh_bin: str,
@@ -119,8 +134,91 @@ def ssh_argv(
     ]
 
 
-def default_ssh_runner(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+def subprocess_fetch(
+    ip: str,
+    command: str,
+    timeout: float,
+    *,
+    ssh_bin: str,
+    identity: str,
+    known_hosts: str,
+    user: str,
+) -> subprocess.CompletedProcess[str]:
+    """Hermetic test stub only. Production leaves ssh_bin unset and uses Paramiko."""
+    reject_openssh(ssh_bin)
+    argv = ssh_argv(
+        ssh_bin=ssh_bin,
+        identity=identity,
+        known_hosts=known_hosts,
+        user=user,
+        ip=ip,
+        command=command,
+    )
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+
+
+def paramiko_fetch(
+    ip: str,
+    command: str,
+    timeout: float,
+    *,
+    identity: str,
+    known_hosts: str,
+    user: str,
+) -> subprocess.CompletedProcess[str]:
+    """Paramiko exec, matching frozen-agent read_device (no OpenSSH binary)."""
+    import paramiko
+
+    if timeout <= 0:
+        raise ConfigError("Timeouts must be positive")
+    ident = Path(identity)
+    hosts = Path(known_hosts)
+    if not ident.is_file() or not hosts.is_file():
+        raise RuntimeError("SSH identity or known_hosts missing")
+    data = ident.read_text(encoding="utf-8")
+    key = None
+    for cls in (paramiko.Ed25519Key, paramiko.RSAKey, paramiko.ECDSAKey):
+        try:
+            key = cls.from_private_key(io.StringIO(data))
+            break
+        except (paramiko.SSHException, ValueError):
+            continue
+    if key is None:
+        raise RuntimeError("Unsupported or unreadable SSH identity")
+    client = paramiko.SSHClient()
+    try:
+        client.load_host_keys(str(hosts))
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        connect_timeout = min(5.0, timeout)
+        client.connect(
+            hostname=ip,
+            port=22,
+            username=user,
+            pkey=key,
+            timeout=connect_timeout,
+            banner_timeout=connect_timeout,
+            auth_timeout=connect_timeout,
+            allow_agent=False,
+            look_for_keys=False,
+        )
+        transport = client.get_transport()
+        if transport is None or not transport.is_authenticated():
+            raise RuntimeError("SSH connection or host authentication failed")
+        stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        stdin.close()
+        out = stdout.read()
+        err = stderr.read()
+        code = stdout.channel.recv_exit_status()
+        return subprocess.CompletedProcess(
+            args=["paramiko"],
+            returncode=int(code),
+            stdout=out.decode("utf-8", "replace"),
+            stderr=err.decode("utf-8", "replace"),
+        )
+    except (TimeoutError, subprocess.TimeoutExpired) as exc:
+        raise subprocess.TimeoutExpired(command, timeout) from exc
+    finally:
+        client.close()
 
 
 def write_artifact(folder: Path, body: str, when: datetime.datetime | None = None) -> Path:
@@ -149,26 +247,15 @@ def backup_one(
     ip: str,
     *,
     backup_root: Path,
-    ssh_bin: str,
     identity: str,
     known_hosts: str,
     user: str,
     timeout: float,
-    run_ssh: Callable[[list[str], float], subprocess.CompletedProcess[str]],
+    fetch: Fetch,
 ) -> dict:
-    argv = ssh_argv(
-        ssh_bin=ssh_bin,
-        identity=identity,
-        known_hosts=known_hosts,
-        user=user,
-        ip=ip,
-        command=EXPORT_COMMAND,
-    )
+    del identity, known_hosts, user
     try:
-        result = run_ssh(argv, timeout)
-    except subprocess.TimeoutExpired as exc:
-        return {"device": device, "status": "error", "error": "timeout:" + str(exc)[:180]}
-    try:
+        result = fetch(ip, EXPORT_COMMAND, timeout)
         validate_export(result.stdout or "", result.stderr or "", result.returncode)
         path = write_artifact(backup_root / device, result.stdout)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -179,6 +266,8 @@ def backup_one(
             "bytes": path.stat().st_size,
             "sha256": digest,
         }
+    except subprocess.TimeoutExpired as exc:
+        return {"device": device, "status": "error", "error": "timeout:" + str(exc)[:180]}
     except Exception as exc:
         return {"device": device, "status": "error", "error": str(exc)[:200]}
 
@@ -188,26 +277,42 @@ def run_backup(
     *,
     backup_root: Path,
     database: Path | None = None,
-    ssh_bin: str = DEFAULT_SSH_BIN,
+    ssh_bin: str | None = None,
     identity: str = DEFAULT_IDENTITY,
     known_hosts: str = DEFAULT_KNOWN_HOSTS,
     user: str = DEFAULT_SSH_USER,
     per_device_timeout: float = DEFAULT_PER_DEVICE_TIMEOUT,
     deadline_seconds: float = DEFAULT_DEADLINE,
-    run_ssh: Callable[[list[str], float], subprocess.CompletedProcess[str]] | None = None,
+    fetch: Fetch | None = None,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> tuple[list[dict], int]:
     if per_device_timeout <= 0 or deadline_seconds <= 0:
         raise ConfigError("Timeouts must be positive")
-    if not str(ssh_bin).startswith("/") or len(ssh_bin) > 4096:
-        raise ConfigError("Invalid ssh binary path")
+    if ssh_bin is not None:
+        reject_openssh(ssh_bin)
     backup_root = Path(backup_root)
     if not backup_root.is_absolute():
         raise ConfigError("backup-root must be an absolute path")
     if not devices:
         return [], EXIT_EMPTY
     validated = validate_devices(devices)
-    runner = run_ssh or default_ssh_runner
+    if fetch is None:
+        if ssh_bin is None:
+            runner: Fetch = lambda ip, command, timeout: paramiko_fetch(
+                ip, command, timeout, identity=identity, known_hosts=known_hosts, user=user
+            )
+        else:
+            runner = lambda ip, command, timeout: subprocess_fetch(
+                ip,
+                command,
+                timeout,
+                ssh_bin=ssh_bin,
+                identity=identity,
+                known_hosts=known_hosts,
+                user=user,
+            )
+    else:
+        runner = fetch
     started = monotonic()
     results: list[dict] = []
     truncated = False
@@ -226,12 +331,11 @@ def run_backup(
                 device,
                 validated[device],
                 backup_root=backup_root,
-                ssh_bin=ssh_bin,
                 identity=identity,
                 known_hosts=known_hosts,
                 user=user,
                 timeout=timeout,
-                run_ssh=runner,
+                fetch=runner,
             )
         )
     if database is not None:
@@ -274,7 +378,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not write the scheduled_backup audit row (default writes when --database is set or default DB exists)",
     )
-    parser.add_argument("--ssh-bin", default=DEFAULT_SSH_BIN)
+    parser.add_argument(
+        "--ssh-bin",
+        default=None,
+        help="Hermetic test stub only. Production uses Paramiko; OpenSSH paths are rejected.",
+    )
     parser.add_argument("--ssh-identity", default=DEFAULT_IDENTITY)
     parser.add_argument("--known-hosts", default=DEFAULT_KNOWN_HOSTS)
     parser.add_argument("--ssh-user", default=DEFAULT_SSH_USER)

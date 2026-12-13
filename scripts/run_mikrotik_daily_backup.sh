@@ -17,8 +17,13 @@ if [[ "${SCRIPT}" == *app.py ]]; then
   exit 4
 fi
 
-exec /usr/bin/docker exec -i -- "${CONTAINER}" "${PYTHON}" -B - \
-  --backup-root /data/daily-backups \
-  --database /data/history.db \
-  "$@" \
-  < "${SCRIPT}"
+exec_args=(/usr/bin/docker exec -i)
+# systemd EnvironmentFile sets this on the host. docker exec does not inherit it.
+if [[ -n "${INFRAOPS_MIKROTIK_BACKUP_DEVICES:-}" ]]; then
+  exec_args+=(-e INFRAOPS_MIKROTIK_BACKUP_DEVICES)
+fi
+exec_args+=(-- "${CONTAINER}" "${PYTHON}" -B - --backup-root /data/daily-backups --database /data/history.db)
+if [[ $# -gt 0 ]]; then
+  exec_args+=("$@")
+fi
+exec "${exec_args[@]}" < "${SCRIPT}"
