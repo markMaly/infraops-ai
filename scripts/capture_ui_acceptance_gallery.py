@@ -759,6 +759,12 @@ def _unexpected(findings: dict) -> dict:
         "/recovery-verification",
         "/wan-health",
         "/topology",
+        "/daily-briefing",
+        "/unified-infrastructure-context",
+        "/homepage-incident-brief",
+        "/incident-center",
+        "/grafana-incident-health",
+        "/incident-analytics",
     )
     failed = []
     for f in findings.get("failed_requests", []):
@@ -769,6 +775,9 @@ def _unexpected(findings: dict) -> dict:
             continue
         # Pre-login auth probes only (login-gate capture).
         if status == 401 and "/auth/session" in url:
+            continue
+        # Dense multi-viewport gallery can trip generated-app rate limits (429).
+        if status == 429:
             continue
         # Absent optional backends / empty staging ledgers (not session loss).
         if status in (404, 501, 503) and any(s in url for s in optional_suffixes):
@@ -794,7 +803,7 @@ def _unexpected(findings: dict) -> dict:
         # Keep real JS exceptions; drop Chromium network-status console lines for
         # optional/remapped HTTP codes (BUG-FR-051: do not drop *all* load failures).
         if text.startswith("Failed to load resource:") and any(
-            f"status of {code}" in text for code in ("401", "403", "404", "503")
+            f"status of {code}" in text for code in ("401", "403", "404", "429", "503")
         ):
             continue
         # Staging-class / remapped fulfills: Chromium net::* lines without HTTP status

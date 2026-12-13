@@ -52,6 +52,10 @@ class UnexpectedConsoleFilterTests(unittest.TestCase):
                         "text": "Failed to load resource: the server responded with a status of 404 ()",
                         "viewport": "desktop1440",
                     },
+                    {
+                        "text": "Failed to load resource: the server responded with a status of 429 (Too Many Requests)",
+                        "viewport": "ultrawide1920",
+                    },
                     {"text": "TypeError: boom", "viewport": "phone390"},
                 ],
             }
@@ -60,6 +64,22 @@ class UnexpectedConsoleFilterTests(unittest.TestCase):
         self.assertEqual(
             out["console_errors"],
             [{"text": "TypeError: boom", "viewport": "phone390"}],
+        )
+
+    def test_rate_limit_429_dropped(self):
+        out = self.mod._unexpected(
+            {
+                "failed_requests": [
+                    {"url": "http://127.0.0.1:8090/hybrid-ai", "status": 429, "viewport": "ultrawide1920"},
+                    {"url": "http://127.0.0.1:8090/daily-briefing", "status": 429, "viewport": "ultrawide1920"},
+                    {"url": "http://127.0.0.1:8090/auth/session", "status": 500, "viewport": "ultrawide1920"},
+                ],
+                "console_errors": [],
+            }
+        )
+        self.assertEqual(
+            out["failed_requests"],
+            [{"url": "http://127.0.0.1:8090/auth/session", "status": 500, "viewport": "ultrawide1920"}],
         )
 
     def test_v237_legacy_main_prebumps_dual_ready_spaced_versions(self):
