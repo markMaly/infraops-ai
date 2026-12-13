@@ -21,7 +21,9 @@ This document separates **release-scoped complete** work from **honest residuals
 | FR-06 | Inferred-link labeling + live discovery/topology merge | Presence never fabricated |
 | FR-07 | `wan_policy_brief` | Advisory; does not overwrite Multi-WAN V10 |
 | FR-08 | `digital_twin_brief` + Topology twin card | Observed vs desired; authority none |
-| FR-09 | `knowledge_versioning` + continuous_learning flags | Verified outcomes only; `automatic_retraining=False` |
+| FR-09 | `knowledge_versioning` + continuous_learning flags | Verified outcomes only; `automatic_retraining=False`; BUG-FR-001 composite PK retains historical versions |
+| BUG-FR-001…009 | `tests/test_bug_fr_001_009_regression.py` | Knowledge PK, strict verified flags, sanitized prompt, local-only no cloud, typed failures, stale capacity, unknown health, WAN policy authority, Bratislava overnight window, migration ledger |
+| Auth hardening | `tests/test_admin_browser_auth.py` | CSRF header mandatory for mutations; hashed session ids; SQLite rate limit; origin gate wired in v238 upgrade |
 | FR-10 | `smart_home_capabilities` + Smart Home UI | Writes unsupported; Homebridge optional |
 | FR-11 | `control_plane_brief` | Restart-loop prevention flagged |
 | FR-12 | `daily_briefing` + JARVIS overnight brief + assistant bridge | Grounded Confirmed/Hypothesis/Unknown |
