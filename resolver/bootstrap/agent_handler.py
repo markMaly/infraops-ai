@@ -6,6 +6,7 @@ This module does **not** ship a simplified placeholder UI. ``Handler`` and
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from resolver.bootstrap.runtime_loader import load_agent_runtime
@@ -84,22 +85,46 @@ def _wrap_handler(base_handler: type) -> type:
             except Exception:
                 return False
 
+        def _parity_must_authorize(self, path: str) -> bool:
+            """Sensitive routes always; incomplete production CF denies everything."""
+            if self._parity_sensitive(path):
+                return True
+            try:
+                from resolver.cloudflare_access import access_misconfigured
+
+                return bool(access_misconfigured())
+            except Exception:
+                return True
+
+        def _parity_deny(self):
+            try:
+                from resolver.cloudflare_access import (
+                    access_misconfigured,
+                    origin_access_deny_reason,
+                )
+
+                err = origin_access_deny_reason()
+                if access_misconfigured():
+                    body = json.dumps({"error": err})
+                else:
+                    body = '{"error":"unauthorized"}'
+            except Exception:
+                body = '{"error":"unauthorized"}'
+            if hasattr(self, "respond"):
+                return self.respond(401, body)
+            self.send_error(401)
+            return None
+
         def do_GET(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
-            if self._parity_sensitive(path) and not self._parity_authorized():
-                if hasattr(self, "respond"):
-                    return self.respond(401, '{"error":"unauthorized"}')
-                self.send_error(401)
-                return None
+            if self._parity_must_authorize(path) and not self._parity_authorized():
+                return self._parity_deny()
             return super().do_GET()
 
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
-            if self._parity_sensitive(path) and not self._parity_authorized():
-                if hasattr(self, "respond"):
-                    return self.respond(401, '{"error":"unauthorized"}')
-                self.send_error(401)
-                return None
+            if self._parity_must_authorize(path) and not self._parity_authorized():
+                return self._parity_deny()
             return super().do_POST()
 
     ParityHandler.__name__ = "Handler"

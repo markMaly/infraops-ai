@@ -298,6 +298,94 @@ def _inventory_schema_ok(payload: dict) -> bool:
     return True
 
 
+_PROTECTED_PATHS = ("/metrics/workers", "/v1/monitoring")
+_CF_PROBE_PATHS = ("/health", "/ready", "/", "/metrics/workers", "/v1/monitoring", "/auth/session")
+_AUTH_DENY_STATUSES = frozenset({401, 403})
+
+
+def _sanitize_body_prefix(body: str, *, limit: int = 240) -> str:
+    """Redact JWT-like tokens and secret paths from evidence snippets."""
+    text = (body or "").replace("\n", " ")
+    text = re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "<jwt>", text)
+    text = re.sub(r"(?i)/run/secrets/[A-Za-z0-9._/-]+", "/run/secrets/<redacted>", text)
+    text = re.sub(r"(?i)bearer\s+[A-Za-z0-9._\-]+", "bearer <redacted>", text)
+    return text[:limit]
+
+
+def classify_http_probe_result(entry: dict | None) -> str:
+    """Distinguish auth denials from transport/startup failures (FIX missing_cf)."""
+    if not isinstance(entry, dict):
+        return "missing_result"
+    if entry.get("transport_error"):
+        return "transport_failure"
+    status = entry.get("status")
+    if isinstance(status, int):
+        if status in _AUTH_DENY_STATUSES:
+            return "auth_denied"
+        if status == 200:
+            return "open"
+        return f"http_{status}"
+    if isinstance(status, str) and status and not status.isdigit():
+        return "transport_failure"
+    return "missing_result"
+
+
+def evaluate_missing_cf_fail_closed(paths: dict) -> dict:
+    """Classify missing-CF probe outcomes without defaulting unknown → 200."""
+    detail: dict[str, dict] = {}
+    for path in _CF_PROBE_PATHS:
+        raw = paths.get(path) if isinstance(paths, dict) else None
+        if isinstance(raw, int):
+            raw = {"status": raw}
+        kind = classify_http_probe_result(raw if isinstance(raw, dict) else None)
+        sanitized = {}
+        if isinstance(raw, dict):
+            sanitized = {
+                "status": raw.get("status"),
+                "kind": kind,
+                "body_prefix": _sanitize_body_prefix(str(raw.get("body_prefix") or "")),
+                "transport_error": raw.get("transport_error"),
+            }
+        else:
+            sanitized = {"status": None, "kind": kind, "body_prefix": "", "transport_error": None}
+        detail[path] = sanitized
+
+    protected = [detail[p] for p in _PROTECTED_PATHS]
+    left_open = [p for p in _PROTECTED_PATHS if detail[p]["kind"] == "open"]
+    transport = [
+        p
+        for p in _PROTECTED_PATHS
+        if detail[p]["kind"] in ("transport_failure", "missing_result")
+    ]
+    denied = [p for p in _PROTECTED_PATHS if detail[p]["kind"] == "auth_denied"]
+    if left_open:
+        verdict = "left_open"
+        ok = False
+        error = "missing_cf_config_left_protected_open"
+    elif transport and not denied:
+        verdict = "transport_or_startup_failure"
+        ok = False
+        error = "missing_cf_config_transport_or_startup"
+    elif len(denied) == len(_PROTECTED_PATHS):
+        verdict = "fail_closed"
+        ok = True
+        error = None
+    else:
+        verdict = "inconclusive"
+        ok = False
+        error = "missing_cf_config_inconclusive"
+    return {
+        "paths": detail,
+        "protected_paths": list(_PROTECTED_PATHS),
+        "left_open": left_open,
+        "transport_failures": transport,
+        "auth_denied": denied,
+        "verdict": verdict,
+        "ok": ok,
+        "error": error,
+    }
+
+
 def _ui_functional_ok(status: int, body: str) -> tuple[bool, str]:
     if status != 200:
         return False, f"ui_status_{status}"
@@ -501,6 +589,7 @@ def main(argv=None) -> int:
         _rm_ctr(EXEC_CTR)
 
         # --- FIX-112: misconfigured CF uses a separate DB copy; run sequentially ---
+        # Intentionally omit JARVIS_CF_ACCESS_TEAM/AUD/JWKS — production must fail closed.
         miscfg = subprocess.run(
             [
                 "docker", "run", "-d", "--name", AGENT_MISCFG_CTR,
@@ -517,9 +606,12 @@ def main(argv=None) -> int:
                 "-e", f"INFRAOPS_AGENT_DATABASE_UID={AGENT_UID}",
                 "-e", "INFRAOPS_V2381_RUNTIME_DIR=/app/runtime",
                 "-e", "OPENAI_MODEL=gpt-test",
-                # Intentionally omit JARVIS_CF_ACCESS_TEAM/AUD
+                "-e", "JARVIS_ADMIN_SESSION_DB=/data/jarvis-admin-sessions.sqlite3",
+                "-e", "JARVIS_ADMIN_STATE_FILE=/data/jarvis-admin-auth.json",
                 "-v", f"{dirs['data_mis']}:/data",
                 "-v", f"{dirs['secrets']}:/run/secrets:ro",
+                # Same NUC sock mount profile as configured agent (no CF env).
+                "-v", f"{dirs['sock']}:/run/infraops-executor:ro",
                 args.image_tag,
                 "-m", "resolver.bootstrap.agent_main",
             ],
@@ -527,42 +619,74 @@ def main(argv=None) -> int:
             text=True,
             timeout=120,
         )
-        report["checks"]["misconfigured_cf_launch"] = {"returncode": miscfg.returncode}
-        if miscfg.returncode == 0:
-            _wait_listening(AGENT_MISCFG_CTR, "agent_listening", timeout=40)
-            probe_m = subprocess.run(
-                [
-                    "docker", "exec", AGENT_MISCFG_CTR, "python", "-c",
-                    "import json,urllib.request,urllib.error\n"
-                    "out={}\n"
-                    "for p in ('/metrics/workers','/v1/monitoring','/ready','/'):\n"
-                    "  try:\n"
-                    "   r=urllib.request.urlopen('http://127.0.0.1:8090'+p,timeout=3); out[p]=r.status\n"
-                    "  except urllib.error.HTTPError as e: out[p]=e.code\n"
-                    "  except Exception as e: out[p]=str(type(e).__name__)\n"
-                    "print(json.dumps(out))\n",
-                ],
-                capture_output=True, text=True, timeout=30,
-            )
-            mis_paths = json.loads(probe_m.stdout or "{}") if probe_m.returncode == 0 else {}
-            protected_ok = all(
-                int(mis_paths.get(p, 200)) != 200
-                for p in ("/metrics/workers", "/v1/monitoring")
-            )
+        report["checks"]["misconfigured_cf_launch"] = {
+            "returncode": miscfg.returncode,
+            "stdout": (miscfg.stdout or "")[-300:],
+            "stderr": (miscfg.stderr or "")[-500:],
+            "cf_env_omitted": True,
+        }
+        if miscfg.returncode != 0:
             report["checks"]["missing_cf_config"] = {
-                "paths": mis_paths,
+                "ok": False,
+                "verdict": "transport_or_startup_failure",
                 "isolated_db": str(db_mis),
-                "ok": protected_ok,
+                "error": "missing_cf_config_transport_or_startup",
+                "note": "misconfigured agent failed docker run — not an auth-open finding",
             }
-            _rm_ctr(AGENT_MISCFG_CTR)
-            if not protected_ok:
-                return _fail("missing_cf_config_left_protected_open")
-        else:
+            return _fail("missing_cf_config_transport_or_startup", AGENT_MISCFG_CTR)
+
+        listening_m, logs_m = _wait_listening(AGENT_MISCFG_CTR, "agent_listening", timeout=90)
+        report["checks"]["missing_cf_listening"] = {
+            "ok": listening_m,
+            "logs_tail": logs_m[-2000:],
+        }
+        (evidence_dir / "prod-container-miscfg-agent.log").write_text(logs_m, encoding="utf-8")
+        if not listening_m:
             report["checks"]["missing_cf_config"] = {
-                "ok": True,
+                "ok": False,
+                "verdict": "transport_or_startup_failure",
                 "isolated_db": str(db_mis),
-                "note": "misconfigured agent failed to launch (fail-closed acceptable)",
+                "error": "missing_cf_config_transport_or_startup",
+                "paths": {},
+                "note": "agent never reached agent_listening — not classified as left_open",
             }
+            return _fail("missing_cf_config_transport_or_startup", AGENT_MISCFG_CTR)
+
+        probe_code = """
+import json, urllib.request, urllib.error
+out = {}
+for p in ("/health", "/ready", "/", "/metrics/workers", "/v1/monitoring", "/auth/session"):
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8090" + p, headers={"Host": "127.0.0.1:8090"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            body = r.read().decode("utf-8", "replace")
+            out[p] = {"status": r.status, "body_prefix": body[:400], "transport_error": None}
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        out[p] = {"status": e.code, "body_prefix": body[:400], "transport_error": None}
+    except Exception as e:
+        out[p] = {
+            "status": None,
+            "body_prefix": "",
+            "transport_error": type(e).__name__ + ":" + str(e)[:120],
+        }
+print(json.dumps(out))
+"""
+        probe_m = _exec_py(AGENT_MISCFG_CTR, probe_code, timeout=60)
+        mis_paths: dict = {}
+        if probe_m.returncode == 0 and (probe_m.stdout or "").strip():
+            try:
+                mis_paths = json.loads(probe_m.stdout)
+            except json.JSONDecodeError:
+                mis_paths = {}
+        evaluated = evaluate_missing_cf_fail_closed(mis_paths)
+        evaluated["isolated_db"] = str(db_mis)
+        evaluated["probe_returncode"] = probe_m.returncode
+        evaluated["probe_stderr"] = (probe_m.stderr or "")[-400:]
+        report["checks"]["missing_cf_config"] = evaluated
+        _rm_ctr(AGENT_MISCFG_CTR)
+        if not evaluated["ok"]:
+            return _fail(evaluated["error"] or "missing_cf_config_inconclusive")
 
         # Prove miscfg DB was not the configured DB (FIX-112 isolation).
         report["checks"]["db_isolation"] = {
@@ -773,14 +897,28 @@ print(json.dumps(out))
             k: {kk: vv for kk, vv in v.items() if kk != "body_prefix"} | {"body_prefix": v.get("body_prefix", "")[:200]}
             for k, v in probes_auth.items()
         }}
-        report["checks"]["http_probes_valid_jwt"] = {
-            "paths": {k: {"status": v["status"], "body_len": v.get("body_len")} for k, v in probes_valid.items()}
-        }
-        report["checks"]["http_probes_invalid_jwt"] = {
-            "paths": {k: {"status": v["status"]} for k, v in probes_bad.items()}
-        }
-        report["checks"]["http_probes_anonymous"] = {
-            "paths": {k: {"status": v["status"]} for k, v in probes_anon.items()}
+        def _probe_evidence(probes: dict) -> dict:
+            out = {}
+            for k, v in probes.items():
+                out[k] = {
+                    "status": v.get("status"),
+                    "body_len": v.get("body_len"),
+                    "body_prefix": _sanitize_body_prefix(str(v.get("body_prefix") or "")),
+                    "kind": classify_http_probe_result(v),
+                }
+            return out
+
+        report["checks"]["http_probes_valid_jwt"] = {"paths": _probe_evidence(probes_valid)}
+        report["checks"]["http_probes_invalid_jwt"] = {"paths": _probe_evidence(probes_bad)}
+        report["checks"]["http_probes_anonymous"] = {"paths": _probe_evidence(probes_anon)}
+        # Explicit protected-endpoint matrix (direct-origin / invalid / valid).
+        report["checks"]["protected_endpoint_auth_matrix"] = {
+            path: {
+                "anonymous": _probe_evidence(probes_anon).get(path),
+                "invalid_jwt": _probe_evidence(probes_bad).get(path),
+                "valid_jwt": _probe_evidence(probes_valid).get(path),
+            }
+            for path in _PROTECTED_PATHS
         }
 
         health = json.loads(probes_valid["/health"]["body_prefix"])
