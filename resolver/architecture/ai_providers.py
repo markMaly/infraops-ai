@@ -73,7 +73,12 @@ class LocalInferenceProvider(AiInferenceProvider):
             evidence_class="hermetic",
             provider="local",
             requires_safety_validation=True,
-            metadata={"incident_id": incident.get("id"), "knowledge_keys": sorted((knowledge or {}).keys())},
+            metadata={
+                "available": False,
+                "stub": True,
+                "incident_id": incident.get("id"),
+                "knowledge_keys": sorted((knowledge or {}).keys()),
+            },
         )
 
 
@@ -91,7 +96,7 @@ class CloudInferenceProvider(AiInferenceProvider):
             evidence_class="hermetic",
             provider="cloud",
             requires_safety_validation=True,
-            metadata={"incident_id": incident.get("id")},
+            metadata={"available": False, "stub": True, "incident_id": incident.get("id")},
         )
 
 
@@ -109,7 +114,7 @@ class NullAiProvider(AiInferenceProvider):
             evidence_class="hermetic",
             provider="null",
             requires_safety_validation=True,
-            metadata={"incident_id": incident.get("id")},
+            metadata={"available": False, "stub": True, "incident_id": incident.get("id")},
         )
 
 

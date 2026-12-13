@@ -67,6 +67,26 @@ class HybridAiProviderTests(unittest.TestCase):
             self.assertTrue(rec.requires_safety_validation)
             assert_not_synthetic_production_evidence(rec)
 
+    def test_hermetic_stubs_never_fabricate_actions(self):
+        """R5: provider recommend stubs stay honest — unavailable, no fake actions."""
+        cases = (
+            (build_local_provider("openai_compat"), "local_inference_unavailable"),
+            (build_cloud_provider("openai"), "cloud_inference_deferred"),
+            (build_local_provider("null"), "ai_disabled"),
+            (build_local_provider("deterministic"), "ai_disabled"),
+        )
+        for provider, summary in cases:
+            with self.subTest(provider=provider.kind, summary=summary):
+                rec = provider.recommend({"id": "stub-1"}, knowledge={"related": []})
+                self.assertEqual(rec.summary, summary)
+                self.assertEqual(rec.actions, ())
+                self.assertEqual(rec.confidence, 0.0)
+                self.assertEqual(rec.evidence_class, "hermetic")
+                self.assertTrue(rec.requires_safety_validation)
+                self.assertIs(rec.metadata.get("available"), False)
+                self.assertIs(rec.metadata.get("stub"), True)
+                assert_not_synthetic_production_evidence(rec)
+
     def test_advisory_deadline_and_config_validation(self):
         self.assertEqual(ai_advisory_deadline_seconds(None), DEFAULT_AI_ADVISORY_DEADLINE_SECONDS)
         self.assertEqual(WOL_IDLE_SLA_SECONDS, 1800)

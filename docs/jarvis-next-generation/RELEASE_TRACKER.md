@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** pending on post-`53fec10` tip (checksum bind push); prior green @ `01aaa12` (11/11)  
-**Prior verified tip:** green @ `50db0c7` (11/11) — FR-13…15 polish + tracker  
-**Checksum bind:** `deploy/release-checksums.json` → retip to current branch HEAD after push  
+**Tip CI:** pending verify on post-CI-fix tip (Playwright + provenance fixed @ `c70b885`); prior green @ `01aaa12` (11/11)  
+**Prior verified tip:** green @ `01aaa12` (11/11); CI-fix chain `1328d6a`→`c70b885`  
+**Checksum bind:** `deploy/release-checksums.json` → retip to current branch HEAD after green  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,7 +18,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Partial** — BUG-FR-001…020 on branch @ `53fec10`; tip CI pending after checksum push |
+| Draft PR ready for operator review? | **Partial** — BUG-FR-001…020 + R4/R5 residual polish; tip CI re-verify after push |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
@@ -77,7 +77,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | FR-02 | Complete JARVIS UI redesign | `partial` | `ux-overhaul.js` live overlay | Playwright E2E (CI required), mock discovery | Index duplication residual |
 | FR-03 | Authentication & onboarding | `partial` | auth + Origin port-exact + Sec-Fetch-Site | auth + Playwright | Residual: deeper IdP polish only |
 | FR-04 | Intelligent incident management | `partial` | explanations + correlator façade | facade + BUG-FR-012 tests | Deeper correlator unify residual |
-| FR-05 | Predictive monitoring | `partial` | `capacity_predictions` | `test_capacity_predictions_use_case.py` | Richer UI presentation residual |
+| FR-05 | Predictive monitoring | `partial` | `capacity_predictions` + Monitoring/Overview capacity cards | use-case + Playwright capacity freshness | R4 richer UI landed; SNMP/live adapters residual |
 | FR-06 | Dynamic infrastructure topology | `partial` | topology + discovery overlay | discovery + topology tests | Live SNMP/ARP collectors residual |
 | FR-07 | Autonomous network optimization | `partial` | `wan_policy_brief.py` | `test_wan_policy_brief.py` | Intentional: no V10 overwrite |
 | FR-08 | Infrastructure Digital Twin | `partial` | `digital_twin_brief.py` → snapshot | `test_digital_twin_brief.py`, BUG-FR-013 | Full twin platform residual |
@@ -120,6 +120,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 - [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
+- 2026-12-13: Tip CI red @ `7892d71` fixed (`1328d6a` provenance import strip; `c70b885` Playwright unhealthy hero). R4 capacity freshness UI + R5 hermetic recommend stub honesty landed on draft #19 only.
+
 
 | Date | Decision |
 |------|----------|

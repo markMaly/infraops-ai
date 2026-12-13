@@ -85,6 +85,9 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         # must NOT claim Operational — agent reachability ≠ infrastructure health.
         expect(self.page.locator("#main")).to_contain_text("infrastructure unhealthy")
         expect(self.page.locator("#main")).to_contain_text("Infrastructure health")
+        # R4: capacity forecasts surface status/freshness honestly on Overview.
+        expect(self.page.locator("#main")).to_contain_text("Capacity forecasts")
+        expect(self.page.locator("#main")).to_contain_text("QNAP volume growth")
         self._shot("desktop-overview")
 
     def test_02_find_device_in_infrastructure(self):
@@ -119,6 +122,13 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         self.page.wait_for_timeout(500)
         expect(self.page.locator("#main")).to_contain_text("Emergency")
         self._shot("desktop-automations")
+
+    def test_05a_monitoring_capacity_freshness(self):
+        self._goto("monitoring")
+        expect(self.page.locator("#main")).to_contain_text("Capacity forecasts")
+        expect(self.page.locator("#main")).to_contain_text("QNAP volume growth")
+        expect(self.page.locator("#main")).to_contain_text("freshness fresh")
+        self._shot("desktop-monitoring-capacity")
 
     def test_05b_infrastructure_topology_tab(self):
         self._goto("infrastructure")

@@ -142,11 +142,21 @@ FIXTURES = {
         "safety": {"execution_bypass": False},
     },
     "/capacity-predictions": {
+        "enabled": True,
+        "telemetry_gated": True,
+        "api_success": True,
+        "evidence_availability": "available",
+        "stale_count": 0,
         "forecasts": [
             {
                 "title": "QNAP volume growth",
                 "resource": "qnap-volume1",
+                "metric_type": "disk_pct",
+                "observed_at": 1734070000.0,
+                "source": "capacity_forecasts",
                 "forecast": {"status": "projected_threshold"},
+                "forecast_status": "projected_threshold",
+                "freshness": "fresh",
                 "confidence": 0.71,
                 "evidence": "Observed free-space trend from enrolled telemetry",
             }

@@ -146,6 +146,8 @@ progress{width:100%;height:12px}body[data-density=compact] .card{padding:12px}bo
 
 
 
+
+
 /* __UX_OVERHAUL_CSS__ */
 /* Production UI/UX overhaul — design tokens + reusable components */
 
@@ -935,6 +937,8 @@ const renderers={home:homePage,infrastructure:infrastructurePage,jarvis:chat,inc
 
 
 
+
+
 /* __UX_OVERHAUL_JS__ */
 /* Production UI/UX overhaul — design system + workspaces (loaded after core). */
 const INCIDENT_PHASES=['detected','diagnosing','planning','resolving','verifying','rolling_back','resolved','requires_attention'];
@@ -1349,17 +1353,23 @@ homePage=async function homePage(root){
  briefing.append(briefCard('What is JARVIS doing?',jarvisDoing,'',()=>navigate('jarvis'),'Ask JARVIS'));
 
  let likely='No telemetry-backed predictions available.';
+ const predPayload=predictions&&!Array.isArray(predictions)?predictions:null;
  const predRows=Array.isArray(predictions)?predictions:(predictions?.rows||predictions?.forecasts||null);
+ const predEnabled=predPayload?.enabled;
+ const predStale=Number(predPayload?.stale_count||0);
+ const predAvailability=predPayload?.evidence_availability||(predRows==null&&predictions==null?'missing':(Array.isArray(predRows)&&predRows.length?'available':'missing'));
  if(predRows==null&&predictions==null)likely='Prediction service unavailable — no forecasts invented.';
+ else if(predEnabled===false)likely='Capacity predictions disabled — telemetry-gated; no forecasts invented.';
  else if(Array.isArray(predRows)&&predRows.length){
   likely=predRows.slice(0,3).map(p=>{
    const title=p.title||p.name||p.resource||'Forecast';
-   const status=p.forecast?.status||p.status||'observed';
+   const status=p.forecast_status||p.forecast?.status||p.status||'observed';
+   const fresh=p.freshness?(' · '+p.freshness):'';
    const conf=p.confidence!=null?(' · confidence '+p.confidence):'';
-   return title+' ('+status+conf+')';
-  }).join(' · ');
- }else likely='No elevated forecasts from current telemetry.';
- briefing.append(briefCard('What problems are likely to occur?',likely,Array.isArray(predRows)&&predRows.length?'warning':'',()=>navigate('monitoring'),'Monitoring'));
+   return title+' ('+status+fresh+conf+')';
+  }).join(' · ')+(predStale?(' · '+predStale+' stale'):'');
+ }else likely='No elevated forecasts from current telemetry'+(predAvailability==='missing'?' (evidence missing)':'')+'.';
+ briefing.append(briefCard('What problems are likely to occur?',likely,(Array.isArray(predRows)&&predRows.length)||predStale?'warning':'',()=>navigate('monitoring'),'Monitoring'));
 
  const needs=[];
  if(critCount>0)needs.push(critCount+' critical incident'+(critCount===1?'':'s'));
@@ -1390,6 +1400,14 @@ homePage=async function homePage(root){
  }
  if(values[3])grid.append(metricCard('AI usage','$'+Number(values[3].monthly).toFixed(2),{action:()=>navigate('budget'),actionLabel:'Budgets'}));
  else grid.append(metricCard('AI usage','Unavailable',{action:()=>navigate('budget'),actionLabel:'Budgets'}));
+ {
+  const count=Array.isArray(predRows)?predRows.length:null;
+  const capLabel=predictions==null?'Unavailable':(predEnabled===false?'Disabled':(count==null?'Unavailable':(count? (count+' forecast'+(count===1?'':'s')):'None')));
+  const capHint=predictions==null?'Capacity endpoint unreachable — not fabricated'
+   :(predEnabled===false?'INFRAOPS_CAPACITY_ENABLED off / telemetry-gated'
+   :(predStale? (predStale+' stale · freshness honest'):('Evidence '+predAvailability)));
+  grid.append(metricCard('Capacity forecasts',capLabel,{hint:capHint,tone:predStale||(count&&count>0)?'warning':'',action:()=>navigate('monitoring'),actionLabel:'Monitoring'}));
+ }
  root.append(grid);
  const timeline=card('Live incident timeline','Observed phases only — no fabricated progress.');
  if(!incidentsOk)timeline.append(emptyState('Incident timeline unavailable.'));
@@ -2101,6 +2119,32 @@ async function monitoringCommandPage(root){
  ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));grid.append(c);}
  root.append(grid);
  root.append(el('p','Live metric values stay unavailable until backend evidence loads — zeros are not invented.','muted'));
+ const capCard=card('Capacity forecasts','Telemetry-gated predictions only — stale rows are labeled, never presented as current.');
+ try{
+  const payload=await request('/capacity-predictions');
+  const rows=Array.isArray(payload)?payload:(payload?.forecasts||[]);
+  if(payload&&payload.enabled===false){
+   capCard.append(statusBadge('disabled','warning'),el('p','Capacity predictions disabled — no forecasts invented.','muted'));
+  }else if(!rows.length){
+   capCard.append(statusBadge(payload?.evidence_availability||'missing','unknown'),emptyState('No enrolled capacity forecasts available.'));
+  }else{
+   const stale=Number(payload?.stale_count||rows.filter(r=>r.freshness==='stale'||r.forecast_status==='stale').length);
+   if(stale)capCard.append(statusBadge(stale+' stale','warning'));
+   for(const row of rows.slice(0,8)){
+    const title=row.title||row.resource||row.id||'Forecast';
+    const status=row.forecast_status||row.forecast?.status||row.status||'observed';
+    const fresh=row.freshness||'unknown';
+    const section=el('div',undefined,'stack');
+    section.append(el('strong',title),statusBadge(status,status==='projected_threshold'?'warning':'unknown'),statusBadge('freshness '+fresh,fresh==='stale'?'warning':(fresh==='fresh'?'healthy':'unknown')));
+    if(row.confidence!=null)section.append(el('p','Confidence '+row.confidence,'muted'));
+    if(row.observed_at||row.observed)section.append(el('p','Observed '+(row.observed_at||row.observed),'muted'));
+    capCard.append(section);
+   }
+  }
+ }catch(_e){
+  capCard.append(statusBadge('unavailable','warning'),emptyState('Capacity forecasts unavailable — endpoint did not respond.'));
+ }
+ root.append(capCard);
 }
 async function smarthomeCommandPage(root){
  pageHeader(root,'Smart Home','Capability discovery is observe-only. Unsupported writes are never attempted.');
@@ -2249,6 +2293,8 @@ document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalet
  const profile=document.getElementById('profile-button');
  if(profile&&jarvisUser)profile.textContent=jarvisUser;
 })();
+
+
 
 
 
