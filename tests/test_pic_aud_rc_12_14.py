@@ -1,11 +1,15 @@
 """AUD-RC-12/13/14 contracts — generated-app gates + gallery label separation."""
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from pic_gallery_quality_gates import (
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from pic_gallery_quality_gates import (  # noqa: E402
     GALLERY_LABELS,
     MIN_PNG_BYTES,
     assert_not_login_collapse,
