@@ -93,7 +93,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Branch tip / report tip** | `888aa40e9a9536ec8380196788fb059b65893f92` (`888aa40`) — AUD-R3-05 on tip |
+| **Branch tip / report tip** | `d576e6b2de2613669d2fc8043a31455c068a9576` (`d576e6b`) — AUD-R3-05 on tip (`888aa40` ⊂) |
 | **Audited evidence baseline** | `6227ae0` ⊂ tip (assignment HEAD; OS Crit OPEN unchanged) |
 | **Evidence tip (security controls)** | `e92507a` ⊂ tip — production-image rebind; OS Crit OPEN; library C/H/M = 0 |
 | **Report tip (this file on #19)** | Branch HEAD after AUD-R3-05 governance fold |
