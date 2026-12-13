@@ -35,4 +35,5 @@ Work stays on draft **PR #23** (`feature/jarvis-v239-autonomous-intelligence`). 
 - pyproject stays `2.38.0` until an explicit V2.39 version PR.  
 - JI-01…15 façades remain non-functional until their own milestones.  
 - Flatten/generated agent still cannot `from resolver.` — do not make NUC depend on `runtime_slices` until a v239 upgrade embed exists (not this PR).  
-- `tick_orchestrator` lists slices 1–7 in `depends_on`; bodies still live in `runtime.py`.
+- `tick_orchestrator` lists slices 1–7 in `depends_on`; bodies still live in `runtime.py`.  
+- Importing the agent module must not start HTTP (A-V239-07). **BUG-V238-PROD-001** backup systemd/CLI is not this branch.

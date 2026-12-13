@@ -38,4 +38,5 @@ Bodies move only in later sequenced PRs on this branch, one slice at a time, wit
 - Version bump to 2.39  
 - Manifest / checksum / Exact rebind  
 - Replacing `runtime.py` with a second 3k-line module  
-- Merge to `main` or `feature/jarvis-next-generation`
+- Merge to `main`  
+- **BUG-V238-PROD-001** MikroTik backup entrypoint, production systemd, or backup CLI (V2.38 follow-up from `main`)

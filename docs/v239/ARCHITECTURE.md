@@ -42,6 +42,14 @@ Malachov site-agent ──HMAC observations──┘  write_authority=false
 
 Local `_call` copies exist on four façades **intentionally** (flatten strips `from resolver.`). Do not “DRY” them by package import until generated runtime can import packages (Phase 7 / later ADR).
 
+### Import vs process (A-V239-07)
+
+The generated agent is a **process**: HTTP listen + workers. Flatten / seed `app.py` historically starts `ThreadingHTTPServer` from the same module that holds tools. **Importing that module to reuse a function can start HTTP.**
+
+V2.39 M1 already treats this as a contract: `resolver/runtime_slices/*` must not `import resolver.runtime` (flatten globals). Future extracts must stay **import-safe** — listen only from a dedicated agent entry, never from a CLI or systemd `ExecStart` that imports the agent.
+
+**BUG-V238-PROD-001** (MikroTik backup entrypoint / production systemd / backup CLI) is a **V2.38 follow-up from `main`**, not this PR. Do not land it here.
+
 ---
 
 ## Target shape (V2.39 — same control plane)
@@ -185,3 +193,4 @@ V2.39: if a capability is **functional**, either the homepage/Incident Center **
 | A-V239-04 | `runtime.py` extract is Phase 7, after JI generated-runtime tests |
 | A-V239-05 | One V2.39 PR from post-merge V2.38 baseline; branch name `feature/jarvis-v239-autonomous-intelligence` |
 | A-V239-06 | Do not implement on PR #19 |
+| A-V239-07 | Agent HTTP is process-entry only; imports must not listen. BUG-V238-PROD-001 systemd/backup CLI stays on a V2.38 follow-up from `main`, not PR #23 |
