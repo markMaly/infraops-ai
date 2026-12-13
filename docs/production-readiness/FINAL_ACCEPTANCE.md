@@ -1,5 +1,9 @@
 # Final production acceptance
 
+> **SUPERSEDED (historical PR #3).** This file is Phase XXXIII / branch `fix/bug-201-202-forward-quarantine` (PR #3). It is **not** the V2.38 Exact for draft PR [#19](https://github.com/markMaly/infraops-ai/pull/19).  
+> Current identity: source `7381255` · pin `377bf65` · bind `9551a72` · Exact `sha256:f98a2ed9…`. CI rebuild `02dae700…` is **not** Exact (`exact_digest_match=false`).  
+> Authoritative: store `docs/pr19-v238-final-acceptance.md` · handover `docs/pr19-iac-final-07-handover.md`. Production remains **NO-GO**.
+
 **Release candidate status: NO-GO for production physical writes**  
 **Software RC status: Phase XXXIII hermetic CONDITIONAL GO (15/15) — STOP for human on NUC/physical/registry/merge**  
 **Phase XXXIII audited start HEAD: `7431d05e04d3effc31f5c05d80d55201bff822f1`** — see `docs/archive/phase-status/PHASE33_STATUS.md`  

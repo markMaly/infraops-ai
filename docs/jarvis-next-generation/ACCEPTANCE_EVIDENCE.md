@@ -1,8 +1,10 @@
 # JARVIS Next Generation — Acceptance Evidence
 
+> **Current Exact (PR #19):** source `7381255` · pin `377bf65` · bind `9551a72` · image `sha256:f98a2ed9…`. CI rebuild `02dae700…` **≠** Exact. Historical `e01527a` 11/11 below is **not** live. PR #3 `docs/production-readiness/FINAL_ACCEPTANCE*.md` **superseded**. Production **NO-GO**. Store handover: `pr19-iac-final-07-handover.md`.
+
 **PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Tip verified green:** `e01527a` (11/11)  
+**Tip verified green:** `e01527a` (11/11) — **historical**  
 **Prior feature tip green:** `647c0fc` / `38fd608` / `7a3a813` (11/11)  
 **Checksum content tip:** `e01527a`  
 **Constraints:** draft only; no merge; no NUC; no physical writes
