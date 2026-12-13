@@ -1510,8 +1510,10 @@ def chat(msg, session="legacy", incident=False):
                 if incident_read_tool(name): seen_reads[args_key]=seen_reads.get(args_key,0)+1
                 else: seen_reads.clear()
                 result=NEW_TOOLS[name](json.loads(call.get('arguments','{}'))) if name in NEW_TOOLS else propose_note(json.loads(call.get('arguments','{}'))) if name=='propose_inventory_note' else propose_mt(json.loads(call.get('arguments','{}'))) if name in ('propose_mt_interface_comment','propose_mt_edit') else switch_tool(name,json.loads(call.get('arguments','{}'))) if name in ('switch_diagnostic','switch_inventory','switch_export_local') else run_tool(name)
-                if not incident and name in ('propose_mt_interface_comment','propose_mt_edit','propose_dns_edit','propose_grafana_dashboard') and isinstance(result,dict) and result.get('status')=='pending':
-                    result=device_rpc({'_ui':'auto_chat','id':result['id']})
+                # SEC-08/09: model tool loops must never auto-execute writes (auto_chat).
+                # Pending proposals stay pending for independent operator/executor approval.
+                if isinstance(result,dict) and result.get('status')=='pending':
+                    result={**result,'execution_authorized':False,'authority':'none','requires_operator_approval':True}
             except Exception as e: result={'error':str(e).replace(KEY,'[redacted]')}
             try:
                 if name!='alert_evidence': km_observe(name,json.loads(call.get('arguments','{}')),result)

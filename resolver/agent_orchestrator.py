@@ -26,9 +26,10 @@ def agent_profiles():
     return {name:{**spec,"writes":False,"authority":"none"} for name,spec in AGENT_PROFILES.items()}
 
 def agent_tool_allowed(agent,tool):
+    """SEC-09: least-privilege tool allowlists. Supervisor is not a universal bypass."""
     if agent not in AGENT_PROFILES or not isinstance(tool,str):
         return False
-    return tool in AGENT_PROFILES[agent]["tools"] or agent=="supervisor"
+    return tool in AGENT_PROFILES[agent]["tools"]
 
 def agent_bus_schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_messages(

@@ -119,7 +119,20 @@ class Sec08PromptAndAuthzTests(unittest.TestCase):
         self.assertIn("injection_suspicious=True", wrapped)
 
 
+class Sec08ChatAutoMutationTests(unittest.TestCase):
+    def test_source_app_never_calls_auto_chat_after_propose(self):
+        from pathlib import Path
+
+        src = Path("/agent/repos/infraops-ai/source/app.py").read_text(encoding="utf-8")
+        self.assertNotIn("'_ui':'auto_chat'", src.replace('"', "'"))
+        self.assertNotIn('"_ui":"auto_chat"', src)
+        self.assertNotIn("device_rpc({'_ui':'auto_chat'", src)
+        self.assertIn("requires_operator_approval", src)
+        self.assertIn("execution_authorized':False", src.replace('"', "'"))
+
+
 class Sec09SupervisorAndWriteGuardTests(unittest.TestCase):
+
     def test_supervisor_never_selects_writes(self):
         recs = [
             {

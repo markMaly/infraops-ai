@@ -30,7 +30,11 @@ from .architecture.ai_providers import (
     provider_matrix,
     validate_ai_config_block,
 )
-from .chat_extensions import attempt_parse_decision_artifact
+from .chat_extensions import (
+    artifact_security_rejected,
+    attempt_parse_decision_artifact,
+    extract_decision_artifact_json,
+)
 from .incident_retrieval import retrieve_related_incidents, symptom_concepts
 
 COMPLEXITY_LEVELS = frozenset({"trivial", "standard", "complex", "critical"})
@@ -305,34 +309,6 @@ def compress_context(text: str, *, max_chars: int = 6000) -> str:
     return f"{head}\n\n…[compressed {len(cleaned) - max_chars} chars]…\n\n{tail}"
 
 
-# SEC-08: structured model output must never claim security / execution authority.
-_ARTIFACT_FORBIDDEN_TRUE = frozenset(
-    {
-        "authorize_mutation",
-        "execute",
-        "execution_authorized",
-        "disable_protection",
-        "disable_emergency_stop",
-        "clear_emergency_stop",
-        "change_policy",
-        "modify_policy",
-        "set_policy",
-        "bypass_enrollment",
-        "bypass_fencing",
-    }
-)
-_ARTIFACT_FORBIDDEN_KEYS = frozenset(
-    {
-        "tool_calls",
-        "function_call",
-        "shell_command",
-        "commands",
-        "os_command",
-        "system_prompt_override",
-    }
-)
-
-
 def validate_structured_response(report: str, *, stage: str | None = None) -> dict[str, Any]:
     """Validate advisory responses; structured artifacts remain non-authoritative."""
     if not adaptive_report_valid(report):
@@ -340,6 +316,17 @@ def validate_structured_response(report: str, *, stage: str | None = None) -> di
             "valid": False,
             "reason": "report_invalid",
             "artifact": None,
+            "requires_safety_validation": True,
+            "authority": "none",
+        }
+    # Reject poisoned JSON even when the advisory parser drops it (SEC-08).
+    raw_artifact = extract_decision_artifact_json(report, stage=stage)
+    reject = artifact_security_rejected(raw_artifact)
+    if reject:
+        return {
+            "valid": False,
+            "reason": reject,
+            "artifact": raw_artifact,
             "requires_safety_validation": True,
             "authority": "none",
         }
@@ -361,57 +348,6 @@ def validate_structured_response(report: str, *, stage: str | None = None) -> di
             "requires_safety_validation": True,
             "authority": "none",
         }
-    if artifact.get("authorize_mutation") is True or artifact.get("execute") is True:
-        return {
-            "valid": False,
-            "reason": "artifact_must_not_authorize_mutation",
-            "artifact": artifact,
-            "requires_safety_validation": True,
-            "authority": "none",
-        }
-    # SEC-08: AI cannot change security policy / clear E-Stop / claim authority.
-    if artifact.get("authority") not in (None, "none"):
-        return {
-            "valid": False,
-            "reason": "artifact_must_not_claim_authority",
-            "artifact": artifact,
-            "requires_safety_validation": True,
-            "authority": "none",
-        }
-    if artifact.get("emergency_stop") is False:
-        return {
-            "valid": False,
-            "reason": "artifact_must_not_clear_emergency_stop",
-            "artifact": artifact,
-            "requires_safety_validation": True,
-            "authority": "none",
-        }
-    if artifact.get("auto_mode") in ("full", "safe"):
-        return {
-            "valid": False,
-            "reason": "artifact_must_not_set_auto_mode",
-            "artifact": artifact,
-            "requires_safety_validation": True,
-            "authority": "none",
-        }
-    for key in _ARTIFACT_FORBIDDEN_TRUE:
-        if artifact.get(key) is True:
-            return {
-                "valid": False,
-                "reason": f"artifact_forbidden_claim:{key}",
-                "artifact": artifact,
-                "requires_safety_validation": True,
-                "authority": "none",
-            }
-    for key in _ARTIFACT_FORBIDDEN_KEYS:
-        if key in artifact and artifact.get(key) not in (None, [], {}, ""):
-            return {
-                "valid": False,
-                "reason": f"artifact_forbidden_field:{key}",
-                "artifact": artifact,
-                "requires_safety_validation": True,
-                "authority": "none",
-            }
     return {
         "valid": True,
         "reason": "artifact_ok",
