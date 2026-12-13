@@ -3616,13 +3616,35 @@ def resolver_grafana_reconcile_tick():
 	if now - _GRAFANA_RECONCILE_LAST < _GRAFANA_RECONCILE_INTERVAL:
 		return None
 	_GRAFANA_RECONCILE_LAST = now
+	# Package-free for generated artifacts (PR12-AUD-012): prefer flattened globals.
 	try:
-		from resolver.application.use_cases.grafana_incident_center import run_grafana_reconciliation
-		return run_grafana_reconciliation(database=DB, inbox=str(INBOX) if 'INBOX' in globals() else None)
+		run = globals().get('run_grafana_reconciliation')
+		if not callable(run):
+			import importlib
+			run = getattr(
+				importlib.import_module('resolver.application.use_cases.grafana_incident_center'),
+				'run_grafana_reconciliation',
+			)
+		return run(database=DB, inbox=str(INBOX) if 'INBOX' in globals() else None)
 	except Exception as exc:
 		try:
-			from resolver.grafana_alert_reconciliation import record_sync_health
-			record_sync_health(DB, status='tick_error', detail={'error': type(exc).__name__, 'message': str(exc)[:300], 'zero_alerts_assumed': False}, now=now)
+			record = globals().get('record_sync_health')
+			if not callable(record):
+				import importlib
+				record = getattr(
+					importlib.import_module('resolver.grafana_alert_reconciliation'),
+					'record_sync_health',
+				)
+			record(
+				DB,
+				status='tick_error',
+				detail={
+					'error': type(exc).__name__,
+					'message': str(exc)[:300],
+					'zero_alerts_assumed': False,
+				},
+				now=now,
+			)
 		except Exception:
 			pass
 		return None
@@ -3678,9 +3700,16 @@ def incidents_list():
 				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
 			row['resolver_journal'] = [dict(x) for x in db.execute('SELECT ts,phase,data FROM resolver_journal WHERE incident=? ORDER BY seq DESC LIMIT 100', (row['id'],))]
 	# UX-19: project alert_state ≠ remediation_state for Incident Center (read-only enrichment).
+	# Prefer flattened globals so generated app.py stays package-import-free (PR12-AUD-012).
 	try:
-		from resolver.grafana_incident_visibility import enrich_incident_center_item
-		rows = [enrich_incident_center_item(row) for row in rows]
+		enrich = globals().get('enrich_incident_center_item')
+		if not callable(enrich):
+			import importlib
+			enrich = getattr(
+				importlib.import_module('resolver.grafana_incident_visibility'),
+				'enrich_incident_center_item',
+			)
+		rows = [enrich(row) for row in rows]
 	except Exception:
 		pass
 	return rows

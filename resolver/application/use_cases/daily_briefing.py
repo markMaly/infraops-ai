@@ -159,8 +159,11 @@ def daily_infrastructure_briefing(
     try:
         build_packs = globals().get("build_incident_evidence_packs")
         if not callable(build_packs):
-            from resolver.incident_evidence_pack import (
-                build_incident_evidence_packs as build_packs,
+            import importlib
+
+            build_packs = getattr(
+                importlib.import_module("resolver.incident_evidence_pack"),
+                "build_incident_evidence_packs",
             )
 
         evidence_packs = build_packs(

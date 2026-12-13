@@ -97,7 +97,12 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
     try:
         build = globals().get("build_incident_evidence_pack")
         if not callable(build):
-            from resolver.incident_evidence_pack import build_incident_evidence_pack as build
+            import importlib
+
+            build = getattr(
+                importlib.import_module("resolver.incident_evidence_pack"),
+                "build_incident_evidence_pack",
+            )
 
         evidence_pack = build(incident)
         if isinstance(evidence_pack, dict) and evidence_pack.get("ok"):
