@@ -1,0 +1,207 @@
+{
+  "audit": "AUD-R4-08",
+  "diagnostics_audit": "AUD-R5-03",
+  "status": "PASS",
+  "timezone_note": "Europe/Bratislava",
+  "checkout_sha": "3c53eb93dde5fe9148dd68a1c1d28d14ca8b0031",
+  "tip_sha": "3c53eb93dde5fe9148dd68a1c1d28d14ca8b0031",
+  "failed_stage": null,
+  "root_cause": null,
+  "expected_image_id": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+  "actual_image_id": "sha256:02dae7000381c10fd2f11f7b5a67e65c3201e36aa46386bec8516823196c17f9",
+  "accepted_image_id": "sha256:02dae7000381c10fd2f11f7b5a67e65c3201e36aa46386bec8516823196c17f9",
+  "image_tag": "infraops-ai-agent:aud-r3-04-3c53eb9",
+  "exact_digest_match": false,
+  "tip_rebind": true,
+  "tip_rebind_path": true,
+  "expected_agent_sha256": "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a",
+  "actual_agent_sha256": "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a",
+  "agent_sha256": "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a",
+  "expected_executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+  "actual_executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+  "executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+  "build_fingerprints": {
+    "bind_image_id": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+    "dockerfile_sha256": "068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a",
+    "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
+    "release_content_sha256": "37b9e56fbb453ebebb5cee038e970044a19d05e824860fa8d3ebb718d0fa1473",
+    "upgrade_script_sha256": "2ca8c66739b64e6d6b435dcf5a9d2b9eb28b48286d68704a074b37be6768d93f",
+    "bind_tip_sha": "377bf65d4831955ccf560361fea3374192c7c133",
+    "checkout_sha": "3c53eb93dde5fe9148dd68a1c1d28d14ca8b0031",
+    "generated_agent_sha256": "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a",
+    "generated_executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+    "rebuilt_image_id": "sha256:02dae7000381c10fd2f11f7b5a67e65c3201e36aa46386bec8516823196c17f9",
+    "image_tag": "infraops-ai-agent:aud-r3-04-3c53eb9"
+  },
+  "stages": {
+    "order": [
+      "debian_staging_preserved",
+      "load_digest_bind",
+      "checkout_sha",
+      "generate_release_agent",
+      "verify_agent_executor_shas",
+      "build_managed_image",
+      "verify_image_id",
+      "probe_image_runtime",
+      "hermetic_backup_rollback",
+      "hermetic_access_sso",
+      "start_candidate",
+      "startup_health",
+      "ui_webhook_workflows",
+      "recovery_symbols",
+      "production_failclosed",
+      "write_evidence"
+    ],
+    "status": {
+      "debian_staging_preserved": "executed",
+      "load_digest_bind": "executed",
+      "checkout_sha": "executed",
+      "generate_release_agent": "executed",
+      "verify_agent_executor_shas": "executed",
+      "build_managed_image": "executed",
+      "verify_image_id": "executed",
+      "probe_image_runtime": "executed",
+      "hermetic_backup_rollback": "executed",
+      "hermetic_access_sso": "executed",
+      "start_candidate": "executed",
+      "startup_health": "executed",
+      "ui_webhook_workflows": "executed",
+      "recovery_symbols": "executed",
+      "production_failclosed": "executed",
+      "write_evidence": "executed"
+    },
+    "notes": {
+      "checkout_sha": "3c53eb93dde5fe9148dd68a1c1d28d14ca8b0031",
+      "load_digest_bind": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+      "build_managed_image": "sha256:02dae7000381c10fd2f11f7b5a67e65c3201e36aa46386bec8516823196c17f9",
+      "verify_image_id": "tip_rebind=True",
+      "startup_health": "2.38"
+    },
+    "counts": {
+      "executed": 16,
+      "failed": 0,
+      "skipped": 0,
+      "total": 16
+    }
+  },
+  "executed_count": 16,
+  "failed_count": 0,
+  "skipped_count": 0,
+  "debian_staging": {
+    "debian_staging_preserved": true,
+    "staging_base": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+    "managed_base": "chainguard/wolfi"
+  },
+  "probes": {
+    "paramiko": "5.1.0",
+    "openssh_absent": true,
+    "tls_trust_ok": true,
+    "dns_resolver_ok": true,
+    "euid": 10001,
+    "root_readonly": true,
+    "sqlite_mode_ok": true,
+    "agent_sha_ok": true,
+    "sso_symbols": true,
+    "webhook_route": true
+  },
+  "startup": {
+    "health": {
+      "status": "ok",
+      "version": "2.38"
+    },
+    "port": 40617
+  },
+  "ui_workflows": {
+    "health": {
+      "code": 200,
+      "status": "ok"
+    },
+    "ready": {
+      "code": 200,
+      "ready": true
+    },
+    "ui/budget": {
+      "code": 200,
+      "structured": true
+    },
+    "ui/integrations": {
+      "code": 503,
+      "structured": true
+    },
+    "ui/incident-center": {
+      "code": 200,
+      "structured": true
+    },
+    "ui/auth/session": {
+      "code": 503,
+      "structured": true
+    },
+    "webhook_denied_without_token": {
+      "code": 401
+    },
+    "webhook_with_token": {
+      "code": 202,
+      "body": {
+        "ok": true,
+        "accepted": 1,
+        "duplicates": 0,
+        "status": 202,
+        "inbox_batch": "grafana-1797186318-decd874713.json",
+        "inbox_dir": "/data/incidents-inbox",
+        "parallel_db": false,
+        "parallel_executor": false,
+        "path": "hooks\u2192inbox",
+        "invented_data": false,
+        "authority": "none",
+        "recovery_authorized_by_webhook": false
+      }
+    }
+  },
+  "grafana_webhook": {
+    "denied_without_token": {
+      "code": 401
+    },
+    "with_token": {
+      "code": 202,
+      "body": {
+        "ok": true,
+        "accepted": 1,
+        "duplicates": 0,
+        "status": 202,
+        "inbox_batch": "grafana-1797186318-decd874713.json",
+        "inbox_dir": "/data/incidents-inbox",
+        "parallel_db": false,
+        "parallel_executor": false,
+        "path": "hooks\u2192inbox",
+        "invented_data": false,
+        "authority": "none",
+        "recovery_authorized_by_webhook": false
+      }
+    }
+  },
+  "recovery": {
+    "paramiko_transport": true,
+    "openssh_absent": true,
+    "agent_contains_recovery_hooks": true
+  },
+  "backup_rollback": {
+    "backup_ok": true,
+    "restore_ok": true,
+    "corrupt_rejected": true,
+    "backup_path": "/tmp/aud-r4-08-e83fkyau/backup/backups/agent-20261213T182516Z.sqlite"
+  },
+  "access_sso_hermetic": {
+    "valid_jwt_accepted": true,
+    "spoof_rejected": true,
+    "live_cloudflare": false
+  },
+  "production_failclosed": {
+    "production_failclosed": true,
+    "budget_code": 401
+  },
+  "redacted_logs": "accept_pass",
+  "nuc_deploy": false,
+  "production_deploy": false,
+  "live_cloudflare": false,
+  "accept_marked_successful": true
+}

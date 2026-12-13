@@ -23,5 +23,7 @@ python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
   --bind docs/aud-r2-02-production-image-digest.json
 ```
 
-Authoritative config Id (DEP-02): `sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d`.
-Merge / NUC / prod remain **NO-GO** until other final gates clear.
+Authoritative config Id (live Exact): `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca`.
+`0c319f78…` is **superseded** (historical). CI rebuild Ids (including `02dae700…`) are **not** Exact.
+OCI config descriptor `673b1d52…` is **not** the Image ID. Merge / NUC / prod remain **NO-GO**.
+See `docs/pr19-final-01-exact-tar-evidence.md` and `docs/evidence/exact-f98a2ed9/`.
