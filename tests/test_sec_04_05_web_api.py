@@ -112,12 +112,18 @@ class ReadyProbeAuthzTests(unittest.TestCase):
         self.assertIn("apply_security_headers(self.send_header, ctype)", patched)
         self.assertIn("api_rate_limit_admit", patched)
         self.assertIn("'error':'auth_unavailable'", patched)
-        self.assertIn("'error':'login_failed'", patched)
+        # SSO primary: login failures use stable public strings (no existence oracle).
+        self.assertTrue(
+            "'error':'login_failed'" in patched or "'error':'Invalid credentials.'" in patched,
+            "auth login error sanitization missing",
+        )
+        self.assertIn("sso_required", patched)
         self.assertNotIn("hint':'Bearer INFRAOPS_GRAFANA_WEBHOOK_TOKEN'", patched)
         # SEC-04-05: logout requires CSRF/Origin (application_admin_authorized) when session present.
         logout = patched.split("if self.path=='/auth/logout':", 1)[1].split("if self.path=='/auth/password':", 1)[0]
         self.assertIn("csrf_required", logout)
         self.assertIn("application_admin_authorized()", logout)
+        self.assertIn("access_logout_url", logout)
 
 
 class StagingApiAuthTests(unittest.TestCase):

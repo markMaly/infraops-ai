@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Stage V2.38: JARVIS auth shell + Intelligent Infrastructure first wave.
 
-Auth / UI (PR #17 baseline + SEC-02/03):
-- Embeds rbac + admin_browser_auth; session OR Bearer with deny-by-default RBAC.
-- TOTP MFA on login; roles admin/operator/viewer/machine; path permission checks.
-- Adds /auth/login|/logout|/session|/password routes.
-- Re-embeds ui/index.html (login page + TOTP, no Unlock API token UX).
-- Preserves INFRAOPS_INTEGRATION_ADMIN_TOKEN for machine-to-machine callers.
+Auth / UI (PR #17 baseline + SEC-02/03/06):
+- Embeds rbac + admin_browser_auth + access_sso; session OR Bearer with deny-by-default RBAC.
+- Cloudflare Access SSO is primary browser IdP when TEAM+AUD configured (JWT every request).
+- Password/TOTP browser login retained only when Access SSO is not primary (lab/migration).
+- Roles admin/operator/viewer/machine; path permission checks; enrolled Access map (never auto-admin).
+- Adds /auth/login|/logout|/session|/password routes (no public password-recovery endpoints).
+- Re-embeds ui/index.html (Access SSO profile + secure logout; no Unlock API token UX).
+- Preserves INFRAOPS_INTEGRATION_ADMIN_TOKEN for machine-to-machine callers; Grafana webhooks separate.
 
 Intelligent Infrastructure (F1/F2/F10/F11):
 - Embeds hybrid_ai_engine, intelligent_discovery, infrastructure_assistant.
@@ -227,6 +229,9 @@ AUTH_ROUTE_POST = '''
             except Exception:
                 return self.respond(503,json.dumps({'ok':False,'error':'grafana_webhook_unavailable','invented_data':False}))
         if self.path=='/auth/login':
+            # Access SSO primary: refuse password browser login (no downgrade / no public recovery).
+            if 'access_sso_primary' in globals() and access_sso_primary():
+                return self.respond(401,json.dumps({'error':'sso_required','identity_provider':'cloudflare_access'}))
             try:
                 require_auth_ready()
             except AuthConfigError:
@@ -262,9 +267,12 @@ AUTH_ROUTE_POST = '''
                     ('Set-Cookie',session_cookie_header(session['session_id'],max_age=ttl,secure=secure)),
                     ('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=ttl,secure=secure)),
                 ]
-                return self.respond(200,json.dumps({'ok':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'next':next_path,'mfa':True}),headers=headers)
-            except AuthDenied:
-                return self.respond(401,json.dumps({'error':'login_failed'}))
+                return self.respond(200,json.dumps({'ok':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'next':next_path,'mfa':True,'identity_provider':'local','sso':False}),headers=headers)
+            except AuthDenied as _auth_denied:
+                msg=str(_auth_denied)
+                if msg=='sso_required':
+                    return self.respond(401,json.dumps({'error':'sso_required','identity_provider':'cloudflare_access'}))
+                return self.respond(401,json.dumps({'error':'Invalid credentials.'}))
             except AuthConfigError:
                 return self.respond(503,json.dumps({'error':'auth_unavailable'}))
             except Exception:
@@ -278,13 +286,20 @@ AUTH_ROUTE_POST = '''
                     return self.respond(403,json.dumps({'error':'csrf_required'}))
                 revoke_session(sid)
             secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
-            return self.respond(200,json.dumps({'ok':True}),headers=[
+            payload={'ok':True}
+            if 'access_logout_url' in globals():
+                _alo=access_logout_url()
+                if _alo: payload['access_logout_url']=_alo
+            return self.respond(200,json.dumps(payload),headers=[
                 ('Set-Cookie',clear_session_cookie_header(secure=secure)),
                 ('Set-Cookie',clear_csrf_cookie_header(secure=secure)),
             ])
         if self.path=='/auth/password':
+            # No public token-reset / forgot-password — authenticated change only (or NUC CLI).
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            if 'access_sso_primary' in globals() and access_sso_primary():
+                return self.respond(403,json.dumps({'error':'sso_required','identity_provider':'cloudflare_access'}))
             try:
                 if self.headers.get('Transfer-Encoding') is not None:
                     return self.respond(400,'{}')
@@ -304,9 +319,10 @@ AUTH_ROUTE_POST = '''
                 change_password(row['username'],str(body.get('current_password') or ''),str(body.get('new_password') or ''))
                 return self.respond(200,json.dumps({'ok':True}))
             except AuthDenied:
-                return self.respond(401,json.dumps({'error':'login_failed'}))
+                return self.respond(401,json.dumps({'error':'Invalid credentials.'}))
             except Exception:
                 return self.respond(400,json.dumps({'error':'bad_request'}))
+        # Intentionally no public /auth/recovery forgot-password endpoint (Access SSO primary; NUC CLI only).
 '''
 
 V238_INTELLIGENT_GET = '''
@@ -706,9 +722,12 @@ def _intelligent_infrastructure_modules() -> str:
 
 
 def patch_agent(source: str) -> str:
-    # Embed Access (SEC-06) + RBAC + auth + HTTP ASVS helpers (order matters for flatten).
+    # Embed Access (SEC-06) + RBAC + SSO IdP + auth + HTTP ASVS helpers (order matters for flatten).
+    # access_sso depends on cloudflare_access + rbac; admin_browser_auth depends on rbac + access_sso.
     access_block = _load("cloudflare_access")
-    auth_block = _load("rbac") + "\n" + _load("admin_browser_auth")
+    rbac_block = _load("rbac")
+    sso_block = _load("access_sso")
+    auth_block = _load("admin_browser_auth")
     http_sec_block = _load("http_security")
     infra_block = _intelligent_infrastructure_modules()
     if "def application_admin_authorized(" in source and "COOKIE_NAME" not in source:
@@ -717,6 +736,10 @@ def patch_agent(source: str) -> str:
             source[:start]
             + "\n"
             + access_block
+            + "\n"
+            + rbac_block
+            + "\n"
+            + sso_block
             + "\n"
             + auth_block
             + "\n"
@@ -736,7 +759,9 @@ def patch_agent(source: str) -> str:
         if "def cloudflare_access_authorized(" not in source:
             prefix += access_block + "\n"
         if "def permission_for_http(" not in source:
-            prefix += _load("rbac") + "\n"
+            prefix += rbac_block + "\n"
+        if "def access_sso_primary(" not in source:
+            prefix += sso_block + "\n"
         if "def security_response_headers(" not in source:
             prefix += http_sec_block + "\n"
         if prefix:
@@ -763,6 +788,7 @@ def patch_agent(source: str) -> str:
             sec_fetch_site=self.headers.get('Sec-Fetch-Site'),
             trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],
             path=self.path.split('?',1)[0],
+            access_headers=self.headers,
         )"""
     if old_gate in source:
         source = once(source, old_gate, new_gate)
@@ -771,13 +797,18 @@ def patch_agent(source: str) -> str:
         source = once_if_present(
             source,
             "def application_admin_authorized(self):\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
-            "def application_admin_authorized(self):\n        if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):\n            return False\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+            "def application_admin_authorized(self):\n        if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):\n            return False\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n            access_headers=self.headers,\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
         )
-        # Upgrade prior session-only gate to include path for RBAC (and Access if missing).
+        # Upgrade prior session-only gate to include path + Access headers for SSO IdP.
+        source = once_if_present(
+            source,
+            "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n        )",
+            "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n            access_headers=self.headers,\n        )",
+        )
         source = once_if_present(
             source,
             "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n        )",
-            "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n        )",
+            "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n            access_headers=self.headers,\n        )",
         )
 
     # Extend respond() for Set-Cookie + ASVS security headers (SEC-04).
@@ -925,6 +956,24 @@ def patch_agent(source: str) -> str:
         "        except Exception:\n"
         "            return self.respond(429,json.dumps({'error':'rate_limited'}))\n"
         "        if self.path.split('?',1)[0]=='/auth/session':\n"
+        "            # SEC-02/06: Access SSO primary — bootstrap CSRF session from verified JWT.\n"
+        "            if 'access_sso_primary' in globals() and access_sso_primary():\n"
+        "                remote=self.client_address[0] if self.client_address else None\n"
+        "                if 'access_identity_for_rate_limit' in globals():\n"
+        "                    remote=access_identity_for_rate_limit(self.headers,fallback=remote)\n"
+        "                sso=access_sso_session_payload(self.headers) if 'access_sso_session_payload' in globals() else {'authenticated':False,'error':'sso_unavailable'}\n"
+        "                if not sso.get('authenticated'):\n"
+        "                    code=401\n"
+        "                    if sso.get('error')=='cloudflare_access_misconfigured': code=401\n"
+        "                    return self.respond(code,json.dumps(sso))\n"
+        "                session=bootstrap_access_sso_session(self.headers,remote=remote) if 'bootstrap_access_sso_session' in globals() else None\n"
+        "                if not session:\n"
+        "                    return self.respond(401,json.dumps({'authenticated':False,'error':'access_identity_not_enrolled','sso':True,'identity_provider':'cloudflare_access'}))\n"
+        "                secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'\n"
+        "                ttl=int(session.get('session_ttl_seconds') or 0)\n"
+        "                body={'authenticated':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'identity_provider':'cloudflare_access','sso':True,'email':sso.get('email'),'mfa':True}\n"
+        "                if sso.get('access_logout_url'): body['access_logout_url']=sso.get('access_logout_url')\n"
+        "                return self.respond(200,json.dumps(body),headers=[('Set-Cookie',session_cookie_header(session['session_id'],max_age=ttl,secure=secure)),('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=ttl,secure=secure))])\n"
         "            try:\n"
         "                require_auth_ready()\n"
         "            except AuthConfigError:\n"
@@ -933,7 +982,7 @@ def patch_agent(source: str) -> str:
         "            row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=None,require_csrf=False)\n"
         "            if not row:\n"
         "                return self.respond(401,json.dumps({'authenticated':False}))\n"
-        "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'role':row.get('role'),'csrf':row['csrf']}))\n"
+        "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'role':row.get('role'),'csrf':row['csrf'],'identity_provider':'local','sso':False}))\n"
         "        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg','/auth/session') or self.path.split('?',1)[0]=='/'",
     )
     # Idempotent: if older session injection still returns str(exc), sanitize it.

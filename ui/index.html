@@ -602,6 +602,7 @@ html[data-theme=light] body.pic-shell{
 <details class="profile-menu">
 <summary id="profile-button">Admin</summary>
 <div class="profile-panel">
+<p id="profile-identity" class="muted" hidden></p>
 <label>Theme<select class="theme" id="theme"><option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option><option value="oled">OLED</option></select></label>
 <label>Accent<select id="accent" aria-label="Accent color"><option value="teal">Teal</option><option value="sky">Sky</option><option value="amber">Amber</option><option value="rose">Rose</option><option value="violet">Violet</option></select></label>
 <button type="button" id="profile-settings">Settings</button>
@@ -638,7 +639,7 @@ html[data-theme=light] body.pic-shell{
 <script>
 'use strict';
 
-const I18N={en:{workspace:'JARVIS',prefsLocal:'Personalization stays in this browser.',prefsUnavailable:'Browser storage unavailable. Preferences may not persist.',goodEvening:'Good evening',goodMorning:'Good morning',goodAfternoon:'Good afternoon',operational:'Your infrastructure is operational.',attention:'need attention',home:'Home',infra:'Infrastructure',ask:'Ask Jarvis',incidents:'Incidents',more:'More'},sk:{workspace:'JARVIS',prefsLocal:'Personalizácia ostáva v tomto prehliadači.',prefsUnavailable:'Úložisko prehliadača nie je dostupné.',goodEvening:'Dobrý večer',goodMorning:'Dobré ráno',goodAfternoon:'Dobré popoludnie',operational:'Vaša infraštruktúra je v prevádzke.',attention:'vyžadujú pozornosť',home:'Domov',infra:'Infraštruktúra',ask:'Opýtať sa Jarvis',incidents:'Incidenty',more:'Viac'}};
+const I18N={en:{workspace:'JARVIS',prefsLocal:'Personalization stays in this browser.',prefsUnavailable:'Browser storage unavailable. Preferences may not persist.',goodEvening:'Good evening',goodMorning:'Good morning',goodAfternoon:'Good afternoon',operational:'Your infrastructure is operational.',attention:'need attention',home:'Home',infra:'Infrastructure',ask:'Ask Jarvis',incidents:'Incidents',more:'More',signIn:'Sign in',signingIn:'Signing in…',signOut:'Sign out',username:'Username',password:'Password',authenticator:'Authenticator code',forgotUnused:'Password recovery is not available in the browser. Use Cloudflare Access or the NUC emergency CLI.',ssoRequired:'Sign in with Cloudflare Access. Browser password login is disabled.',ssoIdentity:'Cloudflare Access',notEnrolled:'Your Access identity is not enrolled for JARVIS. Contact an administrator.',invalidCredentials:'Invalid credentials.'},sk:{workspace:'JARVIS',prefsLocal:'Personalizácia ostáva v tomto prehliadači.',prefsUnavailable:'Úložisko prehliadača nie je dostupné.',goodEvening:'Dobrý večer',goodMorning:'Dobré ráno',goodAfternoon:'Dobré popoludnie',operational:'Vaša infraštruktúra je v prevádzke.',attention:'vyžadujú pozornosť',home:'Domov',infra:'Infraštruktúra',ask:'Opýtať sa Jarvis',incidents:'Incidenty',more:'Viac',signIn:'Prihlásiť sa',signingIn:'Prihlasovanie…',signOut:'Odhlásiť sa',username:'Používateľské meno',password:'Heslo',authenticator:'Kód autentifikátora',forgotUnused:'Obnova hesla v prehliadači nie je dostupná. Použite Cloudflare Access alebo núdzové CLI na NUC.',ssoRequired:'Prihláste sa cez Cloudflare Access. Prihlásenie heslom v prehliadači je vypnuté.',ssoIdentity:'Cloudflare Access',notEnrolled:'Vaša Access identita nie je zaradená do JARVIS. Kontaktujte administrátora.',invalidCredentials:'Neplatné prihlasovacie údaje.'}};
 function t(key){return (I18N[prefs?.lang||'en']||I18N.en)[key]||(I18N.en[key]||key);}
 function greetingName(){const h=new Date().getHours();const g=h<12?t('goodMorning'):h<18?t('goodAfternoon'):t('goodEvening');return prefs.name?`${g}, ${prefs.name}.`:`${g}.`;}
 function skeletonPage(){const w=el('div',undefined,'skeleton-page');for(let i=0;i<3;i++){const c=el('div',undefined,'skeleton-card');c.setAttribute('aria-hidden','true');w.append(c);}return w;}
@@ -720,6 +721,10 @@ function applyPrefs(){const resolved=prefs.theme==='system'?(systemTheme.matches
 function toast(text){const n=document.getElementById('toast');n.textContent=text;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,7000);}
 let jarvisCsrf='';
 let jarvisUser='';
+let jarvisRole='';
+let jarvisEmail='';
+let jarvisIdp='';
+let jarvisAccessLogout='';
 let authReady=false;
 // Optional explicit Bearer for rare M2M-from-browser cases; browser admin uses session cookies.
 let token=undefined;
@@ -743,20 +748,21 @@ function showLogin(errorText,nextHash){
   const brandTitle=document.createElement('strong');brandTitle.textContent='JARVIS';
   const brandSub=document.createElement('div');brandSub.className='muted';brandSub.textContent='Infrastructure Management';
   brandCopy.append(brandTitle,brandSub);brand.append(logo,brandCopy);
-  const userLabel=document.createElement('label');userLabel.append(document.createTextNode('Username'));
+  const userLabel=document.createElement('label');userLabel.append(document.createTextNode(t('username')));
   const userInput=document.createElement('input');userInput.id='login-user';userInput.name='username';userInput.autocomplete='username';userInput.required=true;userInput.maxLength=64;
   userLabel.append(userInput);
-  const passLabel=document.createElement('label');passLabel.append(document.createTextNode('Password'));
+  const passLabel=document.createElement('label');passLabel.append(document.createTextNode(t('password')));
   const pwdRow=document.createElement('span');pwdRow.className='pwd-row';
   const passInput=document.createElement('input');passInput.id='login-pass';passInput.name='password';passInput.type='password';passInput.autocomplete='current-password';passInput.required=true;passInput.minLength=12;passInput.maxLength=256;
   const toggle=document.createElement('button');toggle.type='button';toggle.id='login-toggle';toggle.className='icon-btn';toggle.setAttribute('aria-label','Show password');toggle.textContent='Show';
   pwdRow.append(passInput,toggle);passLabel.append(pwdRow);
-  const totpLabel=document.createElement('label');totpLabel.append(document.createTextNode('Authenticator code'));
+  const totpLabel=document.createElement('label');totpLabel.append(document.createTextNode(t('authenticator')));
   const totpInput=document.createElement('input');totpInput.id='login-totp';totpInput.name='totp';totpInput.inputMode='numeric';totpInput.autocomplete='one-time-code';totpInput.pattern='[0-9]{6,8}';totpInput.maxLength=8;totpInput.placeholder='6-digit TOTP';
   totpLabel.append(totpInput);
-  const submit=document.createElement('button');submit.className='primary';submit.id='login-submit';submit.type='submit';submit.textContent='Sign in';
+  const submit=document.createElement('button');submit.className='primary';submit.id='login-submit';submit.type='submit';submit.textContent=t('signIn');
   const errEl=document.createElement('p');errEl.id='login-error';errEl.className='error';errEl.hidden=true;
-  form.append(brand,userLabel,passLabel,totpLabel,submit,errEl);
+  const ssoNote=document.createElement('p');ssoNote.id='login-sso-note';ssoNote.className='muted';ssoNote.hidden=true;
+  form.append(brand,userLabel,passLabel,totpLabel,submit,errEl,ssoNote);
   gate.append(form);
   document.body.prepend(gate);
   document.getElementById('login-toggle').addEventListener('click',()=>{
@@ -769,7 +775,7 @@ function showLogin(errorText,nextHash){
    e.preventDefault();
    const btn=document.getElementById('login-submit');
    const err=document.getElementById('login-error');
-   err.hidden=true;btn.disabled=true;btn.textContent='Signing in…';
+   err.hidden=true;btn.disabled=true;btn.textContent=t('signingIn');
    try{
     const next=safeInternalNext(nextHash||location.hash||'#home');
     const totpEl=document.getElementById('login-totp');
@@ -777,18 +783,45 @@ function showLogin(errorText,nextHash){
     if(totpEl&&totpEl.value.trim())body.totp=totpEl.value.trim();
     const r=await fetch('/auth/login',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json().catch(()=>({}));
-    if(!r.ok)throw Error(d.error||'Sign-in failed');
-    jarvisCsrf=d.csrf||'';jarvisUser=d.username||'admin';syncCsrfFromCookie();
+    if(!r.ok){
+     if(d.error==='sso_required')throw Error(t('ssoRequired'));
+     if(d.error==='Invalid credentials.'||d.error==='login_failed')throw Error(t('invalidCredentials'));
+     throw Error(d.error||t('invalidCredentials'));
+    }
+    jarvisCsrf=d.csrf||'';jarvisUser=d.username||'admin';jarvisRole=d.role||'';jarvisIdp=d.identity_provider||'local';syncCsrfFromCookie();
     hideLogin();
     await bootAuthenticated(d.next||next);
-   }catch(ex){err.textContent=ex.message||'Sign-in failed';err.hidden=false;}
-   finally{btn.disabled=false;btn.textContent='Sign in';}
+   }catch(ex){err.textContent=ex.message||t('invalidCredentials');err.hidden=false;}
+   finally{btn.disabled=false;btn.textContent=t('signIn');}
   });
  }
  const err=document.getElementById('login-error');
+ const ssoNote=document.getElementById('login-sso-note');
  if(errorText){err.textContent=errorText;err.hidden=false;}else{err.hidden=true;}
+ if(ssoNote){
+  if(jarvisIdp==='cloudflare_access'||/sso|Access|enrolled/i.test(String(errorText||''))){
+   ssoNote.textContent=t('ssoRequired');ssoNote.hidden=false;
+   const form=document.getElementById('login-form');
+   if(form){['login-user','login-pass','login-totp','login-submit'].forEach(id=>{const n=document.getElementById(id);if(n)n.disabled=true;});}
+  }else{ssoNote.hidden=true;}
+ }
  document.getElementById('login-user').value=document.getElementById('login-user').value||'admin';
  document.getElementById('login-pass').focus();
+}
+async function jarvisSignOut(){
+ syncCsrfFromCookie();
+ const h={};if(jarvisCsrf)h['X-Jarvis-CSRF']=jarvisCsrf;
+ let logoutUrl=jarvisAccessLogout;
+ try{
+  const r=await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:h});
+  const d=await r.json().catch(()=>({}));
+  if(d.access_logout_url)logoutUrl=d.access_logout_url;
+ }catch(e){}
+ authReady=false;jarvisCsrf='';jarvisUser='';jarvisRole='';jarvisEmail='';jarvisIdp='';jarvisAccessLogout='';
+ if(logoutUrl&&/^https:\/\/[A-Za-z0-9._-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/logout$/.test(logoutUrl)){
+  location.href=logoutUrl;return;
+ }
+ showLogin();
 }
 function hideLogin(){
  const gate=document.getElementById('login-gate');
@@ -812,8 +845,26 @@ async function ensureSession(){
   const r=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
   const d=await r.json().catch(()=>({}));
   if(r.status===503){showLogin(d.error||'Administrator authentication is not initialized');return false;}
-  if(!r.ok||!d.authenticated){showLogin();return false;}
-  jarvisUser=d.username||'admin';jarvisCsrf=d.csrf||jarvisCsrf;authReady=true;hideLogin();return true;
+  if(!r.ok||!d.authenticated){
+   jarvisIdp=d.identity_provider||jarvisIdp;
+   if(d.error==='access_identity_not_enrolled'){showLogin(t('notEnrolled'));return false;}
+   if(d.error==='sso_required'||d.sso||d.identity_provider==='cloudflare_access'){showLogin(t('ssoRequired'));return false;}
+   showLogin();return false;
+  }
+  jarvisUser=d.username||'admin';jarvisRole=d.role||'';jarvisEmail=d.email||'';jarvisIdp=d.identity_provider||'local';jarvisAccessLogout=d.access_logout_url||'';jarvisCsrf=d.csrf||jarvisCsrf;authReady=true;hideLogin();
+  const profile=document.getElementById('profile-button');
+  if(profile){
+   const label=jarvisEmail||jarvisUser||'JARVIS';
+   profile.textContent=jarvisIdp==='cloudflare_access'?(label+' · Access'):label;
+  }
+  const ident=document.getElementById('profile-identity');
+  if(ident){
+   if(jarvisIdp==='cloudflare_access'){
+    ident.hidden=false;
+    ident.textContent=t('ssoIdentity')+' · '+(jarvisEmail||jarvisUser)+(jarvisRole?(' · '+jarvisRole):'');
+   }else{ident.hidden=true;ident.textContent='';}
+  }
+  return true;
  }catch(e){showLogin('Unable to reach authentication service');return false;}
 }
 async function bootAuthenticated(next){
@@ -2761,7 +2812,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
    try{await request('/auth/password',{current_password:cur.value,new_password:neu.value});toast('Password changed. Other sessions were revoked.');}
    catch(ex){toast(ex.message);}
   });
-  c.append(form,button('Sign out',async()=>{syncCsrfFromCookie();const h={};if(jarvisCsrf)h['X-Jarvis-CSRF']=jarvisCsrf;await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:h});authReady=false;jarvisCsrf='';showLogin();},'danger'));
+  c.append(form,button(t('signOut'),()=>jarvisSignOut(),'danger'));
   c.append(el('p','Machine integrations still use INFRAOPS_INTEGRATION_ADMIN_TOKEN. Browser sessions use HttpOnly cookies + CSRF.','muted'));
   pane.append(c);return;}
  }
@@ -3150,7 +3201,7 @@ if(!window.__jarvisChromeEnhanced){
 if(search&&results)document.addEventListener('keydown',e=>{if(e.key==='Escape'){results.hidden=true;closeCommandPalette();}if((e.key==='k'||e.key==='K')&&(e.ctrlKey||e.metaKey)){e.preventDefault();openCommandPalette();}if(e.key==='/'&&!window.__jarvisSlashFocusBound&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!e.ctrlKey&&!e.metaKey){e.preventDefault();search.focus();}});
 wireChrome();applyPrefs();
 document.getElementById('profile-settings')?.addEventListener('click',()=>navigate('settings'));
-document.getElementById('profile-logout')?.addEventListener('click',async()=>{try{syncCsrfFromCookie();const h={};if(jarvisCsrf)h['X-Jarvis-CSRF']=jarvisCsrf;await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:h});}catch(e){}authReady=false;jarvisCsrf='';showLogin();});
+document.getElementById('profile-logout')?.addEventListener('click',()=>{jarvisSignOut();});
 document.getElementById('close-cmd')?.addEventListener('click',closeCommandPalette);
 (async function bootJarvis(){
  const ok=await ensureSession();

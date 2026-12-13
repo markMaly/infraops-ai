@@ -48,6 +48,20 @@ try:
 except ImportError:  # pragma: no cover - flattened embed already defines symbols
     pass
 
+try:
+    from .access_sso import (
+        access_sso_primary,
+        browser_password_auth_allowed,
+        resolve_access_sso_identity,
+        access_sso_session_payload,
+        access_logout_url,
+        verify_access_claims,
+        enrolled_role_for_claims,
+        access_display_identity,
+    )
+except ImportError:  # pragma: no cover - flattened embed already defines symbols
+    pass
+
 _LOCK = threading.RLock()
 _HASHER = None
 _AUDIT_HOOK = None
@@ -862,6 +876,15 @@ def authenticate_password(
     remote: str | None = None,
     config: AuthConfig | None = None,
 ) -> dict[str, Any]:
+    # Access SSO primary: refuse browser password login (no downgrade).
+    try:
+        if access_sso_primary() or not browser_password_auth_allowed():
+            audit("admin_login_sso_required", remote=remote)
+            raise AuthDenied("sso_required")
+    except AuthDenied:
+        raise
+    except Exception:
+        pass
     cfg = require_auth_ready(config)
     # BUG-FR-025: atomic admission+reservation before password verify.
     _reserve_login_attempt(remote, cfg)
@@ -1045,18 +1068,20 @@ def resolve_request_identity(
     host_header: str | None = None,
     trusted_hosts: list[str] | None = None,
     sec_fetch_site: str | None = None,
+    access_headers=None,
 ) -> Identity | None:
-    """Resolve browser or machine identity. Never trusts client-supplied roles."""
+    """Resolve machine, Access SSO, or browser-session identity.
+
+    Never trusts client-supplied roles or unsigned CF identity headers.
+    When Access SSO is primary, enrolled JWT identity is preferred; password
+    browser sessions are not accepted as a downgrade path.
+    """
     machine = resolve_machine_identity(authorization_values, host_valid)
     if machine is not None:
         return machine
     if not host_valid:
         return None
-    try:
-        require_auth_ready()
-    except AuthConfigError:
-        return None
-    session_id = parse_cookie_header(cookie_header, COOKIE_NAME)
+
     require_csrf = method.upper() not in ("GET", "HEAD", "OPTIONS")
     if require_csrf:
         if not csrf_header or not str(csrf_header).strip():
@@ -1076,6 +1101,61 @@ def resolve_request_identity(
         ):
             audit("admin_origin_rejected")
             return None
+
+    # Access SSO primary: verified JWT + enrollment map (never auto-admin).
+    sso_on = False
+    try:
+        sso_on = bool(access_sso_primary())
+    except Exception:
+        sso_on = False
+    if sso_on and access_headers is not None:
+        access_identity = resolve_access_sso_identity(access_headers)
+        if access_identity is None:
+            audit("admin_access_sso_denied")
+            return None
+        # Bind CSRF to a short-lived app session issued for the Access subject.
+        session_id = parse_cookie_header(cookie_header, COOKIE_NAME)
+        row = validate_session(
+            session_id,
+            csrf=csrf_header if require_csrf else None,
+            require_csrf=require_csrf,
+        )
+        if not row:
+            # GETs may proceed with Access identity alone for /auth/session bootstrap;
+            # mutations always require the CSRF-bound session cookie.
+            if require_csrf:
+                audit("admin_access_sso_session_required")
+                return None
+            return access_identity
+        # Session must match enrolled Access subject (anti-fixation / swap).
+        if not hmac.compare_digest(str(row.get("username") or ""), access_identity.username):
+            audit("admin_access_sso_session_mismatch")
+            return None
+        if normalize_role(row.get("role"), default="") != access_identity.role:
+            audit("admin_access_sso_role_mismatch")
+            return None
+        return Identity(
+            kind="access",
+            role=access_identity.role,
+            username=access_identity.username,
+            session_id=str(row["session_id"]),
+        )
+    if sso_on and access_headers is None:
+        # Callers must pass Access headers when SSO is primary — no password downgrade.
+        return None
+
+    # Password browser sessions — only when SSO is not primary (lab/migration).
+    try:
+        password_ok = bool(browser_password_auth_allowed())
+    except Exception:
+        password_ok = True
+    if not password_ok:
+        return None
+    try:
+        require_auth_ready()
+    except AuthConfigError:
+        return None
+    session_id = parse_cookie_header(cookie_header, COOKIE_NAME)
     row = validate_session(
         session_id,
         csrf=csrf_header if require_csrf else None,
@@ -1090,6 +1170,51 @@ def resolve_request_identity(
         username=str(row["username"]),
         session_id=str(row["session_id"]),
     )
+
+
+def bootstrap_access_sso_session(
+    headers_get,
+    *,
+    remote: str | None = None,
+    config: AuthConfig | None = None,
+    now: float | None = None,
+    jwks: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Create/refresh CSRF-bound app session for an enrolled Access identity."""
+    try:
+        if not access_sso_primary():
+            return None
+    except Exception:
+        return None
+    claims = verify_access_claims(headers_get, now=now, jwks=jwks)
+    if not claims:
+        return None
+    role = enrolled_role_for_claims(claims)
+    if not role:
+        return None
+    username = access_display_identity(claims)
+    cfg = config or load_auth_config()
+    session = create_session(username, role=role, remote=remote, config=cfg)
+    audit(
+        "admin_access_sso_session",
+        username=username,
+        role=role,
+        identity_provider="cloudflare_access",
+    )
+    return session
+
+
+def revoke_obsolete_password_sessions_for_sso(*, config: AuthConfig | None = None) -> int:
+    """Revoke durable password-browser sessions after Access SSO migration.
+
+    Access SSO sessions use the enrolled email/sub as username; password admin
+    sessions use ``JARVIS_ADMIN_USERNAME``. Revokes sessions for the configured
+    local admin username so obsolete password cookies cannot linger.
+    """
+    cfg = config or load_auth_config()
+    count = revoke_all_sessions(cfg.username, config=cfg)
+    audit("admin_password_sessions_revoked_for_sso", username=cfg.username, count=count)
+    return count
 
 
 def origin_matches_host(
@@ -1150,6 +1275,7 @@ def application_admin_authorized(
     sec_fetch_site: str | None = None,
     path: str | None = None,
     permission: str | None = None,
+    access_headers=None,
 ) -> bool:
     """Authorize privileged browser or M2M callers with server-side RBAC.
 
@@ -1157,6 +1283,7 @@ def application_admin_authorized(
     (or an explicit permission override). Frontend role claims are ignored.
     Browser mutations require an explicit CSRF header — the CSRF cookie alone is
     never accepted as a substitute (BUG-FR / FR-02).
+    Access SSO identities are resolved from verified JWT claims only.
     """
     identity = resolve_request_identity(
         host_valid=host_valid,
@@ -1168,6 +1295,7 @@ def application_admin_authorized(
         host_header=host_header,
         trusted_hosts=trusted_hosts,
         sec_fetch_site=sec_fetch_site,
+        access_headers=access_headers,
     )
     if identity is None:
         return False

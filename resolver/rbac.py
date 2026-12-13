@@ -103,7 +103,7 @@ _PREFIX_PATH_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
 class Identity:
     """Authenticated caller resolved server-side (never trust client role claims)."""
 
-    kind: str  # browser | machine
+    kind: str  # browser | access | machine
     role: str
     username: str
     session_id: str | None = None

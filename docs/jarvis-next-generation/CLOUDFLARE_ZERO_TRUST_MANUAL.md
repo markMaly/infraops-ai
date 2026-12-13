@@ -45,7 +45,9 @@ Timezone for acceptance notes: Europe/Bratislava.
    - `JARVIS_TRUSTED_HOSTS=jarvis.<your-domain>`
 5. Confirm from an external network: origin port **8090** is **not** reachable without the tunnel.
 
-## B. Cloudflare Access + MFA (interactive only)
+## B. Cloudflare Access JWT SSO (primary browser IdP) + MFA
+
+Access JWT is the **primary browser IdP** (software). Public local password recovery is cancelled. Offline NUC CLI password reset remains available.
 
 1. Access application covering `jarvis.<your-domain>` (all paths except any explicitly documented public shell if required).
 2. Policy: allow listed operators / IdP groups **with MFA**.
@@ -53,10 +55,15 @@ Timezone for acceptance notes: Europe/Bratislava.
 4. Set on the agent (secrets via secret files / env, never git) — **required** when `INFRAOPS_DEPLOYMENT=production|prod|release`:
    - `JARVIS_CF_ACCESS_TEAM=<team-name>`
    - `JARVIS_CF_ACCESS_AUD=<Access application AUD>`
+   - `JARVIS_CF_ACCESS_SSO=1` (default when TEAM+AUD set)
+   - `JARVIS_CF_ACCESS_ROLE_MAP=admin@example.com:admin,...` **or** enrollment JSON file (never auto-admin)
 5. Smoke:
    - Production without TEAM/AUD → origin returns `401` / `cloudflare_access_misconfigured` on interactive/public routes
    - Request without Access JWT (config present) → `401` / `cloudflare_access_required`
-   - Browser through Access login → session auth works
+   - Browser through Access login → `/auth/session` bootstraps enrolled identity (profile shows CF email/role)
+   - Logout clears app session and redirects to Access logout URL
+   - JWKS/CDN outage with empty cache → deny (no unauthenticated fallback)
+   - Migration only: `JARVIS_CF_ACCESS_SSO=0` keeps password+session behind the JWT gate
 
 ## C. Webhook hostname (M2M — SEC-07)
 
