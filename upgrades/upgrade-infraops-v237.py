@@ -192,6 +192,15 @@ READY_ROUTE = '''
             )
             # Never claim auto recovery available when all ops are blocked.
             auto_recovery_available = (ops_blocked is False) and recovery_mode == 'full'
+            # AUD-R3-02: runtime verification of effective UID for the public agent.
+            try:
+                effective_uid = int(os.geteuid())
+            except Exception:
+                effective_uid = None
+            require_non_root = os.environ.get('INFRAOPS_REQUIRE_NON_ROOT_AGENT') == '1'
+            privilege_isolated = effective_uid is not None and effective_uid != 0
+            if require_non_root and not privilege_isolated:
+                ready = False
             # SEC-16 F-01: never expose secret filesystem paths on any /ready view.
             effective_runtime = {
                 "operating_mode": operating_env,
@@ -204,6 +213,8 @@ READY_ROUTE = '''
                 "emergency_stop": stop_active if emergency_stop_setting is None else emergency_stop_setting,
                 "openai_secret_present": openai_secret_present,
                 "cloud_only_ai_ready": ai_mode == 'cloud_only' and openai_secret_present is True,
+                "effective_uid": effective_uid,
+                "privilege_isolated": privilege_isolated,
             }
             authorized = False
             try:
@@ -219,6 +230,8 @@ READY_ROUTE = '''
                     "installed_version": "2.37",
                     "probe": True,
                     "detail": "auth_required",
+                    "effective_uid": effective_uid,
+                    "privilege_isolated": privilege_isolated,
                 }
             else:
                 payload = {
@@ -243,12 +256,15 @@ READY_ROUTE = '''
                     "physical_writes_blocked": production_writes_authorized is not True,
                     "openai_secret_present": openai_secret_present,
                     "ai_mode": ai_mode,
+                    "effective_uid": effective_uid,
+                    "privilege_isolated": privilege_isolated,
                     "effective_runtime": effective_runtime,
                     "safety": {
                         "SHADOW_MODE_ENFORCED": shadow_mode_enforced is True,
                         "PHYSICAL_WRITES_BLOCKED": production_writes_authorized is not True,
                         "CLOUD_ONLY_AI_READY": effective_runtime["cloud_only_ai_ready"] is True,
                         "mutations_allowed": mutations_allowed,
+                        "PRIVILEGE_ISOLATED": privilege_isolated is True,
                     },
                     "probe": False,
                     "detail": "full",
@@ -272,6 +288,9 @@ READY_ROUTE = '''
 STARTUP_RECONCILE = '''
 def _infraops_startup_claim_reconciliation():
     """Reconcile orphaned execution claims before recovery workers continue."""
+    # AUD-R3-02: fail closed when production requires a non-root public agent.
+    if os.environ.get("INFRAOPS_REQUIRE_NON_ROOT_AGENT") == "1" and os.geteuid() == 0:
+        raise SystemExit("privilege_isolation_failed:agent_euid_root")
     database = Path(os.environ.get('INFRAOPS_AGENT_STOP_DATABASE', ''))
     instance = os.environ.get('INFRAOPS_EXECUTOR_ID') or ('startup:%s' % os.getpid())
     try:
@@ -303,6 +322,31 @@ def _infraops_propose_sock_path():
     return configured
 
 
+def _infraops_executor_peer_ok(conn):
+    """AUD-R3-02: authenticate propose.sock peers via SO_PEERCRED UID allowlist."""
+    import re as _re
+    import struct as _struct
+    import socket as _socket
+    raw_uid = os.environ.get("INFRAOPS_AGENT_DATABASE_UID", str(os.geteuid()))
+    if not _re.fullmatch(r"[0-9]{1,10}", str(raw_uid)):
+        return False
+    allowed = {int(raw_uid)}
+    extra = os.environ.get("INFRAOPS_EXECUTOR_PEER_UIDS") or ""
+    for part in extra.split(","):
+        part = part.strip()
+        if _re.fullmatch(r"[0-9]{1,10}", part):
+            allowed.add(int(part))
+    try:
+        if "executor_rpc_peer_authorized" in globals():
+            return bool(executor_rpc_peer_authorized(conn))
+        so_peercred = getattr(_socket, "SO_PEERCRED", 17)
+        creds = conn.getsockopt(_socket.SOL_SOCKET, so_peercred, _struct.calcsize("3i"))
+        _pid, uid, _gid = _struct.unpack("3i", creds)
+        return int(uid) in allowed
+    except Exception:
+        return False
+
+
 def _infraops_executor_serve():
     import socket as _socket
     path = _infraops_propose_sock_path()
@@ -325,6 +369,12 @@ def _infraops_executor_serve():
         conn, _addr = server.accept()
         with conn:
             try:
+                if not _infraops_executor_peer_ok(conn):
+                    try:
+                        conn.sendall(b'{"error":"peer_unauthorized"}\\n')
+                    except Exception:
+                        pass
+                    continue
                 raw = conn.makefile("rb").readline(1048576)
                 if not raw:
                     continue
@@ -501,6 +551,17 @@ def patch_executor(source):
     source = once_if_present(source, ssh_anchor, ssh_repl)
     if "def _infraops_executor_serve(" not in source:
         source = source.rstrip() + "\n" + EXECUTOR_MAIN
+    else:
+        # AUD-R3-02: upgrade already-patched executors with peercred gate.
+        if "def _infraops_executor_peer_ok(" not in source:
+            helper = EXECUTOR_MAIN.split("def _infraops_executor_serve():", 1)[0].rstrip() + "\n\n"
+            source = source.rstrip() + "\n" + helper
+        if "_infraops_executor_peer_ok(conn)" not in source:
+            source = once(
+                source,
+                "conn, _addr = server.accept()\n        with conn:\n            try:\n                raw = conn.makefile(\"rb\").readline(1048576)",
+                "conn, _addr = server.accept()\n        with conn:\n            try:\n                if not _infraops_executor_peer_ok(conn):\n                    try:\n                        conn.sendall(b'{\"error\":\"peer_unauthorized\"}\\n')\n                    except Exception:\n                        pass\n                    continue\n                raw = conn.makefile(\"rb\").readline(1048576)",
+            )
     compile(source, "executor.py", "exec")
     return source
 

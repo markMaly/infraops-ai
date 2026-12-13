@@ -798,8 +798,10 @@
     ]
   },
   "least_privilege": {
-    "image_USER_directive": "absent (Config.User empty \u2192 root)",
+    "audit": "AUD-R3-02",
+    "image_USER_directive": "USER 10001:10001 (public web/API) — recipe updated; CI image rebuild rebinds config_user/default_euid",
     "default_euid_observed": 0,
+    "required_default_euid": 10001,
     "smoke_nonroot_uid": 65534,
     "smoke_result": "nonroot_smoke_ok 65534 fff59fa28aa0",
     "default_result": "default_euid 0",
@@ -811,7 +813,9 @@
       "--security-opt no-new-privileges",
       "--user 65534:65534"
     ],
-    "production_compose_root_uid": "configure_runtime requires agent user in {0,0:0,root}; INFRAOPS_AGENT_DATABASE_UID=0 for SQLite ownership \u2014 residual Low\u2013Med (R3-02 privilege lane owns remediation)"
+    "production_compose_root_uid": "CLOSED by AUD-R3-02: configure_runtime forces user 10001:10001, INFRAOPS_AGENT_DATABASE_UID=10001, cap_drop ALL, read_only, no-new-privileges, no docker.sock; privileged recovery remains host systemd infraops-executor",
+    "privileged_recovery_worker": "infraops-executor (systemd, separate identity)",
+    "note": "Observed default_euid 0 / empty config_user are pre-rebuild bind values from AUD-R3-04 image; scan gate now fails closed unless default_euid==10001 after next managed rebuild"
   },
   "path_coordination": {
     "do_not_overwrite": "docs/sec-12-cyclonedx-sbom.json",

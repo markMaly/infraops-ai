@@ -31,8 +31,13 @@ PYTHON_SLIM_DIGEST = "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 PYTHON_SLIM_IMAGE = "python:3.12-slim@" + PYTHON_SLIM_DIGEST
 # Exact build tooling (no floating >=). Hashes in requirements-build-tools.lock.txt.
 PIP_BUILD_TOOLS = "'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.45.1'"
-# Historical enrolled hosts may still carry a floating-tag LEGACY Dockerfile until
-# the next authorized prepare_agent rewrite; keep accepting that exact text.
+# AUD-R3-02: public web/API identity (matches staging F-03). Privileged recovery
+# stays on the host systemd executor, not in this container.
+AGENT_RUNTIME_UID = 10001
+AGENT_RUNTIME_GID = 10001
+AGENT_RUNTIME_USER = "%s:%s" % (AGENT_RUNTIME_UID, AGENT_RUNTIME_GID)
+# Historical enrolled hosts may still carry a floating-tag / root LEGACY Dockerfile until
+# the next authorized prepare_agent rewrite; keep accepting those exact texts.
 LEGACY_DOCKERFILE_FLOATING = """FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
@@ -40,7 +45,25 @@ COPY app.py /app/app.py
 ENV PYTHONDONTWRITEBYTECODE=1
 CMD ["python", "app.py"]
 """
-LEGACY_DOCKERFILE = LEGACY_DOCKERFILE_FLOATING.replace(
+# Current managed/legacy recipes: digest-pinned base + non-root public agent USER.
+_LEGACY_DOCKERFILE_NONROOT = """FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \\
+ && groupadd --gid 10001 infraops \\
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin infraops \\
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY app.py /app/app.py
+RUN chown -R 10001:10001 /app
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+CMD ["python", "app.py"]
+"""
+LEGACY_DOCKERFILE = _LEGACY_DOCKERFILE_NONROOT.replace(
+    "FROM python:3.12-slim",
+    "FROM " + PYTHON_SLIM_IMAGE,
+)
+# Pre-AUD-R3-02 digest-pinned root recipe (allowlist until prepare_agent rewrite).
+_LEGACY_DOCKERFILE_PRE_R302 = LEGACY_DOCKERFILE_FLOATING.replace(
     "FROM python:3.12-slim",
     "FROM " + PYTHON_SLIM_IMAGE,
 )
@@ -49,6 +72,19 @@ MANAGED_DOCKERFILE = LEGACY_DOCKERFILE.replace(
     "COPY requirements.txt /app/requirements.txt\n"
     # Exact build tooling pins, then strip pip's stale vendored CycloneDX that still
     # declares setuptools==70.3.0 (no package tree under pip/_vendor; Trivy false inventory).
+    "RUN python -m pip install --no-cache-dir --upgrade "
+    + PIP_BUILD_TOOLS + " \\\n"
+    " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
+    " && python -m pip check \\\n"
+    " && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json \\\n"
+    " && sed -i '/^setuptools==/d' "
+    "/usr/local/lib/python3.12/site-packages/pip/_vendor/vendor.txt\n"
+    "COPY app.py /app/app.py",
+)
+# Pre-AUD-R3-02 managed recipe with R3-06 pins but root USER — allowlist only.
+_MANAGED_DOCKERFILE_PRE_R302 = _LEGACY_DOCKERFILE_PRE_R302.replace(
+    "COPY app.py /app/app.py",
+    "COPY requirements.txt /app/requirements.txt\n"
     "RUN python -m pip install --no-cache-dir --upgrade "
     + PIP_BUILD_TOOLS + " \\\n"
     " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
@@ -191,8 +227,12 @@ def _compose_recipe(config, *, run):
     accepted = {
         LEGACY_DOCKERFILE.strip(),
         LEGACY_DOCKERFILE_FLOATING.strip(),
+        _LEGACY_DOCKERFILE_PRE_R302.strip(),
         MANAGED_DOCKERFILE.strip(),
         MANAGED_DOCKERFILE.replace("python -m pip install", "pip install")
+        .replace(" && python -m pip check", "").strip(),
+        _MANAGED_DOCKERFILE_PRE_R302.strip(),
+        _MANAGED_DOCKERFILE_PRE_R302.replace("python -m pip install", "pip install")
         .replace(" && python -m pip check", "").strip(),
         _MANAGED_DOCKERFILE_PRE_R306.strip(),
         _MANAGED_DOCKERFILE_PRE_R306.replace("python -m pip install", "pip install")
@@ -293,6 +333,16 @@ def verify_started_image(container_id, prepared, *, run):
                   "docker_started_image_inspect", timeout=15).decode().strip()
     if actual != prepared.image_id:
         raise RuntimeDependencyError("docker_started_image_mismatch")
+    # AUD-R3-02: runtime verification that the public agent is not root.
+    euid = _run(
+        run,
+        [DOCKER, "exec", "--", container_id, "python", "-B", "-c",
+         "import os; print(os.geteuid())"],
+        "docker_started_euid_inspect",
+        timeout=15,
+    ).decode().strip()
+    if euid != str(AGENT_RUNTIME_UID):
+        raise RuntimeDependencyError("runtime_agent_euid_mismatch")
 
 
 def _trusted_private_parent(path):
@@ -306,7 +356,25 @@ def _trusted_private_parent(path):
             raise RuntimeDependencyError("runtime_parent_untrusted")
 
 
-def _secure_database(path):
+def _forbid_docker_sock(spec):
+    """Public agent/web must never receive an unrestricted Docker control socket."""
+    for key in ("volumes", "mounts"):
+        for entry in spec.get(key) or []:
+            if isinstance(entry, str):
+                blob = entry
+            elif isinstance(entry, dict):
+                blob = " ".join(
+                    str(entry.get(field) or "")
+                    for field in ("source", "Source", "target", "Target", "destination", "Destination")
+                )
+            else:
+                continue
+            if re.search(r"(?i)(/var)?/run/docker\.sock|docker\.sock", blob):
+                raise RuntimeDependencyError("runtime_docker_sock_forbidden")
+
+
+def _secure_database(path, uid=AGENT_RUNTIME_UID, gid=AGENT_RUNTIME_GID):
+    """Align SQLite ownership with the non-root public agent UID (AUD-R3-02)."""
     _trusted_private_parent(path.parent)
     for suffix in ("", "-wal", "-shm", "-journal"):
         item = Path(str(path) + suffix)
@@ -318,8 +386,13 @@ def _secure_database(path):
             raise
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise RuntimeDependencyError("database_file_untrusted")
+            if info.st_uid not in (0, uid):
+                raise RuntimeDependencyError("database_file_untrusted")
+            # Quiescent deploy migrates legacy root-owned DB files to the agent UID.
+            if info.st_uid != uid or info.st_gid != gid:
+                os.fchown(stream.fileno(), uid, gid)
             os.fchmod(stream.fileno(), 0o600)
     os.chmod(path.parent, 0o700)
 
@@ -365,8 +438,16 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
     original = json.loads(_run(run, [*prepared.compose_prefix, "config", "--format", "json"],
                                "runtime_compose_config", cwd=str(root), timeout=30))
     spec = original["services"][service]
-    if str(spec.get("user") or "0") not in ("0", "0:0", "root"):
+    # AUD-R3-02: allow legacy root/unset enrollments so the override can force
+    # non-root; reject unknown custom UIDs that would fight the public-agent identity.
+    allowed_users = {
+        "0", "0:0", "root", "",
+        str(AGENT_RUNTIME_UID), AGENT_RUNTIME_USER,
+        "%s:%s" % (AGENT_RUNTIME_UID, AGENT_RUNTIME_GID),
+    }
+    if str(spec.get("user") or "0") not in allowed_users:
         raise RuntimeDependencyError("runtime_agent_uid_unsupported")
+    _forbid_docker_sock(spec)
     if not any(v.get("type") == "bind" and v.get("source") == str(db.parent)
                and v.get("target") == "/data" and not v.get("read_only")
                for v in spec.get("volumes", []) if isinstance(v, dict)):
@@ -393,22 +474,38 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
     if not any(v.get("source") == str(prod_config) and v.get("target") == str(prod_config)
                and v.get("read_only") for v in mounts if isinstance(v, dict)):
         raise RuntimeDependencyError("runtime_production_config_mount_missing")
+    # Public web/API = non-root agent. Privileged recovery/fencing/emergency-stop
+    # remains the host systemd executor (separate identity).
     base = {"INFRAOPS_OPERATING_MODE": "shadow", "INFRAOPS_ALLOW_PHYSICAL_WRITES": "0",
             "INFRAOPS_PRODUCTION_CONFIG": str(prod_config), "INFRAOPS_AI_CLOUD_PROVIDER": "openai",
             "INFRAOPS_AI_LOCAL_PROVIDER": "null", "INFRAOPS_DEPLOYED_COMMIT": commit,
-            "INFRAOPS_AGENT_DATABASE_UID": "0",
+            "INFRAOPS_AGENT_DATABASE_UID": str(AGENT_RUNTIME_UID),
+            "INFRAOPS_REQUIRE_NON_ROOT_AGENT": "1",
+            "INFRAOPS_PRIVILEGED_RECOVERY_WORKER": "infraops-executor",
             # SEC-16 F-03: prefer loopback; tunnel to 127.0.0.1 (see CLOUDFLARE_ZERO_TRUST_MANUAL).
             "JARVIS_HTTP_BIND": "127.0.0.1"}
-    _secure_database(db)
+    _secure_database(db, uid=AGENT_RUNTIME_UID, gid=AGENT_RUNTIME_GID)
     _merge_env(agent_env, {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"}, atomic_write)
     _merge_env(executor_env, {**base, "INFRAOPS_AGENT_STOP_DATABASE": str(db)}, atomic_write)
     atomic_write(dropin, ("[Service]\nEnvironmentFile=" + str(executor_env) +
-                         "\nUMask=0077\n").encode())
+                         "\nUMask=0077\n"
+                         "# AUD-R3-02: privileged recovery worker (fencing, remediation, e-stop)\n"
+                         ).encode())
     # Explicit non-secret environment wins over stale Compose env_file values.
-    desired = {"services": {service: {"pids_limit": max(prepared.pids_limit, int(spec.get("pids_limit") or 0)),
-                "mem_limit": max(prepared.memory_limit, int(spec.get("mem_limit") or 0)),
+    # Least privilege: non-root user, drop caps, no-new-privileges, read-only root,
+    # tmpfs scratch, resource ceilings — no Docker socket.
+    desired = {"services": {service: {
+                "user": AGENT_RUNTIME_USER,
+                "privileged": False,
+                "read_only": True,
+                "cap_drop": ["ALL"],
+                "security_opt": ["no-new-privileges:true"],
+                "tmpfs": ["/tmp:rw,mode=1777,size=64m"],
+                "pids_limit": max(prepared.pids_limit, int(spec.get("pids_limit") or 0), 512),
+                "mem_limit": max(prepared.memory_limit, int(spec.get("mem_limit") or 0), 2147483648),
                 "environment": {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"},
                 "command": ["python", "app.py"]}}}
+    _forbid_docker_sock(desired["services"][service])
     # SQLite sidecars inherit the secured database's mode. Preserve bounded
     # resources; do not disable seccomp, caps, or the container sandbox.
     atomic_write(override, json.dumps(desired, indent=2).encode())

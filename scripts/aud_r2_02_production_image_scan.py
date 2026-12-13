@@ -112,10 +112,16 @@ def smoke_nonroot(image_id: str, agent_sha256: str) -> dict:
         ],
         timeout=60,
     )
+    default_stdout = default.stdout.strip()
+    default_euid = None
+    for token in default_stdout.split():
+        if token.isdigit():
+            default_euid = int(token)
+            break
     return {
         "nonroot_stdout": nonroot.stdout.strip(),
-        "default_stdout": default.stdout.strip(),
-        "default_euid": 0 if "default_euid 0" in default.stdout else None,
+        "default_stdout": default_stdout,
+        "default_euid": default_euid,
         "embedded_agent_sha256_verified": agent_sha256,
     }
 
@@ -261,8 +267,10 @@ def write_bind(
             ],
         },
         "least_privilege": {
-            "image_USER_directive": "absent (Config.User empty → root)",
+            "audit": "AUD-R3-02",
+            "image_USER_directive": "USER 10001:10001 (public web/API)",
             "default_euid_observed": smoke.get("default_euid"),
+            "required_default_euid": 10001,
             "smoke_nonroot_uid": 65534,
             "smoke_result": smoke.get("nonroot_stdout"),
             "default_result": smoke.get("default_stdout"),
@@ -275,10 +283,12 @@ def write_bind(
                 "--user 65534:65534",
             ],
             "production_compose_root_uid": (
-                "configure_runtime requires agent user in {0,0:0,root}; "
-                "INFRAOPS_AGENT_DATABASE_UID=0 for SQLite ownership — residual Low–Med "
-                "(R3-02 privilege lane owns remediation)"
+                "CLOSED by AUD-R3-02: configure_runtime forces user 10001:10001, "
+                "INFRAOPS_AGENT_DATABASE_UID=10001, cap_drop ALL, read_only, "
+                "no-new-privileges, no docker.sock; privileged recovery remains "
+                "host systemd infraops-executor"
             ),
+            "privileged_recovery_worker": "infraops-executor (systemd, separate identity)",
         },
         "path_coordination": {
             "do_not_overwrite": "docs/sec-12-cyclonedx-sbom.json",
@@ -446,9 +456,9 @@ def main() -> int:
             for r in summary["critical_high"]
         ):
             failures.append("os_critical_present")
-        if smoke.get("default_euid") != 0:
-            # Production image historically root; unexpected non-root would change residual analysis.
-            failures.append("unexpected_default_uid")
+        # AUD-R3-02: public production image must default to non-root (10001).
+        if smoke.get("default_euid") != 10001:
+            failures.append("public_agent_default_euid_not_isolated")
         if "nonroot_smoke_ok" not in (smoke.get("nonroot_stdout") or ""):
             failures.append("nonroot_smoke_failed")
         if not nuc_compat.get("compatible"):

@@ -348,6 +348,41 @@ def _deployment_is_production():
     )
 
 
+def executor_rpc_peer_uids():
+    """UIDs allowed to open propose.sock (public agent + optional extras)."""
+    import os
+    import re
+    raw = os.environ.get("INFRAOPS_AGENT_DATABASE_UID", str(os.geteuid()))
+    if not re.fullmatch(r"[0-9]{1,10}", raw):
+        return frozenset()
+    allowed = {int(raw)}
+    extra = os.environ.get("INFRAOPS_EXECUTOR_PEER_UIDS") or ""
+    for part in extra.split(","):
+        part = part.strip()
+        if re.fullmatch(r"[0-9]{1,10}", part):
+            allowed.add(int(part))
+    return frozenset(allowed)
+
+
+def executor_rpc_peer_authorized(conn):
+    """Authenticate Unix-socket peers via SO_PEERCRED (AUD-R3-02).
+
+    Authorized ops still require executor_rpc_admitted / stop / fencing gates.
+    """
+    import socket
+    import struct
+    allowed = executor_rpc_peer_uids()
+    if not allowed:
+        return False
+    try:
+        so_peercred = getattr(socket, "SO_PEERCRED", 17)
+        creds = conn.getsockopt(socket.SOL_SOCKET, so_peercred, struct.calcsize("3i"))
+        _pid, uid, _gid = struct.unpack("3i", creds)
+        return int(uid) in allowed
+    except (OSError, ValueError, struct.error, TypeError, AttributeError):
+        return False
+
+
 def executor_rpc_admitted(op):
     if not isinstance(op,str):
         return False

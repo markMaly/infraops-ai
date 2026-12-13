@@ -40,6 +40,51 @@ def check_staging_dockerfile() -> list[str]:
     return errors
 
 
+def check_production_privilege_isolation() -> list[str]:
+    """AUD-R3-02: managed production image + runtime override must isolate privilege."""
+    errors: list[str] = []
+    managed = _read("scripts/runtime_dependencies.py")
+    if "USER 10001:10001" not in managed:
+        errors.append("managed_dockerfile_missing_non_root_user")
+    if 'AGENT_RUNTIME_UID = 10001' not in managed:
+        errors.append("managed_agent_runtime_uid_missing")
+    if 'INFRAOPS_AGENT_DATABASE_UID": "0"' in managed or "INFRAOPS_AGENT_DATABASE_UID\": \"0\"" in managed:
+        errors.append("configure_runtime_still_forces_root_db_uid")
+    if 'INFRAOPS_AGENT_DATABASE_UID": str(AGENT_RUNTIME_UID)' not in managed and \
+       'INFRAOPS_AGENT_DATABASE_UID": str(AGENT_RUNTIME_UID)' not in managed.replace("'", '"'):
+        if 'str(AGENT_RUNTIME_UID)' not in managed or "INFRAOPS_AGENT_DATABASE_UID" not in managed:
+            errors.append("configure_runtime_missing_non_root_db_uid")
+    for needle, code in (
+        ('"user": AGENT_RUNTIME_USER', "runtime_override_missing_non_root_user"),
+        ('"cap_drop": ["ALL"]', "runtime_override_missing_cap_drop"),
+        ('"read_only": True', "runtime_override_missing_read_only"),
+        ("no-new-privileges:true", "runtime_override_missing_no_new_privileges"),
+        ("runtime_docker_sock_forbidden", "runtime_missing_docker_sock_forbid"),
+        ("runtime_agent_euid_mismatch", "runtime_missing_euid_verify"),
+        ("INFRAOPS_REQUIRE_NON_ROOT_AGENT", "runtime_missing_non_root_require"),
+        ("INFRAOPS_PRIVILEGED_RECOVERY_WORKER", "runtime_missing_recovery_worker_identity"),
+    ):
+        if needle not in managed:
+            errors.append(code)
+    scan = _read("scripts/aud_r2_02_production_image_scan.py")
+    if "unexpected_default_uid" in scan:
+        errors.append("scan_still_requires_root_default_euid")
+    if "public_agent_default_euid_not_isolated" not in scan:
+        errors.append("scan_missing_non_root_default_euid_gate")
+    if "required_default_euid\": 10001" not in scan and "required_default_euid\": 10001" not in scan.replace("'", '"'):
+        if "required_default_euid" not in scan:
+            errors.append("scan_missing_required_default_euid")
+    guard = _read("resolver/executor_guard.py")
+    if "def executor_rpc_peer_authorized(" not in guard:
+        errors.append("executor_missing_peercred_auth")
+    v237 = _read("upgrades/upgrade-infraops-v237.py")
+    if "_infraops_executor_peer_ok" not in v237:
+        errors.append("v237_missing_peercred_gate")
+    if "privilege_isolation_failed:agent_euid_root" not in v237:
+        errors.append("v237_missing_startup_euid_guard")
+    return errors
+
+
 def _service_block(text: str, name: str) -> str:
     """Return the YAML body for a top-level compose service (best-effort)."""
     marker = f"\n  {name}:"
@@ -327,6 +372,7 @@ def review() -> dict:
     for check in (
         check_staging_dockerfile,
         check_staging_compose,
+        check_production_privilege_isolation,
         check_security_workflow,
         check_continuous_scan_workflow,
         check_managed_production_dockerfile_digest,

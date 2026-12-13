@@ -39,6 +39,8 @@ class RuntimeDependencyTests(unittest.TestCase):
                 }}).encode()
             if "inspect" in argv:
                 return (IMAGE if "{{.Image}}" in argv else "infraops-ai-agent").encode()
+            if "exec" in argv:
+                return (b"%d\n" % deps.AGENT_RUNTIME_UID)
             if "build" in argv:
                 iid = Path(argv[argv.index("--iidfile") + 1])
                 context = Path(argv[-1])
