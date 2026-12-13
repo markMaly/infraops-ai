@@ -49,9 +49,9 @@ Mixing these is how Exact gets greenwashed.
 
 Proof files:
 
-- `docs/evidence/exact-f98a2ed9/oci-index.json` — index digest `f98a2ed9…`
-- `docs/evidence/exact-f98a2ed9/oci-manifest.json` — `config.digest` `673b1d52…`, 13 layers
-- `docs/evidence/exact-f98a2ed9/oci-config.json` — `User` `10001:10001`, amd64/linux
+- `docs/evidence/exact-f98a2ed9/oci-index.json` — raw tar `index.json`; descriptor size 3154 / digest `f98a2ed9…`
+- `docs/evidence/exact-f98a2ed9/oci-manifest.json` — **raw** manifest blob; `sha256(file)=f98a2ed9…` (3154 bytes)
+- `docs/evidence/exact-f98a2ed9/oci-config.json` — **raw** config blob; `sha256(file)=673b1d52…` (4115 bytes); `User` `10001:10001`
 - `docs/evidence/exact-f98a2ed9/infraops-f98a2ed9.tar.gz.sha256` — transport checksum
 - `docs/evidence/exact-f98a2ed9/identity.json` — full pin map
 - `docs/evidence/exact-f98a2ed9/ci-prod-equivalent-accept-7381255.json` — copy of the CI artifact
@@ -120,18 +120,29 @@ python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
   --bind docs/aud-r2-02-production-image-digest.json
 # expect config_id = sha256:f98a2ed9… and registry_manifest_digest null
 
-sha256sum -c docs/evidence/exact-f98a2ed9/infraops-f98a2ed9.tar.gz.sha256
-# only after you have infraops-f98a2ed9.tar.gz next to the sidecar
+# Sidecar lists the basename; check from that directory after placing the tar beside it.
+# curl -L -o docs/evidence/exact-f98a2ed9/infraops-f98a2ed9.tar.gz \
+#   https://github.com/markMaly/infraops-ai/releases/download/evidence-exact-f98a2ed9/infraops-f98a2ed9.tar.gz
+( cd docs/evidence/exact-f98a2ed9 && sha256sum -c --strict infraops-f98a2ed9.tar.gz.sha256 )
 
 python3 - <<'PY'
-import json
+import hashlib, json
 from pathlib import Path
-idx = json.loads(Path("docs/evidence/exact-f98a2ed9/oci-index.json").read_text())
-man = json.loads(Path("docs/evidence/exact-f98a2ed9/oci-manifest.json").read_text())
-cfg = json.loads(Path("docs/evidence/exact-f98a2ed9/oci-config.json").read_text())
-ci  = json.loads(Path("docs/evidence/exact-f98a2ed9/ci-prod-equivalent-accept-7381255.json").read_text())
-assert idx["manifests"][0]["digest"] == "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca"
-assert man["config"]["digest"] == "sha256:673b1d52eb1ecada44c752531288accd4471031719e68166024ec6c845311ee6"
+root = Path("docs/evidence/exact-f98a2ed9")
+def digest(p: Path):
+    b = p.read_bytes()
+    return "sha256:" + hashlib.sha256(b).hexdigest(), len(b), b
+man_d, man_n, man_b = digest(root / "oci-manifest.json")
+cfg_d, cfg_n, cfg_b = digest(root / "oci-config.json")
+idx = json.loads((root / "oci-index.json").read_bytes())
+man = json.loads(man_b)
+cfg = json.loads(cfg_b)
+ci  = json.loads((root / "ci-prod-equivalent-accept-7381255.json").read_text())
+desc = idx["manifests"][0]
+assert desc["digest"] == man_d == "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca"
+assert desc["size"] == man_n == 3154
+assert man["config"]["digest"] == cfg_d == "sha256:673b1d52eb1ecada44c752531288accd4471031719e68166024ec6c845311ee6"
+assert man["config"]["size"] == cfg_n == 4115
 assert cfg["config"]["User"] == "10001:10001"
 assert ci["exact_digest_match"] is False
 assert ci["accepted_image_id"].startswith("sha256:02dae700")

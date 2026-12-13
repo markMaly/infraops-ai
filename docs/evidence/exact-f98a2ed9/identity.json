@@ -146,7 +146,14 @@
       }
     ],
     "tar_member_count": 20,
-    "docker_save_RepoTags": null
+    "docker_save_RepoTags": null,
+    "in_tree_blobs": {
+      "note": "oci-manifest.json and oci-config.json are the exact tar blob bytes (not pretty-printed). sha256 of those files must equal the descriptors.",
+      "oci_manifest_json_sha256": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+      "oci_manifest_json_bytes": 3154,
+      "oci_config_json_sha256": "sha256:673b1d52eb1ecada44c752531288accd4471031719e68166024ec6c845311ee6",
+      "oci_config_json_bytes": 4115
+    }
   },
   "verification_this_run": {
     "tar_sha256_match": true,
