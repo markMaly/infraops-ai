@@ -119,19 +119,23 @@ class ProductionUiUxTests(unittest.TestCase):
 
     def test_build_ui_markers_embed_module_bodies(self):
         """R2: index.html overhaul block must match modules; build_ui is sole sync path."""
-        js_start = UI.index("/* __UX_OVERHAUL_JS__ */")
-        js_end = UI.index("/* __UX_OVERHAUL_JS_END__ */")
-        embedded_js = UI[js_start:js_end]
-        self.assertIn("Capacity forecasts", embedded_js)
-        self.assertIn("NAV_GROUPS", embedded_js)
-        # Module source must appear inside markers (not only as a dangling duplicate).
-        self.assertIn("function statusBadge", embedded_js)
-        css_start = UI.index("/* __UX_OVERHAUL_CSS__ */")
-        css_end = UI.index("/* __UX_OVERHAUL_CSS_END__ */")
-        embedded_css = UI[css_start:css_end]
-        self.assertIn("device-card", embedded_css)
-        # Outside markers, legacy PRIMARY_NAV boot is replaced by the overhaul injection.
-        self.assertIn("const PRIMARY_NAV=SIDEBAR_NAV;", UI)
+        def _between(text: str, start: str, end: str) -> str:
+            _, rest = text.split(start, 1)
+            body, _ = rest.split(end, 1)
+            return body
+
+        # Re-read after possible prior build_ui mutations in this process.
+        ui = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        modules_js = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+        modules_css = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
+        embedded_js = _between(ui, "/* __UX_OVERHAUL_JS__ */", "/* __UX_OVERHAUL_JS_END__ */")
+        embedded_css = _between(ui, "/* __UX_OVERHAUL_CSS__ */", "/* __UX_OVERHAUL_CSS_END__ */")
+        self.assertEqual(embedded_js.strip(), modules_js.strip())
+        self.assertEqual(embedded_css.strip(), modules_css.strip())
+        self.assertIn("/* __UX_SEARCH_REBIND__ */", ui)
+        self.assertIn("/* __UX_SEARCH_REBIND_END__ */", ui)
+        self.assertIn("dataset.bound='1'", embedded_js)
+        self.assertIn("const PRIMARY_NAV=SIDEBAR_NAV;", ui)
 
     def test_build_ui_roundtrip_is_idempotent(self):
         import importlib.util

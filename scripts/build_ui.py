@@ -61,9 +61,11 @@ def build() -> Path:
     base = base.replace(legacy, js_block + "const PRIMARY_NAV=SIDEBAR_NAV;", 1)
 
     # Rebind global search after legacy boot attaches page-only handlers.
+    # Skip when overhaul enhanceSearch already claimed chrome (R8 — no triple rebind).
     rebind = (
         f"\n{MARKER_SEARCH}\n"
         "(function(){\n"
+        " if(window.__jarvisChromeEnhanced)return;\n"
         " const prev=document.getElementById('global-search');\n"
         " const results=document.getElementById('search-results');\n"
         " if(!prev||!results||typeof renderSearchResults!=='function')return;\n"
@@ -73,8 +75,8 @@ def build() -> Path:
         " search.placeholder='Search devices, incidents, settings…  ⌘K';\n"
         " search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));\n"
         " const stop=document.getElementById('stop-button');\n"
-        " if(stop){\n"
-        "  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';\n"
+        " if(stop&&!stop.dataset.boundStop){\n"
+        "  const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';next.dataset.boundStop='1';\n"
         "  next.addEventListener('click',()=>navigate('automations'));\n"
         " }\n"
         "})();\n"

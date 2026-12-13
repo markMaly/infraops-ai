@@ -205,14 +205,13 @@ const SETTINGS_SECTIONS=[
  {id:'deployment',title:'Deployment'}
 ];
 /* F10 Infrastructure Command Center — mobile-first section map */
+// Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
 const NAV_GROUPS=[
  {title:'Command Center',items:[
   ['home','Overview'],['incidents','Incidents'],['infrastructure','Infrastructure'],['topology','Topology'],
   ['jarvis','AI Assistant'],['automations','Automatic Recovery'],['monitoring','Monitoring'],
   ['smarthome','Smart Home'],['network','Network'],['deployment','Deployment'],['settings','Settings']
- ]},
- {title:'Intelligence',items:[['jarvis','JARVIS AI'],['knowledge','Knowledge Base'],['approvals','Automation History'],['budget','AI budgets']]},
- {title:'Management',items:[['integrations','Integrations'],['automations','Automations'],['deployment','Deployment'],['settings','Settings']]}
+ ]}
 ];
 function fuzzyIncludes(hay,needle){
  const h=String(hay||'').toLowerCase(),n=String(needle||'').trim().toLowerCase();
@@ -306,7 +305,9 @@ syncNavCurrent=function syncNavCurrent(){
  }
 };
 let navQuery={};
+let navQueryByGen=Object.create(null);
 let navGeneration=0;
+let navQueryStack=[];
 const _navigate=navigate;
 navigate=async function navigate(name,query){
  if(name==='dashboard'||name==='overview')name='home';
@@ -315,16 +316,29 @@ navigate=async function navigate(name,query){
  if(name==='recovery'||name==='automatic')name='automations';
  if(name==='wifi')name='network';
  if(name==='internet'&&query&&query.forceInternet)name='internet';
- // BUG-FR-019: stamp generation so in-flight pages can detect superseded navigations.
+ // BUG-FR-019 / R8: per-navigation query snapshot — concurrent navigates must not clobber.
  const generation=++navGeneration;
- navQuery=query&&typeof query==='object'?{...query}:{};
- const result=await _navigate(name);
- if(generation!==navGeneration)return result;
- return result;
+ const snap=query&&typeof query==='object'?{...query}:{};
+ navQueryByGen[generation]=snap;
+ navQuery=snap;
+ navQueryStack.push(generation);
+ try{
+  return await _navigate(name);
+ }finally{
+  const idx=navQueryStack.lastIndexOf(generation);
+  if(idx>=0)navQueryStack.splice(idx,1);
+  const live=navQueryStack[navQueryStack.length-1];
+  navQuery=live!=null?(navQueryByGen[live]||{}):snap;
+  for(const key of Object.keys(navQueryByGen)){
+   if(Number(key)<navGeneration-8)delete navQueryByGen[key];
+  }
+ }
 };
 function currentNavQuery(){
- // Snapshot — pages must not read the live object across awaits.
- return {...(navQuery||{}), _navGeneration:navGeneration};
+ // Prefer the in-flight navigate frame (stack), not the latest generation number.
+ const generation=navQueryStack.length?navQueryStack[navQueryStack.length-1]:navGeneration;
+ const snap=navQueryByGen[generation]||navQuery||{};
+ return {...snap, _navGeneration:generation};
 }
 homePage=async function homePage(root){
  pageHeader(root,'Overview','Answers the five operational questions. Unavailable evidence stays unavailable.');
@@ -1287,7 +1301,7 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
    nav.append(el('div',group.title,'nav-section'));
    for(const [id,title] of group.items){
     if(seen.has(id))continue;seen.add(id);
-    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;nav.append(b);
+    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;b.dataset.bound='1';nav.append(b);
    }
   }
   // Preserve legacy labels required by contracts without double-binding the same page id.
@@ -1304,7 +1318,7 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
   bottom.classList.add('scrollable');
   bottom.replaceChildren();
   for(const [id,title] of MOBILE_NAV){
-   const b=button(title,()=>navigate(id),'tab-button');b.dataset.page=id;
+   const b=button(title,()=>navigate(id),'tab-button');b.dataset.page=id;b.dataset.bound='1';
    const badgeEl=el('span','','nav-badge');badgeEl.id='badge-'+id;badgeEl.hidden=true;b.append(badgeEl);
    bottom.append(b);
   }
@@ -1324,11 +1338,14 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
  search.id='global-search';
  search.placeholder='Search devices, incidents, settings…  ⌘K';
  search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
- document.addEventListener('keydown',e=>{
-  if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!e.ctrlKey&&!e.metaKey){
-   e.preventDefault();document.getElementById('global-search')?.focus();
-  }
- });
+ if(!window.__jarvisSlashFocusBound){
+  window.__jarvisSlashFocusBound=true;
+  document.addEventListener('keydown',e=>{
+   if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!e.ctrlKey&&!e.metaKey){
+    e.preventDefault();document.getElementById('global-search')?.focus();
+   }
+  });
+ }
  const stop=document.getElementById('stop-button');
  if(stop&&!stop.dataset.boundStop){
   stop.dataset.boundStop='1';
