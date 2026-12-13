@@ -12,3 +12,6 @@
 
 # Local / CI UI gallery output (uploaded as Actions artifact)
 /artifacts/
+
+# AUD-R2-02 / scanner working evidence (CI artifact; docs/ holds committed binds)
+security-evidence/

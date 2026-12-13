@@ -1,6 +1,7 @@
 """SEC-10/11/12 + SEC-16 F-03 hardening contracts (secret-free assertions)."""
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import unittest
@@ -54,7 +55,18 @@ class Sec1012ContractTests(unittest.TestCase):
 
     def test_security_workflow_wires_scanners(self):
         text = (ROOT / ".github" / "workflows" / "m610-security.yml").read_text(encoding="utf-8")
-        for needle in ("gitleaks", "semgrep", "trivy", "zap", "pip-audit", "cyclonedx", "sec_1012_contracts"):
+        for needle in (
+            "gitleaks",
+            "semgrep",
+            "trivy",
+            "trivy-production-image",
+            "aud_r2_02_production_image_scan.py",
+            "aud-r2-02-production-image-sbom.json",
+            "zap",
+            "pip-audit",
+            "cyclonedx",
+            "sec_1012_contracts",
+        ):
             self.assertIn(needle, text.lower())
         # SHA-pinned actions
         self.assertRegex(text, r"actions/checkout@[0-9a-f]{40}")
@@ -66,6 +78,21 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertIn("semgrep/semgrep:1.110.0@sha256:", text)
         self.assertIn("zaproxy/zaproxy:2.16.1@sha256:", text)
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
+        # AUD-R2-02 must not collide with SEC-12 requirements SBOM path.
+        self.assertIn("docs/aud-r2-02-production-image-sbom.json", text)
+
+    def test_aud_r2_02_image_sbom_artifacts_exist(self):
+        sbom = ROOT / "docs" / "aud-r2-02-production-image-sbom.json"
+        digest = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+        self.assertTrue(sbom.is_file(), "missing image CycloneDX SBOM")
+        self.assertTrue(digest.is_file(), "missing image digest bind")
+        payload = json.loads(digest.read_text(encoding="utf-8"))
+        self.assertEqual(payload.get("audit"), "AUD-R2-02")
+        self.assertTrue(str(payload.get("image", {}).get("id", "")).startswith("sha256:"))
+        self.assertEqual(
+            payload.get("path_coordination", {}).get("do_not_overwrite"),
+            "docs/sec-12-cyclonedx-sbom.json",
+        )
 
     def test_continuous_security_scan_scheduled(self):
         path = ROOT / ".github" / "workflows" / "continuous-security-scan.yml"

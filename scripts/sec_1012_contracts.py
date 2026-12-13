@@ -99,6 +99,9 @@ def check_security_workflow() -> list[str]:
         ("gitleaks", "ci_missing_gitleaks"),
         ("semgrep", "ci_missing_semgrep"),
         ("trivy", "ci_missing_trivy"),
+        ("trivy-production-image", "ci_missing_trivy_production_image"),
+        ("aud_r2_02_production_image_scan.py", "ci_missing_aud_r2_02_image_scan"),
+        ("aud-r2-02-production-image-sbom.json", "ci_missing_aud_r2_02_image_sbom_path"),
         ("zap", "ci_missing_zap"),
         ("m610_source_security.py", "ci_missing_source_security"),
         ("sec_1012_contracts.py", "ci_missing_contracts"),
@@ -108,6 +111,9 @@ def check_security_workflow() -> list[str]:
     ):
         if needle.lower() not in text.lower():
             errors.append(code)
+    # AUD-R2-02 path split: never repurpose SEC-12 requirements SBOM for image SBOM.
+    if "trivy-production-image" in text and "docs/aud-r2-02-production-image-sbom.json" not in text:
+        errors.append("ci_image_sbom_path_collision_risk")
     # Prefer SHA-pinned actions for high-risk supply chain.
     unpinned = []
     for line in text.splitlines():
