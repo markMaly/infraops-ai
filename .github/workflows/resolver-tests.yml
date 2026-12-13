@@ -41,6 +41,9 @@ jobs:
       # Phase XXXVI: architecture boundaries + production freeze + lifecycle completeness.
       - name: Architecture boundary enforcement
         run: python3 scripts/architecture_boundaries.py
+      # V2.38.1: remount helpers, security globals, import-safe entrypoints, namespace audit hard fails.
+      - name: V2.38.1 architecture gates
+        run: python3 scripts/v2381_architecture_gates.py
       - name: Unit + integration suite (Net-SNMP required — no silent SNMP skips)
         env:
           INFRAOPS_REQUIRE_NET_SNMP_CI: '1'

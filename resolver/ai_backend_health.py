@@ -307,7 +307,13 @@ def ai_backend_health_worker():
     while True:
         try:
             if os.environ.get("INFRAOPS_AI_BACKEND_HEALTH_ENABLED") == "1":
-                database = globals().get("DB") or os.environ.get("INFRAOPS_AGENT_STOP_DATABASE", "")
+                # V2.38.1: no flatten globals().get("DB"); explicit env DI only.
+                database = (
+                    os.environ.get("INFRAOPS_OPERATOR_CONFIG_DB")
+                    or os.environ.get("INFRAOPS_AGENT_STOP_DATABASE")
+                    or os.environ.get("INFRAOPS_DB")
+                    or ""
+                )
                 if database:
                     probe_configured_backends(database)
         except Exception as exc:

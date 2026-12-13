@@ -626,7 +626,7 @@ class RfcSnmpV3Transport:
             neighbors.append(
                 {
                     "identity": row.get("sys_name"),
-                    "mac": normalize_mac(row.get("chassis_id")),
+                    "mac": transport_normalize_mac(row.get("chassis_id")),
                     "chassis_id": row.get("chassis_id"),
                     "port": row.get("port_id"),
                     "sys_desc": row.get("sys_desc"),
@@ -756,7 +756,7 @@ class RouterOsCliTransport:
         return self.dispatch({"_ui": "1", "device": self.device, "kind": kind})
 
 
-def normalize_mac(value: str | None) -> str | None:
+def transport_normalize_mac(value: str | None) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip().upper().replace("-", ":")
@@ -777,7 +777,7 @@ def reconcile_identities(observations: list[dict[str, Any]]) -> list[dict[str, A
     for row in observations:
         if not isinstance(row, dict):
             continue
-        mac = normalize_mac(row.get("mac") or row.get("mac-address") or row.get("mac_address") or row.get("chassis_id"))
+        mac = transport_normalize_mac(row.get("mac") or row.get("mac-address") or row.get("mac_address") or row.get("chassis_id"))
         key = mac or f"id:{row.get('device_id') or row.get('identity') or row.get('sysName') or 'unknown'}"
         entry = by_mac.setdefault(
             key,

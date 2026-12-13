@@ -95,7 +95,7 @@ def _migrate_entries_to_composite_pk(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE operational_knowledge_entries_v2 RENAME TO operational_knowledge_entries")
 
 
-def _connect(database: str) -> sqlite3.Connection:
+def _knowledge_versioning_connect(database: str) -> sqlite3.Connection:
     """BUG-FR-017: busy_timeout for knowledge writers (no package imports)."""
     fn = globals().get("sqlite_connect")
     if callable(fn):
@@ -106,7 +106,7 @@ def _connect(database: str) -> sqlite3.Connection:
 
 
 def ensure_knowledge_schema(database: str) -> dict[str, Any]:
-    db = _connect(database)
+    db = _knowledge_versioning_connect(database)
     try:
         # executescript commits pending work; migrate under an IMMEDIATE lock after.
         db.executescript(SCHEMA)
@@ -163,7 +163,7 @@ def knowledge_snapshot(
         raise ValueError("invalid_entries_offset")
 
     ensure_knowledge_schema(database)
-    with closing(_connect(database)) as db:
+    with closing(_knowledge_versioning_connect(database)) as db:
         db.row_factory = sqlite3.Row
         versions_total = int(
             db.execute("SELECT COUNT(*) FROM operational_knowledge_versions").fetchone()[0]
@@ -374,7 +374,7 @@ def publish_knowledge_version(
 
     version_id = f"kb-{_sha({'summary': summary, 'entries': normalized, 't': now})[:20]}"
     content_sha = _sha(normalized)
-    db = _connect(database)
+    db = _knowledge_versioning_connect(database)
     try:
         db.execute("BEGIN IMMEDIATE")
         if parent_version:

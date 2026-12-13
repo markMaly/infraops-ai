@@ -88,11 +88,11 @@ class GrafanaReconcileBusyTimeoutTests(unittest.TestCase):
     """BUG-FR-017: Grafana sync paths must set busy_timeout (no lock-storm default)."""
 
     def test_connect_sets_busy_timeout(self):
-        from resolver.grafana_alert_reconciliation import _connect
+        from resolver.grafana_alert_reconciliation import _grafana_sync_connect
 
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "agent.sqlite")
-            with _connect(path) as db:
+            with _grafana_sync_connect(path) as db:
                 row = db.execute("PRAGMA busy_timeout").fetchone()
             self.assertIsNotNone(row)
             self.assertGreaterEqual(int(row[0]), 30000)

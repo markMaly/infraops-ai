@@ -20,10 +20,11 @@ class UpgradeV237Tests(unittest.TestCase):
 
     def test_manifest_lists_237(self):
         manifest = json.loads((ROOT / "deploy" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["latest"], "2.38")
+        self.assertEqual(manifest["latest"], "2.38.1")
         versions = {row["version"] for row in manifest["upgrades"]}
         self.assertIn("2.37", versions)
         self.assertIn("2.38", versions)
+        self.assertIn("2.38.1", versions)
 
     def test_patch_embeds_claim_bridge_and_ready(self):
         agent = (

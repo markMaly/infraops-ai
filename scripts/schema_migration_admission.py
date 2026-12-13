@@ -21,10 +21,11 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-VERSION = re.compile(r"^\d+\.\d+$")
+# V2.38.1+: optional patch segment (N.M or N.M.P).
+VERSION = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 
 # Application versions that require the V2.37 claim ledgers to already exist.
-V237_LEDGER_SINCE = (2, 37)
+V237_LEDGER_SINCE = (2, 37, 0)
 V237_SAFETY_LEDGERS = (
 	"recovery_execution_claims",
 	"recovery_execution_journal",
@@ -55,13 +56,15 @@ LEGACY_SAFE_RESOLVER_SETTINGS = {
 }
 
 
-def parse_version(value: str) -> tuple[int, int]:
+def parse_version(value: str) -> tuple[int, int, int]:
 	if not isinstance(value, str) or not VERSION.fullmatch(value):
 		raise ValueError(
-			f"invalid_application_version: expected N.M (e.g. 2.33); got {value!r}"
+			f"invalid_application_version: expected N.M or N.M.P (e.g. 2.38.1); got {value!r}"
 		)
-	major, minor = value.split(".", 1)
-	return int(major), int(minor)
+	parts = value.split(".")
+	major, minor = int(parts[0]), int(parts[1])
+	patch = int(parts[2]) if len(parts) == 3 else 0
+	return major, minor, patch
 
 
 def version_requires_v237_ledgers(version: str) -> bool:
