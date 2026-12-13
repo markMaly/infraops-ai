@@ -81,7 +81,10 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
             "Settings",
         ):
             expect(self.page.locator("#navigation")).to_contain_text(label)
-        expect(self.page.locator("#main")).to_contain_text("Operational")
+        # BUG-FR-006/011: mock fixtures include critical open incidents, so the hero
+        # must NOT claim Operational — agent reachability ≠ infrastructure health.
+        expect(self.page.locator("#main")).to_contain_text("infrastructure unhealthy")
+        expect(self.page.locator("#main")).to_contain_text("Infrastructure health")
         self._shot("desktop-overview")
 
     def test_02_find_device_in_infrastructure(self):
