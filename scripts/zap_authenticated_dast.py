@@ -117,6 +117,11 @@ def _seed_agent_db(path: Path) -> None:
 
 
 def _ensure_openai_fixture() -> None:
+    """Ensure /run/secrets/openai exists for generated RC bootstrap.
+
+    Value must NOT match m610_source_security openai_key (sk-… ≥32). Use the
+    same short hermetic marker as resolver-tests (`ci-fixture`).
+    """
     secrets = Path("/run/secrets/openai")
     if secrets.is_file():
         return
@@ -784,6 +789,11 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
     overlay.write_text(text, encoding="utf-8")
     overlay.chmod(0o666)
 
+    # Run as the image's default `zap` user (do NOT pass host --user uid:gid).
+    # An unknown UID has no /etc/passwd entry → Java user.home becomes "?" and
+    # ZAP fails with: Unable to create home directory: /zap/?/.ZAP/
+    # Match zap-isolated-rc: chmod 777 wrk + default user; HOME stays /home/zap.
+    # Writable tmpfs for ZAP home so the container can create .ZAP without root.
     zap_image = _zap_image()
     workdir = str(out.resolve())
     cmd = [
@@ -792,12 +802,12 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         "--rm",
         "--network",
         "host",
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
+        "--tmpfs",
+        "/home/zap:rw,uid=1000,gid=1000,mode=775,size=256m",
+        "-e",
+        "HOME=/home/zap",
         "-v",
         f"{workdir}:/zap/wrk:rw",
-        "-e",
-        "HOME=/zap/wrk",
         zap_image,
         "zap.sh",
         "-cmd",

@@ -23,6 +23,22 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertNotIn("zap-agent:8090/health", text)
         self.assertIn("zaproxy:2.16.1@sha256:", text)
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
+        # CI failure 151089730335: host --user → Java home "?" → /zap/?/.ZAP/
+        self.assertNotIn('f"{os.getuid()}', text)
+        self.assertNotIn("os.getuid()", text)
+        self.assertIn("HOME=/home/zap", text)
+        self.assertIn("/home/zap:rw", text)
+        self.assertNotIn("HOME=/zap/wrk", text)
+        # Must not trip m610_source_security openai_key (sk-… ≥32).
+        self.assertNotRegex(text, r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b")
+        self.assertIn("ci-fixture", text)
+
+    def test_workflow_hermetic_openai_avoids_sk_literal(self):
+        wf = (ROOT / ".github" / "workflows" / "m610-security.yml").read_text(encoding="utf-8")
+        auth_job = wf.split("zap-authenticated-dast:", 1)[1].split("\n  sec15-security-gates:", 1)[0]
+        self.assertIn("ci-fixture", auth_job)
+        self.assertNotRegex(auth_job, r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b")
+        self.assertIn("HOME=/home/zap", (ROOT / "scripts" / "zap_authenticated_dast.py").read_text(encoding="utf-8"))
 
     def test_plan_targets_loopback_not_production(self):
         plan = (ROOT / "deploy" / "zap" / "authenticated-dast.yaml").read_text(encoding="utf-8")
