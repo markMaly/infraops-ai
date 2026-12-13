@@ -1354,13 +1354,13 @@ function currentNavQuery(){
  return {...snap, _navGeneration:generation};
 }
 homePage=async function homePage(root){
- // Phase C — locked PIC homepage. Consume Intelligence/UX-19 brief APIs; never invent success.
+ // Phase C — locked PIC homepage. JI owns /daily-briefing + /unified-infrastructure-context;
+ // UX-19 owns /homepage-incident-brief (banner/summary only). Never invent success.
  root.classList.add('pic-home');
  const paths=[
   '/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology',
   '/hybrid-ai','/capacity-predictions','/homepage-incident-brief','/operator-config',
-  // JI daily briefing / context — consume when Intelligence Engine exposes them; ignore if absent.
-  '/daily-briefing','/control-plane-brief'
+  '/daily-briefing','/unified-infrastructure-context','/control-plane-brief'
  ];
  const results=await Promise.allSettled(paths.map(p=>{
   if(p==='/ready')return fetchReadyMetrics();
@@ -1378,16 +1378,18 @@ homePage=async function homePage(root){
  const topology=values[7];
  const hybrid=values[8];
  const predictions=values[9];
- const incidentBrief=values[10];
+ const incidentBrief=values[10]; // UX-19 — distinct from JI daily briefing
  const opcfg=values[11];
- const dailyBrief=values[12]; // JI-owned when present
- const controlBrief=values[13];
+ const dailyBrief=values[12]; // JI-14
+ const unifiedCtx=values[13]; // JI-01
+ const controlBrief=values[14];
  const agentReachable=values[0]!=null&&values[0]?.status==='ok';
  const agentEvidence=values[0]==null?'missing':(values[0]?.status?'available':'unknown');
  const topoNodes=Array.isArray(topology?.nodes)?topology.nodes.length:0;
  const wan=values[5];
  const wanEvidence=!!(wan&&(Array.isArray(wan)?wan.length:(wan.probes||wan.status||wan.ok!=null)));
- const hasInfraEvidence=topoNodes>0||wanEvidence||!!(ready&&(ready.enrolled_devices||ready.device_count||ready.inventory_count));
+ const ctxDevices=unifiedCtx&&unifiedCtx.ok!==false&&unifiedCtx.device_count!=null?Number(unifiedCtx.device_count):null;
+ const hasInfraEvidence=topoNodes>0||wanEvidence||ctxDevices!=null||!!(ready&&(ready.enrolled_devices||ready.device_count||ready.inventory_count));
  const infraHealth=(!incidentsOk||values[0]==null)?'unknown'
   :(critCount>0?'unhealthy':(openCount>0?'degraded':(agentReachable&&hasInfraEvidence?'healthy':'unknown')));
 
@@ -1428,6 +1430,8 @@ homePage=async function homePage(root){
   const n=ready.enrolled_devices??ready.device_count??ready.inventory_count;
   const total=ready.device_total??ready.expected_devices;
   devices=total!=null?(n+'/'+total):String(n);
+ }else if(ctxDevices!=null){
+  devices=String(ctxDevices)+(unifiedCtx.stale_device_count?(` (${unifiedCtx.stale_device_count} stale)`):'');
  }else if(topoNodes>0)devices=topoNodes+' topology nodes';
  const auto=resolver==null?'Unavailable':(resolver.settings?.emergency_stop===true?'STOPPED':(resolver.settings?.auto_mode||'not reported'));
  metaLine.textContent=`Zariadenia: ${devices} · AutoResolver: ${auto} · Infrastructure health: ${infraHealth}`;
@@ -1436,37 +1440,58 @@ homePage=async function homePage(root){
  else banner.append(el('p','Grafana platform health ≠ infrastructure health.','muted'));
  root.append(banner);
  if(results[10]&&results[10].status==='rejected'){
-  root.append(el('p','Homepage incident brief unavailable — no illustrative health invented.','warning'));
+  root.append(el('p','UX-19 /homepage-incident-brief unavailable — no illustrative health invented.','warning'));
+ }
+ if(results[13]&&results[13].status==='rejected'){
+  root.append(el('p','JI /unified-infrastructure-context unavailable — site cards stay empty (nothing invented).','warning'));
  }
 
- // Sites — enrolled evidence only (never invent Bernolákovo/Malachov)
+ // Sites — prefer JI-01 /unified-infrastructure-context; never invent Bernolákovo/Malachov
  const sites=el('div',undefined,'pic-sites');
  const siteRows=[];
- const cfgSites=opcfg?.sites||opcfg?.locations||opcfg?.localities||ready?.sites||topology?.sites;
- if(Array.isArray(cfgSites)){
-  for(const s of cfgSites.slice(0,4)){
+ if(unifiedCtx&&unifiedCtx.ok!==false&&Array.isArray(unifiedCtx.sites)){
+  for(const s of unifiedCtx.sites.slice(0,4)){
    if(!s)continue;
-   const name=typeof s==='string'?s:(s.name||s.id||s.location);
+   const name=s.display_name||s.name||s.site_id||s.id;
    if(!name)continue;
-   siteRows.push({name:String(name),kind:s.kind||s.uplink||s.network||'—',online:s.online??s.status});
+   siteRows.push({
+    name:String(name),
+    kind:s.role||s.kind||'JI-01',
+    online:s.status,
+    freshness:s.freshness||null
+   });
+  }
+ }
+ if(!siteRows.length){
+  const cfgSites=opcfg?.sites||opcfg?.locations||opcfg?.localities||ready?.sites||topology?.sites;
+  if(Array.isArray(cfgSites)){
+   for(const s of cfgSites.slice(0,4)){
+    if(!s)continue;
+    const name=typeof s==='string'?s:(s.name||s.id||s.location);
+    if(!name)continue;
+    siteRows.push({name:String(name),kind:s.kind||s.uplink||s.network||'—',online:s.online??s.status,freshness:null});
+   }
   }
  }
  if(!siteRows.length&&Array.isArray(topology?.nodes)){
   const locs=[...new Set(topology.nodes.map(n=>n&&(n.site||n.location||n.zone)).filter(Boolean))].slice(0,4);
-  for(const name of locs)siteRows.push({name:String(name),kind:'topology',online:null});
+  for(const name of locs)siteRows.push({name:String(name),kind:'topology',online:null,freshness:null});
  }
  if(!siteRows.length){
   const emptySites=el('div',undefined,'pic-site pic-site-empty');
-  emptySites.append(el('strong','Lokality'),el('p','Zobrazia sa po enrollovaní dôkazov — nič sa nevymýšľa.','muted'));
+  const miss=Array.isArray(unifiedCtx?.missing_sites)&&unifiedCtx.missing_sites.length
+   ?('Missing required sites: '+unifiedCtx.missing_sites.join(', ')+'.')
+   :'Zobrazia sa po enrollovaní dôkazov — nič sa nevymýšľa.';
+  emptySites.append(el('strong','Lokality'),el('p',miss,'muted'));
   sites.append(emptySites);
  }else{
   for(const s of siteRows){
    const cardEl=el('div',undefined,'pic-site');
-   cardEl.append(el('div',s.name,'name'),el('div',s.kind,'kind'));
+   cardEl.append(el('div',s.name,'name'),el('div',s.kind+(s.freshness?(' · '+s.freshness):''),'kind'));
    const st=el('div',undefined,'st');
    if(s.online===true||s.online==='online'||s.online==='Online'){st.classList.add('on');st.textContent='Online';}
-   else if(s.online===false||s.online==='offline'){st.classList.add('off');st.textContent='Offline';}
-   else{st.classList.add('unk');st.textContent='Neoverené';}
+   else if(s.online===false||s.online==='offline'||s.online==='stale'){st.classList.add('off');st.textContent=s.online==='stale'?'Stale':'Offline';}
+   else{st.classList.add('unk');st.textContent=s.freshness==='fresh'?'Fresh':'Neoverené';}
    cardEl.append(st);sites.append(cardEl);
   }
  }
@@ -1485,28 +1510,36 @@ homePage=async function homePage(root){
   root.append(critSec);
  }
 
- // JARVIS Intelligence — prefer JI /daily-briefing, else /homepage-incident-brief.briefing
+ // JARVIS Intelligence — JI-14 /daily-briefing first (≠ UX-19 /homepage-incident-brief)
  const intel=el('section',undefined,'pic-intel');
  const intelH=el('h3',undefined,'pic-intel-title');intelH.textContent='✦ JARVIS Intelligence';intel.append(intelH);
  const brief=el('article',undefined,'pic-brief daily-briefing-card');
  brief.append(el('div','Denný briefing','k'));
  let briefTitle='Briefing čaká na dôkazy.';
  let briefBody='Nič sa nevymýšľa bez API evidencie.';
- if(dailyBrief&&dailyBrief.ok!==false&&(dailyBrief.answer||dailyBrief.headline_sk||dailyBrief.briefing)){
-  briefTitle=dailyBrief.headline_sk||dailyBrief.question||'Denný briefing';
-  briefBody=dailyBrief.answer||dailyBrief.briefing?.detail_sk||dailyBrief.detail_sk||briefBody;
+ let briefSource='pending';
+ if(dailyBrief&&dailyBrief.ok!==false&&(dailyBrief.answer||dailyBrief.headline_sk||dailyBrief.structured)){
+  const overnight=dailyBrief.structured?.overnight||{};
+  briefTitle=dailyBrief.headline_sk||dailyBrief.question||'Denný briefing (JI-14)';
+  if(dailyBrief.answer)briefBody=dailyBrief.answer;
+  else briefBody=`Unresolved: ${overnight.unresolved_count??'—'} · Overnight incidents: ${overnight.incident_count??'—'} · Completed repairs: ${overnight.completed_repair_count??'—'}`;
   if(dailyBrief.invented_data===true)briefBody+=' · WARNING: invented_data flag set';
+  briefSource='JI /daily-briefing'+(dailyBrief.ji_contract?(' · '+dailyBrief.ji_contract):'');
  }else if(incidentBrief?.briefing){
+  // Fallback only — still labeled as UX-19 so operators never confuse the two APIs.
   briefTitle=incidentBrief.briefing.headline_sk||briefTitle;
-  briefBody=incidentBrief.briefing.detail_sk||briefBody;
+  briefBody=(incidentBrief.briefing.detail_sk||briefBody)+' · Fallback: UX-19 incident brief (not JI daily briefing).';
+  briefSource='UX-19 /homepage-incident-brief (fallback)';
  }else if(controlBrief&&controlBrief.ok!==false){
   briefTitle='Control plane briefing';
   briefBody=typeof controlBrief.answer==='string'?controlBrief.answer:(controlBrief.summary||'Control-plane evidence loaded.');
- }else if(results[12]&&results[12].status==='rejected'&&results[10]&&results[10].status==='rejected'){
-  briefTitle='Briefing API nedostupné';
-  briefBody='Intelligence Engine / UX-19 brief routes unreachable — no overnight story invented.';
+  briefSource='/control-plane-brief';
+ }else if(results[12]&&results[12].status==='rejected'){
+  briefTitle='JI /daily-briefing nedostupné';
+  briefBody='Intelligence Engine daily briefing unreachable — no overnight story invented. UX-19 /homepage-incident-brief stays separate.';
+  briefSource='unavailable';
  }
- brief.append(el('strong',briefTitle),el('p',briefBody));
+ brief.append(el('strong',briefTitle),el('p',briefBody),el('p','Source: '+briefSource,'muted'));
  brief.append(button('Zobraziť podrobnosti ›',()=>navigate('incidents'),'linkish'));
  intel.append(brief);
 
@@ -1564,12 +1597,12 @@ homePage=async function homePage(root){
   navigate('jarvis',q?{q}:undefined);
  });
  root.append(ask);
- root.append(el('p','Product paths: real APIs only. Intelligence Engine owns daily briefing backend (JI) — UI consumes, does not duplicate.','pic-honesty muted'));
+ root.append(el('p','Product paths: real APIs only. JI owns /daily-briefing + /unified-infrastructure-context; UX-19 owns /homepage-incident-brief — UI consumes, does not duplicate.','pic-honesty muted'));
 
- const labels=['Health','Ops','Incidents','Budget','Resolver','WAN','Ready','Topology','Hybrid AI','Predictions','Homepage brief','Operator config','Daily briefing','Control brief'];
+ const labels=['Health','Ops','Incidents','Budget','Resolver','WAN','Ready','Topology','Hybrid AI','Predictions','UX-19 homepage brief','Operator config','JI daily briefing','JI unified context','Control brief'];
  const failed=results.map((r,i)=>r.status==='rejected'?labels[i]+': '+(r.reason?.message||r.reason):null).filter(Boolean)
-  // Optional JI routes: absence is expected until Engine lands them — don't error the page.
-  .filter(x=>!x.startsWith('Daily briefing:')&&!x.startsWith('Control brief:')&&!x.startsWith('Operator config:'));
+  // Soft-warn routes already surfaced above; keep page usable without hard-failing on them.
+  .filter(x=>!x.startsWith('JI daily briefing:')&&!x.startsWith('JI unified context:')&&!x.startsWith('Control brief:')&&!x.startsWith('Operator config:')&&!x.startsWith('UX-19 homepage brief:'));
  if(failed.length)root.append(errorState('Partial backend failure'),jsonDetails('Unavailable sources',failed));
  updateStatusStrip();
  refreshHealthChip();
@@ -2001,7 +2034,7 @@ async function jarvisControlPage(root){
  }
  wrap.append(tabs,panes.assistant,panes.control,panes.lifecycle);
  root.append(wrap);
- const briefCardEl=card('Daily infrastructure briefing','Consumes JI /daily-briefing or UX-19 /homepage-incident-brief — evidence-bound only.');
+ const briefCardEl=card('Daily infrastructure briefing','JI /daily-briefing (≠ UX-19 /homepage-incident-brief) — evidence-bound only.');
  briefCardEl.append(skeletonBlock(2));
  panes.assistant.append(briefCardEl);
  try{
@@ -2013,18 +2046,20 @@ async function jarvisControlPage(root){
    request('/ready').catch(()=>null),
    request('/resolver').catch(()=>null)
   ]);
-  if(daily&&daily.ok!==false&&(daily.answer||daily.headline_sk)){
+  if(daily&&daily.ok!==false&&(daily.answer||daily.headline_sk||daily.structured)){
+   const overnight=daily.structured?.overnight||{};
+   const body=daily.answer||daily.detail_sk||(`Unresolved: ${overnight.unresolved_count??'—'} · Overnight: ${overnight.incident_count??'—'} · Repairs: ${overnight.completed_repair_count??'—'}`);
    briefCardEl.replaceChildren(
     el('p',daily.headline_sk||daily.question||'What happened overnight?','metric'),
-    el('p',daily.answer||daily.detail_sk||''),
-    el('p','Source: /daily-briefing (Intelligence Engine). invented_data='+String(!!daily.invented_data),'muted'),
+    el('p',body),
+    el('p','Source: JI /daily-briefing · '+(daily.ji_contract||'ux19_ji_shared_v1')+' · invented_data='+String(!!daily.invented_data),'muted'),
     statusBadge('authority '+(daily.authority||'none'),'unknown')
    );
   }else if(homeBrief?.briefing){
    briefCardEl.replaceChildren(
     el('p',homeBrief.briefing.headline_sk||'What happened overnight?','metric'),
     el('p',homeBrief.briefing.detail_sk||''),
-    el('p','Source: /homepage-incident-brief. Claims stay grounded — missing evidence is not fabricated.','muted'),
+    el('p','Source: UX-19 /homepage-incident-brief (fallback; distinct from JI daily briefing).','muted'),
     statusBadge('authority '+(homeBrief.authority||'none'),'unknown')
    );
   }else{

@@ -90,7 +90,7 @@ class CommandCenterV238Tests(unittest.TestCase):
             self.assertNotIn(f"{name}=async function {name}", MODULES_JS)
 
     def test_overview_locked_pic_homepage_consumes_brief_apis(self):
-        # Operator-locked PIC homepage — real brief APIs only (no invented overnight wins).
+        # Operator-locked PIC homepage — JI + UX-19 brief APIs stay distinct (no invented overnight wins).
         for needle in (
             "pic-home",
             "Personal Intelligence Center",
@@ -98,10 +98,13 @@ class CommandCenterV238Tests(unittest.TestCase):
             "Denný briefing",
             "/homepage-incident-brief",
             "/daily-briefing",
+            "/unified-infrastructure-context",
             "/capacity-predictions",
             "/hybrid-ai",
             "Infrastructure health",
             "Capacity forecasts",
+            "JI /daily-briefing",
+            "UX-19 /homepage-incident-brief",
         ):
             self.assertIn(needle, MODULES_JS)
 
