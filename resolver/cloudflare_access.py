@@ -272,6 +272,46 @@ def loopback_health_bypass_allowed(path: str, *, host_valid: bool, client_addres
     return bool(host_valid and client_is_loopback(client_address))
 
 
+def access_identity_for_rate_limit(
+    headers_get,
+    *,
+    fallback: str | None = None,
+    now: float | None = None,
+    jwks: dict[str, Any] | None = None,
+) -> str | None:
+    """Prefer Access JWT subject/email for login lockout behind cloudflared (SEC-06).
+
+    Never uses ``X-Forwarded-For`` / ``CF-Connecting-IP``. Falls back to TCP peer
+    when Access is unset or JWT missing/invalid.
+    """
+    if not access_enforced():
+        return fallback
+    team = (os.environ.get("JARVIS_CF_ACCESS_TEAM") or "").strip()
+    aud = (os.environ.get("JARVIS_CF_ACCESS_AUD") or "").strip()
+    if callable(headers_get):
+        token = headers_get(ACCESS_JWT_HEADER) or headers_get(ACCESS_JWT_HEADER.lower())
+    else:
+        token = headers_get.get(ACCESS_JWT_HEADER) or headers_get.get(ACCESS_JWT_HEADER.lower())
+    if hasattr(headers_get, "get_all"):
+        values = headers_get.get_all(ACCESS_JWT_HEADER) or []
+        if len(values) != 1:
+            return fallback
+        token = values[0]
+    if not token or not isinstance(token, str):
+        return fallback
+    try:
+        claims = verify_access_jwt(
+            token.strip(), team=team, audience=aud, now=now, jwks=jwks
+        )
+    except Exception:
+        return fallback
+    for key in ("email", "common_name", "sub"):
+        value = claims.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"cfaccess:{value.strip()[:180]}"
+    return fallback
+
+
 def origin_access_gate(
     *,
     path: str,

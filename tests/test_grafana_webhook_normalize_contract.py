@@ -137,6 +137,7 @@ class NormalizeContractTests(unittest.TestCase):
                             "alertname": "Probe",
                             "auto_execute": "true",
                             "policy_override": "full",
+                            "infraops_action": "shell",
                         },
                         "annotations": {
                             "summary": "ok",
@@ -151,10 +152,32 @@ class NormalizeContractTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertNotIn("auto_execute", events[0]["labels"])
         self.assertNotIn("policy_override", events[0]["labels"])
+        self.assertNotIn("infraops_action", events[0]["labels"])
         self.assertNotIn("recovery_instruction", events[0]["annotations"])
         self.assertNotIn("runbook_override", events[0]["annotations"])
         self.assertIsNone(events[0].get("recovery_execution_identity"))
         self.assertEqual(events[0]["authority"], "none")
+        self.assertEqual(events[0].get("webhook_label_authority"), "none")
+
+    def test_allowlisted_infraops_action_preserved(self):
+        events = normalize_alertmanager_webhook(
+            {
+                "status": "firing",
+                "alerts": [
+                    {
+                        "status": "firing",
+                        "fingerprint": "fp-action-ok",
+                        "labels": {
+                            "alertname": "InfraOps Technitium stopped",
+                            "infraops_action": "recover_technitium",
+                            "instance": "dns1:9100",
+                        },
+                    }
+                ],
+            },
+            received=time.time(),
+        )
+        self.assertEqual(events[0]["labels"].get("infraops_action"), "recover_technitium")
 
     def test_idempotent_duplicate_delivery(self):
         payload = {

@@ -144,6 +144,22 @@ class CloudflareAccessOriginTests(unittest.TestCase):
         self.assertIn("X-Forwarded-For", names)
         self.assertIn("CF-Connecting-IP", names)
 
+    def test_access_identity_for_rate_limit(self):
+        self.assertEqual(
+            access.access_identity_for_rate_limit({}, fallback="127.0.0.1"),
+            "127.0.0.1",
+        )
+        team, aud = "example", "aud-uuid-1"
+        os.environ["JARVIS_CF_ACCESS_TEAM"] = team
+        os.environ["JARVIS_CF_ACCESS_AUD"] = aud
+        jwks, token = _make_rsa_jwk_and_token(aud=aud, team=team)
+        headers = {access.ACCESS_JWT_HEADER: token}
+        ident = access.access_identity_for_rate_limit(
+            headers, fallback="127.0.0.1", jwks=jwks
+        )
+        self.assertTrue(ident.startswith("cfaccess:"))
+        self.assertIn("operator@example.com", ident)
+
 
 if __name__ == "__main__":
     unittest.main()

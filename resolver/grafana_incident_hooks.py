@@ -68,6 +68,16 @@ FORBIDDEN_INSTRUCTION_KEYS = frozenset(
         "automatic_replay",
     }
 )
+# SEC-07: webhook-sourced infraops_action may select enrolled paths only — drop unknowns.
+ALLOWED_INFRAOPS_ACTIONS = frozenset(
+    {
+        "start_alloy",
+        "recover_technitium",
+        "recover_linux_service",
+        "recover_container",
+        "recover_network_link",
+    }
+)
 _ISO8601_STARTS = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"  # 2024-01-01T12:00:00…
 )
@@ -300,6 +310,10 @@ def normalize_alertmanager_webhook(
         clean_labels = _strip_forbidden_instruction_keys(
             sanitize_mapping(labels, max_keys=128, max_len=4096)
         )
+        action = clean_labels.get("infraops_action")
+        if action and action not in ALLOWED_INFRAOPS_ACTIONS:
+            # Forged free-form actions (e.g. shell) never select recovery.
+            clean_labels.pop("infraops_action", None)
         annotations_raw = raw.get("annotations") if isinstance(raw.get("annotations"), dict) else {}
         clean_annotations = _strip_forbidden_instruction_keys(
             sanitize_mapping(annotations_raw, max_keys=64, max_len=500)
@@ -366,6 +380,8 @@ def normalize_alertmanager_webhook(
             "processing_started_at": processing_started,
             "invented_data": False,
             "authority": "none",
+            # Label match never grants mutation; enrollment + observe/verify still required.
+            "webhook_label_authority": "none",
         }
         out.append(validate_normalized_event(event))
     return out

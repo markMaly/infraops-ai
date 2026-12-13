@@ -143,6 +143,9 @@ AUTH_ROUTE_POST = '''
                 if not isinstance(body,dict):
                     return self.respond(400,'{}')
                 remote=self.client_address[0] if self.client_address else None
+                # SEC-06: behind cloudflared, key lockout on Access identity — never X-Forwarded-For.
+                if 'access_identity_for_rate_limit' in globals():
+                    remote=access_identity_for_rate_limit(self.headers,fallback=remote)
                 session=authenticate_password(
                     str(body.get('username') or ''),
                     str(body.get('password') or ''),
