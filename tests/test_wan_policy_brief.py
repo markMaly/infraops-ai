@@ -8,6 +8,8 @@ from resolver.application.use_cases.wan_policy_brief import wan_policy_brief
 class WanPolicyBriefTests(unittest.TestCase):
     def test_unavailable_probes(self):
         out = wan_policy_brief(probes=None)
+        self.assertEqual(out["feature"], "JI-06")
+        self.assertIs(out["execution_authorization"], False)
         self.assertFalse(out["overwrites_multiwan_v10"])
         # Without enrollment/snapshot, documented defaults are hypotheses only.
         self.assertTrue(out["invented_data"])

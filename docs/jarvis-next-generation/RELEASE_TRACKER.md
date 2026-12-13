@@ -10,7 +10,7 @@
 **Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **UX-19:** Grafana Incident Intelligence `partial` — landing `be73554`; acceptance suite green (isolated Grafana + V2.38 embed); PIC Phase C UI lock; shared `ux19_ji_shared_v1` evidence packs for JI-*/briefing/RCA (no second DB); see `docs/ux/API_CAPABILITY_MATRIX.md`  
-**JI Engine:** JI-01/12/14/15 façades extended for JI-02…13 panels + `/wan-policy-brief`; mandatory acceptance scenarios in `tests/test_ji_acceptance_scenarios.py`; consume `ux19_ji_shared_v1`; **no parallel modules/authorities**; **no soak claimed**; tip CI watch on branch  
+**JI Engine:** JI-01…15 façades/panels + `/wan-policy-brief`; hermetic `tests/test_ji_acceptance_scenarios.py` + generated-runtime `tests/test_ji_generated_runtime_acceptance.py`; consume `ux19_ji_shared_v1`; **no parallel modules/authorities**; **no soak claimed**; tip CI watch on branch  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
@@ -74,7 +74,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
 13. Chrome/nav races — **mitigated** (R8)  
 14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; **UX-FIX-05** Grafana unavailable ≠ healthy zeros (`counts_trusted`); **UX-FIX-09** topology/briefing contract notes for PIC gallery; evidence in store `internal/ux19-*`; operator visual RC-05 still open; no NUC  
-15. **JI Intelligence Engine (JI-01…15)** — `partial`: façades extended (JI-02…13 panels on JI-01/12/14/15; JI-06 `/wan-policy-brief`); acceptance `tests/test_ji_acceptance_scenarios.py`; no parallel modules; tip CI pending; no merge/NUC/soak  
+15. **JI Intelligence Engine (JI-01…15)** — `partial`: façades extended (JI-02…13 panels on JI-01/12/14/15; JI-06 `/wan-policy-brief`); package + generated-V2.38 acceptance suites; no parallel modules; tip CI pending; no merge/NUC/soak; parallel with UX-FIX-11…20 (backend only — no UI fight)  
 
 ## Status legend
 

@@ -199,6 +199,7 @@ def wan_policy_brief(
 
     return {
         "ok": True,
+        "feature": "JI-06",
         "preferred_wan": preferred_wan,
         "failover_wan": failover_wan,
         "active_wan": active_wan,
@@ -206,6 +207,7 @@ def wan_policy_brief(
         "claims": claims,
         "authority": policy["authority"],
         "overwrites_multiwan_v10": False,
+        "execution_authorization": False,
         "invented_data": policy["invented_data"],
         "physical_writes": False,
     }
