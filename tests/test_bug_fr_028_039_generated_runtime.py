@@ -215,6 +215,60 @@ class BugFr028039GeneratedRuntimeTests(unittest.TestCase):
         # Production path requires HTTPS markers.
         self.assertTrue("https" in self.block.lower())
 
+    def test_fr040_if_high_speed_zero_falls_back_on_embed(self):
+        fn = self.ns["speed_mbps_from_if_mib"]
+        self.assertEqual(fn(if_high_speed=0, if_speed_bps=100_000_000), 100.0)
+        self.assertEqual(fn(if_high_speed=None, if_speed_bps=100_000_000), 100.0)
+
+    def test_fr045_bare_numeric_bps_heuristic_on_embed(self):
+        fn = self.ns["parse_link_speed_mbps"]
+        self.assertEqual(fn(1_000_000_000), 1000.0)
+        self.assertEqual(fn("1000000000"), 1000.0)
+        self.assertEqual(fn(1000), 1000.0)
+
+    def test_fr046_047_session_reuse_and_deadline_reset_on_embed(self):
+        cls = self.ns["RfcSnmpV3Transport"]
+        self.assertIn("_begin_operation", self.block)
+        self.assertIn("_session_used", self.block)
+        transport = cls(
+            host="127.0.0.1",
+            port=161,
+            creds=self.ns["SnmpV3Credentials"]("u", "authpass1", "privpass1"),
+            deadline_seconds=0.8,
+        )
+        transport._begin_operation()
+        first = transport._deadline_mono
+        time.sleep(0.02)
+        transport._begin_operation()
+        self.assertGreater(transport._deadline_mono, first)
+        transport.close()
+
+    def test_fr048_hollow_snmpv3_not_enrolled_on_embed(self):
+        payload = json.dumps(
+            [
+                {
+                    "device_id": "sw1",
+                    "site": "bernolakovo",
+                    "transport": "snmpv3",
+                    "host": "127.0.0.1",
+                    "snmp": {"user": "monitor", "auth_key": "deadbeef", "priv_key": "cafebabe"},
+                }
+            ]
+        )
+        with mock.patch.dict(os.environ, {"INFRAOPS_NETWORK_COLLECTORS_JSON": payload}):
+            rows = self.ns["load_collector_targets"]()
+        self.assertEqual(rows, [])
+
+    def test_fr049_client_observations_invented_and_persist_refused_on_embed(self):
+        discovery = self.ns["discover_from_observations"](
+            [{"mac": "00:11:22:33:44:55", "hostname": "probe"}]
+        )
+        self.assertTrue(discovery.get("invented_data"))
+        # Invent refuse returns before opening SQLite — any path is fine.
+        refused = self.ns["persist_discovery_inventory"](":memory:", discovery)
+        self.assertEqual(refused.get("status"), "refused_invented")
+        self.assertEqual(refused.get("stored"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
