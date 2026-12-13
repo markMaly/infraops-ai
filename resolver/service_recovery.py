@@ -2,10 +2,124 @@
 
 Uses existing executor manual-approval contract. Does not grant autonomous write
 authority or accept arbitrary commands, service names or IP addresses from alerts.
+
+Process (systemd) and DNS functional health are classified separately. Start
+requires stopped. Active-but-unhealthy maps to process_active for policy-bound
+restart only — never full_auto start while process_active.
 """
 import json
 import re
 import ipaddress
+
+# DNS path-down errors usable with inactive/failed unit for the start path.
+DNS_UNREACHABLE_ERRORS = frozenset(
+    {
+        "TimeoutError",
+        "ConnectionRefusedError",
+        "ConnectionResetError",
+        "ConnectionAbortedError",
+        "OSError",
+        "NetworkUnreachableError",
+        "gaierror",
+        "socket.timeout",
+    }
+)
+DNS_TIMEOUT_ERRORS = frozenset({"TimeoutError", "socket.timeout"})
+DNS_CONNECTION_ERRORS = DNS_UNREACHABLE_ERRORS - DNS_TIMEOUT_ERRORS
+
+
+def classify_service_proposal_blockers(
+    *,
+    grafana,
+    emergency_stop,
+    observation,
+    restart_indicated=False,
+):
+    """Exact proposal-gate blockers — never opaque 'prerequisites unavailable'."""
+    blockers = []
+    obs = observation if isinstance(observation, dict) else {}
+    status = obs.get("status")
+    if grafana != "firing":
+        blockers.append(
+            {
+                "code": "grafana_not_firing",
+                "class": "temporary",
+                "category": "recovery_policy",
+                "detail": f"grafana={grafana!r}; need firing before proposal",
+            }
+        )
+    if emergency_stop is not False:
+        blockers.append(
+            {
+                "code": "emergency_stop",
+                "class": "permanent",
+                "category": "recovery_policy",
+                "detail": f"emergency_stop={emergency_stop!r}; proposals forbidden",
+            }
+        )
+    if status == "stopped" or restart_indicated:
+        return blockers
+    # Not a start candidate and not a policy restart candidate.
+    dns_health = obs.get("dns_health")
+    process_status = obs.get("process_status")
+    if status == "process_active" and dns_health == "unreachable":
+        # Bound restart still indicated by service_recovery_restart_indicated when
+        # dns_health in (unreachable, unhealthy). If we are here, restart was denied.
+        blockers.append(
+            {
+                "code": "process_active_dns_unreachable_restart_denied",
+                "class": "temporary",
+                "category": "recovery_policy",
+                "detail": (
+                    f"process_status={process_status!r} dns_health={dns_health!r}; "
+                    "start-must-be-stopped; restart not indicated"
+                ),
+            }
+        )
+    elif status == "process_active":
+        blockers.append(
+            {
+                "code": "process_active_needs_bound_restart",
+                "class": "temporary",
+                "category": "recovery_policy",
+                "detail": (
+                    f"process_status={process_status!r} dns_health={dns_health!r}; "
+                    "start forbidden while running; use policy-bound restart"
+                ),
+            }
+        )
+    else:
+        blockers.append(
+            {
+                "code": "observation_not_stopped",
+                "class": "temporary",
+                "category": "capability_detect",
+                "detail": (
+                    f"observation.status={status!r}; need stopped "
+                    f"(or process_active restart-indicated); "
+                    f"process_status={process_status!r} dns_health={dns_health!r} "
+                    f"unit={obs.get('unit')!r}"
+                ),
+            }
+        )
+    return blockers
+
+
+def format_service_proposal_block_detail(blockers):
+    if not blockers:
+        return ""
+    parts = [f"{b.get('code')}: {b.get('detail')}" for b in blockers if isinstance(b, dict)]
+    classes = sorted({str(b.get("class") or "temporary") for b in blockers if isinstance(b, dict)})
+    categories = sorted({str(b.get("category") or "unknown") for b in blockers if isinstance(b, dict)})
+    return (
+        "Service recovery blocked ("
+        + ",".join(classes)
+        + "; "
+        + ",".join(categories)
+        + "): "
+        + "; ".join(parts)
+    )
+
 
 def service_recovery_enrollment(data):
     if not isinstance(data,list) or len(data)>20:
@@ -88,15 +202,23 @@ def service_recovery_observe(target,rpc,dns_reader):
     if not isinstance(response,dict) or response.get("server")!=target["dns_server"]:
         return {"status":"unknown","process_status":process_status,"dns_health":"unknown","independent_health":False,**identity}
     if response.get("error"):
-        unreachable=response["error"] in ("TimeoutError","ConnectionRefusedError")
+        err=str(response["error"])
+        unreachable=(
+            err in DNS_UNREACHABLE_ERRORS
+            or err.endswith("TimeoutError")
+        )
+        dns_class="timeout" if (err in DNS_TIMEOUT_ERRORS or err.endswith("TimeoutError")) else (
+            "connection" if err in DNS_CONNECTION_ERRORS else "upstream"
+        )
         dns_health="unreachable" if unreachable else "unknown"
+        base={"process_status":process_status,"dns_health":dns_health,"dns_error":err,"dns_error_class":dns_class,"independent_health":False,**identity}
         if not active and unreachable:
             # Start path: process down + DNS unreachable.
-            return {"status":"stopped","process_status":process_status,"dns_health":dns_health,"independent_health":False,**identity}
+            return {"status":"stopped",**base}
         if active and unreachable:
             # Restart path: process up but DNS still unreachable — not startable as stopped.
-            return {"status":"process_active","process_status":process_status,"dns_health":dns_health,"independent_health":False,**identity}
-        return {"status":"unknown","process_status":process_status,"dns_health":dns_health,"independent_health":False,**identity}
+            return {"status":"process_active",**base}
+        return {"status":"unknown",**base}
     if not isinstance(response.get("answers"),list):
         return {"status":"unknown","process_status":process_status,"dns_health":"unknown","independent_health":False,**identity}
     answers=response["answers"]

@@ -2046,23 +2046,74 @@ def resolver_service_tick(c,target,settings):
 	current=resolver_case(ident)
 	if not current or current['generation']!=generation:
 		return
-	# Start path requires stopped process. Active-but-unhealthy uses restart proposal only.
+	# Start path requires stopped process. Active-but-unhealthy uses bound restart only.
+	# Never opaque "prerequisites unavailable" — exact blockers in Incident Center.
 	restart_indicated=False
 	try:
 		restart_indicated=bool(service_recovery_restart_indicated(observation,target))
 	except NameError:
 		restart_indicated=False
-	if current['grafana']!='firing' or resolver_settings().get('emergency_stop') is not False:
-		resolver_move(ident,generation,'resolving','Service recovery prerequisites unavailable; no proposal.',next_at=time.time()+30)
-		return
-	if observation['status']!='stopped' and not restart_indicated:
-		resolver_move(
-			ident,
-			generation,
-			'resolving',
-			'Service recovery prerequisites unavailable; no proposal.',
-			next_at=time.time()+30,
+	policy_now=resolver_settings()
+	blockers=classify_service_proposal_blockers(
+		grafana=current['grafana'],
+		emergency_stop=policy_now.get('emergency_stop'),
+		observation=observation,
+		restart_indicated=restart_indicated,
+	) if 'classify_service_proposal_blockers' in globals() else []
+	if current['grafana']!='firing' or policy_now.get('emergency_stop') is not False or (observation['status']!='stopped' and not restart_indicated):
+		if not blockers:
+			blockers=[{
+				'code':'prerequisites_opaque_fallback',
+				'class':'temporary',
+				'category':'capability_detect',
+				'detail':(
+					f"grafana={current['grafana']!r} emergency_stop={policy_now.get('emergency_stop')!r} "
+					f"status={observation.get('status')!r} process_status={observation.get('process_status')!r} "
+					f"dns_health={observation.get('dns_health')!r} restart_indicated={restart_indicated!r}"
+				),
+			}]
+		detail=format_service_proposal_block_detail(blockers) if 'format_service_proposal_block_detail' in globals() else (
+			'Service recovery blocked: '+';'.join(str(b.get('code')) for b in blockers)
 		)
+		permanent=any(str(b.get('class'))=='permanent' for b in blockers)
+		import os as _os_prereq
+		retry_limit=int(_os_prereq.environ.get('INFRAOPS_SERVICE_PREREQ_RETRY_LIMIT') or '20')
+		if retry_limit<1:
+			retry_limit=1
+		reject_n=0
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'service_proposal_rejected',{
+				'generation':generation,
+				'blockers':blockers,
+				'permanent':permanent,
+				'restart_indicated':restart_indicated,
+				'observation':{
+					'status':observation.get('status'),
+					'process_status':observation.get('process_status'),
+					'dns_health':observation.get('dns_health'),
+					'dns_error':observation.get('dns_error'),
+					'dns_error_class':observation.get('dns_error_class'),
+					'unit':observation.get('unit'),
+				},
+				'authority':'none',
+				'invented_data':False,
+			})
+			try:
+				reject_n=int(db.execute(
+					"SELECT COUNT(*) FROM resolver_journal WHERE incident=? AND phase='service_proposal_rejected'",
+					(ident,),
+				).fetchone()[0] or 0)
+			except Exception:
+				reject_n=0
+		if permanent or reject_n>=retry_limit:
+			resolver_move(
+				ident,
+				generation,
+				'escalated',
+				detail+(' permanent blocker; operator required.' if permanent else f' temporary blockers exhausted after {reject_n} ticks; operator required.'),
+			)
+		else:
+			resolver_move(ident,generation,'resolving',detail,next_at=time.time()+30)
 		return
 	if c['attempts']>=1:
 		resolver_move(ident,generation,'escalated','Service proposal already attempted; no automatic replay.')

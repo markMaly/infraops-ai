@@ -31,6 +31,18 @@ _NO_ADAPTER_MARKERS = (
     "no supported verification adapter",
 )
 
+_ADMISSION_BLOCK_MARKERS = (
+    "service recovery blocked",
+    "observation_not_stopped",
+    "process_active",
+    "active_unhealthy",
+    "restart_forbidden_dns_timeout",
+    "restart_policy_disabled",
+    "emergency_stop",
+    "grafana_not_firing",
+    "service recovery prerequisites unavailable",
+)
+
 _EXCLUDED_LABEL_PAIRS = frozenset(
     {
         ("remediation", "manual_review"),
@@ -87,6 +99,9 @@ def remediation_state(item: dict[str, Any]) -> str:
         return "excluded_from_auto_remediation"
     if phase == "escalated" and any(m in detail for m in _NO_ADAPTER_MARKERS):
         return "no_remediation_adapter"
+    if phase in ("resolving", "escalated") and any(m in detail for m in _ADMISSION_BLOCK_MARKERS):
+        # Exact proposal rejection visible — not silent indefinite resolving.
+        return "admission_blocked" if phase == "resolving" else "failed_remediation"
     if phase in _IN_RESOLUTION:
         return "in_resolution"
     if phase == "escalated":
@@ -110,12 +125,14 @@ def visibility_tags(item: dict[str, Any]) -> list[str]:
         tags.append(rem)
 
     # Firing without active repair → monitoring-only surface (concept card 2).
+    # admission_blocked is an explicit rejection (not silent monitoring).
     if a == "firing" and rem not in (
         "in_resolution",
         "no_remediation_adapter",
         "failed_remediation",
         "excluded_from_auto_remediation",
         "repaired",
+        "admission_blocked",
     ):
         if "monitoring_only" not in tags:
             tags.append("monitoring_only")
@@ -243,6 +260,19 @@ def jarvis_activity_sk(item: dict[str, Any]) -> dict[str, str]:
     tags = visibility_tags(item)
     r = _resolver(item)
     detail = sanitize_text(r.get("detail") or "", max_len=240)
+    # Exact admission rejection wins over monitoring_only tagging.
+    if rem == "admission_blocked":
+        return {
+            "mode": "admission_blocked",
+            "headline": "Obnova zablokovaná – chýba predpoklad",
+            "detail": detail or "Presný rejection je v evidencii; čakám na prerekvizity alebo eskaláciu.",
+        }
+    if rem == "no_remediation_adapter":
+        return {
+            "mode": "no_adapter",
+            "headline": "Bez remediation adaptera",
+            "detail": detail or "No enrolled repair/verification adapter; operator required.",
+        }
     if rem == "monitoring_only" or "monitoring_only" in tags:
         if rem not in (
             "in_resolution",
@@ -250,18 +280,13 @@ def jarvis_activity_sk(item: dict[str, Any]) -> dict[str, str]:
             "failed_remediation",
             "excluded_from_auto_remediation",
             "repaired",
+            "admission_blocked",
         ):
             return {
                 "mode": "monitoring_only",
                 "headline": "Monitorovanie – bez zásahu",
                 "detail": detail or "Žiadny enrolled repair zásah nie je autorizovaný.",
             }
-    if rem == "no_remediation_adapter":
-        return {
-            "mode": "no_adapter",
-            "headline": "Bez remediation adaptera",
-            "detail": detail or "No enrolled repair/verification adapter; operator required.",
-        }
     if rem == "excluded_from_auto_remediation":
         return {
             "mode": "excluded",
@@ -337,6 +362,19 @@ def enrich_incident_center_item(item: dict[str, Any], *, now: float | None = Non
     annotations = event.get("annotations") if isinstance(event.get("annotations"), dict) else {}
     out["alert_state"] = alert_state(item)
     out["remediation_state"] = remediation_state(item)
+    # Surface exact admission rejection for Incident Center cards (no opaque stall).
+    detail_raw = str((_resolver(item).get("detail") or ""))
+    if out["remediation_state"] == "admission_blocked" or any(
+        m in detail_raw.lower() for m in _ADMISSION_BLOCK_MARKERS
+    ):
+        out["admission_rejection"] = {
+            "detail": sanitize_text(detail_raw, max_len=400),
+            "blocked": True,
+            "authority": "none",
+            "invented_data": False,
+        }
+    else:
+        out["admission_rejection"] = None
     out["visibility_tags"] = visibility_tags(item)
     out["severity"] = _severity(labels)
     out["site"] = _site(labels)

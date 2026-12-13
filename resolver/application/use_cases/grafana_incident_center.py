@@ -127,9 +127,17 @@ def incident_center_snapshot(
         if not isinstance(i, dict):
             continue
         state = str(i.get("state") or "").lower()
-        if i.get("alert_state") == "firing" or (
-            i.get("remediation_state") not in ("repaired",)
-            and i.get("alert_state") != "resolved"
+        # AUD-RC-06/07: pending_unknown is not firing — only explicit firing (or
+        # in-flight remediation that is not yet repaired) counts as active.
+        alert = i.get("alert_state")
+        rem = i.get("remediation_state")
+        if alert == "pending_unknown":
+            if rem in ("in_resolution", "admission_blocked", "failed_remediation", "no_remediation_adapter"):
+                active_items.append(i)
+            continue
+        if alert == "firing" or (
+            rem not in ("repaired",)
+            and alert != "resolved"
             and state not in ("resolved", "closed", "test")
         ):
             active_items.append(i)

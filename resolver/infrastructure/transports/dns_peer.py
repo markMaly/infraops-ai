@@ -39,6 +39,9 @@ class IsolatedDnsResponder:
         self._threads: list[threading.Thread] = []
         self.query_counts = {"udp": 0, "tcp": 0}
         self._lock = threading.Lock()
+        # When False, accept sockets stay up but queries get no answer (client TimeoutError).
+        # Prefer this over stop/rebind so hermetic clients can pin host:port (AUD-RC-01).
+        self._serving = True
 
     def _build_response(self, request: dns.message.Message) -> dns.message.Message:
         response = dns.message.make_response(request)
@@ -65,6 +68,10 @@ class IsolatedDnsResponder:
             except OSError:
                 break
             try:
+                with self._lock:
+                    serving = self._serving
+                if not serving:
+                    continue  # drop — client sees TimeoutError
                 request = dns.message.from_wire(data)
                 response = self._build_response(request)
                 with self._lock:
@@ -84,6 +91,10 @@ class IsolatedDnsResponder:
             except OSError:
                 break
             try:
+                with self._lock:
+                    serving = self._serving
+                if not serving:
+                    continue  # drop — client sees TimeoutError
                 with conn:
                     conn.settimeout(1.0)
                     hdr = conn.recv(2)
@@ -117,6 +128,7 @@ class IsolatedDnsResponder:
         tcp.bind((self.host, self.port))
         tcp.listen(8)
         self._tcp = tcp
+        self._serving = True
 
         for target in (self._serve_udp, self._serve_tcp):
             thread = threading.Thread(target=target, daemon=True)
@@ -137,25 +149,30 @@ class IsolatedDnsResponder:
         self._threads = []
 
     def fail_service(self) -> dict:
-        """Actual isolated DNS service outage: stop listening (not answer-field flip)."""
-        port = self.port
-        self.stop()
+        """Isolated DNS outage: drop queries (client TimeoutError). Not answer-field flip.
+
+        Keeps the bound port stable so hermetic clients pinning host:port continue to
+        target the same endpoint after restore_service (AUD-RC-01).
+        """
+        with self._lock:
+            self._serving = False
         return {
             "service": "dns",
-            "mutation": "stop",
-            "port": port,
+            "mutation": "drop_queries",
+            "port": self.port,
             "serving": False,
         }
 
     def restore_service(self) -> dict:
-        """Actual isolated DNS service recovery: restart UDP+TCP listeners."""
-        if self._udp is not None or self._tcp is not None:
-            return {"service": "dns", "mutation": "noop", "serving": True, "port": self.port}
-        self._stop = threading.Event()
-        self.start()
+        """Restore isolated DNS answers on the same bound port."""
+        if self._udp is None and self._tcp is None:
+            self._stop = threading.Event()
+            self.start()
+        with self._lock:
+            self._serving = True
         return {
             "service": "dns",
-            "mutation": "start",
+            "mutation": "resume_queries",
             "port": self.port,
             "serving": True,
         }

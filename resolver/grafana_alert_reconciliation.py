@@ -128,19 +128,22 @@ def extract_runtime_alert_instances(runtime: dict[str, Any] | None) -> list[dict
                 labels = alert.get("labels") if isinstance(alert.get("labels"), dict) else {}
                 annotations = alert.get("annotations") if isinstance(alert.get("annotations"), dict) else {}
                 state = str(alert.get("state") or rule.get("state") or "").lower()
-                # Grafana uses firing / pending / inactive
+                # Grafana uses firing / pending / inactive.
+                # AUD-RC-06/07: pending/unknown are NOT firing — never coerce into firing set.
                 if state in ("firing", "alerting"):
                     status = "firing"
                 elif state in ("resolved", "inactive", "normal"):
                     # inactive on an alert instance usually means not firing; skip for firing set
                     continue
-                elif state == "pending":
-                    status = "firing"  # still surface as attention; pending ≠ healthy-zero
+                elif state in ("pending", "unknown", ""):
+                    # Surface as pending_unknown attention elsewhere; do not enqueue as firing.
+                    continue
                 else:
-                    # Preserve unsupported states as firing attention with marker — never drop silently.
-                    status = "firing"
+                    # Unsupported states: keep out of firing set; record marker for health panel.
                     labels = dict(labels)
                     labels["infraops_runtime_state"] = state or "unknown"
+                    labels["infraops_unsupported"] = "1"
+                    continue
                 clean_labels = sanitize_mapping(labels, max_len=4096)
                 if rule_name and "alertname" not in clean_labels:
                     clean_labels["alertname"] = sanitize_text(rule_name, max_len=200)

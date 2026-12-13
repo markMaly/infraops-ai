@@ -720,6 +720,59 @@ def patch_agent(source: str) -> str:
     )
     source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
     source = once_if_present(source, '"version": "2.37"', '"version": "2.38"')
+
+    # Hermetic DNS for isolated E2E (AUD-RC-01): prefer real UDP to
+    # INFRAOPS_HERMETIC_DNS_ENDPOINT=host:port (IsolatedDnsResponder). Optional
+    # INFRAOPS_HERMETIC_DNS_STATE JSON is a last-resort unit stub only — E2E must
+    # use the endpoint. Production unset → live dns_probe unchanged.
+    source = once_if_present(
+        source,
+        "def dns_probe(args):\n    server=args['server']; host,ip=DNS_SERVERS[server]; name=args['domain'].rstrip('.').encode('idna').decode('ascii'); mode=args['transport']",
+        "def dns_probe(args):\n"
+        "    endpoint=(os.environ.get('INFRAOPS_HERMETIC_DNS_ENDPOINT') or '').strip()\n"
+        "    if endpoint and ':' in endpoint:\n"
+        "        host,port_s=endpoint.rsplit(':',1)\n"
+        "        try: port=int(port_s)\n"
+        "        except ValueError: return {'server':args.get('server'),'transport':args.get('transport') or 'udp','error':'TimeoutError'}\n"
+        "        name=args['domain'].rstrip('.').encode('idna').decode('ascii'); mode=args.get('transport') or 'udp'\n"
+        "        if len(name)>253 or not all(re.fullmatch(r'[A-Za-z0-9_-]{1,63}',x) for x in name.split('.')): raise ValueError('Invalid DNS name')\n"
+        "        qtype={'A':1,'AAAA':28}[args['type']]; ident=secrets.randbelow(65536)\n"
+        "        packet=struct.pack('!6H',ident,256,1,0,0,0)+b''.join(bytes([len(x)])+x.encode() for x in name.split('.'))+b'\\0'+struct.pack('!HH',qtype,1)\n"
+        "        start=time.monotonic()\n"
+        "        try:\n"
+        "            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:\n"
+        "                s.settimeout(2); s.connect((host,port)); s.send(packet); data=s.recv(65535)\n"
+        "            # Minimal A-answer parse (same shape as production success).\n"
+        "            answers=[]; off=12\n"
+        "            qd=struct.unpack('!H',data[4:6])[0]; an=struct.unpack('!H',data[6:8])[0]\n"
+        "            for _ in range(qd):\n"
+        "                while data[off]: off+=1+data[off]\n"
+        "                off+=5\n"
+        "            for _ in range(an):\n"
+        "                if data[off]&0xC0==0xC0: off+=2\n"
+        "                else:\n"
+        "                    while data[off]: off+=1+data[off]\n"
+        "                    off+=1\n"
+        "                typ,clas,ttl,rdlen=struct.unpack('!HHIH',data[off:off+10]); off+=10\n"
+        "                rdata=data[off:off+rdlen]; off+=rdlen\n"
+        "                if typ==1 and rdlen==4: answers.append('.'.join(str(b) for b in rdata))\n"
+        "            return {'server':args.get('server'),'transport':mode,'domain':args['domain'],'rcode':data[3]&0xF,'truncated':bool(data[2]&0x2),'answers':answers,'answer_count':len(answers),'elapsed_ms':int((time.monotonic()-start)*1000)}\n"
+        "        except Exception as e:\n"
+        "            return {'server':args.get('server'),'transport':mode,'error':type(e).__name__}\n"
+        "    hermetic=os.environ.get('INFRAOPS_HERMETIC_DNS_STATE')\n"
+        "    if hermetic:\n"
+        "        import json as _json_hermetic_dns\n"
+        "        try:\n"
+        "            payload=_json_hermetic_dns.loads(open(hermetic,'r',encoding='utf-8').read())\n"
+        "        except Exception:\n"
+        "            return {'server':args.get('server'),'transport':args.get('transport') or 'udp','error':'TimeoutError'}\n"
+        "        out={'server':args.get('server'),'transport':args.get('transport') or 'udp'}\n"
+        "        if isinstance(payload,dict):\n"
+        "            for k,v in payload.items():\n"
+        "                if k!='server': out[k]=v\n"
+        "        return out\n"
+        "    server=args['server']; host,ip=DNS_SERVERS[server]; name=args['domain'].rstrip('.').encode('idna').decode('ascii'); mode=args['transport']",
+    )
     return source
 
 
