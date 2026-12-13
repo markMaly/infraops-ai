@@ -930,7 +930,13 @@ def patch_agent(source: str) -> str:
         '"version":"2.38"',
     )
     source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
-    source = once_if_present(source, '"version": "2.37"', '"version": "2.38"')
+    # F-01 dual /ready (probe + full) embeds two spaced version literals — bump all.
+    if source.count('"version": "2.37"') >= 1:
+        source = source.replace('"version": "2.37"', '"version": "2.38"')
+    if source.count('"installed_version": "2.37"') >= 1:
+        source = source.replace(
+            '"installed_version": "2.37"', '"installed_version": "2.38"'
+        )
 
     # Hermetic DNS for isolated E2E (AUD-RC-01): prefer real UDP to
     # INFRAOPS_HERMETIC_DNS_ENDPOINT=host:port (IsolatedDnsResponder). Optional
