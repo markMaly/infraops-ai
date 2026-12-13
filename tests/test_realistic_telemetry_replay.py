@@ -87,11 +87,12 @@ class TelemetryReplay(unittest.TestCase):
             self.assertEqual(match_service_recovery(labels,enrollment),target)
             rpc=Mock(return_value={"device":target["device"],"unit":"dns.service","exit_code":0,"service":{"LoadState":"loaded","ActiveState":"active"}})
             dns=Mock(return_value={"server":target["dns_server"],"rcode":0,"truncated":False,"answers":["192.0.2.99"]})
-            self.assertEqual(service_recovery_observe(target,rpc,dns)["status"],"unknown")
+            # Active process + wrong/truncated DNS ⇒ process_active (restart path), not unknown.
+            self.assertEqual(service_recovery_observe(target,rpc,dns)["status"],"process_active")
             dns.return_value["answers"]=["192.0.2.25"]
             self.assertEqual(service_recovery_observe(target,rpc,dns)["status"],"healthy")
             dns.return_value["truncated"]=True
-            self.assertEqual(service_recovery_observe(target,rpc,dns)["status"],"unknown")
+            self.assertEqual(service_recovery_observe(target,rpc,dns)["status"],"process_active")
 
     def test_correlated_alert_storm_replay_preserves_individual_episodes(self):
         env=self.f.env

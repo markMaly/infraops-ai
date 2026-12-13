@@ -139,11 +139,13 @@ def extract_runtime_alert_instances(runtime: dict[str, Any] | None) -> list[dict
                     # Surface as pending_unknown attention elsewhere; do not enqueue as firing.
                     continue
                 else:
-                    # Unsupported states: keep out of firing set; record marker for health panel.
+                    # Unsupported/future states: never silently drop (RC-11). Keep in firing
+                    # set with markers so reconcile + health panels can surface them.
+                    # AUD-RC-06/07 still exclude pending/unknown above — no coerce of those.
+                    status = "firing"
                     labels = dict(labels)
                     labels["infraops_runtime_state"] = state or "unknown"
                     labels["infraops_unsupported"] = "1"
-                    continue
                 clean_labels = sanitize_mapping(labels, max_len=4096)
                 if rule_name and "alertname" not in clean_labels:
                     clean_labels["alertname"] = sanitize_text(rule_name, max_len=200)
