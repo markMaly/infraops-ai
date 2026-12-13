@@ -2,10 +2,16 @@
 """SEC-15 CI security gates for PR #19 tip HEAD.
 
 Fail closed when:
-  - unresolved Critical/High findings remain
+  - unresolved Critical/High findings remain (register OR scanner evidence)
+  - Crit/High "clear" is claimed from the findings register alone
+  - production-image Trivy digest evidence is missing, inconsistent, or stale
   - source-security scan finds exposed secrets / incomplete scan
   - SEC-13 / SEC-14 regression suites fail
   - Medium/Low findings exist without explicit acceptance
+
+AUD-R3-05: Crit/High clear requires scanner evidence (Trivy digest bind), not
+the manually maintained findings register alone. Crit/High waivers are forbidden.
+Agents never approve operator residual risks. release_authorized stays false here.
 
 Never prints secret values. Isolated CI / RC only.
 """
@@ -24,6 +30,7 @@ if str(ROOT) not in sys.path:
 
 ACCEPTANCE_PATH = ROOT / "deploy" / "sec15-medium-low-acceptances.json"
 FINDINGS_PATH = ROOT / "deploy" / "sec15-findings-register.json"
+TRIVY_DIGEST_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
 
 
 def _run_unittest(patterns: list[str]) -> dict:
@@ -114,6 +121,101 @@ def _acceptance_records_valid(acceptances: dict) -> list[str]:
             errors.append(f"acceptance_missing_rationale:{row.get('id')}")
         if not row.get("accepted_by"):
             errors.append(f"acceptance_missing_accepted_by:{row.get('id')}")
+    # Crit/High must never appear under operator_approved either (no waivers).
+    for row in acceptances.get("operator_approved") or []:
+        if not isinstance(row, dict):
+            errors.append("operator_approved_row_not_object")
+            continue
+        sev = str(row.get("severity") or "").lower()
+        if sev in ("critical", "high", "crit"):
+            errors.append(f"crit_high_operator_waiver_forbidden:{row.get('id')}")
+    return errors
+
+
+def _trivy_crit_high_evidence(digest: dict, *, digest_path: Path) -> dict:
+    """Derive Crit/High clear from production-image Trivy digest evidence.
+
+    Fail closed: missing file, missing severity_counts, or CRITICAL/HIGH > 0.
+    Register-alone Crit/High clear is never sufficient (AUD-R3-05).
+    """
+    if not digest_path.is_file():
+        return {
+            "ok": False,
+            "reason": "missing_trivy_digest_evidence",
+            "critical": None,
+            "high": None,
+            "path": str(digest_path.relative_to(ROOT)) if digest_path.is_relative_to(ROOT) else str(digest_path),
+        }
+    if not digest:
+        return {
+            "ok": False,
+            "reason": "empty_or_unreadable_trivy_digest",
+            "critical": None,
+            "high": None,
+            "path": str(digest_path.relative_to(ROOT)) if digest_path.is_relative_to(ROOT) else str(digest_path),
+        }
+    counts = (digest.get("trivy") or {}).get("severity_counts") or {}
+    if not isinstance(counts, dict) or not counts:
+        return {
+            "ok": False,
+            "reason": "missing_trivy_severity_counts",
+            "critical": None,
+            "high": None,
+            "path": str(digest_path.relative_to(ROOT)) if digest_path.is_relative_to(ROOT) else str(digest_path),
+        }
+    try:
+        critical = int(counts.get("CRITICAL") or 0)
+        high = int(counts.get("HIGH") or 0)
+    except (TypeError, ValueError):
+        return {
+            "ok": False,
+            "reason": "invalid_trivy_severity_counts",
+            "critical": None,
+            "high": None,
+            "path": str(digest_path.relative_to(ROOT)) if digest_path.is_relative_to(ROOT) else str(digest_path),
+        }
+    if critical > 0 or high > 0:
+        return {
+            "ok": False,
+            "reason": "trivy_unresolved_crit_high",
+            "critical": critical,
+            "high": high,
+            "path": str(digest_path.relative_to(ROOT)) if digest_path.is_relative_to(ROOT) else str(digest_path),
+            "image_id": (digest.get("image") or {}).get("id"),
+            "generated_at_utc": digest.get("generated_at_utc"),
+        }
+    return {
+        "ok": True,
+        "reason": "trivy_crit_high_clear",
+        "critical": critical,
+        "high": high,
+        "path": str(digest_path.relative_to(ROOT)) if digest_path.is_relative_to(ROOT) else str(digest_path),
+        "image_id": (digest.get("image") or {}).get("id"),
+        "generated_at_utc": digest.get("generated_at_utc"),
+    }
+
+
+def _register_vs_trivy_consistency(
+    register_unresolved: list[dict], trivy: dict
+) -> list[str]:
+    """Fail closed when register and Trivy Crit/High evidence disagree."""
+    errors: list[str] = []
+    register_open = bool(register_unresolved)
+    trivy_ok = bool(trivy.get("ok"))
+    trivy_reason = str(trivy.get("reason") or "")
+    if trivy_reason in (
+        "missing_trivy_digest_evidence",
+        "empty_or_unreadable_trivy_digest",
+        "missing_trivy_severity_counts",
+        "invalid_trivy_severity_counts",
+    ):
+        # Missing/invalid evidence is already a blocker; consistency N/A.
+        return errors
+    trivy_open = not trivy_ok
+    if not register_open and trivy_open:
+        errors.append("register_claims_crit_high_clear_but_trivy_open")
+    if register_open and trivy_ok:
+        errors.append("trivy_clear_but_register_still_open")
     return errors
 
 
@@ -127,6 +229,7 @@ def evaluate(*, tip_sha: str | None = None) -> dict:
 
     findings = _load_json(FINDINGS_PATH)
     acceptances = _load_json(ACCEPTANCE_PATH)
+    trivy_digest = _load_json(TRIVY_DIGEST_PATH)
     source = _source_security()
     sec13 = _run_unittest(["test_sec13_security_monitoring.py"])
     sec14 = _run_unittest(["test_sec14_mandatory_e2e.py"])
@@ -134,6 +237,8 @@ def evaluate(*, tip_sha: str | None = None) -> dict:
     unresolved = _unresolved_crit_high(findings, acceptances)
     unaccepted = _unaccepted_medium_low(findings, acceptances)
     acceptance_errors = _acceptance_records_valid(acceptances)
+    trivy = _trivy_crit_high_evidence(trivy_digest, digest_path=TRIVY_DIGEST_PATH)
+    consistency_errors = _register_vs_trivy_consistency(unresolved, trivy)
 
     secrets_exposed = bool(source.get("findings")) or bool(source.get("incomplete"))
     suites_green = sec13["ok"] and sec14["ok"]
@@ -147,6 +252,12 @@ def evaluate(*, tip_sha: str | None = None) -> dict:
     if unresolved:
         status = "FAIL"
         blockers.append("unresolved_crit_high")
+    if not trivy.get("ok"):
+        status = "FAIL"
+        blockers.append(str(trivy.get("reason") or "trivy_crit_high_evidence_failed"))
+    if consistency_errors:
+        status = "FAIL"
+        blockers.append("crit_high_evidence_inconsistent")
     if secrets_exposed:
         status = "FAIL"
         blockers.append("exposed_secrets_or_incomplete_scan")
@@ -160,6 +271,8 @@ def evaluate(*, tip_sha: str | None = None) -> dict:
         status = "FAIL"
         blockers.append("invalid_acceptance_register")
 
+    # Production release is never authorized by this CI evaluator alone.
+    crit_high_clear = (not unresolved) and bool(trivy.get("ok")) and not consistency_errors
     return {
         "status": status,
         "tip_sha": tip,
@@ -173,6 +286,9 @@ def evaluate(*, tip_sha: str | None = None) -> dict:
             for r in unaccepted
         ],
         "acceptance_errors": acceptance_errors,
+        "trivy_crit_high_evidence": trivy,
+        "crit_high_evidence_consistency_errors": consistency_errors,
+        "crit_high_clear": crit_high_clear,
         "source_security": {
             "status": source.get("status"),
             "finding_count": len(source.get("findings") or []),
@@ -188,7 +304,9 @@ def evaluate(*, tip_sha: str | None = None) -> dict:
         "zero_unauthorized_recovery_paths": not unauthorized_recovery,
         "medium_low_explicitly_accepted": not unaccepted and not acceptance_errors,
         "release_authorized": False,
+        "authoritative_release_decision": "NO-GO",
         "scope": "isolated_rc_ci_only",
+        "governance": "AUD-R3-05",
     }
 
 

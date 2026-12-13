@@ -1,10 +1,12 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
-**Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:13 CET  
+**Status:** SEC-17 consolidator acceptance — **committed on PR #19 tip for audit retrieval**  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:35 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
-**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **AUD-R2-04:** agents must not approve residual risks for the operator · **never waive Crit/High**
+**Audited HEAD:** `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`)  
+**Governance:** `docs/pr19-aud-r3-05-governance.md` (AUD-R3-05)  
+**Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **agents must not approve residual risks for the operator** · **never waive Crit/High**
 
 **Library mirror (consolidator store):** `/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/pr19-security-acceptance-report.md` (kept in sync with this in-tree file)
 
@@ -13,6 +15,7 @@
 | Kind | Path |
 |------|------|
 | This report (in-tree) | `docs/pr19-security-acceptance-report.md` |
+| AUD-R3-05 governance | `docs/pr19-aud-r3-05-governance.md` |
 | Manual CF | `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` |
 | AUD-03 live enrollment | `docs/jarvis-next-generation/CLOUDFLARE_LIVE_ENROLLMENT.md` |
 | SEC-15 register | `deploy/sec15-findings-register.json` |
@@ -33,28 +36,56 @@
 
 ---
 
-## Final SECURITY GO / NO-GO
+## Authoritative release decision
 
-| Decision | Verdict |
-|----------|---------|
-| **SECURITY GO (Crit/High clear)** | **NO-GO / HOLD** — overall Crit/High clear **revoked** until Debian openssh rebuild **or** authorized SSH-stack migration closes `CVE-2026-60002` |
-| Software F-01 / F-02 / F-03 (SEC-16) | **Closed** @ `93631fc` (fail-closed Verified) — unchanged; does **not** clear OS Crit/High |
-| AUD-R2-01 authenticated DAST (local) | **Crit/High = 0** (29/29 probes PASS; AF plan succeeded) @ `7fb6a73` — tip CI not claimed green yet |
-| AUD-R2-02 production image OS | **OPEN / HOLD** — CRITICAL `CVE-2026-60002` openssh-client **required** + **unfixed**; +61 OS HIGH; image `sha256:2b8cfa8c…` @ `e92507a` |
-| AUD-R2-02 production image **library** (python-pkg) | **Cleared** @ `e92507a` — Crit/High/Medium **0** (does **not** clear OS Crit HOLD) |
-| AUD-R2-03 generated-agent runtime | **Landed** @ `1b6bd18` — 5/5 local OK; SYNTHETIC/SIMULATED_INFRA; NUC **NOT_CLAIMED**; no Crit/High impact |
-| Operator Crit/High residual acceptance | **FORBIDDEN for agents** — only **proposed** remediation path §6a; operator **PENDING** (AUD-R2-04) |
-| Operator Medium/Low residual acceptance | **PENDING** — `operator_approved[]` empty |
-| Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual proposed only |
-| Confidence | High that OS CRITICAL is real/unfixed/required; software Crit/High remain Closed; overall clear = **NO-GO** |
+> **This section is the only production SECURITY release verdict for PR #19.**  
+> Subordinate “PASS software”, library clears, local DAST zeros, and historical notes are **not** production GO (AUD-R3-05).
 
-**Unresolved Critical/High (software F-01/F-02/F-03):** **none**.  
-**Unresolved Critical/High (production image OS — AUD-R2-02):** **yes** — `CVE-2026-60002` CRITICAL + 61 HIGH. **Agents must not waive or accept.**  
-**Crit/High waivers / agent approvals:** **forbidden** (never).
+| Field | Value |
+|-------|-------|
+| **Authoritative decision** | **NO-GO** |
+| Decision basis | Evidence matrix below (fail closed) |
+| Audited HEAD | `6227ae0` |
+| Crit/High clear | **FALSE** — Trivy CRITICAL=1 (`CVE-2026-60002`) + HIGH=61 |
+| Crit/High waivers | **FORBIDDEN** (agents and operators) |
+| Operator Medium/Low acceptance | **PENDING** — `operator_approved[]` empty |
+| Agents approving operator risk | **FORBIDDEN** |
+| Merge / NUC / freeze lift | **Not authorized** |
 
-**Why NO-GO / HOLD:** Sibling AUD-R2-02 confirmed `openssh-client` is **required** for managed prod SSH (`source/app.py` → `/usr/bin/ssh`; also resolver/upgrade helpers). Package **cannot be removed**. Debian trixie has **no FixedVersion**. CRITICAL remains **unresolved**. Prior Crit/High **GO** applied to software F-01/F-02/F-03 only and is **superseded** for overall Crit/High clear. Re-issue Crit/High **GO** only after Debian security rebuild of openssh **or** an **operator-authorized** SSH-stack migration (e.g. Paramiko-only) lands, is re-scanned, and Crit/High inventory is clear — or after **operator** signs a time-bounded residual acceptance (agents propose only).
+### Evidence matrix (derived status — fail closed)
+
+| Evidence | Result @ `6227ae0` | Blocks production GO? |
+|----------|--------------------|------------------------|
+| Trivy digest `docs/aud-r2-02-production-image-digest.json` | Present · CRITICAL=**1** · HIGH=**61** · image `sha256:2b8cfa8c…` | **YES** |
+| Findings register Crit/High | OPEN rows `AUD-R2-02-OS-CRIT-001`, `AUD-R2-02-OS-HIGH-001` | **YES** |
+| Register ↔ Trivy consistency | Both show Crit/High open (consistent OPEN) | — |
+| Register-alone Crit/High clear | **Insufficient / forbidden** (AUD-R3-05; gate enforces Trivy) | N/A (not claimed) |
+| Software F-01 / F-02 / F-03 | **Closed** (necessary, not sufficient) | no (alone) |
+| AUD-R2-01 authenticated DAST (local) | Crit/High **0** @ `7fb6a73` — tip CI green **not** claimed | tip CI still open |
+| AUD-R2-02 library (python-pkg) | Crit/High/Medium **0** @ `e92507a` — does **not** clear OS Crit | no (alone) |
+| AUD-R2-03 runtime | Landed @ `1b6bd18` — no Crit/High delta | no |
+| Medium/Low `operator_approved[]` | **Empty** | **YES** (production residuals) |
+| Live Cloudflare Verified | **No** (Not verified) | **YES** (Medium residual) |
+| Missing / stale / inconsistent evidence | None claimed clear without proof | fail-closed policy active |
+
+**Why NO-GO:** Production-image Trivy evidence shows unresolved OS CRITICAL `CVE-2026-60002` (`openssh-client` **required**, Debian trixie **no FixedVersion**) plus 61 OS HIGH. Crit/High clear requires scanner evidence with CRITICAL=0 and HIGH=0 **and** a consistent findings register — **not** the register alone. No Crit/High waiver path exists. Medium/Low production acceptance remains operator-PENDING.
 
 **This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, Crit/High waiver, or operator residual-risk acceptance.**
+
+---
+
+## Supporting status (not production GO)
+
+| Item | Verdict |
+|------|---------|
+| Software F-01 / F-02 / F-03 (SEC-16) | **Closed** @ `93631fc` (fail-closed Verified) — does **not** clear OS Crit/High |
+| AUD-R2-01 authenticated DAST (local) | Crit/High = 0 (29/29 probes PASS) @ `7fb6a73` — tip CI not claimed green |
+| AUD-R2-02 production image OS | **OPEN** — CRITICAL `CVE-2026-60002` + 61 HIGH; image `sha256:2b8cfa8c…` |
+| AUD-R2-02 production image **library** (python-pkg) | Cleared @ `e92507a` — Crit/High/Medium **0** (does **not** clear OS HOLD) |
+| AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` — 5/5 local OK; NUC **NOT_CLAIMED** |
+| Operator Crit/High residual acceptance | **N/A / FORBIDDEN** — Crit/High must be fixed + re-scanned; never waived |
+| Operator Medium/Low residual acceptance | **PENDING** — `operator_approved[]` empty |
+| Confidence | High that OS CRITICAL is real/unfixed/required; software Crit/High remain Closed; authoritative decision = **NO-GO** |
 
 ---
 
@@ -62,25 +93,26 @@
 
 | Field | Value |
 |-------|-------|
-| **Branch tip** | `e92507a` — AUD-R2-02 library Trivy clear (+ AUD-R2-01/03 ancestors) |
-| **Evidence tip (security controls)** | `e92507a` — production-image rebind; OS Crit HOLD; library C/H/M = 0 |
-| **Report tip (this file on #19)** | Branch HEAD (consolidator fold after `e92507a`) — retrieve from tip |
-| AUD-R2-02 image bind tip | `e92507a` — image Id `sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d`; SBOM sha256 `c2e180a7…` |
+| **Branch tip / audited HEAD** | `6227ae08216a950d95a41168816382e67209dde4` (`6227ae0`) |
+| **Evidence tip (security controls)** | `e92507a` ⊂ tip — production-image rebind; OS Crit OPEN; library C/H/M = 0 |
+| **Report tip (this file on #19)** | Branch HEAD after AUD-R3-05 governance fold |
+| AUD-R2-02 image bind tip | `e92507a` / bind `1294f5a` — image Id `sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d` |
 | Prior evidence tip | `0a6ba39` AUD-R2-05/06; `8e9f3c8` AUD-04 docs+checksum; `552bed1` digest rebind |
-| Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
+| Software F-02 fail-closed tip | `93631fc` — F-02 Verified (ancestor; **not** production GO) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
 | F-03 / bind default | `cfb7fb6` |
 
-### 1b. Artifact digests (SHA-256 @ evidence tip `0a6ba39`)
+### 1b. Artifact digests (SHA-256 @ evidence tip `0a6ba39` controls; tip HEAD for registers)
 
 | Artifact | SHA-256 |
 |----------|---------|
 | `deploy/release-checksums.json` | `ddeaf4b89c5974337bfb4eed5a8fa64153aa536f067c777358e5da593449f3af` |
 | `deploy/manifest.json` | `c38ca755e10aeafb847a10bd2d50af6fb6c5fcfb922b9eada20ab95cd7294a61` |
-| `deploy/sec15-findings-register.json` | See tip §1c (AUD-R2-02 OS Crit/High **OPEN** rows @ report tip) |
-| `deploy/sec15-medium-low-acceptances.json` | `42092e4946f09bbdd0cc6647ba088864a5981e464eb7e11b6abf9fca4ae77e1a` |
+| `deploy/sec15-findings-register.json` | See tip §1c (AUD-R2-02 OS Crit/High **OPEN** rows) |
+| `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` |
 | `deploy/security-scanner-pins.json` | `5fc6d9ca4b490be25cd0c9eed3306a4fb46aaad8c4a9132db3ffeea123cc2a62` |
+| `docs/aud-r2-02-production-image-digest.json` | `7c84cc63e107d0d09a85ad169c3ffb376716781fd95f66ff1859589d1e879214` |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
 | `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
 | `staging/Dockerfile.agent` | `ad8e02cb34d9f363d9a7e19004cc15283189981e5d60c2321922c3bd1aa186b0` |
@@ -93,7 +125,7 @@
 | `upgrades/upgrade-infraops-v238.py` | `25ee42013a1dd0f2c5377b5ce8e4e9675e347cbeea99c48866890904a6ffb0ef` |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
 
-Digests of `docs/pr19-security-acceptance-report.md` and `docs/sec-12-cyclonedx-sbom.json` are recorded in §1c after they land on tip.
+Digests of this report and governance doc are recorded in §1c after they land on tip.
 
 ---
 
@@ -105,7 +137,7 @@ Digests of `docs/pr19-security-acceptance-report.md` and `docs/sec-12-cyclonedx-
 | **IR-F02** | High | **Closed (software Crit/High)** — fail-closed **Verified** | Production/release: `access_required()`; missing TEAM+AUD → `access_misconfigured()` → `origin_access_gate` deny (`cloudflare_access_misconfigured`); `JARVIS_CF_ACCESS_REQUIRED=0` ignored under prod. JWT when configured. Webhooks bypass JWT (Host+Bearer/HMAC). Default `JARVIS_HTTP_BIND=127.0.0.1`. Tests: `test_sec16_f02_access_failclosed` + `test_cloudflare_access_origin`. **Live CF Not verified.** |
 | **IR-F03** | Med-High | **Closed** | Staging `USER 10001:10001` + `INFRAOPS_STAGING_BIND=127.0.0.1`; generated-runtime + deploy inject + `agent.env.example` loopback (`cfb7fb6`). `test_sec_1012_hardening` / `sec_1012_contracts` OK. |
 
-### Medium residual (does **not** block Crit/High GO; **not** operator-approved)
+### Medium residual (does **not** clear production NO-GO; **not** operator-approved)
 
 - **Live Cloudflare Access / Zero Trust enrollment Not verified** (`SEC15-ML-002`) — **proposed** for CI register only; operator approval **PENDING**.
 - **Staging CoreDNS omit NNP** — `dns1`/`dns2` only (`dns_hardening`: still `cap_drop: ALL` + `NET_BIND_SERVICE` + `read_only`); **agent retains** `no-new-privileges` — **not** F-03 reopen; residual **proposed**, not operator-approved.
@@ -162,22 +194,22 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | SEC-12 | Supply / SBOM / scanners | **PASS software** — tip CI fail-closed |
 | SEC-13 | Security monitoring | **PASS** |
 | SEC-14 | Mandatory E2E | **PASS** |
-| SEC-15 | CI gates + register | OS Crit/High **OPEN** (intentional HOLD); ML rows **proposed** only (AUD-R2-04) |
-| SEC-16 | Independent review | **GO** — F-02 fail-closed Verified |
-| SEC-17 | Consolidated acceptance | **This document — SECURITY GO** |
+| SEC-15 | CI gates + register | OS Crit/High **OPEN** (Trivy evidence); ML rows **proposed** only; register≠sole Crit/High clear (AUD-R3-05) |
+| SEC-16 | Independent review | **PASS software** — F-02 fail-closed Verified; overall production still **NO-GO** |
+| SEC-17 | Consolidated acceptance | **This document — authoritative decision NO-GO** (AUD-R3-05) |
 
 ---
 
 ## 6. Remaining findings
 
-### Blocking overall Crit/High clear (OPEN — not accepted)
+### Blocking Crit/High clear (OPEN — not waivable)
 
 | ID | Sev | Status | Note |
 |----|-----|--------|------|
-| AUD-R2-02-OS-CRIT-001 / `CVE-2026-60002` | **Critical** | **OPEN** | openssh-client **required**; Debian trixie **no FixedVersion**; agents **must not** accept/waive |
-| AUD-R2-02-OS-HIGH-001 | **High** | **OPEN** | 61 OS HIGH (9 FixedVersion available via apt rebuild; 52 unfixed) — not accepted |
+| AUD-R2-02-OS-CRIT-001 / `CVE-2026-60002` | **Critical** | **OPEN** | openssh-client **required**; Debian trixie **no FixedVersion**; **never waive** |
+| AUD-R2-02-OS-HIGH-001 | **High** | **OPEN** | 61 OS HIGH (9 FixedVersion available via apt rebuild; 52 unfixed) — **never waive** |
 
-### Non-blocking Medium/Low (proposed only)
+### Medium/Low (proposed only — production needs operator approval)
 
 | ID | Sev | Status | Note |
 |----|-----|--------|------|
@@ -190,35 +222,32 @@ AI providers untrusted for authorization. Spoofable `X-Forwarded-*` / `CF-Connec
 | Prod Compose root UID | Low–Med | Residual / **proposed** | Staging non-root Closed |
 | SEC15-ML-001 / ML-003 | Low | **Proposed (CI register)** | Audit≠HSM; RBAC residual — **not** operator-approved |
 
-Software F-01/F-02/F-03 Crit/High remain **Closed**. Medium/Low above are **proposed** only until operator signs §6a.
+Software F-01/F-02/F-03 Crit/High remain **Closed**. Medium/Low above are **proposed** only until operator signs §6a `operator_approved[]`.
 
 ---
 
-## 6a. AUD-R2-04 — Risk acceptance governance
+## 6a. Risk acceptance governance (AUD-R2-04 + AUD-R3-05)
 
 **Hard rules**
 
 1. **Agents must not approve residual risks for the operator.** Agent/CI text may only **propose**.
 2. **Proposed ≠ operator-approved.** CI register rows in `deploy/sec15-medium-low-acceptances.json` (`acceptance_class=proposed_ci_register`) satisfy the **software/CI** Medium/Low recording gate only.
-3. **Operator-approved** acceptance requires **all** of: rationale, ownership (`owner`), expiration (`expires_at`), operator identity, `approved_at` — recorded under `operator_approved[]` (currently **empty**) and mirrored here.
-4. **Never waive Critical or High.** Crit/High must be fixed/closed **or** explicitly operator-accepted with fields in (3); they must **never** appear in the Medium/Low register as accepted; agents must **never** fill operator_approved for Crit/High.
+3. **Operator-approved** Medium/Low acceptance requires **all** of: rationale, ownership (`owner`), expiration (`expires_at`), operator identity, `approved_at` — recorded under `operator_approved[]` (currently **empty**) and mirrored here.
+4. **Never waive Critical or High.** Crit/High must be **fixed and re-evidenced** (Trivy digest CRITICAL=0 and HIGH=0, consistent register). Crit/High must **never** appear in the Medium/Low register; agents and operators must **never** place Crit/High in `operator_approved[]`.
+5. **Crit/High clear is evidence-derived.** Manually marking the findings register `resolved`/`fixed`/`closed` without matching Trivy evidence is **invalid** and fail-closed (`scripts/sec15_security_gates.py`).
 
-### Proposed Crit/High remediation path (NOT acceptance — operator PENDING)
+### Crit/High remediation path (NOT acceptance — no waiver)
 
 | Field | AUD-R2-02-OS-CRIT-001 (`CVE-2026-60002`) | AUD-R2-02-OS-HIGH-001 |
 |-------|------------------------------------------|------------------------|
 | Severity | **Critical** | **High** (rollup 61) |
-| Status | **OPEN** / proposed residual only | **OPEN** / proposed residual only |
-| Proposed by | consolidator + AUD-R2-02 sibling | consolidator + AUD-R2-02 sibling |
-| Proposed at | 2026-12-13 ~14:45 CET | 2026-12-13 ~14:45 CET |
-| **Proposed owner** | Operator / release owner (InfraOps prod image) | Operator / release owner |
-| **Proposed expires_at** | 2026-03-13 (90d review) **or** earlier on Debian openssh security update | 2026-03-13 (90d) **or** after apt FixedVersion rebuild + re-scan |
-| Rationale (proposed) | openssh-client required (`source/app.py` → `/usr/bin/ssh`); cannot remove; no Debian FixedVersion on trixie | Base-image OS HIGH inventory; 9 have FixedVersion (libc/openssl/zstd) via rebuild; 52 unfixed |
-| Remediation options | (1) Rebuild when Debian publishes fixed openssh; (2) **operator-authorized** SSH-stack migration off OpenSSH client (e.g. Paramiko-only) + re-scan | apt upgrade FixedVersion pkgs in `MANAGED_DOCKERFILE` + re-bind digest; await Debian for remainder |
+| Status | **OPEN** — must fix | **OPEN** — must fix |
+| Evidence | Trivy digest CRITICAL=1 | Trivy digest HIGH=61 |
+| Remediation options | (1) Rebuild when Debian publishes fixed openssh; (2) **operator-authorized** SSH-stack migration off OpenSSH client + re-scan showing Crit/High 0 | apt upgrade FixedVersion pkgs in `MANAGED_DOCKERFILE` + re-bind digest; await Debian for remainder |
+| Waiver / residual acceptance | **FORBIDDEN** | **FORBIDDEN** |
 | Agent approval | **FORBIDDEN** | **FORBIDDEN** |
-| Operator status | **PENDING** — no signature | **PENDING** — no signature |
 
-Crit/High **GO** remains **NO-GO / HOLD** until remediation closes findings **or** operator signs the table above (ownership + expiration + identity + rationale). Agents will not mark these accepted.
+Authoritative decision remains **NO-GO** until Trivy + consistent register show Crit/High clear **and** remaining production gates (operator Medium/Low, tip CI, live CF as applicable) pass. There is **no** Crit/High residual-acceptance shortcut.
 
 ### Proposed Medium/Low residual acceptances (agents / CI — not operator)
 
@@ -259,7 +288,7 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | CycloneDX SBOM | `docs/sec-12-cyclonedx-sbom.json` · digest in §1b/§1c | in-tree | tip blob |
 | Lockfile | `requirements-integrations.lock.txt` | in-tree | tip blob |
 
-**Vuln DB + scan timestamps:** emitted per run into `security-evidence/` / `zap-out/` (`scan-started-at`, `scan-finished-at`, `trivy-repro.json` / `trivy-version.json` with `VulnerabilityDB`, ZAP pin file). First tip CI after this pin commit populates live DB updated-at — do not invent pre-run values.
+**Vuln DB + scan timestamps:** emitted per run into `security-evidence/` / `zap-out/` (`scan-started-at`, `scan-finished-at`, `trivy-repro.json` / `trivy-version.json` with `VulnerabilityDB`, ZAP pin file). First tip CI after pin commit populates live DB updated-at — do not invent pre-run values.
 
 ---
 
@@ -272,14 +301,16 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | `tests.test_sec_04_05_web_api` | **OK** (7) |
 | `tests.test_sec_1012_hardening` | **OK** |
 | `scripts/sec_1012_contracts.py` | **PASS** |
-| SEC-15 register | Crit/High **OPEN** rows for AUD-R2-02 OS (`deploy/sec15-findings-register.json`) — fail-closed; never accepted → intentional `unresolved_crit_high` HOLD |
-| SEC-15 ML register | Proposed CI rows only; `operator_approved=[]` (AUD-R2-04) |
-| Source-security `openai_key` | **Cleared** — hermetic DAST fixture is `ci-fixture` (no `sk-` shape); `exposed_secrets_or_incomplete_scan` should clear on tip |
-| Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; public ZAP `/health` (`zap-isolated-rc`); pins §6b |
-| AUD-R2-01 `zap-authenticated-dast` | Landed @ `7fb6a73` — **local Crit/High 0**; fixture no longer trips openai_key; tip CI not claimed |
-| AUD-R2-02 production image Trivy | Rebound @ `e92507a` — **python-pkg C/H/M = 0**; OS Crit/High **OPEN** (CRITICAL openssh **required/unfixed**; 61 HIGH) — **HOLD, not waived** |
-| AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` — 5/5 local; SYNTHETIC/SIMULATED; NUC NOT_CLAIMED; no Crit/High delta |
+| SEC-15 register | Crit/High **OPEN** rows for AUD-R2-02 OS — **not** sole Crit/High authority (AUD-R3-05) |
+| SEC-15 Trivy evidence | Digest CRITICAL=1 HIGH=61 → Crit/High **not clear**; gate fail-closed |
+| SEC-15 ML register | Proposed CI rows only; `operator_approved=[]` |
+| Source-security `openai_key` | **Cleared** — hermetic DAST fixture is `ci-fixture` (no `sk-` shape) |
+| Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; pins §6b |
+| AUD-R2-01 `zap-authenticated-dast` | Landed @ `7fb6a73` — **local Crit/High 0**; tip CI not claimed |
+| AUD-R2-02 production image Trivy | Rebound @ `e92507a` — **python-pkg C/H/M = 0**; OS Crit/High **OPEN** — **HOLD, not waived** |
+| AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` — 5/5 local; SYNTHETIC/SIMULATED; NUC NOT_CLAIMED |
 | Live CF / pen-test | **Not executed** |
+| `sec15_security_gates.authoritative_release_decision` | Always **NO-GO** from this evaluator; `release_authorized=false` |
 
 ---
 
@@ -297,14 +328,14 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 
 | Field | Value |
 |-------|-------|
-| Verdict | **NO-GO / HOLD** overall Crit/High clear (software F-01/F-02/F-03 still Closed) |
-| F-01 / F-02 / F-03 | **Closed** (F-02 fail-closed Verified) |
+| Authoritative production decision | **NO-GO** (AUD-R3-05; matches §Authoritative release decision) |
+| F-01 / F-02 / F-03 | **Closed** (F-02 fail-closed Verified) — not production GO |
 | AUD-R2-01 DAST | Local Crit/High **0** |
-| AUD-R2-02 OS Crit | **OPEN / HOLD** — openssh required; CVE-2026-60002 unfixed |
+| AUD-R2-02 OS Crit | **OPEN** — openssh required; CVE-2026-60002 unfixed |
 | AUD-R2-02 library | **Cleared** @ `e92507a` (python-pkg C/H/M = 0) |
 | AUD-R2-03 runtime | Landed — no Crit/High impact |
 | Live CF | Explicitly **Not verified** |
-| Operator residual acceptance | **PENDING** (AUD-R2-04); Crit/High never agent-accepted |
+| Operator Medium/Low acceptance | **PENDING**; Crit/High never waived |
 | Library report | store `docs/pr19-independent-security-review.md` |
 
 ---
@@ -319,23 +350,27 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 - [ ] Split webhook hostname; Bearer≠admin; optional HMAC
 - [ ] WAF/rate limits; firewall deny direct :8090; `JARVIS_COOKIE_SECURE=1`
 - [ ] Audit retention; rotate offline — **never paste secrets**
-- [ ] Operator signs Medium residual acceptances (§6a) with rationale / owner / expiration
+- [ ] Operator signs Medium/Low residual acceptances (§6a) with rationale / owner / expiration
 
 ---
 
-## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
+## 11. Remaining gates before production GO
 
 - [x] Software F-01/F-02/F-03 Crit/High Closed documented on #19
-- [x] Overall Crit/High clear → **NO-GO / HOLD** (CVE-2026-60002 required/unfixed); proposed Crit/High remediation path §6a (owner/expires PENDING)
-- [x] AUD-R2-04 proposed vs operator-approved separation landed
-- [x] AUD-R2-06 scanner/image digest pins + continuous daily scan landed (§6b); tip CI green still separate
+- [x] Authoritative decision locked to evidence matrix → **NO-GO** @ `6227ae0` (AUD-R3-05)
+- [x] Crit/High waiver path removed (agents + operators)
+- [x] Medium/Low proposed vs operator-approved separation retained; agents cannot approve
+- [x] Crit/High clear requires Trivy digest evidence (not register alone) — gate + docs
+- [x] AUD-R2-06 scanner/image digest pins + continuous daily scan landed (§6b)
 - [x] AUD-R2-01 authenticated DAST landed — local Crit/High **0** noted
 - [x] AUD-R2-03 runtime integration noted @ `1b6bd18` (no Crit/High impact)
-- [x] AUD-R2-02 library inventory cleared @ `e92507a` (python-pkg C/H/M = 0); OS Crit **HOLD** unchanged
-- [ ] Debian openssh rebuild **or** operator-authorized SSH migration + re-scan → re-issue Crit/High GO
+- [x] AUD-R2-02 library inventory cleared @ `e92507a`; OS Crit **OPEN** unchanged
+- [ ] Debian openssh rebuild **or** operator-authorized SSH migration + re-scan → Trivy CRITICAL=0 and HIGH=0
+- [ ] Findings register reconciled to matching Trivy clear (never register-alone)
 - [ ] §10 CF checklist with operator evidence (Medium residual)
 - [ ] Operator-approved rows in §6a / `operator_approved[]`
-- [ ] Separate Final merge / NUC deploy GO
+- [ ] Tip CI green claimed with artifacts
+- [ ] Separate Final merge / NUC deploy GO by operator
 
 ---
 
@@ -343,29 +378,32 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 | When | Change |
 |------|--------|
-| 2026-12-13 13:35–14:55 | Iterative consolidator folds → Crit/High **GO** @ `93631fc` |
-| 2026-12-13 ~14:55–15:17 | Tip re-attests through `3a25e27` (CoreDNS NNP Medium scoped); **GO holds** |
-| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19; Library mirror synced; Crit/High still **zero** |
-| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); AUD-05 report in-tree on tip; Crit/High still **zero**; **GO holds**; GitHub retrieval verified |
-| 2026-12-13 ~14:30 CET | Tip → `06d51cb` (AUD-04 capacity embed); audited SHA bumped; Access/bind/staging digests unchanged; `sec_1012_contracts` PASS; Crit/High still **zero**; **GO holds** |
-| 2026-12-13 ~14:28 CET | Tip → `552bed1` (checksum/manifest digest rebind only); audited SHA bumped; Access/bind/staging unchanged; Crit/High still **zero**; **GO holds** |
-| 2026-12-13 ~14:29 CET | Evidence tip → actual HEAD `8e9f3c8` (AUD-04 docs + checksum); control digests identical to `552bed1`; Crit/High still **zero**; **GO holds** |
-| 2026-12-13 ~14:36 CET | **AUD-R2-04:** proposed vs operator-approved risk acceptance; agents cannot approve; Crit/High never waived; **AUD-R2-06** pinning stub (await sibling feeds); Crit/High **GO holds** |
-| 2026-12-13 ~14:45 CET | **AUD-R2-05/06:** daily continuous scan workflow; scanner version + image digest pins; ZAP `:stable` removed; vuln-DB/timestamp artifacts; §6b filled from sibling feed; no auto-merge/deploy; Crit/High **GO holds** |
-| 2026-12-13 ~14:50 CET | Consolidator confirm: in-repo §6b **matches** `internal/aud-r2-05-06-feed.md`; evidence tip → `0a6ba39`; staging digests updated (digest pins only; F-03 posture retained); Crit/High still **zero**; **GO holds** |
-| 2026-12-13 ~14:43 CET | Tip → `7fb6a73` (**AUD-R2-01** authenticated DAST); local DAST Crit/High **0** folded; AUD-R2-02 OS CRITICAL openssh under investigation |
-| 2026-12-13 ~14:45 CET | AUD-R2-02: openssh **required**; no Debian fix → Crit/High clear **NO-GO / HOLD**; proposed Crit/High remediation path (owner/expires) operator **PENDING**; never agent-accepted |
-| 2026-12-13 ~14:46 CET | Tip → `1b6bd18` (**AUD-R2-03** runtime); folded evidence note (5/5 local; NUC NOT_CLAIMED); Crit/High **NO-GO / HOLD** unchanged |
-| 2026-12-13 ~15:10 CET | Tip CI `sec15-security-gates`: keep **HOLD** on `unresolved_crit_high` (CVE-2026-60002); clear fixable `openai_key` hermetic fixtures (`ci-fixture`) so remaining SEC-15 red is intentional Crit HOLD only |
-| 2026-12-13 ~15:13 CET | Tip → `e92507a`: AUD-R2-02 **library** Trivy cleared (python-pkg C/H/M = 0); image `sha256:2b8cfa8c…`; OS Crit **HOLD** unchanged — **not waived** |
+| 2026-12-13 13:35–14:55 | Iterative consolidator folds → software F-01/F-02/F-03 Closed @ `93631fc` (historical; **not** current production GO) |
+| 2026-12-13 ~14:55–15:17 | Tip re-attests through `3a25e27` (CoreDNS NNP Medium scoped) |
+| 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19; Library mirror synced |
+| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); GitHub retrieval verified |
+| 2026-12-13 ~14:30 CET | Tip → `06d51cb` (AUD-04 capacity embed); Access/bind/staging digests unchanged |
+| 2026-12-13 ~14:28 CET | Tip → `552bed1` (checksum/manifest digest rebind only) |
+| 2026-12-13 ~14:29 CET | Evidence tip → actual HEAD `8e9f3c8` (AUD-04 docs + checksum) |
+| 2026-12-13 ~14:36 CET | **AUD-R2-04:** proposed vs operator-approved; agents cannot approve; Crit/High never waived |
+| 2026-12-13 ~14:45 CET | **AUD-R2-05/06:** daily continuous scan; scanner/image digest pins; ZAP `:stable` removed |
+| 2026-12-13 ~14:50 CET | Consolidator confirm: in-repo §6b matches `internal/aud-r2-05-06-feed.md`; evidence tip → `0a6ba39` |
+| 2026-12-13 ~14:43 CET | Tip → `7fb6a73` (**AUD-R2-01** authenticated DAST); local DAST Crit/High **0** |
+| 2026-12-13 ~14:45 CET | AUD-R2-02: openssh **required**; no Debian fix → Crit/High clear **NO-GO** |
+| 2026-12-13 ~14:46 CET | Tip → `1b6bd18` (**AUD-R2-03** runtime); no Crit/High delta; **NO-GO** unchanged |
+| 2026-12-13 ~15:10 CET | Tip CI `sec15-security-gates`: keep OPEN on `unresolved_crit_high` (CVE-2026-60002) |
+| 2026-12-13 ~15:13 CET | Tip → `e92507a`: AUD-R2-02 **library** Trivy cleared; OS Crit **OPEN** — **not waived** |
+| 2026-12-13 ~15:35 CET | **AUD-R3-05:** single authoritative **NO-GO**; remove contradictory SECURITY GO wording; Crit/High never waive; Medium/Low need operator approval; release status from Trivy+evidence (fail closed); gate no longer register-alone |
 
 ---
 
-## 1c. Report/SBOM / AUD-R2-04 register digests (at tip)
+## 1c. Report / governance / register digests (at tip)
 
 | Artifact | SHA-256 |
 |----------|---------|
 | `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
+| `docs/pr19-aud-r3-05-governance.md` | `8b8ea6c7d5b853214be4a35cbda92a320efb067911b77ec8b0165378132e0c7d` (pre-commit content; tip blob after commit) |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
-| `deploy/sec15-medium-low-acceptances.json` | `42092e4946f09bbdd0cc6647ba088864a5981e464eb7e11b6abf9fca4ae77e1a` |
-| `deploy/sec15-findings-register.json` | `bb41fc0513494e40b2fed4f5b10cf149b8340feb987107c7a63ae462b8db5f27` |
+| `docs/aud-r2-02-production-image-digest.json` | `7c84cc63e107d0d09a85ad169c3ffb376716781fd95f66ff1859589d1e879214` |
+| `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` |
+| `deploy/sec15-findings-register.json` | `ddca4d66cec8da9a61dd54c2e0ff8dc91e99099070ec9ff3ce3b812daa9d52ee` |

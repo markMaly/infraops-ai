@@ -2,11 +2,13 @@
   "schema": 2,
   "stream": "SEC-15",
   "pr": 19,
-  "note": "CI/software-gate register for Medium/Low residuals that must be explicitly recorded. Entries under accepted are PROPOSED by agents for the isolated-RC software gate only — NOT operator-approved production risk acceptance (AUD-R2-04). Agents must never approve residual risks for the operator. Critical/High must never appear here and must never be waived.",
+  "note": "CI/software-gate register for Medium/Low residuals that must be explicitly recorded. Entries under accepted are PROPOSED by agents for the isolated-RC software gate only — NOT operator-approved production risk acceptance (AUD-R2-04 / AUD-R3-05). Production Medium/Low acceptance requires operator_approved[] with rationale/owner/expires_at/identity/approved_at. Agents must never approve residual risks for the operator. Critical/High must never appear here and must never be waived.",
   "governance": {
     "aud_r2_04": true,
+    "aud_r3_05": true,
     "agents_may_approve_residuals": false,
     "crit_high_waive_forbidden": true,
+    "production_requires_operator_approved": true,
     "operator_approval_required_fields": [
       "id",
       "severity",

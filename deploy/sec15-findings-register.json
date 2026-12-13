@@ -2,7 +2,7 @@
   "schema": 1,
   "stream": "SEC-15",
   "pr": 19,
-  "note": "Living Crit/High/Medium/Low register for CI gates. No secret values. Crit/High must be resolved (status=resolved|fixed|closed) — never accepted via medium/low register. Agents must never waive Crit/High (AUD-R2-04).",
+  "note": "Living Crit/High/Medium/Low register for CI gates. No secret values. Crit/High must be fixed and re-evidenced by production-image Trivy digest (CRITICAL=0 and HIGH=0) — never waived, never cleared by this register alone (AUD-R3-05). Never accepted via medium/low register. Agents must never waive Crit/High (AUD-R2-04/R3-05).",
   "findings": [
     {
       "id": "AUD-R2-02-OS-CRIT-001",
