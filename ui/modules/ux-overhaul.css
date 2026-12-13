@@ -322,14 +322,20 @@ body.pic-shell #status-strip,
 body.pic-shell #cmd-open,
 body.pic-shell #health-chip,
 body.pic-shell #breadcrumb{display:none!important}
-body.pic-shell #stop-button{display:none}
-@media(max-width:900px){
+/* Keep #stop-button clickable on desktop (≥1024) for Automatiky / Playwright; hide on phone/tablet chrome. */
+@media(max-width:1023px){
+  body.pic-shell #stop-button{display:none}
   body.pic-shell #notify-button{display:none} /* alerts via Opravy / bottom nav */
 }
 body.pic-shell .sidebar footer{display:none}
 body.pic-shell .pic-sidebar-sub{margin:-12px 10px 18px;color:var(--muted);font-size:.72rem}
 body.pic-shell .nav-collapse{display:none}
-body.pic-shell main{max-width:720px;padding:16px 16px 96px}
+/* UX-FIX-11: desktop uses full main width (not a 720px phone column). */
+body.pic-shell main{
+  max-width:none;width:100%;
+  padding:16px 20px calc(96px + env(safe-area-inset-bottom,0px));
+  box-sizing:border-box;
+}
 body.pic-shell .page-head .ds-btn.sm{display:none} /* hide Refresh on primary pages */
 body.pic-shell .pic-tech-details{margin:8px 0 12px;border:1px solid var(--line);border-radius:14px;padding:8px 12px;background:var(--raised)}
 body.pic-shell .pic-tech-details>summary{cursor:pointer;color:var(--muted);font-weight:600;font-size:.85rem}
@@ -355,19 +361,110 @@ body.pic-shell .pic-chat-host .composer{
   padding:10px;border:1px solid var(--line);border-radius:16px;z-index:20
 }
 body.pic-shell .pic-more-search{margin-bottom:12px}
-@media(max-width:900px){
+
+/* —— UX-FIX-11/12/13/17: responsive PIC composition —— */
+.pic-home-header{display:grid;gap:4px;margin:0 0 8px}
+.pic-profile-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-height:1.2em}
+.pic-location{font-size:.82rem;color:var(--ic-muted)}
+.pic-layout{display:grid;gap:14px;align-items:start}
+.pic-col-main,.pic-col-rail,.pic-col-detail{display:grid;gap:12px;min-width:0}
+.pic-pins .pic-pin-row,.pic-activity{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pic-pins h3,.pic-activity h3{margin:0;font-size:.95rem;font-family:var(--font-display)}
+.pic-home .pic-ask{
+  /* FIX-13: reserve space so AI ask + bottom nav never cover content */
+  margin-top:8px;
+  bottom:calc(var(--nav-h,56px) + env(safe-area-inset-bottom,0px) + 8px);
+}
+.pic-home{
+  padding-bottom:calc(var(--nav-h,56px) + env(safe-area-inset-bottom,0px) + 72px);
+}
+/* FIX-13/17 mobile: incidents first when critical/recovering */
+@media(max-width:767px){
+  .pic-home.pic-priority-critical .pic-layout,
+  .pic-home.pic-priority-recovering .pic-layout{display:flex;flex-direction:column}
+  .pic-home.pic-priority-critical .pic-block-incidents,
+  .pic-home.pic-priority-recovering .pic-block-incidents{order:-2}
+  .pic-home.pic-priority-critical .pic-block-health,
+  .pic-home.pic-priority-recovering .pic-block-health{order:-1}
+  .pic-home .pic-col-main,
+  .pic-home .pic-col-rail,
+  .pic-home .pic-col-detail{display:contents}
+  .pic-home .pic-block-brief{order:3}
+  .pic-home .pic-block-recs{order:4}
+  .pic-home .pic-block-sites{order:2}
+  .pic-home .pic-block-tiles{order:5}
+  .pic-home .pic-block-pins,.pic-home .pic-block-activity{order:6}
+  .pic-sites{grid-template-columns:1fr 1fr}
+  .pic-home .pic-tiles{grid-template-columns:1fr 1fr}
+}
+/* FIX-12: iPad portrait + landscape split-view (content columns; phone chrome until 1024) */
+@media(min-width:768px) and (max-width:1199px){
+  .pic-layout{
+    grid-template-columns:minmax(0,1.25fr) minmax(240px,0.85fr);
+    gap:16px;
+  }
+  .pic-col-detail{grid-column:1 / -1}
+  .pic-col-detail .pic-tiles{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .pic-home{padding-bottom:calc(var(--nav-h,56px) + env(safe-area-inset-bottom,0px) + 64px)}
+}
+@media(min-width:768px) and (max-width:1023px) and (orientation:portrait){
+  .pic-layout{grid-template-columns:1fr 1fr}
+}
+@media(min-width:900px) and (max-width:1199px) and (orientation:landscape){
+  .pic-layout{grid-template-columns:minmax(0,1.35fr) minmax(260px,0.9fr)}
+}
+/* FIX-11: desktop multi-column — main | secondary | detail; sidebar from shell */
+@media(min-width:1200px){
+  body.pic-shell main{padding:20px 28px 40px;max-width:1600px}
+  .pic-layout{
+    grid-template-columns:minmax(0,1.45fr) minmax(280px,0.9fr) minmax(220px,0.65fr);
+    gap:20px;
+  }
+  .pic-col-detail .pic-tiles{grid-template-columns:1fr;gap:8px}
+  .pic-home{padding-bottom:24px}
+  .pic-home .pic-ask{
+    position:static;bottom:auto;margin-top:16px;max-width:520px;
+    box-shadow:none;
+  }
+  .pic-greeting{font-size:clamp(1.7rem,2.2vw,2.1rem)}
+}
+@media(min-width:1440px){
+  body.pic-shell main{padding:24px 36px 48px}
+  .pic-layout{gap:24px}
+}
+@media(min-width:1920px){
+  body.pic-shell main{max-width:1760px;margin:0 auto}
+}
+
+/* Phone chrome: bottom nav + hide sidebar (<768). Tablet keeps bottom nav until 1024. */
+@media(max-width:767px){
   body.pic-shell .menu-toggle{display:none!important}
   body.pic-shell .topbar .search-wrap{display:none}
-  body.pic-shell .topbar{gap:8px;justify-content:flex-end}
-  body.pic-shell .bottom-nav{display:grid!important}
+  body.pic-shell .topbar{gap:8px;justify-content:flex-end;padding-top:calc(8px + env(safe-area-inset-top,0px))}
+  body.pic-shell .bottom-nav{
+    display:grid!important;
+    padding-bottom:env(safe-area-inset-bottom,0px);
+  }
   body.pic-shell .sidebar{display:none!important}
   body.pic-shell[data-menu=open] .sidebar{display:none!important}
+  body.pic-shell #notify-button{display:none}
 }
-@media(min-width:901px){
+@media(min-width:768px) and (max-width:1023px){
+  body.pic-shell .menu-toggle{display:none!important}
+  body.pic-shell .sidebar{display:none!important}
+  body.pic-shell .bottom-nav{
+    display:grid!important;
+    padding-bottom:env(safe-area-inset-bottom,0px);
+  }
+  body.pic-shell .topbar .search-wrap{display:none}
+  body.pic-shell{padding-bottom:calc(var(--nav-h,56px) + env(safe-area-inset-bottom,0px))}
+}
+@media(min-width:1024px){
   body.pic-shell{padding-bottom:0}
   body.pic-shell .bottom-nav{display:none!important}
   body.pic-shell .shell{grid-template-columns:220px minmax(0,1fr)}
-  body.pic-shell .topbar .search-wrap{max-width:360px}
+  body.pic-shell .sidebar{display:flex;flex-direction:column}
+  body.pic-shell .topbar .search-wrap{max-width:360px;display:flex}
 }
 html[data-theme=light] body.pic-shell{
   --bg:#f3f6fb;--bg2:#e8eef8;--surface:#fff;--raised:#eef3fb;--text:#0f1b2d;--muted:#5b6b86;--line:#c9d6ea;
