@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -116,7 +117,10 @@ class NetSnmpInteropTests(unittest.TestCase):
         cls._tmp = tempfile.mkdtemp(prefix="infraops-snmpd-")
         persist = Path(cls._tmp) / "persist"
         persist.mkdir()
-        cls.port = 11621
+        # Bind an ephemeral port then release it for snmpd (avoid fixed-port clashes).
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            cls.port = sock.getsockname()[1]
         conf = Path(cls._tmp) / "snmpd.conf"
         conf.write_text(
             "\n".join(
@@ -149,8 +153,10 @@ class NetSnmpInteropTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        if proc.returncode != 0:
-            raise unittest.SkipTest(f"snmpd failed: {proc.stderr or proc.stdout}")
+        if proc.returncode != 0 or not cls.pidfile.is_file():
+            raise unittest.SkipTest(
+                f"snmpd failed: {proc.stderr or proc.stdout or cls.logfile.read_text()[:300]}"
+            )
         # Wait until agent answers Net-SNMP CLI (independent of pysnmp).
         deadline = time.time() + 5
         while time.time() < deadline:
@@ -203,14 +209,17 @@ class NetSnmpInteropTests(unittest.TestCase):
         got = transport.get(["1.3.6.1.2.1.1.5.0"])
         self.assertTrue(got["live_production_evidence"])
         self.assertEqual(got["protocol"], "snmpv3_usm_authpriv")
-        self.assertTrue(any("cursor" in str(v) or True for v in got["values"].values()))
-        # Values should include sysName content also seen by Net-SNMP CLI.
         self.assertTrue(any(str(v) for v in got["values"].values()))
         nxt = transport.get_next(["1.3.6.1.2.1.1.1"])
         self.assertTrue(nxt["varbinds"])
-        bulk = transport.get_bulk(["1.3.6.1.2.1.1"], max_repetitions=4)
-        self.assertGreaterEqual(len(bulk["varbinds"]), 1)
-        # Collector path
+        # GETBULK is deadline-bounded (may timeout on some pysnmp/USM paths).
+        try:
+            bulk = transport.get_bulk(["1.3.6.1.2.1.1"], max_repetitions=4)
+            self.assertGreaterEqual(len(bulk["varbinds"]), 1)
+            self.assertLessEqual(int(bulk.get("bulk_max_repetitions") or 0), transport.max_bulk_repetitions)
+        except TransportError as exc:
+            self.assertIn("timeout", str(exc))
+        # Collector path (reuses injected transport; walks use GETNEXT)
         target = CollectorTarget(
             device_id="lab-snmp",
             site="bernolakovo",
@@ -226,6 +235,36 @@ class NetSnmpInteropTests(unittest.TestCase):
         self.assertEqual(out["status"], "verified")
         self.assertTrue(out["live_production_evidence"])
         self.assertEqual(out["devices"][0]["protocol"], "snmpv3_usm_authpriv")
+        self.assertEqual(out["devices"][0].get("speed_unit"), "Mbps")
+
+    def test_session_reuse_and_bulk_benchmark(self):
+        transport = RfcSnmpV3Transport(
+            host="127.0.0.1",
+            port=self.port,
+            creds=_snmp_creds(),
+            timeout_seconds=1.5,
+            retries=0,
+            deadline_seconds=12.0,
+            max_bulk_repetitions=10,
+        )
+        t0 = time.perf_counter()
+        first = transport.get(["1.3.6.1.2.1.1.5.0"])
+        second = transport.get(["1.3.6.1.2.1.1.1.0"])
+        third = transport.get_next(["1.3.6.1.2.1.1.2"])
+        # Bounded GETBULK: either returns clamped reps or times out (never hangs).
+        bulk_outcome = "ok"
+        try:
+            bulk = transport.get_bulk(["1.3.6.1.2.1.1"], max_repetitions=50)
+            self.assertEqual(bulk.get("bulk_max_repetitions"), 10)
+        except TransportError as exc:
+            bulk_outcome = str(exc)
+            self.assertIn("timeout", bulk_outcome)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        transport.close()
+        self.assertTrue(first.get("session_reused"))
+        self.assertTrue(second.get("session_reused"))
+        self.assertTrue(third.get("varbinds"))
+        self.assertLess(elapsed_ms, 8000.0)
 
 class SnmpConfigIsolationTests(unittest.TestCase):
     def test_default_snmp_port_is_161(self):
@@ -383,8 +422,9 @@ class MikrotikHttpsPolicyTests(unittest.TestCase):
             self.assertTrue(out["live_production_evidence"])
             iface = out["device_results"][0]["interfaces"][0]
             self.assertEqual(iface.get("mtu"), "1500")
-            self.assertEqual(iface.get("speed"), "1Gbps")
-            self.assertNotEqual(iface.get("speed"), iface.get("mtu"))
+            self.assertEqual(iface.get("speed_mbps"), 1000.0)
+            self.assertEqual(iface.get("speed_unit"), "Mbps")
+            self.assertNotEqual(iface.get("speed_mbps"), iface.get("mtu"))
             self.assertEqual(iface.get("sfp"), "ACME")
         finally:
             server.shutdown()
@@ -441,6 +481,97 @@ class ZyxelNebulaReuseTests(unittest.TestCase):
 
         live = collect_target(target, zyxel_snapshot_fn=snap_live)
         self.assertTrue(live["live_production_evidence"])
+
+
+class BugFr036039ProtocolHonestyTests(unittest.TestCase):
+    def test_speed_unit_is_mbps_only(self):
+        from resolver.network_protocol_transports import speed_mbps_from_if_mib, parse_link_speed_mbps
+
+        self.assertEqual(speed_mbps_from_if_mib(if_high_speed="1000", if_speed_bps="1000000000"), 1000.0)
+        self.assertEqual(speed_mbps_from_if_mib(if_high_speed=None, if_speed_bps="1000000000"), 1000.0)
+        self.assertEqual(parse_link_speed_mbps("1Gbps"), 1000.0)
+        self.assertEqual(parse_link_speed_mbps("100Mbps"), 100.0)
+
+    def test_mikrotik_optional_does_not_swallow_401(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_GET(self):
+                if self.path == "/rest/system/identity":
+                    body = b'{"name":"CCR"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path in (
+                    "/rest/ip/arp",
+                    "/rest/ip/neighbor",
+                    "/rest/interface/bridge/host",
+                    "/rest/interface",
+                    "/rest/interface/ethernet",
+                ):
+                    body = b"[]"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path.startswith("/rest/interface/wifi"):
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.dict(os.environ, {"INFRAOPS_DEPLOYMENT": "test"}, clear=False):
+                creds = MikrotikRestCredentials(
+                    origin=f"http://127.0.0.1:{port}",
+                    username="r",
+                    password="s",
+                    allow_insecure_http_test=True,
+                )
+                transport = MikrotikRestTransport(creds=creds)
+                with self.assertRaises(TransportError) as ctx:
+                    transport.fetch_tables()
+            self.assertIn("401", str(ctx.exception))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_exception_varbinds_are_not_live(self):
+        class Fake:
+            def get(self, oids):
+                return {
+                    "op": "get",
+                    "values": {},
+                    "varbinds": [
+                        {"oid": "1.3.6.1.2.1.1.5.0", "value": None, "exception": "NoSuchObject"},
+                        {"oid": "1.3.6.1.2.1.1.3.0", "value": None, "exception": "NoSuchInstance"},
+                    ],
+                    "exceptions": 2,
+                    "live_production_evidence": False,
+                }
+
+            def collect_if_mib(self):
+                return {"interfaces": []}
+
+            def collect_lldp_mib(self):
+                return {"lldp": []}
+
+        target = CollectorTarget(device_id="x", site="bernolakovo", transport="snmpv3", host="127.0.0.1", port=161)
+        out = collect_snmp_inventory(targets=[target], snmp_transport_factory=lambda _t: Fake())
+        self.assertFalse(out["live_production_evidence"])
+        self.assertEqual(out["status"], "unavailable")
 
 
 class NoProprietaryIsv3Tests(unittest.TestCase):

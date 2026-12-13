@@ -25,6 +25,7 @@ from resolver.network_protocol_transports import (
     SnmpV3Credentials,
     TransportError,
     normalize_mac,
+    parse_link_speed_mbps,
     reconcile_identities,
     reconcile_sites,
 )
@@ -213,6 +214,7 @@ def load_collector_targets() -> list[CollectorTarget]:
 
 def _collect_snmp_target(target: CollectorTarget, *, transport: Any | None = None) -> dict[str, Any]:
     now = time.time()
+    created_session = False
     if transport is None:
         if not target.snmp or not target.host:
             return {
@@ -233,30 +235,36 @@ def _collect_snmp_target(target: CollectorTarget, *, transport: Any | None = Non
             port=port,
             creds=target.snmp,
             timeout_seconds=min(10.0, max(1.0, target.poll_interval_seconds / 4)),
+            deadline_seconds=min(30.0, max(5.0, target.poll_interval_seconds)),
         )
+        created_session = True
     try:
-        sys_payload = transport.get([OID_SYS_NAME, OID_SYS_UPTIME])
-        if hasattr(transport, "collect_if_mib"):
-            if_payload = transport.collect_if_mib()
-        else:
-            if_payload = {"interfaces": []}
-        if hasattr(transport, "collect_lldp_mib"):
-            lldp_payload = transport.collect_lldp_mib()
-        else:
-            lldp_payload = {"lldp": []}
-    except TransportError as exc:
-        return {
-            "ok": True,
-            "collector": "snmpv3",
-            "device_id": target.device_id,
-            "site": target.site,
-            "status": "unavailable",
-            "reason": str(exc),
-            "live_production_evidence": False,
-            "authority": "none",
-            "physical_writes": False,
-            "observed_at": now,
-        }
+        try:
+            sys_payload = transport.get([OID_SYS_NAME, OID_SYS_UPTIME])
+            if hasattr(transport, "collect_if_mib"):
+                if_payload = transport.collect_if_mib()
+            else:
+                if_payload = {"interfaces": []}
+            if hasattr(transport, "collect_lldp_mib"):
+                lldp_payload = transport.collect_lldp_mib()
+            else:
+                lldp_payload = {"lldp": []}
+        except TransportError as exc:
+            return {
+                "ok": True,
+                "collector": "snmpv3",
+                "device_id": target.device_id,
+                "site": target.site,
+                "status": "unavailable",
+                "reason": str(exc),
+                "live_production_evidence": False,
+                "authority": "none",
+                "physical_writes": False,
+                "observed_at": now,
+            }
+    finally:
+        if created_session and hasattr(transport, "close"):
+            transport.close()
     values = sys_payload.get("values") if isinstance(sys_payload, dict) else {}
     if not isinstance(values, dict):
         values = {}
@@ -266,32 +274,49 @@ def _collect_snmp_target(target: CollectorTarget, *, transport: Any | None = Non
         interfaces = []
     if not isinstance(lldp, list):
         lldp = []
+    # BUG-FR-039: exception-only GETs never count as verified sysName.
     sys_name = None
-    for key, val in values.items():
-        if key == OID_SYS_NAME or key.endswith(".1.5.0") or key.endswith("sysName.0"):
-            sys_name = val
+    for bind in sys_payload.get("varbinds") or []:
+        if not isinstance(bind, dict):
+            continue
+        if bind.get("exception"):
+            continue
+        oid = str(bind.get("oid") or "")
+        if oid == OID_SYS_NAME or oid.endswith(".1.5.0") or oid.endswith("sysName.0"):
+            sys_name = bind.get("value")
             break
-    sys_name = sys_name or values.get(OID_SYS_NAME)
+    if sys_name is None:
+        for key, val in values.items():
+            if key == OID_SYS_NAME or str(key).endswith(".1.5.0"):
+                sys_name = val
+                break
+    substantive = bool(sys_name) or bool(interfaces) or bool(lldp)
+    live = bool(sys_payload.get("live_production_evidence") is True and substantive)
+    status = "verified" if live else ("reachable" if substantive else "unavailable")
+    if not substantive and int(sys_payload.get("exceptions") or 0) > 0:
+        status = "unavailable"
+        live = False
     return {
         "ok": True,
         "collector": "snmpv3",
         "device_id": target.device_id,
         "site": target.site,
-        "status": "verified" if sys_name or interfaces or lldp else "reachable",
+        "status": status,
         "sysName": sys_name,
         "sysUpTime": values.get(OID_SYS_UPTIME),
         "interfaces": interfaces,
         "lldp_neighbors": lldp,
         "identity": {"sysName": sys_name, "device_id": target.device_id, "site": target.site},
         "values": values,
-        "live_production_evidence": True,
+        "live_production_evidence": live,
         "authority": "none",
         "physical_writes": False,
         "observed_at": now,
         "freshness_seconds": 0.0,
         "stale_after_seconds": target.stale_after_seconds,
-        "link_class": "observed",
+        "link_class": "observed" if live else "inferred",
         "protocol": "snmpv3_usm_authpriv",
+        "speed_unit": "Mbps",
     }
 
 
@@ -354,7 +379,8 @@ def _collect_mikrotik_rest(
                 "running": None,
                 "disabled": None,
                 "mtu": None,
-                "speed": None,
+                "speed_mbps": None,
+                "speed_unit": "Mbps",
                 "rx_error": None,
                 "tx_error": None,
                 "rx_drop": None,
@@ -376,9 +402,11 @@ def _collect_mikrotik_rest(
         mtu = row.get("actual-mtu") or row.get("mtu") or row.get("l2mtu")
         if mtu is not None:
             entry["mtu"] = mtu
-        speed = row.get("speed") or row.get("sfp-rate")
-        if speed is not None:
-            entry["speed"] = speed
+        # BUG-FR-028/037: never treat MTU as speed; emit Mbps only.
+        speed_mbps = parse_link_speed_mbps(row.get("speed") or row.get("sfp-rate"))
+        if speed_mbps is not None:
+            entry["speed_mbps"] = speed_mbps
+            entry["speed_unit"] = "Mbps"
         for src, dst in (
             ("rx-error", "rx_error"),
             ("tx-error", "tx_error"),

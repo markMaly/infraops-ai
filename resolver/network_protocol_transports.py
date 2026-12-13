@@ -15,6 +15,7 @@ import json
 import os
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -172,18 +173,6 @@ def _usm_user(creds: SnmpV3Credentials):
     return UsmUserData(creds.user, creds.auth_passphrase, creds.priv_passphrase, **kwargs)
 
 
-def _run_async(coro):
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    # Nested loop (rare in workers): run in a fresh loop on a dedicated thread.
-    import concurrent.futures
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
 class SnmpV3Transport(Protocol):
     def get(self, oids: list[str]) -> dict[str, Any]:
         ...
@@ -195,27 +184,205 @@ class SnmpV3Transport(Protocol):
         ...
 
 
+def _oid_to_dotted(oid_obj: Any) -> str:
+    try:
+        if hasattr(oid_obj, "get_oid"):
+            oid_t = oid_obj.get_oid()
+        elif hasattr(oid_obj, "getOid"):
+            oid_t = oid_obj.getOid()
+        else:
+            oid_t = oid_obj
+        if hasattr(oid_t, "asTuple"):
+            return ".".join(str(x) for x in oid_t.asTuple())
+        return ".".join(str(x) for x in oid_t)
+    except Exception:
+        return str(oid_obj)
+
+
+def _is_snmp_exception_value(val: Any) -> str | None:
+    """BUG-FR-039: detect NoSuchObject / NoSuchInstance / EndOfMibView."""
+    try:
+        from pysnmp.proto.rfc1905 import EndOfMibView, NoSuchInstance, NoSuchObject
+    except Exception:  # noqa: BLE001
+        NoSuchObject = NoSuchInstance = EndOfMibView = ()  # type: ignore[misc, assignment]
+    if isinstance(val, NoSuchObject):
+        return "NoSuchObject"
+    if isinstance(val, NoSuchInstance):
+        return "NoSuchInstance"
+    if isinstance(val, EndOfMibView):
+        return "endOfMibView"
+    rendered = val.prettyPrint() if hasattr(val, "prettyPrint") else str(val)
+    lowered = rendered.lower()
+    for token in ("nosuchobject", "nosuchinstance", "endofmibview"):
+        if token in lowered.replace(" ", "").replace("-", ""):
+            if "object" in lowered:
+                return "NoSuchObject"
+            if "instance" in lowered:
+                return "NoSuchInstance"
+            return "endOfMibView"
+    return None
+
+
+def speed_mbps_from_if_mib(*, if_high_speed: Any = None, if_speed_bps: Any = None) -> float | None:
+    """BUG-FR-037: single explicit unit Mbps (prefer ifHighSpeed; else ifSpeed/1e6)."""
+    for raw in (if_high_speed,):
+        if raw is None or raw == "":
+            continue
+        try:
+            return float(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+    if if_speed_bps is None or if_speed_bps == "":
+        return None
+    try:
+        bps = float(str(if_speed_bps).strip())
+    except (TypeError, ValueError):
+        return None
+    if bps < 0:
+        return None
+    return bps / 1_000_000.0
+
+
+def parse_link_speed_mbps(raw: Any) -> float | None:
+    """Normalize vendor speed strings (e.g. MikroTik 1Gbps) to Mbps."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().lower().replace(" ", "")
+    match = re.fullmatch(r"([\d.]+)(gbps|mbps|kbps|g|m|k)?", text)
+    if not match:
+        return None
+    amount = float(match.group(1))
+    unit = match.group(2) or "mbps"
+    if unit in ("gbps", "g"):
+        return amount * 1000.0
+    if unit in ("mbps", "m"):
+        return amount
+    if unit in ("kbps", "k"):
+        return amount / 1000.0
+    return amount
+
+
 @dataclass
 class RfcSnmpV3Transport:
-    """RFC 3414 USM authPriv client via pysnmp (engine discovery + replay protection)."""
+    """RFC 3414 USM authPriv client via pysnmp (engine discovery + replay protection).
+
+    BUG-FR-036: reuses one SnmpEngine + transport target per instance; GETBULK
+    repetitions and overall wall-clock deadline are bounded.
+    """
 
     host: str
     port: int = SNMP_DEFAULT_PORT
     creds: SnmpV3Credentials = field(default_factory=lambda: SnmpV3Credentials("x", "x" * 8, "x" * 8))
     timeout_seconds: float = 3.0
     retries: int = 1
+    deadline_seconds: float = 15.0
+    max_bulk_repetitions: int = 25
+    max_walk_rows: int = 256
+    _engine: Any = field(default=None, init=False, repr=False)
+    _auth: Any = field(default=None, init=False, repr=False)
+    _target: Any = field(default=None, init=False, repr=False)
+    _deadline_mono: float | None = field(default=None, init=False, repr=False)
+    _loop: Any = field(default=None, init=False, repr=False)
+    _loop_thread: Any = field(default=None, init=False, repr=False)
+    _lock: Any = field(default_factory=threading.RLock, init=False, repr=False)
 
     def _require_endpoint(self) -> None:
         if not self.host or not isinstance(self.port, int) or not (1 <= self.port <= 65535):
             raise TransportError("invalid_snmp_endpoint")
+
+    def _arm_deadline(self) -> None:
+        if self._deadline_mono is None:
+            self._deadline_mono = time.monotonic() + max(0.5, float(self.deadline_seconds))
+
+    def _check_deadline(self) -> None:
+        self._arm_deadline()
+        if self._deadline_mono is not None and time.monotonic() > self._deadline_mono:
+            raise TransportError("snmp_deadline_exceeded")
+
+    def _ensure_loop(self) -> Any:
+        # BUG-FR-036: one dedicated asyncio loop for the life of this transport so
+        # SnmpEngine/dispatcher stay valid across sequential get/next/bulk calls.
+        if self._loop is not None and self._loop.is_running():
+            return self._loop
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, name="snmpv3-usm-loop", daemon=True)
+        thread.start()
+        self._loop = loop
+        self._loop_thread = thread
+        return loop
+
+    def _run_coro(self, coro: Any) -> Any:
+        loop = self._ensure_loop()
+        per_cmd = max(1.0, float(self.timeout_seconds) * (2 + max(0, int(self.retries))))
+        remaining = None
+        if self._deadline_mono is not None:
+            remaining = max(0.1, self._deadline_mono - time.monotonic())
+        wait = per_cmd if remaining is None else min(per_cmd, remaining)
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        try:
+            return fut.result(timeout=wait + 0.5)
+        except TimeoutError as exc:
+            fut.cancel()
+            raise TransportError("snmp_cmd_timeout:session") from exc
+
+    async def _ensure_session(self):
+        from pysnmp.hlapi.v3arch.asyncio import SnmpEngine, UdpTransportTarget
+
+        self._require_endpoint()
+        if self._engine is None:
+            self._engine = SnmpEngine()
+            self._auth = _usm_user(self.creds)
+            self._target = await UdpTransportTarget.create(
+                (self.host, int(self.port)),
+                timeout=max(0.5, float(self.timeout_seconds)),
+                retries=max(0, int(self.retries)),
+            )
+        return self._engine, self._auth, self._target
+
+    def close(self) -> None:
+        with self._lock:
+            engine = self._engine
+            loop = self._loop
+            self._engine = None
+            self._auth = None
+            self._target = None
+            self._deadline_mono = None
+            self._loop = None
+            self._loop_thread = None
+        if engine is not None and loop is not None:
+
+            async def _close_engine():
+                try:
+                    engine.close_dispatcher()
+                except Exception:
+                    pass
+
+            try:
+                fut = asyncio.run_coroutine_threadsafe(_close_engine(), loop)
+                fut.result(timeout=2.0)
+            except Exception:
+                pass
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+
+    def __enter__(self) -> "RfcSnmpV3Transport":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
     async def _cmd(self, kind: str, oids: list[str], *, non_repeaters: int = 0, max_repetitions: int = 20):
         from pysnmp.hlapi.v3arch.asyncio import (
             ContextData,
             ObjectIdentity,
             ObjectType,
-            SnmpEngine,
-            UdpTransportTarget,
             bulk_cmd,
             get_cmd,
             next_cmd,
@@ -223,128 +390,133 @@ class RfcSnmpV3Transport:
 
         if not oids or len(oids) > 64:
             raise TransportError("invalid_oid_batch")
-        self._require_endpoint()
-        engine = SnmpEngine()
+        self._check_deadline()
+        engine, auth, target = await self._ensure_session()
+        # BUG-FR-036: clamp GETBULK repetitions.
+        reps = max(1, min(int(self.max_bulk_repetitions), int(max_repetitions)))
+        var_binds = tuple(ObjectType(ObjectIdentity(oid)) for oid in oids)
+        context = ContextData()
+        # BUG-FR-036: hard asyncio deadline around each PDU (pysnmp bulk can stall).
+        per_cmd_timeout = max(0.5, float(self.timeout_seconds) * (1 + max(0, int(self.retries))))
         try:
-            auth = _usm_user(self.creds)
-            target = await UdpTransportTarget.create(
-                (self.host, int(self.port)),
-                timeout=max(0.5, float(self.timeout_seconds)),
-                retries=max(0, int(self.retries)),
-            )
-            var_binds = tuple(ObjectType(ObjectIdentity(oid)) for oid in oids)
-            context = ContextData()
             if kind == "get":
-                err_ind, err_stat, err_idx, binds = await get_cmd(engine, auth, target, context, *var_binds)
+                err_ind, err_stat, err_idx, binds = await asyncio.wait_for(
+                    get_cmd(engine, auth, target, context, *var_binds),
+                    timeout=per_cmd_timeout,
+                )
             elif kind == "next":
-                err_ind, err_stat, err_idx, binds = await next_cmd(engine, auth, target, context, *var_binds)
+                err_ind, err_stat, err_idx, binds = await asyncio.wait_for(
+                    next_cmd(engine, auth, target, context, *var_binds),
+                    timeout=per_cmd_timeout,
+                )
             elif kind == "bulk":
-                err_ind, err_stat, err_idx, binds = await bulk_cmd(
-                    engine,
-                    auth,
-                    target,
-                    context,
-                    int(non_repeaters),
-                    int(max_repetitions),
-                    *var_binds,
+                err_ind, err_stat, err_idx, binds = await asyncio.wait_for(
+                    bulk_cmd(
+                        engine,
+                        auth,
+                        target,
+                        context,
+                        int(non_repeaters),
+                        reps,
+                        *var_binds,
+                    ),
+                    timeout=per_cmd_timeout,
                 )
             else:
                 raise TransportError(f"unsupported_snmp_cmd:{kind}")
-            if err_ind:
-                raise TransportError(f"snmp_error:{err_ind}")
-            if err_stat:
-                raise TransportError(f"snmp_pdu_error:{err_stat}:index:{err_idx}")
-            values: dict[str, Any] = {}
-            ordered: list[dict[str, Any]] = []
-            for vb in binds or ():
-                oid = ".".join(str(x) for x in vb[0]) if not isinstance(vb[0], str) else str(vb[0])
-                # ObjectIdentity pretty form
-                try:
-                    oid = str(vb[0])
-                    if "::" in oid:
-                        # Keep numeric when possible via getOid
-                        oid = ".".join(str(x) for x in vb[0].getOid()) if hasattr(vb[0], "getOid") else oid
-                except Exception:
-                    oid = str(vb[0])
-                try:
-                    if hasattr(vb[0], "prettyPrint"):
-                        # Prefer dotted OID from ObjectIdentity
-                        from pyasn1.type.univ import ObjectIdentifier
-
-                        oid_t = vb[0] if not hasattr(vb[0], "getOid") else vb[0].getOid()
-                        if hasattr(oid_t, "asTuple"):
-                            oid = ".".join(str(x) for x in oid_t.asTuple())
-                        else:
-                            oid = ".".join(str(x) for x in oid_t)
-                except Exception:
-                    oid = str(vb[0])
-                val = vb[1]
-                if hasattr(val, "prettyPrint"):
-                    rendered = val.prettyPrint()
-                else:
-                    rendered = str(val)
-                values[oid] = rendered
-                ordered.append({"oid": oid, "value": rendered})
-            return {
-                "op": kind,
-                "values": values,
-                "varbinds": ordered,
-                "live_production_evidence": True,
-                "authority": "none",
-                "physical_writes": False,
-                "protocol": "snmpv3_usm_authpriv",
-                "library": "pysnmp",
-            }
-        finally:
-            try:
-                engine.close_dispatcher()
-            except Exception:
-                pass
+        except asyncio.TimeoutError as exc:
+            raise TransportError(f"snmp_cmd_timeout:{kind}") from exc
+        if err_ind:
+            raise TransportError(f"snmp_error:{err_ind}")
+        if err_stat:
+            raise TransportError(f"snmp_pdu_error:{err_stat}:index:{err_idx}")
+        values: dict[str, Any] = {}
+        ordered: list[dict[str, Any]] = []
+        exceptions = 0
+        for vb in binds or ():
+            oid = _oid_to_dotted(vb[0])
+            val = vb[1]
+            exc_name = _is_snmp_exception_value(val)
+            if exc_name:
+                exceptions += 1
+                ordered.append({"oid": oid, "value": None, "exception": exc_name})
+                continue
+            rendered = val.prettyPrint() if hasattr(val, "prettyPrint") else str(val)
+            values[oid] = rendered
+            ordered.append({"oid": oid, "value": rendered, "exception": None})
+        # BUG-FR-039: exception-only responses are not verified live evidence.
+        substantive = bool(values)
+        return {
+            "op": kind,
+            "values": values,
+            "varbinds": ordered,
+            "exceptions": exceptions,
+            "live_production_evidence": substantive,
+            "authority": "none",
+            "physical_writes": False,
+            "protocol": "snmpv3_usm_authpriv",
+            "library": "pysnmp",
+            "session_reused": True,
+            "bulk_max_repetitions": reps if kind == "bulk" else None,
+        }
 
     def get(self, oids: list[str]) -> dict[str, Any]:
-        return _run_async(self._cmd("get", oids))
+        with self._lock:
+            return self._run_coro(self._cmd("get", oids))
 
     def get_next(self, oids: list[str]) -> dict[str, Any]:
-        return _run_async(self._cmd("next", oids))
+        with self._lock:
+            return self._run_coro(self._cmd("next", oids))
 
     def get_bulk(
         self,
         oids: list[str],
         *,
         non_repeaters: int = 0,
-        max_repetitions: int = 20,
+        max_repetitions: int | None = None,
     ) -> dict[str, Any]:
-        return _run_async(
-            self._cmd("bulk", oids, non_repeaters=non_repeaters, max_repetitions=max_repetitions)
-        )
+        reps = self.max_bulk_repetitions if max_repetitions is None else max_repetitions
+        with self._lock:
+            return self._run_coro(
+                self._cmd("bulk", oids, non_repeaters=non_repeaters, max_repetitions=reps)
+            )
 
-    def walk(self, root_oid: str, *, max_rows: int = 256) -> list[dict[str, Any]]:
-        """GETNEXT walk under root_oid (inclusive subtree)."""
+    def walk(self, root_oid: str, *, max_rows: int | None = None) -> list[dict[str, Any]]:
+        """Bounded GETNEXT walk under root_oid (deadline + row cap; BUG-FR-036).
+
+        Uses GETNEXT rather than GETBULK for subtree walks — pysnmp USM GETBULK
+        can stall against some agents; GETBULK remains available via get_bulk()
+        with an asyncio wait_for deadline.
+        """
+        limit = max(1, min(int(self.max_walk_rows), int(max_rows or self.max_walk_rows)))
         rows: list[dict[str, Any]] = []
         current = root_oid
         prefix = root_oid if root_oid.endswith(".") else root_oid + "."
         root_exact = root_oid.rstrip(".")
-        for _ in range(max(1, int(max_rows))):
+        for _ in range(limit):
+            self._check_deadline()
             payload = self.get_next([current])
             binds = payload.get("varbinds") or []
             if not binds:
                 break
-            oid = str(binds[0]["oid"])
-            numeric = oid
-            if not (numeric == root_exact or numeric.startswith(prefix) or numeric.startswith(root_exact + ".")):
-                # Also accept MIB-name forms by checking value presence only when numeric.
-                if not re.match(r"^\d+(\.\d+)*$", numeric):
-                    # Fall through — may be pretty-printed; stop if not under tree by string.
-                    if root_exact not in numeric and not numeric.startswith(root_exact):
-                        break
-                else:
+            bind = binds[0]
+            oid = str(bind["oid"])
+            if bind.get("exception") == "endOfMibView":
+                break
+            if bind.get("exception") in ("NoSuchObject", "NoSuchInstance"):
+                # BUG-FR-039: never treat exception cells as observed values.
+                break
+            if not (oid == root_exact or oid.startswith(prefix) or oid.startswith(root_exact + ".")):
+                if re.match(r"^\d+(\.\d+)*$", oid):
                     break
-            rows.append({"oid": oid, "value": binds[0]["value"]})
+                if root_exact not in oid and not oid.startswith(root_exact):
+                    break
+            rows.append({"oid": oid, "value": bind.get("value")})
             current = oid
         return rows
 
     def collect_if_mib(self) -> dict[str, Any]:
-        """IF-MIB + ifXTable projection — MTU and speed kept distinct (BUG-FR-028)."""
+        """IF-MIB + ifXTable — MTU≠speed; speed only as Mbps (BUG-FR-028/037)."""
         columns = {
             "ifDescr": f"{OID_IF_TABLE}.2",
             "ifMtu": f"{OID_IF_TABLE}.4",
@@ -361,13 +533,9 @@ class RfcSnmpV3Transport:
         }
         by_index: dict[str, dict[str, Any]] = {}
         for field_name, column_oid in columns.items():
-            for row in self.walk(column_oid, max_rows=512):
+            for row in self.walk(column_oid):
                 oid = str(row["oid"])
-                if not oid.startswith(column_oid + "."):
-                    # pretty OID forms — try trailing index
-                    idx = oid.rsplit(".", 1)[-1]
-                else:
-                    idx = oid[len(column_oid) + 1 :]
+                idx = oid[len(column_oid) + 1 :] if oid.startswith(column_oid + ".") else oid.rsplit(".", 1)[-1]
                 if not idx.isdigit():
                     continue
                 entry = by_index.setdefault(idx, {"ifIndex": int(idx), "link_class": "observed"})
@@ -375,17 +543,18 @@ class RfcSnmpV3Transport:
         interfaces = []
         for idx in sorted(by_index, key=lambda x: int(x)):
             row = by_index[idx]
-            # Never alias MTU into speed fields.
-            speed = row.get("ifHighSpeed") or row.get("ifSpeed")
+            speed_mbps = speed_mbps_from_if_mib(
+                if_high_speed=row.get("ifHighSpeed"),
+                if_speed_bps=row.get("ifSpeed"),
+            )
             interfaces.append(
                 {
                     "ifIndex": row["ifIndex"],
                     "name": row.get("ifName") or row.get("ifDescr"),
                     "descr": row.get("ifDescr"),
                     "mtu": row.get("ifMtu"),
-                    "speed": speed,
-                    "speed_bps": row.get("ifSpeed"),
-                    "high_speed_mbps": row.get("ifHighSpeed"),
+                    "speed_mbps": speed_mbps,
+                    "speed_unit": "Mbps",
                     "oper_status": row.get("ifOperStatus"),
                     "in_errors": row.get("ifInErrors"),
                     "out_errors": row.get("ifOutErrors"),
@@ -396,7 +565,7 @@ class RfcSnmpV3Transport:
                     "link_class": "observed",
                 }
             )
-        return {"interfaces": interfaces, "table": "IF-MIB/ifXTable"}
+        return {"interfaces": interfaces, "table": "IF-MIB/ifXTable", "speed_unit": "Mbps"}
 
     def collect_lldp_mib(self) -> dict[str, Any]:
         """LLDP-MIB remote table projection."""
@@ -408,13 +577,10 @@ class RfcSnmpV3Transport:
         }
         by_key: dict[str, dict[str, Any]] = {}
         for field_name, column_oid in columns.items():
-            for row in self.walk(column_oid, max_rows=512):
+            for row in self.walk(column_oid):
                 oid = str(row["oid"])
                 suffix = oid[len(column_oid) + 1 :] if oid.startswith(column_oid + ".") else oid.rsplit(".", 3)[-3:]
-                if isinstance(suffix, list):
-                    key = ".".join(suffix)
-                else:
-                    key = suffix
+                key = ".".join(suffix) if isinstance(suffix, list) else suffix
                 entry = by_key.setdefault(key, {"key": key, "source": "lldp", "link_class": "observed"})
                 entry[field_name] = row["value"]
         neighbors = []
@@ -534,10 +700,9 @@ class MikrotikRestTransport:
             try:
                 tables[optional.rsplit("/", 1)[-1]] = self._request(optional)
             except TransportError as exc:
-                if str(exc).startswith("mikrotik_http:404") or str(exc).startswith("mikrotik_http:400"):
-                    continue
-                # Path enrolled but device lacks feature — skip soft failures only for 404/400.
-                if "mikrotik_http:" in str(exc):
+                # BUG-FR-038: only soft-skip feature-absent 404. Never swallow
+                # auth failures (401/403) or server errors (5xx).
+                if str(exc) == "mikrotik_http:404":
                     continue
                 raise
         return tables

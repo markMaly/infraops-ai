@@ -13,17 +13,31 @@ import logging
 import os
 from typing import Any
 
-from resolver.domain.contracts.jarvis_api import capacity_predictions_payload
-
 _LOG = logging.getLogger("infraops.capacity_predictions")
 
 
+def _capacity_predictions_payload(rows, *, now=None):
+    fn = globals().get("capacity_predictions_payload")
+    if not callable(fn):
+        try:
+            import importlib
+
+            fn = importlib.import_module("resolver.domain.contracts.jarvis_api").capacity_predictions_payload
+        except Exception:
+            return {"forecasts": [], "authority": "none", "invented_data": False}
+    return fn(rows, now=now)
+
+
 def _load_capacity_snapshot():
+    fn = globals().get("capacity_snapshot")
+    if callable(fn):
+        return fn
     try:
-        from resolver.capacity_prediction import capacity_snapshot
-    except ImportError:
+        import importlib
+
+        return importlib.import_module("resolver.capacity_prediction").capacity_snapshot
+    except Exception:
         return None
-    return capacity_snapshot
 
 
 def capacity_predictions_report(
@@ -40,7 +54,7 @@ def capacity_predictions_report(
     if enabled is None:
         enabled = os.environ.get("INFRAOPS_CAPACITY_ENABLED") == "1"
     if not enabled or not database:
-        payload = capacity_predictions_payload([], now=now)
+        payload = _capacity_predictions_payload([], now=now)
         payload["authority"] = "none"
         payload["telemetry_gated"] = True
         payload["enabled"] = False
@@ -49,7 +63,7 @@ def capacity_predictions_report(
         return payload
     snapshot = _load_capacity_snapshot()
     if snapshot is None:
-        payload = capacity_predictions_payload([], now=now)
+        payload = _capacity_predictions_payload([], now=now)
         payload["authority"] = "none"
         payload["telemetry_gated"] = True
         payload["enabled"] = True
@@ -63,7 +77,7 @@ def capacity_predictions_report(
         rows = snapshot(database, now=now) if now is not None else snapshot(database)
     except Exception as exc:  # noqa: BLE001 — typed failure surface
         _LOG.exception("capacity_snapshot_failed")
-        payload = capacity_predictions_payload([], now=now)
+        payload = _capacity_predictions_payload([], now=now)
         payload["authority"] = "none"
         payload["telemetry_gated"] = True
         payload["enabled"] = True
@@ -95,7 +109,7 @@ def capacity_predictions_report(
                 "evidence": row.get("evidence") or row.get("source") or "capacity_forecasts",
             }
         )
-    payload = capacity_predictions_payload(normalized, now=now)
+    payload = _capacity_predictions_payload(normalized, now=now)
     payload["authority"] = "none"
     payload["telemetry_gated"] = True
     payload["enabled"] = True

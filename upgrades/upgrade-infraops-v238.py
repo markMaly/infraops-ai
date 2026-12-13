@@ -197,6 +197,20 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(brief,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'control_plane_brief_unavailable','authority':'none'}))
+        if self.path.split('?',1)[0]=='/capacity-predictions':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                enabled=True
+                try:
+                    if 'resolver_settings' in globals():
+                        enabled=bool((resolver_settings() or {}).get('capacity_predictions_enabled',True))
+                except Exception:
+                    enabled=True
+                report=capacity_predictions_report(DB,enabled=enabled) if 'capacity_predictions_report' in globals() else {'forecasts':[],'authority':'none','invented_data':False}
+                return self.respond(200,json.dumps(report,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[]}))
 '''
 
 V238_INTELLIGENT_POST = '''
@@ -273,6 +287,10 @@ def _intelligent_infrastructure_modules() -> str:
         "hybrid_ai_engine",
         "intelligent_discovery",
         "infrastructure_assistant",
+        # Codex P2: runtime hook + Monitoring forecasts need these in the flatten.
+        "domain/contracts/jarvis_api",
+        "application/use_cases/jarvis_ai_bridge",
+        "application/use_cases/capacity_predictions",
         "application/use_cases/digital_twin_brief",
         "application/use_cases/control_plane_brief",
         "application/use_cases/control_plane_healing",

@@ -817,6 +817,56 @@ def run_hybrid_ai(
     for backend in selection.backends:
         call, provider_kind, provider_obj = callers[backend]
         reservation_id = None
+        probe = health["backends"].get(backend) or {}
+        if probe.get("status") in ("circuit_open", "unauthorized_endpoint"):
+            last_reason = f"{backend}_circuit_open"
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type="CircuitOpen",
+                    reason=last_reason,
+                    now=now,
+                )
+            )
+            continue
+        if call is None or not provider_allows_transport(provider_kind):
+            last_reason = f"{backend}_unavailable"
+            failures.append(
+                record_provider_failure(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    error_type="Unavailable",
+                    reason=last_reason,
+                    now=now,
+                )
+            )
+            continue
+        # Serve cache hits before reserving cloud spend (Codex / budget honesty).
+        cache_key = None
+        if use_cache and database:
+            cache_key = _cache_key(selection.mode, stage, compressed, provider_kind)
+            hit = cache_get(database, cache_key, now=now)
+            if hit is not None:
+                validation = validate_structured_response(hit, stage=stage)
+                if not validation["valid"]:
+                    last_reason = f"cache_invalid:{validation['reason']}"
+                else:
+                    return HybridAiEngineResult(
+                        ok=True,
+                        report=hit,
+                        backend=backend,
+                        provider=provider_kind,
+                        structured=validation.get("artifact"),
+                        cache_hit=True,
+                        reason="cache_hit",
+                        provider_failures=failures,
+                        **base_kwargs,
+                    )
         # Cloud USD budget must not block local-only inference.
         # BUG-FR-014: reserve under IMMEDIATE before the cloud call (not check-then-act).
         if backend == "cloud" and database and not cloud_usage_accounted_externally:
@@ -861,56 +911,6 @@ def run_hybrid_ai(
                 )
             )
             continue
-        probe = health["backends"].get(backend) or {}
-        if probe.get("status") in ("circuit_open", "unauthorized_endpoint"):
-            last_reason = f"{backend}_circuit_open"
-            failures.append(
-                record_provider_failure(
-                    database,
-                    session=session,
-                    backend=backend,
-                    provider=provider_kind,
-                    error_type="CircuitOpen",
-                    reason=last_reason,
-                    now=now,
-                )
-            )
-            continue
-        if call is None or not provider_allows_transport(provider_kind):
-            last_reason = f"{backend}_unavailable"
-            failures.append(
-                record_provider_failure(
-                    database,
-                    session=session,
-                    backend=backend,
-                    provider=provider_kind,
-                    error_type="Unavailable",
-                    reason=last_reason,
-                    now=now,
-                )
-            )
-            continue
-        cache_key = None
-        if use_cache and database:
-            cache_key = _cache_key(selection.mode, stage, compressed, provider_kind)
-            hit = cache_get(database, cache_key, now=now)
-            if hit is not None:
-                validation = validate_structured_response(hit, stage=stage)
-                if not validation["valid"]:
-                    # Treat invalid cached responses as misses.
-                    last_reason = f"cache_invalid:{validation['reason']}"
-                else:
-                    return HybridAiEngineResult(
-                        ok=True,
-                        report=hit,
-                        backend=backend,
-                        provider=provider_kind,
-                        structured=validation.get("artifact"),
-                        cache_hit=True,
-                        reason="cache_hit",
-                        provider_failures=failures,
-                        **base_kwargs,
-                    )
         try:
             report = call(compressed)
         except Exception as exc:  # noqa: BLE001 — typed diagnostic, then next backend
