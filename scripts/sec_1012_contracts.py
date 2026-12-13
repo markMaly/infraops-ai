@@ -107,7 +107,9 @@ def check_security_workflow() -> list[str]:
         ("zap_authenticated_dast.py", "ci_missing_zap_authenticated_dast_script"),
         ("m610_source_security.py", "ci_missing_source_security"),
         ("sec_1012_contracts.py", "ci_missing_contracts"),
-        ("pip-audit==2.10.1", "ci_missing_pip_audit_version_pin"),
+        ("requirements-audit-tools.lock.txt", "ci_missing_audit_tools_lock"),
+        ("requirements-build-tools.lock.txt", "ci_missing_build_tools_lock"),
+        ("install_trivy_pinned.py", "ci_missing_trivy_pinned_installer"),
         ("version: v0.77.0", "ci_missing_trivy_version_pin"),
         ("security_scan_repro.py", "ci_missing_scan_repro_metadata"),
     ):
@@ -145,11 +147,16 @@ def check_security_workflow() -> list[str]:
         errors.append("ci_semgrep_missing_digest_pin")
     if "curlimages/curl:8.10.1@sha256:" not in text:
         errors.append("ci_curl_missing_digest_pin")
+    # AUD-R3-06: never execute mutable remote Trivy install.sh from main.
+    if re.search(r"aquasecurity/trivy/.*/contrib/install\.sh", text):
+        errors.append("ci_mutable_trivy_install_script_forbidden")
+    if "pip install --upgrade pip" in text and "requirements-build-tools.lock.txt" not in text:
+        errors.append("ci_floating_pip_upgrade_forbidden")
     return errors
 
 
 def check_continuous_scan_workflow() -> list[str]:
-    """AUD-R2-05: daily continuous scan must exist and never auto-merge/deploy."""
+    """AUD-R2-05 + AUD-R3-08: daily continuous scan; never auto-merge/deploy."""
     path = ROOT / ".github/workflows/continuous-security-scan.yml"
     errors = []
     if not path.is_file():
@@ -170,6 +177,60 @@ def check_continuous_scan_workflow() -> list[str]:
         errors.append("continuous_scan_automerge_forbidden")
     if re.search(r"(?i)automerge:\s*true", text):
         errors.append("continuous_scan_automerge_true_forbidden")
+    # AUD-R3-08 groundwork.
+    if "production-digest-scan:" not in text:
+        errors.append("continuous_scan_missing_production_digest_job")
+    if "aggregate-security-findings:" not in text:
+        errors.append("continuous_scan_missing_aggregate_job")
+    if "continuous_security_aggregate.py" not in text:
+        errors.append("continuous_scan_missing_aggregate_script")
+    if "jarvis-daily-briefing-security.json" not in text:
+        errors.append("continuous_scan_missing_jarvis_briefing_feed")
+    if "install_trivy_pinned.py" not in text:
+        errors.append("continuous_scan_missing_trivy_pinned_installer")
+    if re.search(r"aquasecurity/trivy/.*/contrib/install\.sh", text):
+        errors.append("continuous_scan_mutable_trivy_install_forbidden")
+    # Prefer SHA-pinned actions.
+    unpinned = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:-\s*)?uses:\s*([^\s#]+)", line)
+        if not m:
+            continue
+        ref = m.group(1)
+        if ref.startswith(("./", "docker://")):
+            continue
+        if not re.search(r"@[0-9a-f]{40}$", ref):
+            unpinned.append(ref.split("@")[0])
+    if unpinned:
+        errors.append("continuous_scan_actions_not_sha_pinned:" + ",".join(sorted(set(unpinned))))
+    return errors
+
+
+def check_managed_production_dockerfile_digest() -> list[str]:
+    """AUD-R3-06: production MANAGED_DOCKERFILE must pin base by digest."""
+    text = _read("scripts/runtime_dependencies.py")
+    errors = []
+    if "PYTHON_SLIM_DIGEST" not in text or "PYTHON_SLIM_IMAGE" not in text:
+        errors.append("managed_dockerfile_missing_base_digest_constant")
+    if "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016" not in text:
+        errors.append("managed_dockerfile_base_digest_mismatch_vs_pins")
+    if "pip==26.2.0" not in text or "setuptools==84.1.0" not in text or "wheel==0.45.1" not in text:
+        errors.append("managed_dockerfile_missing_exact_build_tool_pins")
+    if "pip>=" in text and "MANAGED_DOCKERFILE =" in text:
+        # Range pins may remain only in historical allowlist constant.
+        managed_start = text.find("MANAGED_DOCKERFILE =")
+        pre = text.find("_MANAGED_DOCKERFILE_PRE_R306")
+        managed_body = text[managed_start:pre if pre > managed_start else managed_start + 800]
+        if "pip>=" in managed_body or "setuptools>=" in managed_body:
+            errors.append("managed_dockerfile_floating_build_tool_range")
+    for rel in (
+        "requirements-build-tools.lock.txt",
+        "requirements-audit-tools.lock.txt",
+        "scripts/install_trivy_pinned.py",
+        "scripts/continuous_security_aggregate.py",
+    ):
+        if not (ROOT / rel).is_file():
+            errors.append(f"missing_supply_chain_artifact:{rel}")
     return errors
 
 
@@ -187,10 +248,18 @@ def check_scanner_pins_file() -> list[str]:
         errors.append("pins_policy:auto_merge_must_be_false")
     if policy.get("auto_deploy_on_scan") is not False:
         errors.append("pins_policy:auto_deploy_must_be_false")
+    if policy.get("mutable_remote_install_scripts_forbidden") is not True:
+        errors.append("pins_policy:mutable_remote_install_scripts_must_be_forbidden")
     scanners = data.get("scanners") or {}
     for key in ("pip-audit", "cyclonedx-bom", "trivy", "semgrep", "zap"):
         if key not in scanners:
             errors.append(f"pins_missing_scanner:{key}")
+    trivy = scanners.get("trivy") or {}
+    artifact = trivy.get("linux_amd64_tar") or {}
+    if not str(artifact.get("sha256") or "") or len(str(artifact.get("sha256"))) != 64:
+        errors.append("pins_trivy_missing_artifact_sha256")
+    if "contrib/install.sh" in str(artifact.get("url") or ""):
+        errors.append("pins_trivy_mutable_install_url")
     zap_image = str((scanners.get("zap") or {}).get("image") or "")
     if ":stable" in zap_image or ":weekly" in zap_image or ":latest" in zap_image:
         errors.append("pins_zap_mutable_tag_forbidden")
@@ -203,6 +272,13 @@ def check_scanner_pins_file() -> list[str]:
         ref = str((row or {}).get("ref") or "")
         if "@sha256:" not in ref:
             errors.append(f"pins_image_missing_digest:{name}")
+    build_tools = data.get("build_tools") or {}
+    for tool in ("pip", "setuptools", "wheel"):
+        row = build_tools.get(tool) or {}
+        if not row.get("version") or not row.get("sha256"):
+            errors.append(f"pins_missing_build_tool:{tool}")
+    if not data.get("update_procedure"):
+        errors.append("pins_missing_deliberate_update_procedure")
     return errors
 
 
@@ -247,6 +323,7 @@ def review() -> dict:
         check_staging_compose,
         check_security_workflow,
         check_continuous_scan_workflow,
+        check_managed_production_dockerfile_digest,
         check_scanner_pins_file,
         check_secret_examples,
     ):

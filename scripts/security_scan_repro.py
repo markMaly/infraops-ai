@@ -80,10 +80,20 @@ def assert_pins_policy(pins: dict) -> list[str]:
         errors.append("policy_auto_merge_must_be_false")
     if policy.get("auto_deploy_on_scan") is not False:
         errors.append("policy_auto_deploy_must_be_false")
+    if policy.get("mutable_remote_install_scripts_forbidden") is not True:
+        errors.append("policy_mutable_remote_install_scripts_must_be_forbidden")
     scanners = pins.get("scanners") or {}
     for key in ("pip-audit", "cyclonedx-bom", "trivy", "semgrep", "zap"):
         if key not in scanners:
             errors.append(f"missing_scanner_pin:{key}")
+    trivy = scanners.get("trivy") or {}
+    artifact = trivy.get("linux_amd64_tar") or {}
+    sha = str(artifact.get("sha256") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        errors.append("trivy_artifact_sha256_missing")
+    url = str(artifact.get("url") or "")
+    if "contrib/install.sh" in url or "/main/" in url:
+        errors.append("trivy_mutable_install_url_forbidden")
     zap = scanners.get("zap") or {}
     image = str(zap.get("image") or "")
     if ":stable" in image or ":weekly" in image or ":latest" in image:
@@ -99,6 +109,13 @@ def assert_pins_policy(pins: dict) -> list[str]:
         ref = str((row or {}).get("ref") or "")
         if "@sha256:" not in ref or not SHA256_RE.search(ref):
             errors.append(f"image_missing_digest:{name}")
+    build_tools = pins.get("build_tools") or {}
+    for tool in ("pip", "setuptools", "wheel"):
+        row = build_tools.get(tool) or {}
+        if not row.get("version") or not re.fullmatch(r"[0-9a-f]{64}", str(row.get("sha256") or "")):
+            errors.append(f"build_tool_pin_incomplete:{tool}")
+    if not pins.get("update_procedure"):
+        errors.append("missing_deliberate_update_procedure")
     return errors
 
 

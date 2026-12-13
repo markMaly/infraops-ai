@@ -77,12 +77,15 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertRegex(text, r"actions/checkout@[0-9a-f]{40}")
         self.assertRegex(text, r"gitleaks/gitleaks-action@[0-9a-f]{40}")
         self.assertRegex(text, r"aquasecurity/trivy-action@[0-9a-f]{40}")
-        # AUD-R2-06 digest / version pins
-        self.assertIn("pip-audit==2.10.1", text)
+        # AUD-R2-06 / AUD-R3-06 digest / version / integrity pins
+        self.assertIn("requirements-audit-tools.lock.txt", text)
+        self.assertIn("requirements-build-tools.lock.txt", text)
+        self.assertIn("install_trivy_pinned.py", text)
         self.assertIn("version: v0.77.0", text)
         self.assertIn("semgrep/semgrep:1.110.0@sha256:", text)
         self.assertIn("zaproxy/zaproxy:2.16.1@sha256:", text)
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
+        self.assertNotRegex(text, r"aquasecurity/trivy/.*/contrib/install\.sh")
         # AUD-R2-02 must not collide with SEC-12 requirements SBOM path.
         self.assertIn("docs/aud-r2-02-production-image-sbom.json", text)
         # Library gate must use --flag=value so "false" is not a second image target.
@@ -119,14 +122,31 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertIn('"auto_merge": False', text)
         self.assertIn("Never auto-merge", text)
         self.assertNotRegex(text, r"(?i)automerge:\s*true")
+        # AUD-R3-08 groundwork: production digest lane + aggregate + briefing feed.
+        self.assertIn("production-digest-scan:", text)
+        self.assertIn("aggregate-security-findings:", text)
+        self.assertIn("continuous_security_aggregate.py", text)
+        self.assertIn("jarvis-daily-briefing-security.json", text)
+        self.assertIn("install_trivy_pinned.py", text)
+        self.assertNotRegex(text, r"aquasecurity/trivy/.*/contrib/install\.sh")
 
     def test_scanner_pins_manifest(self):
         pins = (ROOT / "deploy" / "security-scanner-pins.json").read_text(encoding="utf-8")
         self.assertIn('"auto_merge_dependency_updates": false', pins)
         self.assertIn('"auto_deploy_on_scan": false', pins)
+        self.assertIn('"mutable_remote_install_scripts_forbidden": true', pins)
         self.assertIn("sha256:", pins)
+        self.assertIn("linux_amd64_tar", pins)
+        self.assertIn("update_procedure", pins)
+        self.assertIn("build_tools", pins)
         dockerfile = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
         self.assertRegex(dockerfile, r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}\s*$")
+        runtime = (ROOT / "scripts" / "runtime_dependencies.py").read_text(encoding="utf-8")
+        self.assertIn("PYTHON_SLIM_DIGEST", runtime)
+        self.assertIn("pip==26.2.0", runtime)
+        self.assertTrue((ROOT / "requirements-build-tools.lock.txt").is_file())
+        self.assertTrue((ROOT / "requirements-audit-tools.lock.txt").is_file())
+        self.assertIn("--hash=sha256:", (ROOT / "requirements-build-tools.lock.txt").read_text())
 
     def test_f03_jarvis_http_bind_defaults_loopback(self):
         agent_env = (ROOT / "deploy" / "agent.env.example").read_text(encoding="utf-8")

@@ -25,18 +25,43 @@ HOST_PACKAGES = {
 }
 IMPORTS = "from cryptography.fernet import Fernet; import paramiko; import dns.resolver"
 DOCKER = "/usr/bin/docker"
-LEGACY_DOCKERFILE = """FROM python:3.12-slim
+# AUD-R3-06: production base image pinned by digest (see deploy/security-scanner-pins.json).
+# Deliberate bump only: update pins JSON + both Dockerfiles + re-scan + rebind digest.
+PYTHON_SLIM_DIGEST = "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+PYTHON_SLIM_IMAGE = "python:3.12-slim@" + PYTHON_SLIM_DIGEST
+# Exact build tooling (no floating >=). Hashes in requirements-build-tools.lock.txt.
+PIP_BUILD_TOOLS = "'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.45.1'"
+# Historical enrolled hosts may still carry a floating-tag LEGACY Dockerfile until
+# the next authorized prepare_agent rewrite; keep accepting that exact text.
+LEGACY_DOCKERFILE_FLOATING = """FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY app.py /app/app.py
 ENV PYTHONDONTWRITEBYTECODE=1
 CMD ["python", "app.py"]
 """
+LEGACY_DOCKERFILE = LEGACY_DOCKERFILE_FLOATING.replace(
+    "FROM python:3.12-slim",
+    "FROM " + PYTHON_SLIM_IMAGE,
+)
 MANAGED_DOCKERFILE = LEGACY_DOCKERFILE.replace(
     "COPY app.py /app/app.py",
     "COPY requirements.txt /app/requirements.txt\n"
-    # Upgrade base tooling, then strip pip's stale vendored CycloneDX that still
+    # Exact build tooling pins, then strip pip's stale vendored CycloneDX that still
     # declares setuptools==70.3.0 (no package tree under pip/_vendor; Trivy false inventory).
+    "RUN python -m pip install --no-cache-dir --upgrade "
+    + PIP_BUILD_TOOLS + " \\\n"
+    " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
+    " && python -m pip check \\\n"
+    " && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json \\\n"
+    " && sed -i '/^setuptools==/d' "
+    "/usr/local/lib/python3.12/site-packages/pip/_vendor/vendor.txt\n"
+    "COPY app.py /app/app.py",
+)
+# Pre-AUD-R3-06 managed recipe (floating base + range pins) — allowlist only.
+_MANAGED_DOCKERFILE_PRE_R306 = LEGACY_DOCKERFILE_FLOATING.replace(
+    "COPY app.py /app/app.py",
+    "COPY requirements.txt /app/requirements.txt\n"
     "RUN python -m pip install --no-cache-dir --upgrade "
     "'pip>=26.2.0' 'setuptools>=84.1.0' 'wheel' \\\n"
     " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
@@ -163,11 +188,17 @@ def _compose_recipe(config, *, run):
     dockerfile = context / "Dockerfile"
     if dockerfile.is_symlink() or not dockerfile.is_file():
         raise RuntimeDependencyError("compose_dockerfile_missing")
-    if dockerfile.read_text(encoding="utf-8").strip() not in (
-        LEGACY_DOCKERFILE.strip(), MANAGED_DOCKERFILE.strip(),
+    accepted = {
+        LEGACY_DOCKERFILE.strip(),
+        LEGACY_DOCKERFILE_FLOATING.strip(),
+        MANAGED_DOCKERFILE.strip(),
         MANAGED_DOCKERFILE.replace("python -m pip install", "pip install")
         .replace(" && python -m pip check", "").strip(),
-    ):
+        _MANAGED_DOCKERFILE_PRE_R306.strip(),
+        _MANAGED_DOCKERFILE_PRE_R306.replace("python -m pip install", "pip install")
+        .replace(" && python -m pip check", "").strip(),
+    }
+    if dockerfile.read_text(encoding="utf-8").strip() not in accepted:
         raise RuntimeDependencyError("compose_dockerfile_unmanaged")
     name = spec.get("image") or f"{project}-{service}"
     # Local Compose image only. No registry pushes, digest references or arbitrary tags.

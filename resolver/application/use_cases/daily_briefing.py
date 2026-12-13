@@ -287,6 +287,62 @@ def _call_panel(module: str, name: str, *args, **kwargs):
         return None
 
 
+def _load_security_posture(
+    security_posture: dict | None = None,
+    security_posture_path: str | None = None,
+) -> dict[str, Any]:
+    """AUD-R3-08: optional continuous-scan feed for daily briefing (advisory only)."""
+    if isinstance(security_posture, dict):
+        payload = security_posture
+    else:
+        path = security_posture_path
+        if not path:
+            import os
+
+            path = os.environ.get("INFRAOPS_SECURITY_BRIEFING_FEED")
+        payload = None
+        if path:
+            try:
+                from pathlib import Path
+
+                raw = Path(path).read_text(encoding="utf-8")
+                import json
+
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    payload = loaded
+            except Exception:
+                payload = None
+    if not isinstance(payload, dict):
+        return {
+            "feature": "AUD-R3-08",
+            "status": "unavailable",
+            "actionable_count": 0,
+            "auto_merge": False,
+            "auto_deploy": False,
+            "authority": "none",
+            "invented_data": False,
+        }
+    return {
+        "feature": "AUD-R3-08",
+        "status": "present",
+        "headline": payload.get("headline"),
+        "actionable_count": payload.get("actionable_count") or 0,
+        "actionable": payload.get("actionable") or [],
+        "production_image_id": payload.get("production_image_id"),
+        "production_severity_counts": payload.get("production_severity_counts"),
+        "staging_severity_counts": payload.get("staging_severity_counts"),
+        "failed_or_missing_lanes": payload.get("failed_or_missing_lanes") or [],
+        "generated_at": payload.get("generated_at"),
+        "auto_merge": False,
+        "auto_deploy": False,
+        "authority": "none",
+        "invented_data": False,
+        "note": payload.get("note")
+        or "Continuous security feed; never authorizes merge/deploy.",
+    }
+
+
 def _extend_briefing_panels(
     brief: dict[str, Any],
     *,
@@ -294,8 +350,10 @@ def _extend_briefing_panels(
     capacity: dict | None = None,
     twin: dict | None = None,
     recommendations: dict | None = None,
+    security_posture: dict | None = None,
+    security_posture_path: str | None = None,
 ) -> dict[str, Any]:
-    """Attach JI-04/05/09/10 panels onto the existing JI-14 briefing (no new APIs)."""
+    """Attach JI-04/05/09/10 + AUD-R3-08 security panels onto JI-14 briefing."""
     structured = brief.setdefault("structured", {})
     packs = brief.get("evidence_packs") if isinstance(brief.get("evidence_packs"), dict) else None
 
@@ -389,7 +447,12 @@ def _extend_briefing_panels(
             "authority": "none",
         }
 
-    brief["features_extended"] = ["JI-04", "JI-05", "JI-06", "JI-09", "JI-10"]
+    structured["security_posture"] = _load_security_posture(
+        security_posture=security_posture,
+        security_posture_path=security_posture_path,
+    )
+
+    brief["features_extended"] = ["JI-04", "JI-05", "JI-06", "JI-09", "JI-10", "AUD-R3-08"]
     brief["parallel_authorities"] = False
     return brief
 
@@ -410,6 +473,8 @@ def homepage_daily_brief(
     capacity: dict | None = None,
     twin: dict | None = None,
     recommendations: dict | None = None,
+    security_posture: dict | None = None,
+    security_posture_path: str | None = None,
 ) -> dict[str, Any]:
     """JI-14 homepage-facing structured daily briefing (API only; no UI edits)."""
     brief = daily_infrastructure_briefing(
@@ -431,6 +496,8 @@ def homepage_daily_brief(
         capacity=capacity,
         twin=twin,
         recommendations=recommendations,
+        security_posture=security_posture,
+        security_posture_path=security_posture_path,
     )
     brief["consumer"] = "homepage"
     brief["feature"] = "JI-14"

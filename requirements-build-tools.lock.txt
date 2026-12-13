@@ -1,0 +1,10 @@
+# AUD-R3-06: exact Python build tooling pins (production image + CI).
+# Install (integrity verified):
+#   python3 -m pip install --require-hashes -r requirements-build-tools.lock.txt
+# Deliberate bump only with vulnerability review; never floating >= ranges.
+pip==26.2.0 \
+    --hash=sha256:931c303696af6fa3417112103b1cad26890e5a07eccb5b99783700e33f2b8aad
+setuptools==84.1.0 \
+    --hash=sha256:5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9
+wheel==0.45.1 \
+    --hash=sha256:708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248

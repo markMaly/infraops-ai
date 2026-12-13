@@ -178,6 +178,7 @@ def write_bind(
     release: dict,
     nuc_compat: dict,
     promotion: dict,
+    evidence_only: bool = False,
 ) -> Path:
     img = json.loads(
         _run([_docker_bin(), "image", "inspect", image_id, "--format", "{{json .}}"]).stdout
@@ -285,16 +286,21 @@ def write_bind(
             "ci_job": "trivy-production-image",
         },
     }
-    out = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
-    out.write_text(json.dumps(bind, indent=2) + "\n", encoding="utf-8")
-    (evidence_dir / "production-image-digest-bind.json").write_text(
-        json.dumps(bind, indent=2) + "\n", encoding="utf-8"
-    )
+    evidence_bind = evidence_dir / "production-image-digest-bind.json"
+    evidence_bind.write_text(json.dumps(bind, indent=2) + "\n", encoding="utf-8")
     summary = {k: bind[k] for k in bind if k != "trivy"}
     summary["trivy"] = {
         k: bind["trivy"][k] for k in bind["trivy"] if k != "critical_high"
     }
     summary["trivy"]["critical_high_sample"] = bind["trivy"]["critical_high"][:15]
+    (evidence_dir / "production-image-digest-summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    if evidence_only:
+        # AUD-R3-08 continuous scans must not mutate committed docs binds.
+        return evidence_bind
+    out = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+    out.write_text(json.dumps(bind, indent=2) + "\n", encoding="utf-8")
     (ROOT / "docs" / "aud-r2-02-production-image-digest-summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
@@ -325,10 +331,16 @@ def main() -> int:
         default=False,
         help="Fail if OS packages have CRITICAL findings (openssh residual).",
     )
+    parser.add_argument(
+        "--evidence-only",
+        action="store_true",
+        help="AUD-R3-08: write SBOM/bind under evidence-dir only (do not mutate docs/).",
+    )
     args = parser.parse_args()
     evidence = args.evidence_dir
     evidence.mkdir(parents=True, exist_ok=True)
-    (ROOT / "docs").mkdir(parents=True, exist_ok=True)
+    if not args.evidence_only:
+        (ROOT / "docs").mkdir(parents=True, exist_ok=True)
 
     tip = _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).stdout.strip()
     tip_short = tip[:7]
@@ -373,9 +385,13 @@ def main() -> int:
         )
         vuln_txt.write_text(table.stdout + table.stderr, encoding="utf-8")
 
-        sbom_docs = ROOT / "docs" / "aud-r2-02-production-image-sbom.json"
-        trivy_image(image_id, "--format", "cyclonedx", "--output", str(sbom_docs))
-        shutil.copyfile(sbom_docs, evidence / "sbom-production-image.json")
+        if args.evidence_only:
+            sbom_docs = evidence / "sbom-production-image.json"
+            trivy_image(image_id, "--format", "cyclonedx", "--output", str(sbom_docs))
+        else:
+            sbom_docs = ROOT / "docs" / "aud-r2-02-production-image-sbom.json"
+            trivy_image(image_id, "--format", "cyclonedx", "--output", str(sbom_docs))
+            shutil.copyfile(sbom_docs, evidence / "sbom-production-image.json")
 
         smoke = smoke_nonroot(image_id, release["agent_sha256"])
         summary = summarize_vulns(vuln_json)
@@ -391,6 +407,7 @@ def main() -> int:
             release=release,
             nuc_compat=nuc_compat,
             promotion=promotion,
+            evidence_only=args.evidence_only,
         )
 
         lib_med = 0
