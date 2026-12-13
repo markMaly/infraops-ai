@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "stream": "SEC-15",
+  "pr": 19,
+  "note": "Explicit Medium/Low acceptances only. Critical/High must never appear here. No secret values.",
+  "accepted": [
+    {
+      "id": "SEC15-ML-001",
+      "severity": "low",
+      "title": "Auth audit log is tamper-evident (hash chain) not FIPS HSM-backed",
+      "rationale": "Isolated RC uses SHA-256 append-only chain with verify_chain; production HSM/WORM archive is an operator enrollment item outside this PR software gate.",
+      "accepted_by": "sec-13-15-e2e-ci",
+      "accepted_at": "2026-12-13"
+    },
+    {
+      "id": "SEC15-ML-002",
+      "severity": "medium",
+      "title": "Cloudflare Zero Trust live config not mutated by CI",
+      "rationale": "SEC-06 requires docs/manual only unless explicitly approved; SEC-14 scenario 12 proves app-layer Origin/Host/Sec-Fetch-Site fail-closed for direct-origin bypass without live CF changes.",
+      "accepted_by": "sec-13-15-e2e-ci",
+      "accepted_at": "2026-12-13"
+    },
+    {
+      "id": "SEC15-ML-003",
+      "severity": "low",
+      "title": "Single-admin browser auth; multi-role RBAC viewer matrix deferred to SEC-02/03 hardening",
+      "rationale": "SEC-14 scenario 3 proves forged role/cookie and webhook bearer cannot escalate to admin against current deny-by-default admin gate.",
+      "accepted_by": "sec-13-15-e2e-ci",
+      "accepted_at": "2026-12-13"
+    }
+  ]
+}

@@ -57,3 +57,29 @@ jobs:
           python-version: '3.12'
       - run: python -B scripts/m610_source_security.py --repo .
       - run: python -B -m unittest discover -s tests -p test_m610_source_security.py -v
+  sec15-security-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install SEC-13/14 test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: -r requirements-integrations.txt
+      - name: SEC-15 gates (SEC-13 monitoring + SEC-14 E2E + secrets/acceptance)
+        run: |
+          mkdir -p security-evidence
+          git rev-parse HEAD > security-evidence/sec15-tip.txt
+          python3 -B scripts/sec15_security_gates.py --json-out security-evidence/sec15-gates.json
+      - name: Upload SEC-15 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sec15-security-gate-evidence
+          path: security-evidence/
+          retention-days: 30

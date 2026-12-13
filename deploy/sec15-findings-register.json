@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "stream": "SEC-15",
+  "pr": 19,
+  "note": "Living Crit/High/Medium/Low register for CI gates. No secret values. Crit/High must be resolved (status=resolved|fixed|closed) — never accepted via medium/low register.",
+  "findings": [
+    {
+      "id": "SEC15-ML-001",
+      "severity": "low",
+      "title": "Auth audit log is tamper-evident (hash chain) not FIPS HSM-backed",
+      "status": "accepted",
+      "stream": "SEC-13"
+    },
+    {
+      "id": "SEC15-ML-002",
+      "severity": "medium",
+      "title": "Cloudflare Zero Trust live config not mutated by CI",
+      "status": "accepted",
+      "stream": "SEC-14"
+    },
+    {
+      "id": "SEC15-ML-003",
+      "severity": "low",
+      "title": "Single-admin browser auth; multi-role RBAC viewer matrix deferred to SEC-02/03 hardening",
+      "status": "accepted",
+      "stream": "SEC-14"
+    }
+  ]
+}
