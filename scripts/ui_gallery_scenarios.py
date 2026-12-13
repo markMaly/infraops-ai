@@ -16,8 +16,18 @@ POPULATED_VIEWPORTS = {
     "desktop1440": {"width": 1440, "height": 900, "is_mobile": False, "has_touch": False},
 }
 
-# Pages that matter for locked PIC direction + FIX-10 states.
+# UX-FIX-20 operator matrix: iPhone + iPad port/land + 1440 + 1920.
+FIX20_VIEWPORTS = {
+    "iphone": {"width": 390, "height": 844, "is_mobile": True, "has_touch": True},
+    "ipad-portrait": {"width": 768, "height": 1024, "is_mobile": True, "has_touch": True},
+    "ipad-landscape": {"width": 1024, "height": 768, "is_mobile": True, "has_touch": True},
+    "desktop1440": {"width": 1440, "height": 900, "is_mobile": False, "has_touch": False},
+    "desktop1920": {"width": 1920, "height": 1080, "is_mobile": False, "has_touch": False},
+}
+
+# Pages that matter for locked PIC direction + FIX-10/20 states.
 POPULATED_ROUTES = ("home", "incidents", "jarvis", "topology", "infrastructure")
+FIX20_ROUTES = ("home", "incidents", "jarvis", "infrastructure")
 
 # Forbidden when Grafana / evidence is unavailable (must not fake healthy).
 HEALTHY_FALSE_POSITIVES = (
@@ -35,6 +45,9 @@ def _deep(base: dict[str, Any]) -> dict[str, Any]:
 
 def apply_scenario(base_fixtures: dict[str, Any], name: str) -> dict[str, Any]:
     """Return a deep-copied fixture map for a named populated gallery scenario."""
+    # UX-FIX-20 operator aliases → existing populated overlays.
+    aliases = {"critical": "active", "recovering": "remediating"}
+    name = aliases.get(name, name)
     fx = _deep(base_fixtures)
     label = f"SYNTHETIC gallery scenario={name} — not live / not production"
 
@@ -520,4 +533,13 @@ SCENARIO_NAMES = (
     "offline",
     "topology",
     "ai",
+)
+
+# Operator-facing FIX-20 state matrix (aliases resolve in apply_scenario).
+FIX20_SCENARIO_NAMES = (
+    "healthy",
+    "degraded",
+    "critical",
+    "recovering",
+    "verified",
 )

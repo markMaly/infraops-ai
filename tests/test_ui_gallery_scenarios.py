@@ -5,6 +5,8 @@ import copy
 import unittest
 
 from ui_gallery_scenarios import (
+    FIX20_SCENARIO_NAMES,
+    FIX20_VIEWPORTS,
     HEALTHY_FALSE_POSITIVES,
     SCENARIO_NAMES,
     apply_scenario,
@@ -19,6 +21,17 @@ class GalleryScenarioTests(unittest.TestCase):
             self.assertIsInstance(fx, dict)
             self.assertIn("/health", fx)
             self.assertIsNot(fx, FIXTURES)
+
+    def test_fix20_aliases_and_viewports(self):
+        self.assertEqual(
+            set(FIX20_SCENARIO_NAMES),
+            {"healthy", "degraded", "critical", "recovering", "verified"},
+        )
+        for name in FIX20_SCENARIO_NAMES:
+            fx = apply_scenario(FIXTURES, name)
+            self.assertIn("/homepage-incident-brief", fx)
+        for key in ("iphone", "ipad-portrait", "ipad-landscape", "desktop1440", "desktop1920"):
+            self.assertIn(key, FIX20_VIEWPORTS)
 
     def test_grafana_unavailable_not_healthy_zeros(self):
         fx = apply_scenario(FIXTURES, "grafana_unavailable")
