@@ -106,7 +106,7 @@ class GrafanaWebhookGeneratedRuntimeE2E(unittest.TestCase):
         cls.executor_sha256 = hashlib.sha256(cls.executor_src.encode()).hexdigest()
         cls.evidence: dict = {
             "suite": "grafana-webhook-generated-runtime-e2e",
-            "tip_hint": "ce66440+",
+            "tip_hint": "35d4efe",
             "agent_sha256": cls.agent_sha256,
             "executor_sha256": cls.executor_sha256,
             "scenarios": {},
@@ -630,6 +630,48 @@ raise SystemExit(1)
             time.sleep(0.05)
         return None
 
+    def _live_process_status(self, state_path: Path) -> str:
+        """Read hermetic device ActiveState after recovery (not a static claim)."""
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return "unknown"
+        active = str(state.get("ActiveState") or "")
+        if active == "active":
+            return "active"
+        if active in ("inactive", "failed"):
+            return "stopped"
+        return "unknown"
+
+    def _live_dns_health(self, dns_responder, *, domain: str = "test.example", expected: str = "192.168.7.36") -> str:
+        """UDP re-probe IsolatedDnsResponder — live independent evidence (AUD-RC-03)."""
+        try:
+            import dns.message as dns_message
+            import dns.query as dns_query
+            import dns.rdatatype as dns_rdatatype
+        except ImportError:
+            return "unknown"
+        if dns_responder is None or not getattr(dns_responder, "port", None):
+            return "unknown"
+        name = domain if domain.endswith(".") else domain + "."
+        try:
+            req = dns_message.make_query(name, dns_rdatatype.A)
+            resp = dns_query.udp(
+                req, dns_responder.host, port=int(dns_responder.port), timeout=1.5
+            )
+        except Exception:
+            return "unreachable"
+        try:
+            answers = []
+            for rrset in resp.answer:
+                for rr in rrset:
+                    answers.append(rr.to_text())
+            if resp.rcode() == 0 and answers and all(a == expected for a in answers):
+                return "healthy"
+            return "unhealthy"
+        except Exception:
+            return "unknown"
+
     def _wait_phase_beyond_diagnosing(self, db: str, ident: str, timeout: float = 60.0):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -720,8 +762,13 @@ raise SystemExit(1)
                 case_id = case[0]
         return case, case_id
 
-    def _timeline(self, db, ident, t0, timeout=90.0, fingerprint=None):
-        """Collect phase timeline + latency marks until resolved/escalated or timeout."""
+    def _timeline(self, db, ident, t0, timeout=90.0, fingerprint=None, terminals=None):
+        """Collect phase timeline + latency marks until a safe terminal or timeout.
+
+        Default terminals: resolved / escalated. Fail-path callers may also treat
+        awaiting_approval as a safe non-rollback terminal.
+        """
+        terminals = frozenset(terminals or ("resolved", "escalated"))
         marks = {"t0": t0}
         phases = []
         deadline = time.time() + timeout
@@ -764,6 +811,7 @@ raise SystemExit(1)
                 if case[0] not in marks and case[0] in (
                     "diagnosing", "analysis_running", "resolving", "dispatching",
                     "verifying", "verification_review", "resolved", "escalated",
+                    "awaiting_approval",
                 ):
                     marks[case[0]] = now
                 if case[0] == "analysis_running" and "diagnosis" not in marks:
@@ -772,7 +820,7 @@ raise SystemExit(1)
                     marks["execution"] = now
                 if case[0] in ("verifying", "verification_review") and "verification" not in marks:
                     marks["verification"] = now
-                if case[0] in ("resolved", "escalated"):
+                if case[0] in terminals:
                     marks["terminal"] = now
                     break
             time.sleep(0.15)
@@ -823,22 +871,29 @@ raise SystemExit(1)
         self.assertEqual((result["journal"] or {}).get("outcome"), "verified_automatic_repair")
         mutations = int(rt["counter_path"].read_text() or "0")
         self.assertEqual(mutations, 1)
-        # AUD-RC-03: typed verify_recovery_outcome evidence (no invented probes).
+        # AUD-RC-03: typed verify from *live* IsolatedDns + hermetic process observe
+        # (never invent healthy probes in the harness).
         from resolver.application.use_cases.recovery_verification import verify_recovery_outcome
 
+        live_process = self._live_process_status(rt["state_path"])
+        live_dns = self._live_dns_health(rt["dns"])
         typed = verify_recovery_outcome(
             plan_id="INC-S1",
             expected_probes=["dns", "process"],
-            observed_probes={"dns": "healthy", "process": "active"},
+            observed_probes={"dns": live_dns, "process": live_process},
             claim_state=(result["claim"] or {}).get("state"),
             journal_outcome=(result["journal"] or {}).get("outcome"),
             independent_verified=(result["journal"] or {}).get("independent_verified"),
-            process_status="active",
-            dns_health="healthy",
+            process_status=live_process,
+            dns_health=live_dns,
         )
+        self.assertEqual(live_process, "active", {"live_process": live_process, "state": rt["state_path"].read_text()})
+        self.assertEqual(live_dns, "healthy", {"live_dns": live_dns, "dns_port": rt["dns"].port})
         self.assertTrue(typed["verified"], typed)
         self.assertEqual(typed["evidence"]["contract"], "verify_recovery_outcome_v1")
         self.assertFalse(typed["invented_data"])
+        self.assertEqual(typed["evidence"]["observed_probes"]["dns"], live_dns)
+        self.assertEqual(typed["evidence"]["observed_probes"]["process"], live_process)
         # UI + briefing surfaces + admission rejection field present
         st, center = self._get_admin(rt["port"], "/incident-center")
         self.assertEqual(st, 200)
@@ -860,21 +915,18 @@ raise SystemExit(1)
             latencies=result["latencies_ms"],
             journal_outcome=(result["journal"] or {}).get("outcome"),
             typed_verified=typed.get("verified"),
+            live_process=live_process,
+            live_dns=live_dns,
             briefing_ok=isinstance(brief, dict) and not brief.get("invented_data", True) if "error" not in (brief or {}) else False,
             mutations=mutations,
             isolated_dns_port=rt["dns"].port,
         )
 
     def test_02_fail_no_unsafe_rollback(self):
-        """Start-only technitium has no rollback adapter — fail must escalate, not fake rollback."""
+        """Write fails after stopped observe → safe terminal; no fake rollback / verified claim."""
         from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
-        rt = self._start_runtime(with_jira=False)
-        # Break SSH apply path after observe by pointing to a failing ssh bin mid-flight is hard;
-        # instead enroll mismatched unit so identity/exec fails closed after observe stopped.
-        # Safer fail: Emergency Stop after ingest but before dispatch — covered in test_06.
-        # Here: unsupported verify after mutation — use device that observe says stopped but
-        # executor write fails: replace fake-ssh with always-fail writer after first status.
+        # Observe path must stay intact (show/uptime); only device-write fails closed.
         fail_ssh = self.base / "fail-ssh"
         fail_ssh.write_text(
             """#!/usr/bin/env python3
@@ -890,17 +942,16 @@ if "systemctl show" in command:
         state["ActiveState"], state.get("SubState",""), state["InvocationID"]))
     raise SystemExit(0)
 if "infraops-device-write" in command:
+    # Refuse mutation — start-only Technitium has empty PRODUCTION_ROLLBACK_ADAPTERS.
     raise SystemExit(1)
+if command.startswith("uptime") or "df -Pk" in command:
+    print("up")
+    raise SystemExit(0)
 raise SystemExit(1)
 """,
             encoding="utf-8",
         )
         os.chmod(fail_ssh, 0o700)
-        # Restart executor env is already running — instead fire and expect escalate when write fails.
-        # Patch common_env for a fresh runtime:
-        self._stop_all()
-        self.procs.clear()
-        # Rebuild with fail ssh by monkeypatching _write_fake_ssh
         original = self._write_fake_ssh
         def _fail_write(path, state_path, counter_path, *, dns_path=None, dns_control_path=None, expected_address="192.168.7.36"):
             path.write_text(fail_ssh.read_text(encoding="utf-8"), encoding="utf-8")
@@ -918,32 +969,124 @@ raise SystemExit(1)
             self._write_fake_ssh = original
         t0, status, _ = self._fire(rt["port"], ident="INC-S2", fingerprint="fp-s2")
         self.assertEqual(status, 202)
-        result = self._timeline(rt["agent_db"], "INC-S2", t0, timeout=90)
-        # Must not claim verified repair; escalate or remain without independent_verified success
+        result = self._timeline(
+            rt["agent_db"],
+            "INC-S2",
+            t0,
+            timeout=90,
+            terminals=("escalated", "awaiting_approval", "quarantined"),
+        )
         journal = result["journal"] or {}
         self.assertNotEqual(journal.get("outcome"), "verified_automatic_repair")
         phase = (result["case"] or {}).get("phase")
-        self.assertIn(phase, ("escalated", "resolving", "verifying", "dispatching", "awaiting_approval"), result)
-        self._mark("02_fail_no_unsafe_rollback", phase=phase, journal=journal.get("outcome"), production_rollback={})
+        # Safe terminal only — must not linger indefinitely in resolving.
+        # quarantined = fail-closed ambiguous mutation (no rollback / no verified claim).
+        self.assertIn(phase, ("escalated", "awaiting_approval", "quarantined"), result)
+        mutations = int(rt["counter_path"].read_text() or "0")
+        self.assertEqual(mutations, 0, "failed write must not count a successful mutation")
+        self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
+        self._mark(
+            "02_fail_no_unsafe_rollback",
+            phase=phase,
+            journal=journal.get("outcome"),
+            mutations=mutations,
+            production_rollback={},
+            detail=((result["case"] or {}).get("detail") or "")[:240],
+        )
 
     def test_03_restart_mid_recovery(self):
-        rt = self._start_runtime(with_jira=False)
+        """Interrupt at dispatching → startup reconciliation must escalate (deterministic)."""
+        # Hold device-write so dispatching persists long enough to kill mid-stage.
+        latch = self.base / "dispatch-hold.latch"
+        latch.write_text("hold", encoding="utf-8")
+        original = self._write_fake_ssh
+
+        def _slow_write(path, state_path, counter_path, *, dns_path=None, dns_control_path=None, expected_address="192.168.7.36"):
+            path.write_text(
+                f"""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if "--" in args:
+    args = args[args.index("--") + 1 :]
+command = args[1] if len(args) > 1 else (args[0] if args else "")
+state_path = Path(os.environ["INFRAOPS_HERMETIC_DEVICE_STATE"])
+counter_path = Path(os.environ["INFRAOPS_HERMETIC_MUTATION_COUNTER"])
+control = os.environ.get("INFRAOPS_HERMETIC_DNS_CONTROL")
+latch = Path({str(latch)!r})
+state = json.loads(state_path.read_text())
+if "systemctl show" in command:
+    print(
+        "LoadState=loaded\\n"
+        f"ActiveState={{state['ActiveState']}}\\n"
+        f"SubState={{state.get('SubState', '')}}\\n"
+        f"InvocationID={{state['InvocationID']}}"
+    )
+    raise SystemExit(0)
+if "infraops-device-write" in command:
+    # Stay in dispatching until the harness removes the latch (or timeout).
+    deadline = time.time() + 60
+    while latch.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    state["ActiveState"] = "active"
+    state["SubState"] = "running"
+    state["InvocationID"] = "inv-after"
+    state_path.write_text(json.dumps(state))
+    counter_path.write_text(str(int(counter_path.read_text() or "0") + 1))
+    if control:
+        Path(control).write_text("restore", encoding="utf-8")
+    print("applied", end="")
+    raise SystemExit(0)
+if command.startswith("uptime") or "df -Pk" in command:
+    print("up")
+    raise SystemExit(0)
+raise SystemExit(1)
+""",
+                encoding="utf-8",
+            )
+            os.chmod(path, 0o700)
+            state_path.write_text(
+                json.dumps(
+                    {"ActiveState": "failed", "SubState": "failed", "InvocationID": "inv-before"}
+                ),
+                encoding="utf-8",
+            )
+            counter_path.write_text("0", encoding="utf-8")
+            if dns_control_path is not None:
+                dns_control_path.write_text("failed", encoding="utf-8")
+            if dns_path is not None:
+                dns_path.write_text(json.dumps({"error": "TimeoutError"}), encoding="utf-8")
+
+        self._write_fake_ssh = _slow_write
+        try:
+            rt = self._start_runtime(with_jira=False, slot="restart")
+        finally:
+            self._write_fake_ssh = original
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
-        # Wait until dispatching/resolving then kill app
-        deadline = time.time() + 40
+        # Stabilize: only kill once persisted into dispatching (recon escalates that set).
+        deadline = time.time() + 50
         saw = None
         while time.time() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
                 row = conn.execute("SELECT phase FROM resolver_cases WHERE id='INC-S3'").fetchone()
-            if row and row[0] in ("resolving", "dispatching", "verifying", "analysis_running"):
+            if row and row[0] == "dispatching":
                 saw = row[0]
                 break
-            time.sleep(0.2)
-        self.assertIsNotNone(saw)
+            time.sleep(0.1)
+        self.assertEqual(saw, "dispatching", "did not reach dispatching before interrupt")
         app = rt["app_proc"]
+        exe = rt["exe_proc"]
         self._stop(app)
         self.procs.remove(app)
+        # Stop executor too so the blocked write cannot complete after app death.
+        self._stop(exe)
+        if exe in self.procs:
+            self.procs.remove(exe)
+        try:
+            latch.unlink()
+        except FileNotFoundError:
+            pass
         app_err2 = self.base / "app-restart.stderr"
         with app_err2.open("w", encoding="utf-8") as err:
             app2 = subprocess.Popen(
@@ -954,41 +1097,91 @@ raise SystemExit(1)
             )
         self.procs.append(app2)
         self._wait_line(app2, "startup_reconciliation")
-        # interrupted dispatching should escalate; otherwise continue to terminal
         result = self._timeline(rt["agent_db"], "INC-S3", t0, timeout=75)
         phase = (result["case"] or {}).get("phase")
-        self.assertIn(phase, ("resolved", "escalated"), result)
+        self.assertEqual(phase, "escalated", result)
+        self.assertNotEqual((result["journal"] or {}).get("outcome"), "verified_automatic_repair")
         with sqlite3.connect(rt["agent_db"]) as conn:
             still = conn.execute("SELECT fingerprint FROM resolver_cases WHERE id='INC-S3'").fetchone()
         self.assertEqual(still[0], "fp-s3")
         self._mark("03_restart_mid_recovery", phase=phase, interrupted_at=saw)
 
     def test_04_recurrence_new_generation(self):
+        """First recovery resolves; re-fire bumps generation and completes second recovery."""
         rt = self._start_runtime(with_jira=False)
         t0, _, _ = self._fire(rt["port"], ident="INC-S4", fingerprint="fp-s4")
         result = self._timeline(rt["agent_db"], "INC-S4", t0, timeout=90)
         self.assertEqual(result["case"]["phase"], "resolved", result)
+        first_mutations = int(rt["counter_path"].read_text() or "0")
+        self.assertEqual(first_mutations, 1)
+        # Executor ledger: one start/target/hour + process_verified holds the unit until
+        # application_verified. Isolated E2E advances both so a second generation can
+        # complete (production waits for wall-clock + repair_application_ack).
+        exe_claims = Path(rt["common_env"]["INFRAOPS_EXECUTOR_BASE"]) / "automatic-service.sqlite"
+        self.assertTrue(exe_claims.is_file(), exe_claims)
+        with sqlite3.connect(exe_claims) as conn:
+            conn.execute(
+                "UPDATE auto_service_claims SET created=?",
+                (time.time() - 3700,),
+            )
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_transactions'"
+            ).fetchone():
+                conn.execute(
+                    "UPDATE repair_transactions SET state='application_verified', updated=? "
+                    "WHERE state='process_verified'",
+                    (time.time(),),
+                )
+        # Re-outage DNS + process so second episode can observe stopped again.
+        rt["dns"].fail_service()
+        rt["dns_control"].write_text("failed", encoding="utf-8")
+        rt["state_path"].write_text(
+            json.dumps({"ActiveState": "failed", "SubState": "failed", "InvocationID": "inv-recurrence"}),
+            encoding="utf-8",
+        )
         # Grafana resolve then re-fire
         self._resolve_alert(rt["port"], ident="INC-S4", fingerprint="fp-s4")
         time.sleep(1.0)
         t1, _, _ = self._fire(rt["port"], ident="INC-S4-B", fingerprint="fp-s4")
-        # Same fingerprint correlates; generation should bump on new firing after resolved path
+        # Wait until generation bumps / leaves first resolved so _timeline
+        # does not immediately treat the prior terminal as the second episode.
         deadline = time.time() + 30
-        gen = None
+        gen_ready = None
         while time.time() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
                 row = conn.execute(
-                    "SELECT id,generation,grafana,phase FROM resolver_cases WHERE fingerprint='fp-s4' ORDER BY last_received DESC LIMIT 1"
+                    "SELECT id,generation,grafana,phase FROM resolver_cases "
+                    "WHERE fingerprint='fp-s4' ORDER BY last_received DESC LIMIT 1"
                 ).fetchone()
-            if row:
-                gen = row[1]
-                if row[2] == "firing":
-                    break
-            time.sleep(0.3)
-        self.assertIsNotNone(gen)
-        self.assertGreaterEqual(gen, 1)
-        self._mark("04_recurrence", generation=gen, first_phase=result["case"]["phase"])
-
+            if row and row[1] >= 2 and row[3] not in ("resolved", "escalated", "observing"):
+                gen_ready = row[1]
+                break
+            time.sleep(0.2)
+        self.assertIsNotNone(gen_ready, "second episode did not leave first terminal")
+        second = self._timeline(
+            rt["agent_db"], "INC-S4", t1, timeout=90, fingerprint="fp-s4"
+        )
+        with sqlite3.connect(rt["agent_db"]) as conn:
+            row = conn.execute(
+                "SELECT id,generation,grafana,phase FROM resolver_cases WHERE fingerprint='fp-s4' ORDER BY last_received DESC LIMIT 1"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        gen = row[1]
+        self.assertGreaterEqual(gen, 2, row)
+        self.assertEqual(second["case"]["phase"], "resolved", second)
+        self.assertTrue((second["journal"] or {}).get("independent_verified"), second)
+        self.assertEqual((second["journal"] or {}).get("outcome"), "verified_automatic_repair")
+        second_mutations = int(rt["counter_path"].read_text() or "0")
+        self.assertEqual(second_mutations, 2, "second episode must execute one more recovery mutation")
+        self._mark(
+            "04_recurrence",
+            generation=gen,
+            first_phase=result["case"]["phase"],
+            second_phase=second["case"]["phase"],
+            first_mutations=first_mutations,
+            second_mutations=second_mutations,
+            second_verified=True,
+        )
     def test_05_cloud_ai_down_deterministic(self):
         rt = self._start_runtime(with_jira=False)
         t0, _, _ = self._fire(rt["port"], ident="INC-S5", fingerprint="fp-s5")
