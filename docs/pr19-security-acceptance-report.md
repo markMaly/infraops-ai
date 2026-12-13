@@ -1,7 +1,7 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
-**Status:** SEC-17 consolidator — **current Exact** `sha256:f98a2ed9…` / agent `b838674e…` @ bind `9551a72` (invalidates `9c57eb69…`). Branch tip `6046363` harness-only — **no rebind**. **Tip CI green ≠ Final GO.**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~18:58 CET  
+**Status:** SEC-17 consolidator — **live Exact only** `sha256:f98a2ed9…` / agent `b838674e…`. Source/CI `209aa5c` · content pin `377bf65` · bind `9551a72`. **Superseded:** `9c57eb69` · `b9433d94` · `5347626e` · `0c319f78`. Tip CI **21 success / 0 fail / 1 skipped** (`extended` ≠ pass). **Tip CI ≠ Final GO.**  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~19:24 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Audited evidence tip:** `b43f775ea03209812ea31adb57a0a0e935b9f4ae` (`b43f775`) · **Report tip:** see §1  
@@ -44,7 +44,7 @@
 | Class | Meaning |
 |-------|---------|
 | **Historical** | Prior Debian/OpenSSH image evidence (Crit/High OPEN). Superseded; retained for audit trail only. |
-| **Current exact-image** | Authoritative production-candidate image `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca` @ bind `9551a72` (tip `6046363` harness-only, **no rebind**). Trivy Crit **0** High **0**. Prior `9c57eb69…` **INVALIDATED**. |
+| **Current exact-image** | Live promote `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca` @ bind `9551a72` (content pin `377bf65`; CI tip `209aa5c`). Trivy C/H/M/L **0** as recorded. **Not live:** `9c57eb69` · `b9433d94` · `5347626e` · `0c319f78`. |
 | **Software acceptance** | Code/CI/software gates (F-01…03, Access SSO software, tip CI, local DAST). Necessary, **not** production authorization. |
 | **Operator-only** | Live CF enroll, Medium/Low `operator_approved[]`, RC-05 human visual, merge/NUC/freeze lift. Agents cannot approve. |
 | **Production authorization** | Sole authoritative SECURITY release verdict in the next section. Tip CI green **≠** production ready. |
@@ -60,8 +60,8 @@
 | Field | Value |
 |-------|-------|
 | **Authoritative decision** | **NO-GO** |
-| Decision basis | Evidence matrix below (fail closed). Operator: RC-05 · live CF · 72h. Tip CI @ `6247a75` **not claimed**. |
-| Audited evidence tip | `f3e4c9d` (AUD-R6 Exact). Historical `6247a75`/`b9433d94…` and `b43f775`/`0c319f78…` **superseded**. |
+| Decision basis | Evidence matrix below (fail closed). Operator: RC-05 · live CF · 72h. Tip CI @ `209aa5c`: 21 success · 0 fail · 1 skipped. |
+| Audited evidence tip | Bind `9551a72` / image `f98a2ed9…`. CI tip `209aa5c`. Historical `9c57eb69` · `b9433d94` · `5347626e` · `0c319f78` **superseded**. |
 | Crit/High clear (exact-image Trivy) | **TRUE** — CRITICAL=**0** · HIGH=**0** on `sha256:f98a2ed9…` (`docs/aud-r2-02-production-image-digest.json` @ bind `9551a72`) |
 | Historical Crit/High | **Superseded** — Crit=1 High=52 @ `sha256:c48d94df…` (OpenSSH era); High=47 @ `sha256:8155fd1e…` (Debian B+C) — **not** current |
 | Crit/High waivers | **FORBIDDEN** (agents and operators) — clear is by fix + re-scan, not waiver |
@@ -79,7 +79,7 @@
 
 | Evidence | Result @ tip `b43f775` | Blocks production GO? |
 |----------|------------------------|------------------------|
-| Trivy digest `docs/aud-r2-02-production-image-digest.json` | Present · CRITICAL=**0** · HIGH=**0** · image `sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d` (bind tip `b43f775`; scan source `758a7f7` ⊂) | **no (alone)** — clear necessary, not sufficient |
+| Trivy digest `docs/aud-r2-02-production-image-digest.json` | Present · C/H/M/L=**0** recorded · live image `sha256:f98a2ed9…` (bind `9551a72`; pin `377bf65`). `0c319f78…` **superseded**. | **no (alone)** — clear necessary, not sufficient |
 | Findings register Crit/High | Rows `AUD-R2-02-OS-CRIT-001`, `AUD-R2-02-OS-HIGH-001` status **fixed** (consistent with Trivy 0/0) | no (alone) |
 | Register ↔ Trivy consistency | Both show Crit/High clear on exact image (consistent) | — |
 | Register-alone Crit/High clear | **Insufficient / forbidden** (AUD-R3-05; gate enforces Trivy) | N/A (not claimed) |
@@ -100,7 +100,7 @@
 | Release checksum `--verify` | **FAIL** @ `6db4e18` — pin `2838260`; `agent.env.example` + `upgrade-infraops-v238.py` digest mismatch; rebind in flight | **YES** |
 | Missing / stale / inconsistent evidence | Fail-closed; do not claim clear without machine-readable proof | fail-closed policy active |
 
-**Why NO-GO (still):** Exact-image Trivy now shows CRITICAL=0 and HIGH=0 on `sha256:0c319f78…` @ `b43f775` (Chainguard; not waived). That clears the historical OS Crit/High hold as **current exact-image evidence**, but **does not** authorize production. Remaining blockers: **live Cloudflare Access enrollment Not verified** (operator-only P0), **operator Medium/Low acceptance PENDING**, **RC-05 human visual REOPENED**, **`--verify` FAIL** (stale pin `2838260`) · **R4 remeds code-landed but tip CI after remeds + operator gates still open**, and policy that **tip CI green ≠ production readiness**. No Crit/High waiver path exists (clear is by remediation + re-scan only).
+**Why NO-GO (still):** Exact-image Trivy now shows C/H/M/L=0 on live `sha256:f98a2ed9…` @ bind `9551a72` (`0c319f78…` superseded) (Chainguard; not waived). That clears the historical OS Crit/High hold as **current exact-image evidence**, but **does not** authorize production. Remaining blockers: **live Cloudflare Access enrollment Not verified** (operator-only P0), **operator Medium/Low acceptance PENDING**, **RC-05 human visual REOPENED**, **`--verify` FAIL** (stale pin `2838260`) · **R4 remeds code-landed but tip CI after remeds + operator gates still open**, and policy that **tip CI green ≠ production readiness**. No Crit/High waiver path exists (clear is by remediation + re-scan only).
 
 **This report does not authorize merge, NUC deploy, freeze lift, live Cloudflare/prod mutation, Crit/High waiver, or operator residual-risk acceptance. Tip CI ≠ ready for production.**
 
@@ -112,7 +112,7 @@
 |------|---------|-------|
 | Software F-01 / F-02 / F-03 (SEC-16) | **Closed** @ `93631fc` ⊂ (fail-closed Verified) | Software acceptance |
 | AUD-R2-01 authenticated DAST (local) | Crit/High = 0 @ `7fb6a73` ⊂ | Software acceptance |
-| AUD-R2-02 / R3-01 / R3-04 production image OS | **CLEARED (exact-image)** — Crit **0** High **0** on `sha256:0c319f78…` @ `b43f775` | Current exact-image |
+| AUD-R2-02 / R3-01 / R3-04 production image OS | **CLEARED (exact-image)** — C/H/M/L **0** on live `sha256:f98a2ed9…` @ `9551a72` (`0c319f78…` superseded) | Current exact-image |
 | Historical OS Crit/High | Crit=1 High=52 @ `sha256:c48d94df…`; High=47 @ `sha256:8155fd1e…` | Historical (superseded) |
 | AUD-R2-02 production image **library** (python-pkg) | Cleared — Crit/High/Medium **0** | Current exact-image |
 | AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` ⊂ — 5/5 local OK; NUC **NOT_CLAIMED** | Software acceptance |
@@ -124,7 +124,7 @@
 | Operator Medium/Low residual acceptance | **PENDING** — `operator_approved[]` empty | Operator-only |
 | AUD Round 4 | **CODE/DOCS LANDED** — see consolidation skeleton; tip CI after remeds pending | Software remeds landed |
 | Release checksum `--verify` | **FAIL** @ `6db4e18` — pin `2838260`; exact-artifact rebind in flight | Software / release integrity |
-| Confidence | High that exact-image Crit/High are **0** on `sha256:0c319f78…`; authoritative production decision remains **NO-GO** | Production authorization |
+| Confidence | High that exact-image C/H/M/L are **0** on live `sha256:f98a2ed9…`; authoritative production decision remains **NO-GO** | Production authorization |
 
 ---
 
@@ -135,7 +135,7 @@
 | **Branch tip / report tip** | `26bd67c21a1474a6f1375cc436cf24f66ec869fd` (`26bd67c`) — AUD-R4-07 fold; R4-01…09 code/docs landed (image bind still `b43f775` ⊂) |
 | **Audited image evidence** | Machine-readable `docs/aud-r2-02-production-image-digest.json` · tip_sha `758a7f7` ⊂ · push/bind tip `b43f775` |
 | **SSO software tip** | `fa92c31` ⊂ — `resolver/access_sso.py` + admin/UI/v238 wiring; evidence store `docs/pr19-cloudflare-access-sso.md` |
-| **Authoritative production image** | `sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d` · Crit **0** · High **0** · euid **10001** · Paramiko **5.1.0** · OpenSSH **absent** |
+| **Authoritative production image** | `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca` · Crit **0** · High **0** · Medium **0** · Low **0** (recorded) · euid **10001**. Prior `0c319f78…` **superseded**. |
 | **Not authoritative** | `sha256:50f2d8d5…` (SEC-15 claim Id not reproduced) · historical `sha256:c48d94df…` / `sha256:8155fd1e…` |
 | Prior evidence tips | `8536112` High=47 Debian; `b63b1a9`/`f51080a` Crit=1 High=52; `0a6ba39` AUD-R2-05/06; `fa92c31` Access SSO |
 | Software F-02 fail-closed tip | `93631fc` ⊂ — F-02 Verified (ancestor; **not** production GO) |
@@ -147,7 +147,7 @@
 
 | Artifact | SHA-256 / note |
 |----------|----------------|
-| `docs/aud-r2-02-production-image-digest.json` | `f9565e5f423c0e251b7e6b89b9b19470bf37a9a915e2d2300bc25440a02cc694` — CRITICAL=0 HIGH=0 · image `sha256:0c319f78…` |
+| `docs/aud-r2-02-production-image-digest.json` | Live image `sha256:f98a2ed9…` · C/H/M/L=0 recorded @ bind `9551a72`. Historical file hash for `0c319f78…` era **superseded**. |
 | `deploy/sec15-findings-register.json` | `6215e392804a68db1f07746c89e872d2d6a982168bfc41029b1d58269fdab6b0` — OS Crit/High rows **fixed** |
 | `deploy/sec15-medium-low-acceptances.json` | `2679e45807b678ce2a4171f5d09b4ccb96fbd836f87c65e41ad729664507a63c` — `operator_approved=[]` |
 | `deploy/security-scanner-pins.json` | See tip blob |
@@ -161,7 +161,8 @@ Digests of this report are recorded in §1c after they land on tip.
 
 | Image Id | Tip / bind | Crit | High | Status |
 |----------|------------|------|------|--------|
-| `sha256:0c319f78…` | `b43f775` / scan `758a7f7` | **0** | **0** | **CURRENT authoritative** (Chainguard) |
+| `sha256:f98a2ed9…` | bind `9551a72` / pin `377bf65` / CI `209aa5c` | **0** | **0** | **CURRENT live Exact** |
+| `sha256:0c319f78…` | `b43f775` / scan `758a7f7` | **0** | **0** | **SUPERSEDED** (not live) |
 | `sha256:50f2d8d5…` | SEC-15 claim | claimed 0 | claimed 0 | **Not authoritative** (Id not reproduced) |
 | `sha256:8155fd1e…` | `8536112` | 0 | 47 | Historical / superseded |
 | `sha256:c48d94df…` | `b63b1a9` / `f51080a` | 1 | 52 | Historical / superseded (OpenSSH present) |
@@ -288,7 +289,7 @@ Public paths (DAST-stable): `GET /auth/session` (SSO bootstrap), `POST /auth/log
 | **Offline NUC CLI** | `jarvis_admin_init.py --force --operator` | Break-glass only; audit operator id; rotate MFA |
 | **Grafana webhook** | `POST /grafana-webhook` (+ alias) | Split hooks host; never admin token |
 | **Authorized recovery** | Webhook never authorizes recovery | Freeze/shadow until recovery acceptance elsewhere |
-| **Exact production image** | `sha256:0c319f78…` Crit 0 High 0 | Promote only this Id; never treat tip CI alone as deploy GO |
+| **Exact production image** | `sha256:f98a2ed9…` C/H/M/L 0 recorded | Promote only this Id; never treat tip CI alone as deploy GO |
 
 ---
 
@@ -429,7 +430,7 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; pins §6b |
 | AUD-R2-01 / primary authenticated DAST | Local Crit/High **0**; Access-off session suite **31/31** |
 | AUD-R3-07 Access SSO DAST companion | Hermetic **10/10 PASS** (`bec7c06`/`fa92c31` ⊂) — JWT accept/deny, spoof, webhook, health |
-| AUD-R2-02 / R3-04 production image Trivy | Rebound @ `b43f775` — **OS + library Crit/High = 0** on authoritative `sha256:0c319f78…` |
+| AUD-R2-02 / R3-04 production image Trivy | Live Exact `sha256:f98a2ed9…` — C/H/M/L **0** recorded. `0c319f78…` **superseded**. |
 | AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` ⊂ — 5/5 local; SYNTHETIC/SIMULATED; NUC NOT_CLAIMED |
 | Live CF Access SSO enroll / pen-test | **Not executed** / **Not verified** |
 | Release checksum `--verify` | **FAIL** @ `6db4e18`/`42fc99b` — stale pin `2838260`; `digest_mismatch:deploy/agent.env.example` + `upgrade_digest_mismatch:upgrades/upgrade-infraops-v238.py`; rebind in flight by `bc-8a0889e5…` |
@@ -456,7 +457,7 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | Authoritative production decision | **NO-GO** (AUD-R3-05; matches §Authoritative release decision) |
 | F-01 / F-02 / F-03 | **Closed** (F-02 fail-closed Verified) — not production GO |
 | AUD-R2-01 DAST | Local Crit/High **0** |
-| AUD-R2-02 / R3-04 exact-image OS | **CLEARED** — Crit **0** High **0** on `sha256:0c319f78…` @ `b43f775` |
+| AUD-R2-02 / R3-04 exact-image OS | **CLEARED** — C/H/M/L **0** on live `sha256:f98a2ed9…` (`0c319f78…` superseded) |
 | Historical OS Crit | Superseded — was OPEN openssh CVE @ `sha256:c48d94df…` |
 | AUD-R2-02 library | **Cleared** (python-pkg C/H/M = 0) |
 | AUD-R2-03 runtime | Landed — no Crit/High impact |
@@ -501,7 +502,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 - [x] AUD-R2-06 scanner/image digest pins + continuous daily scan landed (§6b)
 - [x] AUD-R2-01 authenticated DAST landed — local Crit/High **0** noted
 - [x] AUD-R2-03 runtime integration noted @ `1b6bd18` ⊂ (no Crit/High impact)
-- [x] Exact-image Trivy CRITICAL=0 and HIGH=0 on `sha256:0c319f78…` @ `b43f775` (Chainguard; not waived)
+- [x] Exact-image Trivy C/H/M/L=0 on live `sha256:f98a2ed9…` @ bind `9551a72` (recorded; not waived). `0c319f78…` superseded.
 - [x] Findings register reconciled to matching Trivy clear (fixed + digest 0/0)
 - [x] Threat model supersession: CF Access JWT SSO primary IdP; public password recovery cancelled; offline NUC CLI retained
 - [x] Access SSO software @ `fa92c31` ⊂ — JWT verify, enrollment map, secure logout, AUD-R3-07 10/10 (live enroll still **Not verified**)

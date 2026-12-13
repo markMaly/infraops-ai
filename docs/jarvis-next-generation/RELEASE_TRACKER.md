@@ -4,7 +4,9 @@
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
 **AUD-RC-19 consolidator:** Project store `docs/pr19-aud-rc-remediation-report.md` — BUG-FR + AUD-RC + UX-FIX + UX-19 + JI SHA/evidence ledger  
-**Tip (HEAD):** `6046363` (gallery harness only; **no rebind**) · Exact bind `9551a72` — promote `sha256:f98a2ed9…` / agent `b838674e…` (invalidates `9c57eb69…`/`af9308d5…`); **tip CI not claimed** (do not claim 22/22); Final **NO-GO** (RC-05 · live CF · 72h)
+**Identity:** source/CI tip `209aa5c` · content pin `377bf65` · evidence/bind `9551a72` · live Exact image `sha256:f98a2ed9…` / agent `b838674e…` / executor `8017fc96…`. **Superseded (not live):** `9c57eb69` · `b9433d94` · `5347626e` · `0c319f78`.  
+**Tip CI @ `209aa5c`:** **21 success · 0 failed · 1 skipped** (`extended`). Skipped **≠** pass. Do not claim 22/22 success.  
+**Final:** **NO-GO** (RC-05 · live CF · 72h). No merge / NUC / freeze lift.
 **AUD-RC software:** 01…18 landed (hermetic); 19 final gate feed `docs/pr19-final-architecture-aud-rc-gate.md` (store) — architecture **PASS**; production **NO-GO**  
 **Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` must share content tip with `deploy/manifest.json` (`release_artifacts.py --write --update-manifest`)  
@@ -26,7 +28,7 @@ This is the **single in-repository release tracker** consolidating FR-01…FR-15
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** as draft — tip CI must be re-verified on HEAD; RC-05 REOPENED |
+| Draft PR ready for operator review? | **Yes** as draft — tip CI **21 success / 0 fail / 1 skipped** @ `209aa5c`; RC-05 REOPENED; Final **NO-GO** |
 | Production merge ready? | **No** — keep draft; freeze; 72h soak + NUC + operator approval remain |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…027 + 028…) | suites present; FR-011 restored with PIC UX-FIX-11…19 |

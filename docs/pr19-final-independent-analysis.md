@@ -27,7 +27,7 @@
 2. **Live Cloudflare Access enroll** — **Not verified** (SSO software PASS)  
 3. **72h stability** — **Not claimed**  
 4. **Operator approval** — Medium/Low `operator_approved[]` empty; freeze lift / merge authorization PENDING  
-5. **Tip CI same-HEAD green** @ `6046363` — **not claimed** (no 22/22). Exact bind remains `9551a72` (`f98a2ed9…`/`b838674e…`); `6046363` is gallery harness only (Playwright `/health` 503 inside API guard) — **no rebind**
+5. **Tip CI** @ `209aa5c` — **21 success + `extended` skipped, no failures** (gallery + prod-equivalent-accept **PASS**). **Not** Final GO. Exact bind `9551a72` (`f98a2ed9…`/`b838674e…`); `6046363` harness-only — **no rebind**
 
 ---
 
@@ -364,7 +364,7 @@ Always publish FAIL JSON (`status`, tip/checkout SHAs, expected/actual image+age
 | Operator / process | RC-05 · live CF · 72h · tip CI @ `6046363` · freeze lift | **Remain blockers** |
 
 **Defects fixed in AUD-R5 (on tip):** R5-01 flatten/Python pin + Exact rebind; R5-02 JWKS max-stale; R5-03 accept FAIL diagnostics.  
-**This analysis fold:** Exact `f98a2ed9…`/`b838674e…` bind `9551a72`; tip `6046363` harness-only **no rebind**. Invalidates `9c57eb69…`. Final **NO-GO**. Tip CI **not** 22/22.
+**This analysis fold:** source `209aa5c` · pin `377bf65` · bind `9551a72` · live Exact `f98a2ed9…`. Tip CI **21 success / 0 fail / 1 skipped**. Final **NO-GO**. Authoritative: `/cursor/stores/bc-01a2599b-94fa-74a6-b839-530dbc50e7e5/docs/pr19-v238-final-acceptance.md`
 
 ---
 
