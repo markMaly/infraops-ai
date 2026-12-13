@@ -139,32 +139,9 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
         upgrade_text = (ROOT / "upgrades" / "upgrade-infraops-v238.py").read_text(encoding="utf-8")
         for route in _JI_ROUTES:
             self.assertIn(route, upgrade_text)
-        agent = (
-            "class Handler(BaseHTTPRequestHandler):\n"
-            "    def respond(self,status,data,ctype='application/json'):\n"
-            "        self.send_response(status);self.send_header('Content-Type',ctype);"
-            "self.send_header('Cache-Control','no-store');"
-            "self.send_header('X-Content-Type-Options','nosniff');"
-            "self.end_headers();self.wfile.write(data.encode())\n"
-            "    def application_admin_authorized(self):\n"
-            "        import hmac\n"
-            "        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
-            "        supplied=self.headers.get_all('Authorization') or []\n"
-            "        return self.valid() and len(admin)>=32 and len(supplied)==1 and "
-            "hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())\n"
-            "    def do_GET(self):\n"
-            "        public=self.path in ('/health','/health/inventory','/offline.html',"
-            "'/manifest.webmanifest','/sw.js','/ui-icon.svg') or self.path.split('?',1)[0]=='/'\n"
-            "        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))\n"
-            "        pass\n"
-            "    def do_POST(self):\n"
-            "        if not self.application_admin_authorized():\n"
-            "            return self.respond(403,'{\"error\":\"Administrator authorization required\"}')\n"
-            "        if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))\n"
-            "HTML = \"<html>old</html>\"\n"
-            '{"status":"ok","version":"2.37"}\n'
-        )
-        patched = self.upgrade.patch_agent(agent)
+        from tests.helpers.v238_patch_agent_stub import minimal_agent_for_patch
+
+        patched = self.upgrade.patch_agent(minimal_agent_for_patch())
         for route in (
             "/unified-infrastructure-context",
             "/daily-briefing",
