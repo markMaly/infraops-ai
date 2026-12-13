@@ -198,7 +198,10 @@ jobs:
   # the upgrade-chain generated release agent (not tip source/app.py). Distinct from
   # fs/config job above, continuous staging image scan, and docs/sec-12-cyclonedx-sbom.json.
   trivy-production-image:
-    runs-on: ubuntu-latest
+    # AUD-R5-01: keep python-version 3.12.3. actions/python-versions has 3.12.3 for
+    # Ubuntu 22.04/24.04 but not 26.04; ubuntu-latest currently resolves to 26.04 and
+    # fails setup-python before any Trivy scan. Pin runner OS — do not float to "3.12".
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -208,6 +211,12 @@ jobs:
         with:
           # AUD-R5-01: hermetic generate_release_agent_v238 micro (see release_agent_artifact.HERMETIC_CPYTHON_MICRO).
           python-version: '3.12.3'
+      - name: Assert hermetic CPython 3.12.3
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          python -c 'import sys; v=sys.version_info; assert v[:3]==(3,12,3), v'
+          python -V | tee security-evidence/ci-python-version.txt
       - name: Install Trivy (version-pinned release tarball + sha256)
         run: |
           set -euo pipefail
@@ -266,12 +275,23 @@ jobs:
             --format table "$IMAGE_ID"
           python3 -B scripts/security_scan_repro.py --check-pins-only \
             | tee security-evidence/aud-r2-02-pins-check.json || true
+          # Prove this job actually scanned (not setup-only fail / artifact from docs alone).
+          test -s security-evidence/trivy-production-image-vuln.json
+          test -s security-evidence/ci-python-version.txt
+          grep -q 'Python 3.12.3' security-evidence/ci-python-version.txt
+          python3 - <<'PY'
+          import json
+          vuln = json.load(open("security-evidence/trivy-production-image-vuln.json"))
+          assert isinstance(vuln, (dict, list)), type(vuln)
+          print("trivy_production_image_scan_ran", "python", open("security-evidence/ci-python-version.txt").read().strip())
+          PY
       - name: Upload production image security evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aud-r2-02-production-image-evidence
           path: |
+            security-evidence/ci-python-version.txt
             security-evidence/sbom-production-image.json
             security-evidence/trivy-production-image-vuln.json
             security-evidence/trivy-production-image-vuln.txt

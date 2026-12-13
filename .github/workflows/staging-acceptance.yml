@@ -9,7 +9,9 @@ jobs:
   # AUD-R4-08: mandatory acceptance against Chainguard/Wolfi production candidate.
   # Debian staging compose job below stays useful and separate — do not merge them.
   prod-equivalent-accept:
-    runs-on: ubuntu-latest
+    # AUD-R5-01: 3.12.3 unavailable via setup-python on ubuntu-26.04; pin 24.04.
+    # Keep exact micro — do not weaken to floating "3.12".
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -18,6 +20,8 @@ jobs:
           # AUD-R5-01: pin exact micro for hermetic generate_release_agent_v238
           # (floating "3.12" resolved to 3.12.16 and drifted agent SHA via ast.unparse).
           python-version: "3.12.3"
+      - name: Assert hermetic CPython 3.12.3
+        run: python -c 'import sys; v=sys.version_info; assert v[:3]==(3,12,3), v'
       - name: Install Python dependencies
         run: pip install -r requirements-integrations.txt
       - name: Prepare hermetic runtime fixtures
@@ -173,7 +177,8 @@ jobs:
           if-no-files-found: error
 
   staging:
-    runs-on: ubuntu-latest
+    # AUD-R5-01: same runner/OS pin as prod-equivalent-accept for 3.12.3 availability.
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -181,6 +186,8 @@ jobs:
         with:
           # AUD-R5-01: same exact micro as prod-equivalent-accept / release generator.
           python-version: "3.12.3"
+      - name: Assert hermetic CPython 3.12.3
+        run: python -c 'import sys; v=sys.version_info; assert v[:3]==(3,12,3), v'
       - name: Install Python test dependencies
         run: pip install -r requirements-integrations.txt
 
