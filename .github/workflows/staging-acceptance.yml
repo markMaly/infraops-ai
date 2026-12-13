@@ -73,7 +73,9 @@ jobs:
               ready=json.loads(raw)
           except json.JSONDecodeError as exc:
               print("invalid_json", exc); sys.exit(4)
-          if ready.get("ready") is True and ready.get("mock_bypass") is False:
+          # SEC-16 public /ready probe is boolean-only (no mock_bypass key).
+          # Full Bearer detail includes mock_bypass=false. Reject only explicit True.
+          if ready.get("ready") is True and ready.get("mock_bypass") is not True:
               print("ready_ok", ready)
               sys.exit(0)
           print("not_ready", ready)
@@ -144,10 +146,18 @@ jobs:
             | tee /tmp/ready-final.json
           docker compose -f staging/docker-compose.yml exec -T agent \
             python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5).read().decode())"
+          # SEC-05: /v1/* requires Bearer (INFRAOPS_STAGING_TOKEN from agent env).
           docker compose -f staging/docker-compose.yml exec -T agent \
-            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/v1/authority/inventory', timeout=5).read().decode())"
-          docker compose -f staging/docker-compose.yml exec -T agent \
-            python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/v1/workers', timeout=5).read().decode())"
+            python - <<'PY'
+          import os, urllib.request
+          token = os.environ["INFRAOPS_STAGING_TOKEN"]
+          for path in ("/v1/authority/inventory", "/v1/workers"):
+              req = urllib.request.Request(
+                  f"http://127.0.0.1:8090{path}",
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              print(urllib.request.urlopen(req, timeout=5).read().decode())
+          PY
           # Run smoke + scenarios + isolation probe on the isolated compose network.
           set +e
           docker compose -f staging/docker-compose.yml --profile acceptance run --rm acceptance \

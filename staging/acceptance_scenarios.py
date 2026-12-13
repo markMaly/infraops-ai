@@ -24,11 +24,18 @@ if str(ROOT) not in sys.path:
 
 def _http_json(method, url, payload=None, timeout=5):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    # SEC-05: agent /v1 and authenticated detail need Bearer when token is configured.
+    token = os.environ.get("INFRAOPS_STAGING_TOKEN") or os.environ.get("INFRAOPS_INTEGRATION_ADMIN_TOKEN") or ""
+    if isinstance(token, str) and len(token) >= 32 and "/v1/" in url:
+        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         url,
         data=data,
         method=method,
-        headers={"Content-Type": "application/json"} if data else {},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

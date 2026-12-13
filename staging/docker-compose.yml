@@ -92,7 +92,9 @@ services:
   dns1:
     <<: [*security_baseline, *resource_baseline]
     image: coredns/coredns:1.11.3
-    # CoreDNS image runs as non-root by default; keep caps dropped.
+    # CoreDNS listens on :53 — re-add NET_BIND_SERVICE after baseline cap_drop ALL.
+    cap_add:
+      - NET_BIND_SERVICE
     command: ["-conf", "/etc/coredns/Corefile"]
     volumes:
       - ./coredns/Corefile:/etc/coredns/Corefile:ro
@@ -106,6 +108,8 @@ services:
   dns2:
     <<: [*security_baseline, *resource_baseline]
     image: coredns/coredns:1.11.3
+    cap_add:
+      - NET_BIND_SERVICE
     command: ["-conf", "/etc/coredns/Corefile"]
     volumes:
       - ./coredns/Corefile:/etc/coredns/Corefile:ro
@@ -258,6 +262,8 @@ services:
       INFRAOPS_VERIFY_STABILIZE_SECONDS: "0.2"
       # Entrypoint overwrites from geteuid(); keep aligned with USER 10001.
       INFRAOPS_AGENT_DATABASE_UID: "10001"
+      # Hermetic CI/lab Bearer for SEC-05 /v1 (not a production secret).
+      INFRAOPS_STAGING_TOKEN: infraops-staging-ci-hermetic-token-v1
     volumes:
       - staging-agent:/var/lib/infraops
       - staging-run:/run/infraops-executor
@@ -295,6 +301,7 @@ services:
       INFRAOPS_STAGING_AGENT_URL: http://agent:8090
       INFRAOPS_RECOVERY_TARGET_URL: http://10.89.0.21:8092
       INFRAOPS_STAGING_ALLOW_EGRESS: "0"
+      INFRAOPS_STAGING_TOKEN: infraops-staging-ci-hermetic-token-v1
     entrypoint:
       [
         "sh",
