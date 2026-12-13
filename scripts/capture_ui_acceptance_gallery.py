@@ -753,6 +753,16 @@ def _unexpected(findings: dict) -> dict:
             continue
         failed.append(f)
     console = []
+    # Staging-class generated apps + intentional /health 503 probe often yield
+    # Chromium net::* empty/reset console lines without an HTTP status (no failed_requests).
+    _IGNORE_NET_CONSOLE = (
+        "net::ERR_EMPTY_RESPONSE",
+        "net::ERR_CONNECTION_RESET",
+        "net::ERR_CONNECTION_REFUSED",
+        "net::ERR_CONNECTION_CLOSED",
+        "net::ERR_ABORTED",
+        "net::ERR_FAILED",
+    )
     for c in findings.get("console_errors", []):
         text = str(c.get("text", ""))
         # Keep real JS exceptions; drop Chromium network-status console lines for
@@ -760,6 +770,10 @@ def _unexpected(findings: dict) -> dict:
         if text.startswith("Failed to load resource:") and any(
             f"status of {code}" in text for code in ("401", "403", "404", "503")
         ):
+            continue
+        if text.startswith("Failed to load resource:") and any(tok in text for tok in _IGNORE_NET_CONSOLE):
+            continue
+        if any(tok in text for tok in _IGNORE_NET_CONSOLE) and "Failed to load resource" in text:
             continue
         if "SIMULATED degraded" in text:
             continue
