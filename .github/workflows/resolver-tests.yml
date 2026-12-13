@@ -21,9 +21,13 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - run: pip install coverage
-      # BUG-FR-034: Net-SNMP agent for RFC SNMPv3 USM interop (not proprietary profile).
+      # BUG-FR-034 / AUD-R2-03: Net-SNMP agent for RFC SNMPv3 USM interop (mandatory; no silent skip).
       - name: Install Net-SNMP for protocol interop
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+          command -v snmpd
+          command -v snmpget
       # AUD-023: fail if generated Python bytecode is tracked.
       - name: Reject tracked bytecode
         run: |
@@ -37,7 +41,10 @@ jobs:
       # Phase XXXVI: architecture boundaries + production freeze + lifecycle completeness.
       - name: Architecture boundary enforcement
         run: python3 scripts/architecture_boundaries.py
-      - run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+      - name: Unit + integration suite (Net-SNMP required — no silent SNMP skips)
+        env:
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+        run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing
       - if: always()
@@ -132,6 +139,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
+      # AUD-R2-03: Net-SNMP on mandatory generated-runtime jobs (no silent SNMP skips).
+      - name: Install Net-SNMP for protocol interop
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
       - name: Prepare mandatory generated-runtime fixtures
         run: |
           set -euo pipefail
@@ -141,9 +151,12 @@ jobs:
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
           test -r /run/secrets/openai
+          command -v snmpd
+          command -v snmpget
       - name: Run generated app+executor continuous worker recovery
         env:
           INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
           INFRAOPS_GENERATED_RUNTIME_EVIDENCE: '${{ runner.temp }}/generated-runtime-evidence.json'
           PYTHONPATH: 'tests:.'
         run: |
@@ -178,6 +191,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
+      # AUD-R2-03: Net-SNMP on mandatory generated-runtime jobs.
+      - name: Install Net-SNMP for protocol interop
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
       - name: Prepare mandatory webhook E2E fixtures
         run: |
           set -euo pipefail
@@ -187,9 +203,12 @@ jobs:
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
           test -r /run/secrets/openai
+          command -v snmpd
+          command -v snmpget
       - name: Run Grafana webhook generated-runtime E2E (10 scenarios)
         env:
           INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
           UX19_EVIDENCE_DIR: '${{ runner.temp }}/webhook-e2e'
           PYTHONPATH: 'tests:.'
         run: |
@@ -209,6 +228,72 @@ jobs:
         with:
           name: grafana-webhook-e2e-evidence
           path: ${{ runner.temp }}/webhook-e2e/grafana-webhook-e2e-evidence.json
+          if-no-files-found: ignore
+
+  aud-r2-03-generated-agent-runtime:
+    # AUD-R2-03: mandatory generated-agent integration — capacity auth, advisory
+    # bridge lifecycle, SNMPv3, AI cache accounting, production authz boundaries.
+    # Required tests must not SkipTest when Net-SNMP or fixtures are missing.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-integrations.txt
+      - name: Install Net-SNMP for protocol interop
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+      - name: Prepare mandatory AUD-R2-03 fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          sudo chmod 777 /data
+          test -r /run/secrets/openai
+          command -v snmpd
+          command -v snmpget
+      - name: Run AUD-R2-03 generated-agent runtime suite
+        env:
+          INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI: '1'
+          INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+          INFRAOPS_REQUIRE_AUD_R2_03_CI: '1'
+          INFRAOPS_AUD_R2_03_EVIDENCE: '${{ runner.temp }}/aud-r2-03-evidence.json'
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          python -B -m unittest \
+            tests.test_aud_r2_03_generated_agent_runtime \
+            tests.test_aud04_codex_generated_runtime \
+            -v
+          test -s "${INFRAOPS_AUD_R2_03_EVIDENCE}"
+          python -B -c "
+          import json, pathlib
+          ev = json.loads(pathlib.Path('${INFRAOPS_AUD_R2_03_EVIDENCE}').read_text())
+          assert ev.get('reconstructed_http_handler') is False, ev
+          assert ev.get('generated_app_process') is True, ev
+          assert ev.get('live_production_evidence') is False, ev
+          scenarios = ev.get('scenarios') or {}
+          for key in (
+              'capacity_predictions_auth',
+              'production_authz_boundaries',
+              'snmpv3_net_snmp',
+              'ai_cache_accounting',
+              'advisory_bridge_lifecycle',
+          ):
+              assert key in scenarios and scenarios[key].get('result') == 'pass', (key, scenarios)
+          labels = ev.get('evidence_labels') or {}
+          assert labels.get('capacity_telemetry') == 'SYNTHETIC', labels
+          assert labels.get('generated_agent_http') == 'SIMULATED_INFRA', labels
+          assert labels.get('production_nuc') == 'NOT_CLAIMED', labels
+          print('aud-r2-03-ok', len(scenarios), 'scenarios', ev.get('agent_sha256', '')[:12])
+          "
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aud-r2-03-generated-agent-evidence
+          path: ${{ runner.temp }}/aud-r2-03-evidence.json
           if-no-files-found: ignore
 
   sandbox-integration:

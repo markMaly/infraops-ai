@@ -116,7 +116,14 @@ class Aud04CodexGeneratedRuntimeTests(unittest.TestCase):
 
     def test_01_snmpv3_rfc_interop_against_net_snmp(self):
         """Codex P1: production polling must speak RFC SNMPv3, not proprietary ISv3."""
+        # AUD-R2-03: required CI must not silently SkipTest when Net-SNMP is missing.
         if not (shutil.which("snmpd") and shutil.which("snmpget")):
+            if (
+                os.environ.get("INFRAOPS_REQUIRE_NET_SNMP_CI") == "1"
+                or os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1"
+                or os.environ.get("INFRAOPS_REQUIRE_AUD_R2_03_CI") == "1"
+            ):
+                self.fail("AUD-R2-03/AUD-04: Net-SNMP required — must not SkipTest")
             self.skipTest("Net-SNMP required")
         self.assertIn("RfcSnmpV3Transport", self.ns)
         self.assertNotIn('b"ISv3"', self.block)

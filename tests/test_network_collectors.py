@@ -113,12 +113,29 @@ class HermeticInjectHonestyTests(unittest.TestCase):
             )
 
 
-@unittest.skipUnless(shutil.which("snmpd") and shutil.which("snmpget"), "Net-SNMP required")
 class NetSnmpInteropTests(unittest.TestCase):
-    """BUG-FR-034: interop against Net-SNMP snmpd — not a proprietary ISv3 server."""
+    """BUG-FR-034: interop against Net-SNMP snmpd — not a proprietary ISv3 server.
+
+    AUD-R2-03: when INFRAOPS_REQUIRE_NET_SNMP_CI=1 (mandatory CI), missing tools or
+    snmpd startup failures must fail — never SkipTest.
+    """
+
+    @classmethod
+    def _require_net_snmp(cls) -> bool:
+        return (
+            os.environ.get("INFRAOPS_REQUIRE_NET_SNMP_CI") == "1"
+            or os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1"
+            or os.environ.get("INFRAOPS_REQUIRE_AUD_R2_03_CI") == "1"
+        )
 
     @classmethod
     def setUpClass(cls):
+        require = cls._require_net_snmp()
+        if not (shutil.which("snmpd") and shutil.which("snmpget")):
+            msg = "Net-SNMP required (snmpd/snmpget)"
+            if require:
+                raise AssertionError(f"AUD-R2-03: {msg} — must not SkipTest")
+            raise unittest.SkipTest(msg)
         cls._tmp = tempfile.mkdtemp(prefix="infraops-snmpd-")
         persist = Path(cls._tmp) / "persist"
         persist.mkdir()
@@ -159,9 +176,10 @@ class NetSnmpInteropTests(unittest.TestCase):
             text=True,
         )
         if proc.returncode != 0 or not cls.pidfile.is_file():
-            raise unittest.SkipTest(
-                f"snmpd failed: {proc.stderr or proc.stdout or cls.logfile.read_text()[:300]}"
-            )
+            detail = proc.stderr or proc.stdout or cls.logfile.read_text()[:300]
+            if require:
+                raise AssertionError(f"AUD-R2-03: snmpd failed — must not SkipTest: {detail}")
+            raise unittest.SkipTest(f"snmpd failed: {detail}")
         # Wait until agent answers Net-SNMP CLI (independent of pysnmp).
         deadline = time.time() + 5
         while time.time() < deadline:
@@ -192,7 +210,10 @@ class NetSnmpInteropTests(unittest.TestCase):
                 break
             time.sleep(0.1)
         else:
-            raise unittest.SkipTest(f"snmpget never ready: {cls.logfile.read_text()[:500]}")
+            detail = cls.logfile.read_text()[:500]
+            if require:
+                raise AssertionError(f"AUD-R2-03: snmpget never ready — must not SkipTest: {detail}")
+            raise unittest.SkipTest(f"snmpget never ready: {detail}")
 
     @classmethod
     def tearDownClass(cls):
