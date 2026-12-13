@@ -6,7 +6,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "ui"
@@ -288,6 +288,9 @@ FIXTURES = {
     },
 }
 
+# Mutable chat transcripts for hermetic UI acceptance (session_id -> [[role, text], ...]).
+CHAT_HISTORY: dict[str, list[list[str]]] = {"legacy": []}
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # noqa: A003
@@ -301,7 +304,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         if path in ("/", "/index.html"):
             return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/sw.js":
@@ -312,6 +316,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (UI / "icon.svg").read_bytes(), "image/svg+xml")
         if path == "/offline.html":
             return self._send(200, (UI / "offline.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/history":
+            qs = parse_qs(parsed.query or "")
+            session = (qs.get("session") or ["legacy"])[0] or "legacy"
+            rows = CHAT_HISTORY.get(session, [])
+            return self._send(200, json.dumps(rows).encode(), "application/json")
         if path in FIXTURES:
             return self._send(200, json.dumps(FIXTURES[path]).encode(), "application/json")
         return self._send(404, b'{"error":"not_found"}', "application/json")
@@ -330,6 +339,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(body).encode(), "application/json")
         if path == "/auth/logout":
             return self._send(200, json.dumps({"ok": True}).encode(), "application/json")
+        if path == "/chat":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            message = payload.get("message") if isinstance(payload, dict) else None
+            session = "legacy"
+            if isinstance(payload, dict) and isinstance(payload.get("session"), str) and payload["session"].strip():
+                session = payload["session"].strip()
+            if not isinstance(message, str) or not message.strip():
+                return self._send(400, json.dumps({"error": "message_required"}).encode(), "application/json")
+            reply = (
+                "SIMULATED mock reply — no live infrastructure evidence. "
+                "I received your request and can help review enrolled diagnostics when evidence is available."
+            )
+            CHAT_HISTORY.setdefault(session, []).append(["user", message.strip()])
+            CHAT_HISTORY[session].append(["assistant", reply])
+            return self._send(
+                200,
+                json.dumps({"status": "ok", "reply": reply, "session": session}).encode(),
+                "application/json",
+            )
         if path == "/infrastructure-assistant":
             # R7: grounded-answer envelope (not opaque ok) — client body is never Confirmed.
             try:
@@ -356,7 +387,6 @@ class Handler(BaseHTTPRequestHandler):
             }
             return self._send(200, json.dumps(answer).encode(), "application/json")
         if path in FIXTURES or path in {
-            "/chat",
             "/decision",
             "/device-decision",
             "/resolver-local-test",

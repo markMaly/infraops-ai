@@ -124,15 +124,43 @@ html[data-theme=light]{
   --status-healthy:#0f8a5f;--status-critical:#c0392b;--status-warn:#b7791f;
   --status-running:#1a6fb5;--status-unknown:#6b7785;
 }
+/* Light theme: keep accent dark enough for text/links on white (~4.5:1). */
+html[data-theme=light][data-accent=teal]{--accent:#0f766e;--primary:#0f766e}
+html[data-theme=light][data-accent=sky]{--accent:#0369a1;--primary:#0369a1}
+html[data-theme=light][data-accent=amber]{--accent:#b45309;--primary:#b45309}
+html[data-theme=light][data-accent=rose]{--accent:#be123c;--primary:#be123c}
+html[data-theme=light][data-accent=violet]{--accent:#6d28d9;--primary:#6d28d9}
 
 /* —— Shell —— */
 .shell{grid-template-columns:var(--sidebar-w) minmax(0,1fr)}
-.sidebar{width:var(--sidebar-w);padding-top:calc(12px + var(--safe-t))}
-.sidebar.collapsed{width:var(--sidebar-collapsed)}
-.sidebar.collapsed .brand,.sidebar.collapsed footer,.sidebar.collapsed .nav-button{font-size:0;padding:10px}
-.sidebar.collapsed .nav-button{text-align:center}
+.shell:has(.sidebar.collapsed){grid-template-columns:var(--sidebar-collapsed) minmax(0,1fr)}
+.sidebar{width:var(--sidebar-w);padding-top:calc(12px + var(--safe-t));transition:width .15s ease}
+.sidebar.collapsed{width:var(--sidebar-collapsed);padding-left:8px;padding-right:8px}
+.sidebar.collapsed .brand{font-size:0;margin:8px 0 16px;text-align:center}
+.sidebar.collapsed .brand::first-letter{font-size:1.2rem;color:var(--accent);font-weight:800}
+.sidebar.collapsed footer,.sidebar.collapsed .nav-section{display:none}
+.sidebar.collapsed .nav-button{
+  font-size:0;padding:10px 0;text-align:center;min-height:44px;width:100%;
+  position:relative;
+}
+.sidebar.collapsed .nav-button::first-letter{font-size:.85rem;font-weight:700;color:var(--text)}
+.sidebar.collapsed .nav-collapse{width:100%;margin:0 0 10px;font-size:.72rem;padding:8px 4px}
 .nav-collapse{margin:0 10px 12px;width:calc(100% - 20px)}
 .sidebar .nav-section{margin:14px 10px 6px;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.ds-metric-card .metric{overflow-wrap:anywhere;word-break:break-word;max-width:100%}
+.menu-scrim{
+  display:none;position:fixed;inset:0;z-index:34;
+  background:color-mix(in oklab,#000 45%,transparent);
+}
+body[data-menu=open] .menu-scrim{display:block}
+body[data-menu=open] .sidebar{z-index:36}
+body[data-menu=open] .nav-collapse{display:none}
+body[data-menu=open] .menu-toggle{
+  position:fixed;top:calc(10px + var(--safe-t));left:calc(min(300px,86vw) + 10px);
+  z-index:37;box-shadow:var(--shadow-md);
+}
+.search-results{min-width:min(100%,320px);max-height:min(60vh,420px);overflow:auto}
+.topbar .search-wrap{flex:1 1 220px}
 .nav-badge{margin-left:8px;min-width:1.25rem;height:1.25rem;border-radius:999px;background:var(--status-critical);color:#fff;font-size:.7rem;display:inline-grid;place-items:center;padding:0 5px}
 .topbar{min-height:var(--topbar-h);height:auto;gap:10px;align-items:center;padding:10px 16px}
 .breadcrumb{font-size:.85rem;color:var(--muted);white-space:nowrap}
@@ -237,8 +265,16 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
 }
 @media(max-width:900px){
   .shell{grid-template-columns:1fr}
+  .shell:has(.sidebar.collapsed){grid-template-columns:1fr}
   .breadcrumb{display:none}
   .bottom-nav.scrollable{display:grid}
+  .topbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .topbar .search-wrap{
+    order:20;flex:1 1 100%;width:100%;max-width:none;min-width:0;
+  }
+  .topbar .search-results{
+    left:0;right:0;width:100%;min-width:0;max-width:none;
+  }
 }
 @media(max-width:768px){
   .table-wrap,.ds-table-wrap{overflow:auto;max-width:100%}
@@ -251,6 +287,7 @@ button.primary,button.danger,button.ds-btn{min-height:var(--size-control);paddin
   .login-card{padding:20px}
   .widget-grid{gap:10px}
   button.primary,button.danger,button{min-height:40px}
+  .topbar .search-wrap{min-width:0;max-width:none;width:100%}
 }
 
 /* —— Overview briefing (FR-02) —— */
@@ -533,14 +570,14 @@ function badge(value){return el('span',String(value||'unknown').replaceAll('_','
 function empty(root,text){root.append(el('p',text,'empty'));}
 function validSession(value){return typeof value==='string'&&(value==='legacy'||/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value));}
 function head(root,title,description){const n=el('header',undefined,'page-head'),copy=el('div');copy.append(el('div',prefs.workspace,'eyebrow'),el('h1',title),el('p',description,'muted'));n.append(copy,button('Refresh',()=>navigate(view)));root.append(n);}
-async function navigate(name){if(name==='dashboard')name='home';if(name==='chat')name='jarvis';if(name==='operations')name='approvals';if(!Object.hasOwn(PAGES,name))return;view=name;try{history.replaceState(null,'','#'+name);}catch(e){}const token=++sequence;main.replaceChildren(skeletonPage());main.setAttribute('aria-busy','true');syncNavCurrent();document.body.dataset.menu='closed';const menuBtn=document.getElementById('menu');if(menuBtn)menuBtn.setAttribute('aria-expanded','false');const root=el('div');try{await renderers[name](root);if(token!==sequence)return;main.replaceChildren(root);main.focus({preventScroll:true});}catch(e){if(token!==sequence)return;main.replaceChildren(el('h1',PAGES[name]),el('p',e.message,'error'),button('Try again',()=>navigate(name)));}finally{if(token===sequence)main.removeAttribute('aria-busy');}}
+async function navigate(name){if(name==='dashboard')name='home';if(name==='chat')name='jarvis';if(name==='operations')name='approvals';if(!Object.hasOwn(PAGES,name))return;view=name;try{const hash='#'+name;if(window.__jarvisNavSilent){history.replaceState({page:name},'',hash);}else if(location.hash!==hash){history.pushState({page:name},'',hash);}else{history.replaceState({page:name},'',hash);}}catch(e){}const token=++sequence;main.replaceChildren(skeletonPage());main.setAttribute('aria-busy','true');syncNavCurrent();document.body.dataset.menu='closed';const menuBtn=document.getElementById('menu');if(menuBtn)menuBtn.setAttribute('aria-expanded','false');const root=el('div');try{await renderers[name](root);if(token!==sequence)return;main.replaceChildren(root);main.focus({preventScroll:true});}catch(e){if(token!==sequence)return;main.replaceChildren(el('h1',PAGES[name]),el('p',e.message,'error'),button('Try again',()=>navigate(name)));}finally{if(token===sequence)main.removeAttribute('aria-busy');}}
 function favoriteButton(id){const yes=prefs.favorites.includes(id),b=button(yes?'★':'☆',()=>{prefs.favorites=yes?prefs.favorites.filter(x=>x!==id):[...prefs.favorites,id];savePrefs();navigate('dashboard');},'star');b.setAttribute('aria-label',(yes?'Remove ':'Add ')+ACTIONS[id].title+(yes?' from favorites':' to favorites'));b.setAttribute('aria-pressed',String(yes));return b;}
 function actionCard(id){const a=ACTIONS[id],c=card('',a.description),row=el('div',undefined,'row between');row.append(el('h3',a.title),favoriteButton(id));c.prepend(row);c.append(button('Prepare diagnostic',()=>openGuide(id),'primary'));return c;}
 async function dashboard(root){head(root,prefs.name?`Welcome back, ${prefs.name}`:'Your infrastructure, at a glance','Start with evidence, keep useful checks close, and review changes deliberately.');const results=await Promise.allSettled(['/health','/device-operations','/incidents','/budget'].map(p=>request(p))),values=results.map(x=>x.status==='fulfilled'?x.value:null),stats=el('div',undefined,'grid');const items=[['Application',values[0]?.status==='ok'?'Online':'Unavailable','Application reachability, not device health'],['Pending approvals',values[1]?values[1].filter(x=>x.status==='pending').length:'Unavailable','Open Operations to review exact requests'],['Open incidents',values[2]?values[2].filter(x=>!['resolved','test'].includes(x.state)).length:'Unavailable','Observed incidents, not inferred outages'],['AI spend this month',values[3]?'$'+Number(values[3].monthly).toFixed(2):'Unavailable','Local usage estimate, not an invoice']];for(const [title,value,note] of items){const c=card(title);c.append(el('div',value,'metric'),el('small',note));stats.append(c);}root.append(stats);const fav=card('Your favorites','Pinned read-only diagnostic starters. Preparing a request does not execute it.'),grid=el('div',undefined,'grid');for(const id of prefs.favorites)grid.append(actionCard(id));if(!prefs.favorites.length)empty(grid,'No favorites yet. Pin a diagnostic below.');fav.append(grid);root.append(fav);const all=card('What would you like to check?'),actions=el('div',undefined,'grid');for(const id of Object.keys(ACTIONS))actions.append(actionCard(id));all.append(actions);root.append(all);const next=card('Stay in control','Generic device and host changes always require manual approval. Unknown or unverified results are not success.'),row=el('div',undefined,'row');row.append(button('Review operations',()=>navigate('operations')),button('Browse incidents',()=>navigate('incidents')),button('Personalize workspace',()=>navigate('settings')));next.append(row);root.append(next);const failed=results.map((r,i)=>r.status==='rejected'?['Application','Operations','Incidents','Budget'][i]+': '+r.reason.message:null).filter(Boolean);if(failed.length)root.append(jsonDetails('Some live sources are unavailable',failed));}
 function openGuide(id='overview'){document.getElementById('guide-task').value=id;document.getElementById('guide-target').value='';updateGuide();document.getElementById('guide').showModal();document.getElementById('guide-target').focus();}
 function updateGuide(){const id=document.getElementById('guide-task').value,target=document.getElementById('guide-target').value.trim();document.getElementById('guide-preview').value=ACTIONS[id].prompt+(target?'\nTarget: '+target:'')+'\nSeparate verified findings, missing evidence and safe next steps.';}
 function rich(text){const box=el('div');let code=null,list=null,table=null;for(const line of String(text||'').split('\n')){if(line.startsWith('```')){if(code)code=null;else{code=el('pre','');box.append(code);}list=null;table=null;continue;}if(code){code.textContent+=line+'\n';continue;}if(/^\|.*\|$/.test(line.trim())){if(/^\|[\s:|\-]+\|$/.test(line.trim()))continue;if(!table){table=el('table');box.append(table);}const row=el('tr');for(const cell of line.trim().slice(1,-1).split('|'))row.append(el('td',cell.trim()));table.append(row);continue;}table=null;if(/^[-*] /.test(line)){if(!list){list=el('ul');box.append(list);}list.append(el('li',line.slice(2)));continue;}list=null;const m=line.match(/^(#{1,4})\s+(.*)$/);if(m)box.append(el(m[1].length<3?'h3':'h4',m[2]));else if(line)box.append(el('p',line));}return box;}
-async function chat(root){head(root,'Jarvis','Ask a question, verify live evidence, and approve changes separately.');const layout=el('div',undefined,'chat-layout'),side=card('Conversations'),area=card('');side.append(button('New conversation',()=>{if(busy)return toast('Wait for the current response before creating a conversation.');session=crypto.randomUUID();navigate('jarvis');},'primary'));const list=el('div',undefined,'session-list');side.append(list);try{const rows=await request('/sessions');for(const row of rows){if(!validSession(row.id))continue;const b=button(row.id==='legacy'?'Original conversation':row.title,()=>{if(busy)return toast('Wait for the current response before switching conversations.');session=row.id;navigate('jarvis');});if(row.id===session)b.setAttribute('aria-current','true');list.append(b);}}catch(e){list.append(el('p',e.message,'error'));}const messages=el('div',undefined,'messages');messages.setAttribute('role','log');messages.setAttribute('aria-label','Conversation');messages.setAttribute('aria-live','polite');const history=await request('/history?session='+encodeURIComponent(session));for(const [role,text] of history){const m=el('article',undefined,'message '+(role==='user'?'user':'assistant'));m.append(el('small',role==='user'?'You':'Jarvis'),rich(text));messages.append(m);}if(!history.length)empty(messages,'Start with a question or prepare a guided diagnostic from your dashboard.');if(busy)messages.append(el('p','The assistant is working. You can browse other pages while you wait.','note'));const form=el('form',undefined,'composer'),label=el('label','Your message'),input=el('textarea');input.id='chat-message';input.maxLength=4000;input.placeholder='Ask about an enrolled device, a service, or a specific issue…';input.value=draft;label.append(input);const row=el('div',undefined,'row'),count=el('small',input.value.length+' / 4000 · Ctrl+Enter to send'),send=el('button',busy?'Working…':'Send request','primary');send.type='submit';send.disabled=busy;row.append(count,send);input.addEventListener('input',()=>{draft=input.value;count.textContent=draft.length+' / 4000 · Ctrl+Enter to send';});input.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();form.requestSubmit();}});form.append(label,row);form.addEventListener('submit',async e=>{e.preventDefault();if(busy||!input.value.trim())return;const text=input.value,selected=session;busy=true;draft='';navigate('jarvis');try{await request('/chat',{message:text,session:selected});}catch(error){draft=text;toast(error.message);}finally{busy=false;if((view==='jarvis'||view==='chat')&&session===selected)navigate('jarvis');}});area.append(messages,form);layout.append(side,area);root.append(layout);setTimeout(()=>messages.scrollTop=messages.scrollHeight,0);}
+async function chat(root){head(root,'Jarvis','Ask a question, verify live evidence, and approve changes separately.');const layout=el('div',undefined,'chat-layout'),side=card('Conversations'),area=card('');side.append(button('New conversation',()=>{if(busy)return toast('Wait for the current response before creating a conversation.');session=crypto.randomUUID();navigate('jarvis');},'primary'));const list=el('div',undefined,'session-list');side.append(list);try{const rows=await request('/sessions');for(const row of rows){if(!validSession(row.id))continue;const b=button(row.id==='legacy'?'Original conversation':row.title,()=>{if(busy)return toast('Wait for the current response before switching conversations.');session=row.id;navigate('jarvis');});if(row.id===session)b.setAttribute('aria-current','true');list.append(b);}}catch(e){list.append(el('p',e.message,'error'));}const messages=el('div',undefined,'messages');messages.setAttribute('role','log');messages.setAttribute('aria-label','Conversation');messages.setAttribute('aria-live','polite');const history=await request('/history?session='+encodeURIComponent(session));for(const [role,text] of history){const m=el('article',undefined,'message '+(role==='user'?'user':'assistant'));m.append(el('small',role==='user'?'You':'Jarvis'),rich(text));messages.append(m);}if(!history.length)empty(messages,'Start with a question or prepare a guided diagnostic from your dashboard.');if(busy)messages.append(el('p','The assistant is working. You can browse other pages while you wait.','note'));const form=el('form',undefined,'composer'),label=el('label','Your message'),input=el('textarea');input.id='chat-message';input.maxLength=4000;input.placeholder='Ask about an enrolled device, a service, or a specific issue…';input.value=draft;label.append(input);const row=el('div',undefined,'row'),count=el('small',input.value.length+' / 4000 · Ctrl+Enter to send'),send=el('button',busy?'Working…':'Send request','primary');send.type='submit';send.disabled=busy;row.append(count,send);input.addEventListener('input',()=>{draft=input.value;count.textContent=draft.length+' / 4000 · Ctrl+Enter to send';});input.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();form.requestSubmit();}});form.append(label,row);form.addEventListener('submit',async e=>{e.preventDefault();if(busy||!input.value.trim())return;const text=input.value,selected=session;busy=true;draft='';const pending=el('article',undefined,'message user');pending.append(el('small','You'),rich(text));messages.querySelector('.empty')?.remove();messages.append(pending);const working=el('p','The assistant is working. You can browse other pages while you wait.','note');messages.append(working);input.value='';send.disabled=true;send.textContent='Working…';try{const resp=await request('/chat',{message:text,session:selected});if(resp&&resp.reply){const m=el('article',undefined,'message assistant');m.append(el('small','Jarvis'),rich(resp.reply));messages.append(m);}else if(resp&&resp.status==='ok'){/* history reload below may still be empty — show honest placeholder if so */}toast('Message sent.');}catch(error){draft=text;input.value=text;toast(error.message);pending.remove();}finally{working.remove();busy=false;send.disabled=false;send.textContent='Send request';if((view==='jarvis'||view==='chat')&&session===selected){try{const history=await request('/history?session='+encodeURIComponent(selected));if(Array.isArray(history)&&history.length){messages.replaceChildren();for(const [role,msg] of history){const m=el('article',undefined,'message '+(role==='user'?'user':'assistant'));m.append(el('small',role==='user'?'You':'Jarvis'),rich(msg));messages.append(m);}}else if(!messages.querySelector('.message.assistant')){messages.append(el('p','No assistant reply was returned yet. The request was accepted; refresh if evidence arrives later.','note'));}}catch(_e){/* keep optimistic transcript */}}setTimeout(()=>messages.scrollTop=messages.scrollHeight,0);}});area.append(messages,form);layout.append(side,area);root.append(layout);setTimeout(()=>messages.scrollTop=messages.scrollHeight,0);}
 function reviewCard(item,note=false){const r=item.request||{},c=card(note?'Inventory note':r.operation||item.kind||'Infrastructure change'),row=el('div',undefined,'row');row.append(badge(item.status),el('small',item.id));c.append(row);if(note)c.append(el('p',item.note));else{c.append(el('p','Target: '+(r.device||r.selector||item.selector||item.interface||'See full request')));if(item.warning)c.append(el('p',item.warning,'note warning'));c.append(el('h3','Exact request — review before approval'),el('pre',JSON.stringify(r&&Object.keys(r).length?r:item,null,2)));}if(item.status==='manual_review')c.append(el('p','Outcome is unverified. Inspect evidence and verify state before another attempt.','warning'));if(item.results)c.append(jsonDetails('Result metadata',item.results));c.append(jsonDetails('Full operation record',item));if(item.status==='pending'){const checked=el('input');checked.type='checkbox';const label=el('label',undefined,'check');label.append(checked,document.createTextNode('I reviewed the target, exact request, risks and verification limits.'));const actions=el('div',undefined,'row'),approve=button('Approve exact request',async b=>{if(!checked.checked||!confirm('Execute this exact reviewed request? Changes may be destructive and may remain unverified.'))return;b.disabled=true;try{await request(note?'/decision':'/device-decision',note?{id:item.id,decision:'approve'}:{id:item.id,action:'approve'});await navigate('operations');}finally{if(b.isConnected)b.disabled=!checked.checked;}},'primary');approve.disabled=true;checked.addEventListener('change',()=>approve.disabled=!checked.checked);actions.append(approve,button('Reject',async()=>{await request(note?'/decision':'/device-decision',note?{id:item.id,decision:'reject'}:{id:item.id,action:'reject'});navigate('operations');}));c.append(label,actions);}return c;}
 async function operations(root){head(root,'Operations & approvals','Review exact requests. Pending is not executed; unverified is not success.');const results=await Promise.allSettled([request('/device-operations'),request('/approvals')]);let total=0;results.forEach((value,i)=>{if(value.status==='rejected'){root.append(el('p',(i?'Inventory approvals: ':'Device operations: ')+value.reason.message,'error'));return;}const rows=[...value.value].sort((a,b)=>(b.status==='pending')-(a.status==='pending'));for(const item of rows){root.append(reviewCard(item,Boolean(i)));total++;}});if(!total)empty(root,'No operation records are available. Refresh to check again.');}
 async function incidents(root){head(root,'Incidents','Read observed alerts, diagnostic evidence and follow-up history.');const rows=await request('/incidents'),filter=el('input');filter.type='search';filter.placeholder='Filter by alert, service, state or host…';filter.setAttribute('aria-label','Filter incidents');root.append(filter);const items=el('div');root.append(items);function draw(){items.replaceChildren();let count=0;for(const item of rows){if(filter.value&&!JSON.stringify(item).toLowerCase().includes(filter.value.toLowerCase()))continue;count++;const labels=item.event?.labels||{},c=card(labels.alertname||'Infrastructure incident');c.append(badge(item.state),el('p',[labels.instance,labels.job,stamp(item.updated)].filter(Boolean).join(' · ')));if(item.report)c.append(rich(item.report));c.append(jsonDetails('Alert evidence',item.event),jsonDetails('Follow-up and healing metadata',item.healing||{}));if(item.proposal&&Object.keys(item.proposal).length)c.append(jsonDetails('Proposed operation',item.proposal));if(validSession(item.session))c.append(button('Open incident conversation',()=>{if(busy)return toast('Wait for the current response before switching conversations.');session=item.session;navigate('chat');}));items.append(c);}if(!count)empty(items,'No incidents match this filter.');}filter.addEventListener('input',draw);draw();}
@@ -1101,6 +1138,19 @@ function phaseRail(active){
  }
  return row;
 }
+let cachedIncidentSearch=[];
+async function refreshIncidentSearchIndex(){
+ try{
+  const rows=await request('/incidents');
+  if(!Array.isArray(rows)){cachedIncidentSearch=[];return;}
+  cachedIncidentSearch=rows.map(item=>{
+   const labels=item.event?.labels||{};
+   const title=labels.alertname||item.summary||item.id||'Incident';
+   const hay=[title,item.id,item.state,labels.severity,labels.instance,labels.job,labels.jira,item.resolver?.phase,item.resolver?.detail].filter(Boolean).join(' ');
+   return {kind:'incident',id:item.id||title,title,hay:hay+' incident alert wan',run:()=>navigate('incidents')};
+  });
+ }catch(_e){cachedIncidentSearch=[];}
+}
 function searchCatalog(){
  const items=[];
  for(const [id,title] of Object.entries(PAGES)){
@@ -1112,6 +1162,7 @@ function searchCatalog(){
  for(const d of DEVICE_CATALOG){
   items.push({kind:'device',id:d.id,title:d.name,hay:`${d.name} ${d.id} ${d.category} ${d.location} ${d.network} ${d.integrations.join(' ')} mac ip device`,run:()=>navigate('infrastructure',{device:d.id})});
  }
+ for(const inc of cachedIncidentSearch)items.push(inc);
  items.push(
   {kind:'action',id:'emergency-stop',title:'Emergency stop',hay:'emergency stop kill switch safety halt',run:()=>navigate('automations')},
   {kind:'action',id:'ai-mode',title:'Change AI mode',hay:'ai mode hybrid local cloud offline routing jarvis',run:()=>navigate('jarvis',{tab:'control'})},
@@ -1128,15 +1179,18 @@ function renderSearchResults(term,into,onPick){
  into.hidden=!q;
  if(!q)return;
  let n=0;
+ let first=null;
  for(const item of searchCatalog()){
   if(!fuzzyIncludes(item.hay+' '+item.title,q))continue;
   n++;
   const b=button(item.title,()=>{into.hidden=true;onPick?.();item.run();},'cmd-item');
   b.append(el('span',item.kind,'cmd-meta'));
   into.append(b);
+  if(!first)first=b;
   if(n>=14)break;
  }
  if(!n)into.append(el('p','No matching devices, incidents, settings or actions.','muted'));
+ into._jarvisFirstResult=first;
 }
 openCommandPalette=function openCommandPalette(){
  const dlg=document.getElementById('command-palette');
@@ -1164,6 +1218,7 @@ let navQuery={};
 let navQueryByGen=Object.create(null);
 let navGeneration=0;
 let navQueryStack=[];
+window.__jarvisNavSilent=false;
 const _navigate=navigate;
 navigate=async function navigate(name,query){
  if(name==='dashboard'||name==='overview')name='home';
@@ -1190,6 +1245,25 @@ navigate=async function navigate(name,query){
   }
  }
 };
+(function patchHistoryNavigation(){
+ if(window.__jarvisHistoryPatched)return;
+ window.__jarvisHistoryPatched=true;
+ window.addEventListener('popstate',()=>{
+  const raw=(location.hash||'').replace(/^#/,'')||'home';
+  const name=Object.hasOwn(PAGES,raw)?raw:'home';
+  if(name===view)return;
+  window.__jarvisNavSilent=true;
+  Promise.resolve(navigate(name)).finally(()=>{window.__jarvisNavSilent=false;});
+ });
+ window.addEventListener('hashchange',()=>{
+  if(window.__jarvisNavSilent)return;
+  const raw=(location.hash||'').replace(/^#/,'')||'home';
+  const name=Object.hasOwn(PAGES,raw)?raw:'home';
+  if(name===view)return;
+  window.__jarvisNavSilent=true;
+  Promise.resolve(navigate(name)).finally(()=>{window.__jarvisNavSilent=false;});
+ });
+})();
 function currentNavQuery(){
  // Prefer the in-flight navigate frame (stack), not the latest generation number.
  const generation=navQueryStack.length?navQueryStack[navQueryStack.length-1]:navGeneration;
@@ -1228,7 +1302,7 @@ homePage=async function homePage(root){
    :'Application status unavailable.');
  hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',heroLede,'lede'));
  const attention=[];
- if(openCount!==null)attention.push(openCount+' incidents');else attention.push('incidents unavailable');
+ if(openCount!==null)attention.push(openCount+' incident'+(openCount===1?'':'s'));else attention.push('incidents unavailable');
  if(pendingCount!==null)attention.push(pendingCount+' pending');else attention.push('approvals unavailable');
  if(resolver?.settings?.emergency_stop===true)attention.push('Emergency Stop ON');
  else if(resolver?.settings?.auto_mode)attention.push('mode '+resolver.settings.auto_mode);
@@ -2065,7 +2139,11 @@ async function monitoringCommandPage(root){
     const section=el('div',undefined,'stack');
     section.append(el('strong',title),statusBadge(status,status==='projected_threshold'?'warning':'unknown'),statusBadge('freshness '+fresh,fresh==='stale'?'warning':(fresh==='fresh'?'healthy':'unknown')));
     if(row.confidence!=null)section.append(el('p','Confidence '+row.confidence,'muted'));
-    if(row.observed_at||row.observed)section.append(el('p','Observed '+(row.observed_at||row.observed),'muted'));
+    if(row.observed_at||row.observed){
+     const obs=row.observed_at||row.observed;
+     const label=typeof obs==='number'||/^\d+(\.\d+)?$/.test(String(obs))?stamp(Number(obs)):String(obs);
+     section.append(el('p','Observed '+label,'muted'));
+    }
     capCard.append(section);
    }
   }
@@ -2144,14 +2222,25 @@ const SIDEBAR_NAV=(NAV_GROUPS.find(g=>g.title==='Command Center')||{items:[]}).i
 const MOBILE_NAV=[
  ['home','Overview'],['incidents','Incidents'],['infrastructure','Infra'],['jarvis','AI'],['more','More']
 ];
-const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],['integrations','Integrations']];
+// Integrations only — JARVIS AI / Automations strings stay in PAGES for contracts; avoid duplicate nav rows.
+const LEGACY_NAV_ALIASES=[['integrations','Integrations']];
 (function rebuildNavigation(){
  const nav=document.getElementById('navigation');
  if(nav){
   nav.replaceChildren();
-  const collapse=button('Collapse',()=>{
-   document.getElementById('sidebar')?.classList.toggle('collapsed');
+  const sidebar=document.getElementById('sidebar');
+  let collapsed=false;
+  try{collapsed=localStorage.getItem('jarvis.sidebar.collapsed')==='1';}catch(_e){}
+  if(collapsed)sidebar?.classList.add('collapsed');
+  const collapse=button(collapsed?'Expand':'Collapse',()=>{
+   const sb=document.getElementById('sidebar');
+   if(!sb)return;
+   const next=!sb.classList.contains('collapsed');
+   sb.classList.toggle('collapsed',next);
+   collapse.textContent=next?'Expand':'Collapse';
+   try{localStorage.setItem('jarvis.sidebar.collapsed',next?'1':'0');}catch(_e){}
   },'nav-collapse');
+  collapse.setAttribute('aria-label','Collapse or expand navigation');
   nav.append(collapse);
   const seen=new Set();
   for(const group of NAV_GROUPS){
@@ -2159,17 +2248,16 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
    nav.append(el('div',group.title,'nav-section'));
    for(const [id,title] of group.items){
     if(seen.has(id))continue;seen.add(id);
-    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;b.dataset.bound='1';nav.append(b);
+    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;b.dataset.bound='1';b.title=title;nav.append(b);
    }
   }
-  // Preserve legacy labels required by contracts without double-binding the same page id.
-  // Omit data-page so wireChrome does not attach a second navigate handler (R8).
+  // Preserve Integrations without duplicating Command Center routes (R8).
   nav.append(el('div','Also available','nav-section'));
   for(const [id,title] of LEGACY_NAV_ALIASES){
    const b=button(title,()=>navigate(id),'nav-button');
-   b.dataset.navAlias=id;b.dataset.bound='1';nav.append(b);
+   b.dataset.navAlias=id;b.dataset.bound='1';b.title=title;nav.append(b);
   }
-}
+ }
 
  const bottom=document.getElementById('bottom-nav');
  if(bottom){
@@ -2184,6 +2272,74 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
  // wireChrome binds [data-page] once via dataset.bound — aliases use explicit listeners.
  wireChrome();
 })();
+function closeMobileMenu(){
+ document.body.dataset.menu='closed';
+ const menuBtn=document.getElementById('menu');
+ if(menuBtn)menuBtn.setAttribute('aria-expanded','false');
+}
+function openMobileMenu(){
+ document.body.dataset.menu='open';
+ const menuBtn=document.getElementById('menu');
+ if(menuBtn)menuBtn.setAttribute('aria-expanded','true');
+}
+async function openAlertsDrawer(){
+ const nodes=[];
+ try{
+  const [incidents,ops]=await Promise.all([
+   request('/incidents').catch(()=>null),
+   request('/device-operations').catch(()=>null)
+  ]);
+  const open=(Array.isArray(incidents)?incidents:[]).filter(x=>!['resolved','test'].includes(x.state));
+  const pending=(Array.isArray(ops)?ops:[]).filter(x=>x.status==='pending');
+  nodes.push(el('p',`${open.length} open incident${open.length===1?'':'s'} · ${pending.length} pending approval${pending.length===1?'':'s'}`,'muted'));
+  if(open.length){
+   const list=el('div',undefined,'stack');
+   for(const item of open.slice(0,8)){
+    const title=item.event?.labels?.alertname||item.summary||item.id||'Incident';
+    const row=el('div',undefined,'action-row');
+    row.append(el('strong',title),statusBadge(item.state||'open','warning'));
+    list.append(row);
+   }
+   nodes.push(list);
+  }else nodes.push(emptyState(Array.isArray(incidents)?'No open incidents.':'Incident feed unavailable.'));
+  nodes.push(button('Open incidents',()=>{closeMobileMenu();navigate('incidents');},'primary'));
+  nodes.push(button('Open approvals',()=>{closeMobileMenu();navigate('approvals');}));
+ }catch(e){
+  nodes.push(errorState(e.message||'Alerts unavailable'));
+ }
+ openDrawer('Alerts',nodes);
+}
+function syncHealthChip(){
+ const chip=document.getElementById('health-chip');
+ if(!chip||chip.dataset.boundHealth)return;
+ chip.dataset.boundHealth='1';
+ chip.style.cursor='pointer';
+ chip.setAttribute('role','button');
+ chip.tabIndex=0;
+ const open=()=>navigate('infrastructure');
+ chip.addEventListener('click',open);
+ chip.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}});
+}
+async function refreshHealthChip(){
+ const chip=document.getElementById('health-chip');
+ if(!chip)return;
+ try{
+  const [health,incidents]=await Promise.all([
+   request('/health').catch(()=>null),
+   request('/incidents').catch(()=>null)
+  ]);
+  const open=Array.isArray(incidents)?incidents.filter(x=>!['resolved','test'].includes(x.state)):[];
+  const crit=open.filter(x=>/(critical|fatal|p1)/i.test(String(x.event?.labels?.severity||'')));
+  chip.classList.remove('ok','bad','warn');
+  if(!health){chip.textContent='Unknown';chip.classList.add('warn');chip.title='Agent health unavailable';}
+  else if(crit.length){chip.textContent='Unhealthy';chip.classList.add('bad');chip.title=crit.length+' critical incident(s)';}
+  else if(open.length){chip.textContent='Degraded';chip.classList.add('warn');chip.title=open.length+' open incident(s)';}
+  else if(health.status==='ok'){chip.textContent='Healthy';chip.classList.add('ok');chip.title='Agent reachable; no open incidents';}
+  else{chip.textContent='Unknown';chip.classList.add('warn');chip.title='Health not reported';}
+ }catch(_e){
+  chip.textContent='Unknown';chip.classList.add('warn');
+ }
+}
 // Replace global search / stop handlers once (cloneNode drops prior listeners — R8).
 (function enhanceSearch(){
  if(window.__jarvisChromeEnhanced)return;
@@ -2196,6 +2352,14 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
  search.id='global-search';
  search.placeholder='Search devices, incidents, settings…  ⌘K';
  search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
+ search.addEventListener('keydown',e=>{
+  if(e.key==='Enter'){
+   e.preventDefault();
+   renderSearchResults(search.value,results,()=>{search.value='';});
+   const first=results._jarvisFirstResult;
+   if(first)first.click();
+  }
+ });
  if(!window.__jarvisSlashFocusBound){
   window.__jarvisSlashFocusBound=true;
   document.addEventListener('keydown',e=>{
@@ -2211,11 +2375,58 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
   next.addEventListener('click',()=>navigate('automations'));
  }
 })();
+(function enhanceChromeUx(){
+ if(window.__jarvisUxChromeBound)return;
+ window.__jarvisUxChromeBound=true;
+ // Menu scrim for mobile drawer.
+ if(!document.querySelector('.menu-scrim')){
+  const scrim=el('div',undefined,'menu-scrim');
+  scrim.addEventListener('click',closeMobileMenu);
+  document.body.prepend(scrim);
+ }
+ document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&document.body.dataset.menu==='open')closeMobileMenu();
+ });
+ const menuEl=document.getElementById('menu');
+ if(menuEl&&!menuEl.dataset.uxMenu){
+  menuEl.dataset.uxMenu='1';
+  menuEl.addEventListener('click',e=>{
+   // Run after legacy toggle — normalize open/closed + keep Menu reachable.
+   queueMicrotask(()=>{
+    if(document.body.dataset.menu==='open'){
+     // Ensure drawer does not cover the menu control on narrow screens.
+     menuEl.style.position='relative';
+     menuEl.style.zIndex='37';
+    }
+   });
+  });
+ }
+ const notify=document.getElementById('notify-button');
+ if(notify&&!notify.dataset.boundAlerts){
+  notify.dataset.boundAlerts='1';
+  notify.addEventListener('click',()=>openAlertsDrawer());
+ }
+ // Profile summary opens the menu only — Settings lives in the panel.
+ const profile=document.getElementById('profile-button');
+ if(profile){
+  profile.addEventListener('click',e=>{
+   e.stopImmediatePropagation();
+  },true);
+ }
+ syncHealthChip();
+ refreshHealthChip();
+ refreshIncidentSearchIndex();
+ document.addEventListener('click',e=>{
+  const t=e.target;
+  if(!(t instanceof HTMLElement))return;
+  if(t.tagName==='BUTTON'&&/^Refresh$/i.test((t.textContent||'').trim()))toast('Refreshing…');
+ });
+})();
 /* __UX_OVERHAUL_JS_END__ */
 const PRIMARY_NAV=SIDEBAR_NAV;
 for(const [id,a] of Object.entries(ACTIONS))document.getElementById('guide-task').append(new Option(a.title,id));
 document.getElementById('guide-task').addEventListener('change',updateGuide);document.getElementById('guide-target').addEventListener('input',updateGuide);document.getElementById('close-guide').addEventListener('click',()=>document.getElementById('guide').close());document.getElementById('guide-form').addEventListener('submit',e=>{e.preventDefault();draft=document.getElementById('guide-preview').value;document.getElementById('guide').close();navigate('jarvis').then(()=>document.getElementById('chat-message')?.focus());});
-const themeSel=document.getElementById('theme');if(themeSel)themeSel.addEventListener('change',e=>{prefs.theme=e.target.value;savePrefs();});const accentSel=document.getElementById('accent');if(accentSel)accentSel.addEventListener('change',e=>{prefs.accent=e.target.value;savePrefs();});const langSel=document.getElementById('lang');if(langSel)langSel.addEventListener('change',e=>{prefs.lang=e.target.value;savePrefs();navigate(view);});systemTheme.addEventListener('change',applyPrefs);document.getElementById('profile-button').addEventListener('click',()=>navigate('settings'));const menuEl=document.getElementById('menu');if(menuEl)menuEl.addEventListener('click',()=>{const open=document.body.dataset.menu!=='open';document.body.dataset.menu=open?'open':'closed';menuEl.setAttribute('aria-expanded',String(open));});document.getElementById('cmd-open')?.addEventListener('click',openCommandPalette);/* BUG-FR-020 + R8: legacy boot must not stack on overhaul enhanceSearch. */
+const themeSel=document.getElementById('theme');if(themeSel)themeSel.addEventListener('change',e=>{prefs.theme=e.target.value;savePrefs();});const accentSel=document.getElementById('accent');if(accentSel)accentSel.addEventListener('change',e=>{prefs.accent=e.target.value;savePrefs();});const langSel=document.getElementById('lang');if(langSel)langSel.addEventListener('change',e=>{prefs.lang=e.target.value;savePrefs();navigate(view);});systemTheme.addEventListener('change',applyPrefs);/* Profile summary toggles the menu only; Settings is an explicit panel action. */const menuEl=document.getElementById('menu');if(menuEl)menuEl.addEventListener('click',()=>{const open=document.body.dataset.menu!=='open';document.body.dataset.menu=open?'open':'closed';menuEl.setAttribute('aria-expanded',String(open));});document.getElementById('cmd-open')?.addEventListener('click',openCommandPalette);/* BUG-FR-020 + R8: legacy boot must not stack on overhaul enhanceSearch. */
 const search=document.getElementById('global-search'),results=document.getElementById('search-results');
 if(!window.__jarvisChromeEnhanced){
  document.getElementById('stop-button')?.addEventListener('click',()=>navigate('automations'));

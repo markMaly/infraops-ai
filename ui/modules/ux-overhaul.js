@@ -245,6 +245,19 @@ function phaseRail(active){
  }
  return row;
 }
+let cachedIncidentSearch=[];
+async function refreshIncidentSearchIndex(){
+ try{
+  const rows=await request('/incidents');
+  if(!Array.isArray(rows)){cachedIncidentSearch=[];return;}
+  cachedIncidentSearch=rows.map(item=>{
+   const labels=item.event?.labels||{};
+   const title=labels.alertname||item.summary||item.id||'Incident';
+   const hay=[title,item.id,item.state,labels.severity,labels.instance,labels.job,labels.jira,item.resolver?.phase,item.resolver?.detail].filter(Boolean).join(' ');
+   return {kind:'incident',id:item.id||title,title,hay:hay+' incident alert wan',run:()=>navigate('incidents')};
+  });
+ }catch(_e){cachedIncidentSearch=[];}
+}
 function searchCatalog(){
  const items=[];
  for(const [id,title] of Object.entries(PAGES)){
@@ -256,6 +269,7 @@ function searchCatalog(){
  for(const d of DEVICE_CATALOG){
   items.push({kind:'device',id:d.id,title:d.name,hay:`${d.name} ${d.id} ${d.category} ${d.location} ${d.network} ${d.integrations.join(' ')} mac ip device`,run:()=>navigate('infrastructure',{device:d.id})});
  }
+ for(const inc of cachedIncidentSearch)items.push(inc);
  items.push(
   {kind:'action',id:'emergency-stop',title:'Emergency stop',hay:'emergency stop kill switch safety halt',run:()=>navigate('automations')},
   {kind:'action',id:'ai-mode',title:'Change AI mode',hay:'ai mode hybrid local cloud offline routing jarvis',run:()=>navigate('jarvis',{tab:'control'})},
@@ -272,15 +286,18 @@ function renderSearchResults(term,into,onPick){
  into.hidden=!q;
  if(!q)return;
  let n=0;
+ let first=null;
  for(const item of searchCatalog()){
   if(!fuzzyIncludes(item.hay+' '+item.title,q))continue;
   n++;
   const b=button(item.title,()=>{into.hidden=true;onPick?.();item.run();},'cmd-item');
   b.append(el('span',item.kind,'cmd-meta'));
   into.append(b);
+  if(!first)first=b;
   if(n>=14)break;
  }
  if(!n)into.append(el('p','No matching devices, incidents, settings or actions.','muted'));
+ into._jarvisFirstResult=first;
 }
 openCommandPalette=function openCommandPalette(){
  const dlg=document.getElementById('command-palette');
@@ -308,6 +325,7 @@ let navQuery={};
 let navQueryByGen=Object.create(null);
 let navGeneration=0;
 let navQueryStack=[];
+window.__jarvisNavSilent=false;
 const _navigate=navigate;
 navigate=async function navigate(name,query){
  if(name==='dashboard'||name==='overview')name='home';
@@ -334,6 +352,25 @@ navigate=async function navigate(name,query){
   }
  }
 };
+(function patchHistoryNavigation(){
+ if(window.__jarvisHistoryPatched)return;
+ window.__jarvisHistoryPatched=true;
+ window.addEventListener('popstate',()=>{
+  const raw=(location.hash||'').replace(/^#/,'')||'home';
+  const name=Object.hasOwn(PAGES,raw)?raw:'home';
+  if(name===view)return;
+  window.__jarvisNavSilent=true;
+  Promise.resolve(navigate(name)).finally(()=>{window.__jarvisNavSilent=false;});
+ });
+ window.addEventListener('hashchange',()=>{
+  if(window.__jarvisNavSilent)return;
+  const raw=(location.hash||'').replace(/^#/,'')||'home';
+  const name=Object.hasOwn(PAGES,raw)?raw:'home';
+  if(name===view)return;
+  window.__jarvisNavSilent=true;
+  Promise.resolve(navigate(name)).finally(()=>{window.__jarvisNavSilent=false;});
+ });
+})();
 function currentNavQuery(){
  // Prefer the in-flight navigate frame (stack), not the latest generation number.
  const generation=navQueryStack.length?navQueryStack[navQueryStack.length-1]:navGeneration;
@@ -372,7 +409,7 @@ homePage=async function homePage(root){
    :'Application status unavailable.');
  hero.append(el('div',prefs.workspace||'JARVIS','brand-hero'),el('h1',greetingName()),el('p',heroLede,'lede'));
  const attention=[];
- if(openCount!==null)attention.push(openCount+' incidents');else attention.push('incidents unavailable');
+ if(openCount!==null)attention.push(openCount+' incident'+(openCount===1?'':'s'));else attention.push('incidents unavailable');
  if(pendingCount!==null)attention.push(pendingCount+' pending');else attention.push('approvals unavailable');
  if(resolver?.settings?.emergency_stop===true)attention.push('Emergency Stop ON');
  else if(resolver?.settings?.auto_mode)attention.push('mode '+resolver.settings.auto_mode);
@@ -1209,7 +1246,11 @@ async function monitoringCommandPage(root){
     const section=el('div',undefined,'stack');
     section.append(el('strong',title),statusBadge(status,status==='projected_threshold'?'warning':'unknown'),statusBadge('freshness '+fresh,fresh==='stale'?'warning':(fresh==='fresh'?'healthy':'unknown')));
     if(row.confidence!=null)section.append(el('p','Confidence '+row.confidence,'muted'));
-    if(row.observed_at||row.observed)section.append(el('p','Observed '+(row.observed_at||row.observed),'muted'));
+    if(row.observed_at||row.observed){
+     const obs=row.observed_at||row.observed;
+     const label=typeof obs==='number'||/^\d+(\.\d+)?$/.test(String(obs))?stamp(Number(obs)):String(obs);
+     section.append(el('p','Observed '+label,'muted'));
+    }
     capCard.append(section);
    }
   }
@@ -1288,14 +1329,25 @@ const SIDEBAR_NAV=(NAV_GROUPS.find(g=>g.title==='Command Center')||{items:[]}).i
 const MOBILE_NAV=[
  ['home','Overview'],['incidents','Incidents'],['infrastructure','Infra'],['jarvis','AI'],['more','More']
 ];
-const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],['integrations','Integrations']];
+// Integrations only — JARVIS AI / Automations strings stay in PAGES for contracts; avoid duplicate nav rows.
+const LEGACY_NAV_ALIASES=[['integrations','Integrations']];
 (function rebuildNavigation(){
  const nav=document.getElementById('navigation');
  if(nav){
   nav.replaceChildren();
-  const collapse=button('Collapse',()=>{
-   document.getElementById('sidebar')?.classList.toggle('collapsed');
+  const sidebar=document.getElementById('sidebar');
+  let collapsed=false;
+  try{collapsed=localStorage.getItem('jarvis.sidebar.collapsed')==='1';}catch(_e){}
+  if(collapsed)sidebar?.classList.add('collapsed');
+  const collapse=button(collapsed?'Expand':'Collapse',()=>{
+   const sb=document.getElementById('sidebar');
+   if(!sb)return;
+   const next=!sb.classList.contains('collapsed');
+   sb.classList.toggle('collapsed',next);
+   collapse.textContent=next?'Expand':'Collapse';
+   try{localStorage.setItem('jarvis.sidebar.collapsed',next?'1':'0');}catch(_e){}
   },'nav-collapse');
+  collapse.setAttribute('aria-label','Collapse or expand navigation');
   nav.append(collapse);
   const seen=new Set();
   for(const group of NAV_GROUPS){
@@ -1303,17 +1355,16 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
    nav.append(el('div',group.title,'nav-section'));
    for(const [id,title] of group.items){
     if(seen.has(id))continue;seen.add(id);
-    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;b.dataset.bound='1';nav.append(b);
+    const b=button(title,()=>navigate(id),'nav-button');b.dataset.page=id;b.dataset.bound='1';b.title=title;nav.append(b);
    }
   }
-  // Preserve legacy labels required by contracts without double-binding the same page id.
-  // Omit data-page so wireChrome does not attach a second navigate handler (R8).
+  // Preserve Integrations without duplicating Command Center routes (R8).
   nav.append(el('div','Also available','nav-section'));
   for(const [id,title] of LEGACY_NAV_ALIASES){
    const b=button(title,()=>navigate(id),'nav-button');
-   b.dataset.navAlias=id;b.dataset.bound='1';nav.append(b);
+   b.dataset.navAlias=id;b.dataset.bound='1';b.title=title;nav.append(b);
   }
-}
+ }
 
  const bottom=document.getElementById('bottom-nav');
  if(bottom){
@@ -1328,6 +1379,74 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
  // wireChrome binds [data-page] once via dataset.bound — aliases use explicit listeners.
  wireChrome();
 })();
+function closeMobileMenu(){
+ document.body.dataset.menu='closed';
+ const menuBtn=document.getElementById('menu');
+ if(menuBtn)menuBtn.setAttribute('aria-expanded','false');
+}
+function openMobileMenu(){
+ document.body.dataset.menu='open';
+ const menuBtn=document.getElementById('menu');
+ if(menuBtn)menuBtn.setAttribute('aria-expanded','true');
+}
+async function openAlertsDrawer(){
+ const nodes=[];
+ try{
+  const [incidents,ops]=await Promise.all([
+   request('/incidents').catch(()=>null),
+   request('/device-operations').catch(()=>null)
+  ]);
+  const open=(Array.isArray(incidents)?incidents:[]).filter(x=>!['resolved','test'].includes(x.state));
+  const pending=(Array.isArray(ops)?ops:[]).filter(x=>x.status==='pending');
+  nodes.push(el('p',`${open.length} open incident${open.length===1?'':'s'} · ${pending.length} pending approval${pending.length===1?'':'s'}`,'muted'));
+  if(open.length){
+   const list=el('div',undefined,'stack');
+   for(const item of open.slice(0,8)){
+    const title=item.event?.labels?.alertname||item.summary||item.id||'Incident';
+    const row=el('div',undefined,'action-row');
+    row.append(el('strong',title),statusBadge(item.state||'open','warning'));
+    list.append(row);
+   }
+   nodes.push(list);
+  }else nodes.push(emptyState(Array.isArray(incidents)?'No open incidents.':'Incident feed unavailable.'));
+  nodes.push(button('Open incidents',()=>{closeMobileMenu();navigate('incidents');},'primary'));
+  nodes.push(button('Open approvals',()=>{closeMobileMenu();navigate('approvals');}));
+ }catch(e){
+  nodes.push(errorState(e.message||'Alerts unavailable'));
+ }
+ openDrawer('Alerts',nodes);
+}
+function syncHealthChip(){
+ const chip=document.getElementById('health-chip');
+ if(!chip||chip.dataset.boundHealth)return;
+ chip.dataset.boundHealth='1';
+ chip.style.cursor='pointer';
+ chip.setAttribute('role','button');
+ chip.tabIndex=0;
+ const open=()=>navigate('infrastructure');
+ chip.addEventListener('click',open);
+ chip.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}});
+}
+async function refreshHealthChip(){
+ const chip=document.getElementById('health-chip');
+ if(!chip)return;
+ try{
+  const [health,incidents]=await Promise.all([
+   request('/health').catch(()=>null),
+   request('/incidents').catch(()=>null)
+  ]);
+  const open=Array.isArray(incidents)?incidents.filter(x=>!['resolved','test'].includes(x.state)):[];
+  const crit=open.filter(x=>/(critical|fatal|p1)/i.test(String(x.event?.labels?.severity||'')));
+  chip.classList.remove('ok','bad','warn');
+  if(!health){chip.textContent='Unknown';chip.classList.add('warn');chip.title='Agent health unavailable';}
+  else if(crit.length){chip.textContent='Unhealthy';chip.classList.add('bad');chip.title=crit.length+' critical incident(s)';}
+  else if(open.length){chip.textContent='Degraded';chip.classList.add('warn');chip.title=open.length+' open incident(s)';}
+  else if(health.status==='ok'){chip.textContent='Healthy';chip.classList.add('ok');chip.title='Agent reachable; no open incidents';}
+  else{chip.textContent='Unknown';chip.classList.add('warn');chip.title='Health not reported';}
+ }catch(_e){
+  chip.textContent='Unknown';chip.classList.add('warn');
+ }
+}
 // Replace global search / stop handlers once (cloneNode drops prior listeners — R8).
 (function enhanceSearch(){
  if(window.__jarvisChromeEnhanced)return;
@@ -1340,6 +1459,14 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
  search.id='global-search';
  search.placeholder='Search devices, incidents, settings…  ⌘K';
  search.addEventListener('input',()=>renderSearchResults(search.value,results,()=>{search.value='';}));
+ search.addEventListener('keydown',e=>{
+  if(e.key==='Enter'){
+   e.preventDefault();
+   renderSearchResults(search.value,results,()=>{search.value='';});
+   const first=results._jarvisFirstResult;
+   if(first)first.click();
+  }
+ });
  if(!window.__jarvisSlashFocusBound){
   window.__jarvisSlashFocusBound=true;
   document.addEventListener('keydown',e=>{
@@ -1354,4 +1481,51 @@ const LEGACY_NAV_ALIASES=[['jarvis','JARVIS AI'],['automations','Automations'],[
   const next=stop.cloneNode(true);stop.parentNode.replaceChild(next,stop);next.id='stop-button';next.dataset.boundStop='1';
   next.addEventListener('click',()=>navigate('automations'));
  }
+})();
+(function enhanceChromeUx(){
+ if(window.__jarvisUxChromeBound)return;
+ window.__jarvisUxChromeBound=true;
+ // Menu scrim for mobile drawer.
+ if(!document.querySelector('.menu-scrim')){
+  const scrim=el('div',undefined,'menu-scrim');
+  scrim.addEventListener('click',closeMobileMenu);
+  document.body.prepend(scrim);
+ }
+ document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&document.body.dataset.menu==='open')closeMobileMenu();
+ });
+ const menuEl=document.getElementById('menu');
+ if(menuEl&&!menuEl.dataset.uxMenu){
+  menuEl.dataset.uxMenu='1';
+  menuEl.addEventListener('click',e=>{
+   // Run after legacy toggle — normalize open/closed + keep Menu reachable.
+   queueMicrotask(()=>{
+    if(document.body.dataset.menu==='open'){
+     // Ensure drawer does not cover the menu control on narrow screens.
+     menuEl.style.position='relative';
+     menuEl.style.zIndex='37';
+    }
+   });
+  });
+ }
+ const notify=document.getElementById('notify-button');
+ if(notify&&!notify.dataset.boundAlerts){
+  notify.dataset.boundAlerts='1';
+  notify.addEventListener('click',()=>openAlertsDrawer());
+ }
+ // Profile summary opens the menu only — Settings lives in the panel.
+ const profile=document.getElementById('profile-button');
+ if(profile){
+  profile.addEventListener('click',e=>{
+   e.stopImmediatePropagation();
+  },true);
+ }
+ syncHealthChip();
+ refreshHealthChip();
+ refreshIncidentSearchIndex();
+ document.addEventListener('click',e=>{
+  const t=e.target;
+  if(!(t instanceof HTMLElement))return;
+  if(t.tagName==='BUTTON'&&/^Refresh$/i.test((t.textContent||'').trim()))toast('Refreshing…');
+ });
 })();
