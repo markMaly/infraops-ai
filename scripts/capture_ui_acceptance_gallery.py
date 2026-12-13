@@ -1048,6 +1048,22 @@ def main() -> None:
             "main": _assert_authenticated_pngs(OUT / "main", "main"),
             "pr19": _assert_authenticated_pngs(OUT / "pr19", "pr19"),
         }
+        # AUD-RC-13/14: tip generated-app quality + separately labeled interactive preview.
+        from pic_gallery_quality_gates import (  # local import keeps mock-only path light
+            GALLERY_LABELS,
+            assert_viewport_gallery,
+            write_generated_app_preview,
+        )
+
+        tip_quality = assert_viewport_gallery(OUT / "pr19", list(VIEWPORTS))
+        gen_preview = write_generated_app_preview(
+            OUT / "pr19",
+            tip=tip_sha(),
+            viewports=list(VIEWPORTS),
+            routes=[p for p in PAGES if p in ("home", "infrastructure", "incidents", "jarvis", "more")]
+            or list(PAGES[:5]),
+            title="GHA generated-app interactive preview (pr19/) — AUD-RC-14",
+        )
         populated = None
         if not SKIP_POPULATED:
             populated = capture_populated(OUT / "populated")
@@ -1061,6 +1077,9 @@ def main() -> None:
             "main": main_findings,
             "pr19": pr_findings,
             "auth_proof": auth_proof,
+            "aud_rc_13_quality": tip_quality,
+            "aud_rc_14_preview": str(gen_preview.relative_to(OUT)),
+            "gallery_labels": GALLERY_LABELS,
             "populated": populated,
             "unexpected": {"main": _unexpected(main_findings), "pr19": _unexpected(pr_findings)},
             "bug_fr_050_051": "mitigated — login asserted; PNG uniqueness enforced; GET 403 remapped post-login",
@@ -1072,6 +1091,7 @@ def main() -> None:
                 "login-gate captured before gallery admin bootstrap login",
                 "Post-login GET 401/403 remapped to [] so SPA does not reopen login (topology/WAN)",
                 "BUG-FR-050/051: fail if home≡login-gate or required route digests collide",
+                "AUD-RC-12/13/14: generated-app quality gates + pr19/generated-app-interactive-preview.html (≠ populated mock preview)",
                 "populated/: labeled SYNTHETIC scenarios (not empty-only); Grafana unavailable ≠ healthy",
                 "Operator rejected empty gallery @4345dbc artifact 16671302423 — RC-05 stays open",
             ],

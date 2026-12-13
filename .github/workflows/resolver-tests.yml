@@ -287,8 +287,15 @@ jobs:
           assert 'grafana_unavailable' in scenarios, 'missing grafana_unavailable populated scenario'
           assert (root / 'populated' / 'grafana_unavailable').is_dir(), 'populated/grafana_unavailable missing'
           assert (root / 'populated' / 'gha-populated-preview.html').is_file(), 'missing GHA populated preview'
+          # AUD-RC-14: generated-app interactive preview labeled separately from mock populated preview.
+          assert (root / 'pr19' / 'generated-app-interactive-preview.html').is_file(), 'missing AUD-RC-14 generated-app preview'
+          gen_prev = (root / 'pr19' / 'generated-app-interactive-preview.html').read_text()
+          assert 'GENERATED-APP' in gen_prev and 'SYNTHETIC' in gen_prev
+          assert m.get('aud_rc_14_preview') == 'pr19/generated-app-interactive-preview.html'
+          assert (m.get('aud_rc_13_quality') or {}).get('viewports'), 'missing AUD-RC-13 quality gates'
           # PIC UX-FIX-20 operator matrix is store-only — never ship it as this artifact root.
           assert 'pic-ux-fix-20-gallery' not in str(root)
+          assert 'pic-aud-rc-generated-gallery' not in str(root)
           pop_pngs = list((root / 'populated').rglob('*.png'))
           assert len(pop_pngs) >= 100, f'expected >=100 populated pngs, got {len(pop_pngs)}'
           assert pop.get('honesty', {}).get('grafana_unavailable_not_healthy') is True
