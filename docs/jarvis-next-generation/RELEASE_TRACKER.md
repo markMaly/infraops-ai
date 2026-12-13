@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** pending after BUG-FR-010…020 push  
+**Tip CI:** pending on post-`53fec10` tip (checksum bind push); prior green @ `01aaa12` (11/11)  
 **Prior verified tip:** green @ `50db0c7` (11/11) — FR-13…15 polish + tracker  
-**Checksum bind:** regenerate after tip commit  
+**Checksum bind:** `deploy/release-checksums.json` → retip to current branch HEAD after push  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,13 +18,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Partial** — BUG-FR-001…020 fixes landed locally; tip CI pending after push |
+| Draft PR ready for operator review? | **Partial** — BUG-FR-001…020 on branch @ `53fec10`; tip CI pending after checksum push |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Prior verified green tip (11/11) | `50db0c7478e66e30ded280c6f64fc7813400a3f9` |
+| Last verified green tip (11/11) | `01aaa122d267f6cf63fd73a806a04264b9999387` (pre–BUG-FR-010…020 push) |
 | Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
-| Content tip recorded in release-checksums | pending retip after BUG-FR-010…020 commits |
+| Content tip recorded in release-checksums | `53fec10` (artifacts); branch HEAD awaits CI |
 
 ## Complete vs residual (release-scoped)
 
