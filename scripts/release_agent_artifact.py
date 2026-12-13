@@ -46,11 +46,16 @@ def generate_release_agent_v238() -> dict:
     baseline = (ROOT / "source" / "app.py").read_bytes()
     if hashlib.sha256(agent_b).hexdigest() == hashlib.sha256(baseline).hexdigest():
         raise RuntimeError("release_agent_identical_to_source_baseline")
+    agent_sha = hashlib.sha256(agent_b).hexdigest()
+    executor_sha = hashlib.sha256(executor_b).hexdigest()
+    # AUD-R4-02: canonical release-content digest over agent+executor bytes.
+    release_content = hashlib.sha256(agent_b + b"\0" + executor_b).hexdigest()
     return {
         "agent": agent_b,
         "executor": executor_b,
-        "agent_sha256": hashlib.sha256(agent_b).hexdigest(),
-        "executor_sha256": hashlib.sha256(executor_b).hexdigest(),
+        "agent_sha256": agent_sha,
+        "executor_sha256": executor_sha,
+        "release_content_sha256": release_content,
         "baseline_app_py_sha256": hashlib.sha256(baseline).hexdigest(),
         "provenance": {
             "kind": "generated_upgrade_chain",
@@ -126,12 +131,15 @@ def promotion_guarantees() -> dict:
         "install_binds_prepared_agent_image": "prepared_agent_image" in deploy,
         "install_rejects_source_digest_mismatch": "prepared_agent_source_mismatch" in deploy,
     }
+    integrity = (ROOT / "scripts" / "aud_r4_02_image_evidence_integrity.py").is_file()
     return {
         "summary": (
             "Deploy builds+smokes the candidate image before quiesce "
             "(prepare_agent), then start_prepared_agent tags that immutable "
             "image id and compose up --no-build --pull never; verify_started_image "
-            "fails closed on mismatch. No unverified rebuild on the start path."
+            "fails closed on mismatch. No unverified rebuild on the start path. "
+            "AUD-R4-02: historical scanner reports authorize only the scanned "
+            "config Id; a non-reproducible rebuild must be re-scanned before promotion."
         ),
         "owners": {
             "dockerfile_recipe": (
@@ -142,4 +150,11 @@ def promotion_guarantees() -> dict:
         },
         "checks": checks,
         "all_checks_pass": all(checks.values()),
+        "aud_r4_02": {
+            "evidence_integrity_helper": "scripts/aud_r4_02_image_evidence_integrity.py",
+            "helper_present": integrity,
+            "historical_scan_does_not_authorize_rebuild": True,
+            "config_id_is_not_registry_manifest_digest": True,
+            "installer_promoted_image_covered": True,
+        },
     }

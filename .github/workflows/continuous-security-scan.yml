@@ -356,6 +356,14 @@ jobs:
               summary["actionable_drift"] = (
                   "rebuilt_image_id_differs_from_expected_deployed_or_bound_digest"
               )
+              # AUD-R4-02: historical bind must not authorize the rebuilt candidate.
+              summary["aud_r4_02"] = {
+                  "historical_scan_does_not_authorize_rebuild": True,
+                  "action": "scan_newly_prepared_candidate_before_promotion",
+                  "bound_config_id": bound,
+                  "candidate_config_id": built,
+                  "payload_sha_match_alone_insufficient": True,
+              }
           (root / "production-digest-findings-summary.json").write_text(
               json.dumps(summary, indent=2) + "\n"
           )
@@ -364,7 +372,18 @@ jobs:
           if bound != built:
               print("::warning title=AUD-R3-08 production digest drift::"
                     f"expected={bound} rebuilt={built} — rebind after tip CI; no auto-deploy")
+              print("::warning title=AUD-R4-02 historical scan cannot authorize rebuild::"
+                    "scan newly prepared candidate before promotion; config Id ≠ registry manifest")
           PY
+          # AUD-R4-02: committed bind completeness must pass. Candidate auth against the
+          # historical bind fails closed on non-reproducible rebuild (expected drift).
+          python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
+            --bind docs/aud-r2-02-production-image-digest.json \
+            --out security-evidence/aud-r4-02-image-evidence-integrity-bind-only.json
+          python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
+            --bind docs/aud-r2-02-production-image-digest.json \
+            --candidate-config-id "$BUILT" \
+            --out security-evidence/aud-r4-02-image-evidence-integrity.json || true
           # Fail-closed on library Crit/High/Medium for continuous visibility.
           trivy image --scanners vuln --pkg-types library \
             --severity CRITICAL,HIGH,MEDIUM --exit-code 1 --ignore-unfixed false \

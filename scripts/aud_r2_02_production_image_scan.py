@@ -33,6 +33,12 @@ from release_agent_artifact import (  # noqa: E402
     nuc_upgrade_compatibility,
     promotion_guarantees,
 )
+from aud_r4_02_image_evidence_integrity import (  # noqa: E402
+    enrich_bind_integrity,
+    registry_manifest_from_repo_digests,
+    release_content_sha256,
+    trivy_vulnerability_db,
+)
 
 
 def _docker_bin() -> str:
@@ -195,6 +201,9 @@ def write_bind(
     nuc_compat: dict,
     promotion: dict,
     evidence_only: bool = False,
+    scan_started_at_utc: str | None = None,
+    scan_finished_at_utc: str | None = None,
+    vulnerability_db: dict | None = None,
 ) -> Path:
     img = json.loads(
         _run([_docker_bin(), "image", "inspect", image_id, "--format", "{{json .}}"]).stdout
@@ -204,17 +213,43 @@ def write_bind(
     baseline = (ROOT / "source" / "app.py").read_bytes()
     sbom_sha = hashlib.sha256(sbom_path.read_bytes()).hexdigest()
     trivy_ver = _run([_trivy_bin(), "--version"]).stdout.splitlines()[0]
+    # AUD-R4-02: config Id (iidfile) ≠ OCI registry manifest digest.
+    config_id = image_id
+    inspect_id = img.get("Id") or image_id
+    if isinstance(inspect_id, str) and inspect_id.startswith("sha256:"):
+        config_id = inspect_id
+    repo_digests = list(img.get("RepoDigests") or [])
+    manifest = registry_manifest_from_repo_digests(repo_digests, config_id=config_id)
+    content_sha = release.get("release_content_sha256") or release_content_sha256(
+        release["agent"], release["executor"]
+    )
+    started = scan_started_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    finished = scan_finished_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    vuln_db = vulnerability_db if vulnerability_db is not None else trivy_vulnerability_db(
+        trivy_bin=_trivy_bin()
+    )
     bind = {
         "audit": "AUD-R3-04",
         "prior_audit": "AUD-R2-02",
+        "evidence_integrity_audit": "AUD-R4-02",
         "timezone_note": "Europe/Bratislava",
-        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at_utc": finished,
+        "scan_started_at_utc": started,
+        "scan_finished_at_utc": finished,
         "tip_sha": tip,
         "source_sha": tip,
         "image": {
-            "id": image_id,
+            "id": config_id,
+            "config_id": config_id,
             "tag": tag,
-            "digest": image_id,
+            # Legacy alias of config_id (deployable local Id). Not a registry digest.
+            "digest": config_id,
+            "digest_field_note": (
+                "Legacy alias of config_id for deployable local image Id. "
+                "Use registry_manifest_digest for OCI registry manifests."
+            ),
+            "registry_manifest_digest": manifest["registry_manifest_digest"],
+            "registry_manifest_source": manifest["registry_manifest_source"],
             "config_user": (img.get("Config") or {}).get("User") or "",
             "size_bytes": img.get("Size"),
             "created": img.get("Created"),
@@ -238,6 +273,7 @@ def write_bind(
             "app_py": "generated_upgrade_chain_v238",
             "app_py_sha256": release["agent_sha256"],
             "executor_sha256": release["executor_sha256"],
+            "release_content_sha256": content_sha,
             "baseline_source_app_py_sha256": hashlib.sha256(baseline).hexdigest(),
             "app_py_note": (
                 "Exact release agent via supported upgrade chain ending at "
@@ -251,6 +287,7 @@ def write_bind(
         "trivy": {
             "version": trivy_ver,
             "scanners": ["vuln"],
+            "vulnerability_db": vuln_db,
             **trivy_summary,
             "vuln_json": str(evidence_dir / "trivy-production-image-vuln.json"),
             "vuln_table": str(evidence_dir / "trivy-production-image-vuln.txt"),
@@ -269,6 +306,7 @@ def write_bind(
             "job": "trivy-production-image",
             "scan_script": "scripts/aud_r2_02_production_image_scan.py",
             "artifact_helper": "scripts/release_agent_artifact.py",
+            "evidence_integrity": "scripts/aud_r4_02_image_evidence_integrity.py",
             "binds": [
                 "docs/aud-r2-02-production-image-digest.json",
                 "docs/aud-r2-02-production-image-sbom.json",
@@ -306,6 +344,17 @@ def write_bind(
             "ci_job": "trivy-production-image",
         },
     }
+    release_for_integrity = dict(release)
+    release_for_integrity["release_content_sha256"] = content_sha
+    bind = enrich_bind_integrity(
+        bind,
+        release=release_for_integrity,
+        vulnerability_db=vuln_db,
+        scanner_version=trivy_ver,
+        scan_started_at_utc=started,
+        scan_finished_at_utc=finished,
+        repo_digests=repo_digests,
+    )
     evidence_bind = evidence_dir / "production-image-digest-bind.json"
     evidence_bind.write_text(json.dumps(bind, indent=2) + "\n", encoding="utf-8")
     summary = {k: bind[k] for k in bind if k != "trivy"}
@@ -365,6 +414,10 @@ def main() -> int:
     tip = _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).stdout.strip()
     tip_short = tip[:7]
     release = generate_release_agent_v238()
+    if "release_content_sha256" not in release:
+        release["release_content_sha256"] = release_content_sha256(
+            release["agent"], release["executor"]
+        )
     # Documented production NUC baseline for PR #19 is V2.37 (handover RC); tip latest=2.38.
     nuc_compat = nuc_upgrade_compatibility(
         os.environ.get("INFRAOPS_NUC_INSTALLED_VERSION", "2.37")
@@ -372,6 +425,8 @@ def main() -> int:
     promotion = promotion_guarantees()
     work = Path(tempfile.mkdtemp(prefix="aud-r3-04-prod-image."))
     try:
+        scan_started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        vulnerability_db = trivy_vulnerability_db(trivy_bin=_trivy_bin())
         image_id, tag = build_image(work, tip_short, release["agent"])
         # Resolve base digest from image history / local inspect best-effort.
         from scripts.runtime_dependencies import (
@@ -418,6 +473,19 @@ def main() -> int:
 
         smoke = smoke_nonroot(image_id, release["agent_sha256"])
         summary = summarize_vulns(vuln_json)
+        scan_finished = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Prefer VulnerabilityDB from the scan JSON Metadata when present.
+        vuln_meta = (json.loads(vuln_json.read_text(encoding="utf-8")).get("Metadata") or {})
+        if vuln_meta.get("VulnerabilityDB") and not (vulnerability_db or {}).get("updated_at"):
+            row = vuln_meta["VulnerabilityDB"]
+            vulnerability_db = {
+                "captured": True,
+                "trivy_version": (vulnerability_db or {}).get("trivy_version"),
+                "version": row.get("Version"),
+                "updated_at": row.get("UpdatedAt"),
+                "next_update": row.get("NextUpdate"),
+                "downloaded_at": row.get("DownloadedAt"),
+            }
         bind_path = write_bind(
             tip=tip,
             image_id=image_id,
@@ -431,6 +499,9 @@ def main() -> int:
             nuc_compat=nuc_compat,
             promotion=promotion,
             evidence_only=args.evidence_only,
+            scan_started_at_utc=scan_started,
+            scan_finished_at_utc=scan_finished,
+            vulnerability_db=vulnerability_db,
         )
 
         lib_med = 0
@@ -445,11 +516,14 @@ def main() -> int:
         report = {
             "status": "PASS",
             "audit": "AUD-R3-04",
+            "evidence_integrity_audit": "AUD-R4-02",
             "tip_sha": tip,
             "source_sha": tip,
             "agent_sha256": release["agent_sha256"],
             "executor_sha256": release["executor_sha256"],
+            "release_content_sha256": release["release_content_sha256"],
             "image_id": image_id,
+            "image_config_id": image_id,
             "image_digest": image_id,
             "tag": tag,
             "sbom": str(sbom_docs),

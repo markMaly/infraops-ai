@@ -237,11 +237,26 @@ jobs:
           assert bind["promotion"]["all_checks_pass"] is True
           assert bind["nuc_compatibility"]["compatible"] is True
           assert str(bind["image"]["id"]).startswith("sha256:")
+          assert bind["image"].get("config_id") == bind["image"]["id"]
+          assert "registry_manifest_digest" in bind["image"]
+          # Config Id must never be claimed as a registry manifest digest.
+          reg = bind["image"].get("registry_manifest_digest")
+          assert reg is None or reg != bind["image"]["config_id"]
           assert len(bind["build_inputs"]["app_py_sha256"]) == 64
+          assert len(bind["build_inputs"]["executor_sha256"]) == 64
+          assert len(bind["build_inputs"]["release_content_sha256"]) == 64
           assert len(bind["sbom"]["sha256"]) == 64
           assert bind["tip_sha"] == bind["source_sha"]
+          assert bind.get("evidence_integrity_audit") == "AUD-R4-02"
+          assert bind["evidence_integrity"]["rules"]["historical_scan_does_not_authorize_rebuild"] is True
           print("aud_r3_04_bind_ok", bind["image"]["id"], bind["build_inputs"]["app_py_sha256"][:12])
           PY
+          # AUD-R4-02: evidence completeness + refuse authorizing a different rebuilt Id.
+          BUILT_ID="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["config_id"])')"
+          python3 -B scripts/aud_r4_02_image_evidence_integrity.py \
+            --bind docs/aud-r2-02-production-image-digest.json \
+            --candidate-config-id "$BUILT_ID" \
+            --out security-evidence/aud-r4-02-image-evidence-integrity.json
           IMAGE_ID="$(python3 -c 'import json; print(json.load(open("docs/aud-r2-02-production-image-digest.json"))["image"]["id"])')"
           # Use --flag=value form: a bare "false" is parsed as a second image target
           # ("multiple targets cannot be specified") and breaks the library gate.
@@ -261,6 +276,7 @@ jobs:
             security-evidence/trivy-production-image-vuln.txt
             security-evidence/production-image-digest-bind.json
             security-evidence/aud-r2-02-pins-check.json
+            security-evidence/aud-r4-02-image-evidence-integrity.json
             docs/aud-r2-02-production-image-sbom.json
             docs/aud-r2-02-production-image-digest.json
             docs/aud-r2-02-production-image-digest-summary.json

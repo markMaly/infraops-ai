@@ -14,7 +14,11 @@
     "created": "2026-12-13T16:00:55.072545127Z",
     "architecture": "amd64",
     "os": "linux",
-    "rootfs_layers": 13
+    "rootfs_layers": 13,
+    "config_id": "sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
+    "digest_field_note": "Legacy alias of config_id for deployable local image Id. Use registry_manifest_digest for OCI registry manifests.",
+    "registry_manifest_digest": null,
+    "registry_manifest_source": "absent_local_build"
   },
   "base_image": {
     "ref": "cgr.dev/chainguard/python",
@@ -39,10 +43,11 @@
       "synthetic_minimal_fixture": false,
       "development_resolver_package": false,
       "not_source_app_py": true
-    }
+    },
+    "release_content_sha256": "97f0e92307c6df9cd43da0dc86713211b1484532521efe03476f0fd1588b43f1"
   },
   "promotion": {
-    "summary": "Deploy builds+smokes the candidate image before quiesce (prepare_agent), then start_prepared_agent tags that immutable image id and compose up --no-build --pull never; verify_started_image fails closed on mismatch. No unverified rebuild on the start path.",
+    "summary": "Deploy builds+smokes the candidate image before quiesce (prepare_agent), then start_prepared_agent tags that immutable image id and compose up --no-build --pull never; verify_started_image fails closed on mismatch. No unverified rebuild on the start path. AUD-R4-02: historical scanner reports authorize only the scanned config Id; a non-reproducible rebuild must be re-scanned before promotion.",
     "owners": {
       "dockerfile_recipe": "scripts.runtime_dependencies.MANAGED_DOCKERFILE \u2014 coordinate with OS-vuln (R3-01) / privilege (R3-02) lanes; AUD-R3-04 does not alter it",
       "app_payload": "generated upgrade-chain agent (not source/app.py)"
@@ -56,7 +61,14 @@
       "install_binds_prepared_agent_image": true,
       "install_rejects_source_digest_mismatch": true
     },
-    "all_checks_pass": true
+    "all_checks_pass": true,
+    "aud_r4_02": {
+      "evidence_integrity_helper": "scripts/aud_r4_02_image_evidence_integrity.py",
+      "helper_present": true,
+      "historical_scan_does_not_authorize_rebuild": true,
+      "config_id_is_not_registry_manifest_digest": true,
+      "installer_promoted_image_covered": true
+    }
   },
   "nuc_compatibility": {
     "compatible": true,
@@ -117,6 +129,76 @@
     "image_sbom": "docs/aud-r2-02-production-image-sbom.json",
     "ci_job": "trivy-production-image"
   },
+  "scan_started_at_utc": "2026-12-13T16:00:57Z",
+  "scan_finished_at_utc": "2026-12-13T16:00:57Z",
+  "evidence_integrity": {
+    "audit": "AUD-R4-02",
+    "schema": 1,
+    "release_content_sha256": "97f0e92307c6df9cd43da0dc86713211b1484532521efe03476f0fd1588b43f1",
+    "release_content_formula": "sha256(agent_bytes || 0x00 || executor_bytes)",
+    "scanner": {
+      "name": "trivy",
+      "version": "Version: 0.77.0",
+      "pinned_version": "v0.77.0"
+    },
+    "vulnerability_db": {
+      "captured": true,
+      "trivy_version": "0.77.0",
+      "version": 2,
+      "updated_at": "2026-12-13T13:00:50.366494876Z",
+      "next_update": "2026-12-14T13:00:50.366494448Z",
+      "downloaded_at": "2026-12-13T16:23:26.241402724Z"
+    },
+    "scan_started_at_utc": "2026-12-13T16:00:57Z",
+    "scan_finished_at_utc": "2026-12-13T16:00:57Z",
+    "image_identity": {
+      "config_id": "sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
+      "config_id_note": "Docker image config Id from build --iidfile / docker inspect .Id. This is what prepare_agent promotes and verify_started_image checks.",
+      "registry_manifest_digest": null,
+      "registry_manifest_source": "absent_local_build",
+      "repo_digests": [],
+      "config_id_equals_repo_digest": false,
+      "registry_manifest_note": "OCI registry manifest digest is distinct from config Id. Local installer builds record null until the image is pushed/pulled; a RepoDigest equal to config Id is not a registry manifest proof."
+    },
+    "digests": {
+      "agent_sha256": "6a600942f58a55ba3e7d2f07b7118a0e56b0411ceb6a91fa43d584c598de46d1",
+      "executor_sha256": "03f57c85907928b79617274e445586624af0ccc90a7a1f6e67d54c2a43f73086",
+      "dockerfile_sha256": "068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a",
+      "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
+      "sbom_sha256": "5921a8675a11270532727a6deb1774ff9882ca4d819dbcb0677ead5a8f4d5cbb",
+      "release_content_sha256": "97f0e92307c6df9cd43da0dc86713211b1484532521efe03476f0fd1588b43f1"
+    },
+    "completeness": {
+      "deployable_image_config_id": true,
+      "agent_sha256": true,
+      "executor_sha256": true,
+      "dockerfile_sha256": true,
+      "dependency_lock_sha256": true,
+      "sbom_sha256": true,
+      "release_content_sha256": true,
+      "scanner_version": true,
+      "vulnerability_db_freshness": true,
+      "scan_timestamp": true,
+      "registry_manifest_field_present": true,
+      "installer_promotion_covered": true,
+      "config_id_distinguished_from_registry_manifest": true
+    },
+    "completeness_ok": true,
+    "rules": {
+      "historical_scan_does_not_authorize_rebuild": true,
+      "config_id_is_not_registry_manifest_digest": true,
+      "payload_sha_match_alone_insufficient": true,
+      "installer_promoted_image_must_match_scanned_config_id": true,
+      "non_reproducible_rebuild_requires_fresh_scan_before_promotion": true
+    },
+    "authorization": {
+      "authorizes_image_config_id": "sha256:0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d",
+      "does_not_authorize_other_config_ids": true,
+      "payload_sha_match_alone_insufficient": true,
+      "registry_manifest_digest_alone_insufficient_without_config_id_match": true
+    }
+  },
+  "evidence_integrity_audit": "AUD-R4-02",
   "trivy": {
     "version": "Version: 0.77.0",
     "scanners": [
@@ -134,6 +216,14 @@
     "critical_high_library_count": 0,
     "vuln_json": "security-evidence/trivy-production-image-vuln.json",
     "vuln_table": "security-evidence/trivy-production-image-vuln.txt",
+    "vulnerability_db": {
+      "captured": true,
+      "trivy_version": "0.77.0",
+      "version": 2,
+      "updated_at": "2026-12-13T13:00:50.366494876Z",
+      "next_update": "2026-12-14T13:00:50.366494448Z",
+      "downloaded_at": "2026-12-13T16:23:26.241402724Z"
+    },
     "critical_high_sample": []
   }
 }
