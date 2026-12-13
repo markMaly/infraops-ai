@@ -12,11 +12,11 @@ This directory holds **small** checksums and OCI metadata extracted from
 |------|------|
 | `identity.json` | Pin map: Exact Id, tar SHA, agent/executor, SBOM, CI rebuild Id |
 | `infraops-f98a2ed9.tar.gz.sha256` | Transport checksum `9950e9fc…` |
-| `oci-index.json` | Index digest = bind config Id `f98a2ed9…` |
-| `oci-manifest.json` | Manifest blob; `config.digest` = `673b1d52…` |
-| `oci-config.json` | Config JSON (`User=10001:10001`); **not** the promote Id |
-| `oci-layout.json` | `imageLayoutVersion: 1.0.0` |
-| `docker-save-manifest.json` | `RepoTags: null` — load by Id only |
+| `oci-index.json` | Exact tar `index.json` bytes (points at manifest digest `f98a2ed9…`) |
+| `oci-manifest.json` | **Raw** image-manifest blob (3154 bytes). `sha256(file)` **is** bind config Id `f98a2ed9…`. Not pretty-printed. |
+| `oci-config.json` | **Raw** config blob (4115 bytes). `sha256(file)` **is** `673b1d52…`. Not the promote Id. |
+| `oci-layout.json` | Exact tar `oci-layout` bytes |
+| `docker-save-manifest.json` | Exact tar `manifest.json` bytes (`RepoTags: null`) |
 | `ci-prod-equivalent-accept-7381255.json` | GitHub Actions artifact copy: `exact_digest_match: false`, accepted `02dae700…` |
 
 Do not retag `673b1d52…` or `02dae700…` as Exact.
