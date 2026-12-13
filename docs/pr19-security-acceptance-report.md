@@ -1,7 +1,7 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
 **Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:30 CET  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:28 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report**
@@ -30,14 +30,14 @@
 
 | Decision | Verdict |
 |----------|---------|
-| **SECURITY GO (Crit/High clear)** | **GO** (holds; report in-tree on tip; evidence `06d51cb`) |
-| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `06d51cb` (AUD-04) + in-tree AUD-05 report on branch HEAD |
+| **SECURITY GO (Crit/High clear)** | **GO** (holds; report in-tree on tip; evidence `552bed1`) |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `552bed1` (digest rebind) + in-tree AUD-05 report on branch HEAD |
 | Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
 | Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
 
 **Unresolved Critical/High:** **none**.
 
-**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP). AUD-04 `capacity_prediction` embed in V2.38 flatten is telemetry-only — Access/bind/staging digests unchanged — **not** Crit/High reopen.
+**Why GO:** SEC-16 closed **F-01 / F-02 / F-03** Crit/High. F-02 production Access fail-closed Verified. Staging agent non-root + loopback Closed (F-03). CoreDNS omit `no-new-privileges` is **Medium scoped** (dns1/dns2 only; agent retains NNP). AUD-04 embed + `552bed1` checksum/manifest digest rebind only — Access/bind/staging digests unchanged — **not** Crit/High reopen.
 
 **This report does not authorize merge, NUC deploy, freeze lift, or live Cloudflare/prod mutation.**
 
@@ -47,20 +47,20 @@
 
 | Field | Value |
 |-------|-------|
-| **Evidence tip (controls)** | `06d51cb8b399d49e21c90f56d62e2fc001b9e350` (`06d51cb`) — AUD-04 capacity embed + AUD-03 enrollment docs + CoreDNS/ZAP |
-| **Report tip (this file on #19)** | Branch HEAD (AUD-05 series after `06d51cb`) — retrieve `docs/pr19-security-acceptance-report.md` from tip |
-| Prior evidence tip | `431b01c` — AUD-03 enrollment docs (ancestor) |
+| **Evidence tip (controls)** | `552bed139ef0a52e21cc30a440ee79ea244d79a3` (`552bed1`) — checksum/manifest digest rebind after AUD-04 |
+| **Report tip (this file on #19)** | Branch HEAD (AUD-05 series after `552bed1`) — retrieve `docs/pr19-security-acceptance-report.md` from tip |
+| Prior evidence tip | `06d51cb` — AUD-04 capacity embed (ancestor); `431b01c` — AUD-03 enrollment docs |
 | Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
 | F-03 / bind default | `cfb7fb6` |
 
-### 1b. Artifact digests (SHA-256 @ evidence tip `06d51cb`)
+### 1b. Artifact digests (SHA-256 @ evidence tip `552bed1`)
 
 | Artifact | SHA-256 |
 |----------|---------|
-| `deploy/release-checksums.json` | `7dbfa5f8f4be0ae12f49514f8d84c05146f7df24c467ff04c83acd7d592ff9d3` |
-| `deploy/manifest.json` | `5c95d0f81437d8423107faa9f306390cdaa86feda7b01bb627a1c028be48dac3` |
+| `deploy/release-checksums.json` | `ddeaf4b89c5974337bfb4eed5a8fa64153aa536f067c777358e5da593449f3af` |
+| `deploy/manifest.json` | `c38ca755e10aeafb847a10bd2d50af6fb6c5fcfb922b9eada20ab95cd7294a61` |
 | `deploy/sec15-findings-register.json` | `6358953676f045facdc8a7c63960c6e6915aedd9765889f2e1018482e0ce2321` |
 | `deploy/sec15-medium-low-acceptances.json` | `9a92c8c350437e1e0ae7d4c4c6730d5485ccc5c7fa94aacbf8109d0e8026d4c3` |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
@@ -234,6 +234,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | 2026-12-13 ~15:25 | **AUD-05:** commit this report (+ SBOM) onto PR #19; Library mirror synced; Crit/High still **zero** |
 | 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); AUD-05 report in-tree on tip; Crit/High still **zero**; **GO holds**; GitHub retrieval verified |
 | 2026-12-13 ~14:30 CET | Tip → `06d51cb` (AUD-04 capacity embed); audited SHA bumped; Access/bind/staging digests unchanged; `sec_1012_contracts` PASS; Crit/High still **zero**; **GO holds** |
+| 2026-12-13 ~14:28 CET | Tip → `552bed1` (checksum/manifest digest rebind only); audited SHA bumped; Access/bind/staging unchanged; Crit/High still **zero**; **GO holds** |
 
 ---
 
