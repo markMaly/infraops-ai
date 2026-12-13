@@ -4,7 +4,7 @@
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
 **AUD-RC-19 consolidator:** Project store `docs/pr19-aud-rc-remediation-report.md` — BUG-FR + AUD-RC + UX-FIX + UX-19 + JI SHA/evidence ledger  
-**Tip (HEAD):** `f3e4c9d` · software pin `7fd616e` — Exact promote `sha256:9c57eb69…` / agent `af9308d5…` (invalidates `b9433d94…`/`9e06ad0c…` @ `6247a75`); **tip CI not claimed** (do not claim 22/22); Final **NO-GO** (RC-05 · live CF · 72h)
+**Tip (HEAD):** software pin `377bf65` — Exact promote `sha256:f98a2ed9…` / agent `b838674e…` (invalidates `9c57eb69…`/`af9308d5…` @ `f3e4c9d`); **tip CI not claimed** (do not claim 22/22); Final **NO-GO** (RC-05 · live CF · 72h)
 **AUD-RC software:** 01…18 landed (hermetic); 19 final gate feed `docs/pr19-final-architecture-aud-rc-gate.md` (store) — architecture **PASS**; production **NO-GO**  
 **Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` must share content tip with `deploy/manifest.json` (`release_artifacts.py --write --update-manifest`)  
