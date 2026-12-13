@@ -4,8 +4,9 @@ Does not create a parallel correlator. Groups open incidents by shared
 fingerprint / service / temporal window and ranks a single root-cause
 candidate when downstream symptoms share an upstream dependency.
 
-BUG-FR-012: use a request-local engine, pass real labels into find_correlated,
-and allow cross-fingerprint clusters when the engine links them.
+BUG-FR-012: use a request-local engine, pass real labels into
+find_correlations_for_incident, and allow cross-fingerprint clusters when the
+engine links them.
 """
 from __future__ import annotations
 

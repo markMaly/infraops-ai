@@ -159,7 +159,12 @@ def daily_infrastructure_briefing(
         enrollment=wan_enrollment,
         multiwan_snapshot=multiwan_snapshot,
     )
-    control_block = control_plane_brief(ready=ready, resolver=resolver, platform=platform)
+    control_block = control_plane_brief(
+        ready=ready,
+        resolver=resolver,
+        platform=platform,
+        allow_caller_platform=True,
+    )
 
     completed_repairs: list[dict[str, Any]] = []
     for repair in repairs or []:

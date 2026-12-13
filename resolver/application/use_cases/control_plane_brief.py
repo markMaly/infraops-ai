@@ -1,10 +1,26 @@
 """FR-11 — self-healing control-plane briefing.
 
 Summarizes worker / readiness / stop signals without authorizing repairs.
+When ``database`` is provided, loads ``platform_reliability_snapshot`` so
+Confirmed platform claims are not invented from caller dicts alone.
 """
 from __future__ import annotations
 
 from typing import Any
+
+
+def _load_platform(database: str | None) -> dict[str, Any] | None:
+    if not database:
+        return None
+    try:
+        from resolver.platform_reliability import platform_reliability_snapshot
+    except ImportError:
+        return None
+    try:
+        snap = platform_reliability_snapshot(database)
+    except Exception:
+        return None
+    return snap if isinstance(snap, dict) else None
 
 
 def control_plane_brief(
@@ -12,8 +28,29 @@ def control_plane_brief(
     ready: dict[str, Any] | None = None,
     resolver: dict[str, Any] | None = None,
     platform: dict[str, Any] | None = None,
+    database: str | None = None,
+    allow_caller_platform: bool = False,
 ) -> dict[str, Any]:
     claims: list[dict[str, Any]] = []
+    engine_platform = _load_platform(database)
+    if engine_platform is not None:
+        platform = engine_platform
+        claims.append(
+            {
+                "kind": "confirmed",
+                "text": "Platform reliability loaded from platform_reliability_snapshot.",
+                "source": "platform",
+            }
+        )
+    elif platform is not None and not allow_caller_platform:
+        claims.append(
+            {
+                "kind": "hypothesis",
+                "text": "Caller-supplied platform snapshot is untrusted until loaded from platform_reliability_snapshot.",
+                "source": "platform",
+            }
+        )
+        platform = None
 
     if ready is None:
         claims.append({"kind": "unknown", "text": "/ready evidence unavailable.", "source": "ready"})
@@ -63,10 +100,11 @@ def control_plane_brief(
     if platform is None:
         claims.append({"kind": "unknown", "text": "Platform reliability snapshot unavailable.", "source": "platform"})
     elif isinstance(platform, dict):
+        kind = "confirmed" if engine_platform is not None else "hypothesis"
         if platform.get("ok") is True:
-            claims.append({"kind": "confirmed", "text": "Platform reliability reports ok.", "source": "platform"})
+            claims.append({"kind": kind, "text": "Platform reliability reports ok.", "source": "platform"})
         elif platform.get("ok") is False:
-            claims.append({"kind": "confirmed", "text": "Platform reliability reports not ok.", "source": "platform"})
+            claims.append({"kind": kind, "text": "Platform reliability reports not ok.", "source": "platform"})
         else:
             claims.append({"kind": "unknown", "text": "Platform reliability status not reported.", "source": "platform"})
 
@@ -85,4 +123,5 @@ def control_plane_brief(
         "invented_data": False,
         "physical_writes": False,
         "prevent_restart_loops": True,
+        "engine_platform": engine_platform is not None,
     }

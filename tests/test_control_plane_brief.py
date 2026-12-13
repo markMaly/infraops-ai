@@ -11,6 +11,7 @@ class ControlPlaneBriefTests(unittest.TestCase):
             ready={"agent_version": "2.38", "unresolved_claims": 0, "unified_stop_active": False},
             resolver={"workers": {"resolver": {"status": "ok", "age_seconds": 12}}, "settings": {"emergency_stop": False}},
             platform={"ok": True},
+            allow_caller_platform=True,
         )
         self.assertTrue(out["prevent_restart_loops"])
         texts = " ".join(c["text"] for c in out["claims"])
@@ -21,6 +22,11 @@ class ControlPlaneBriefTests(unittest.TestCase):
         out = control_plane_brief()
         self.assertFalse(out["invented_data"])
         self.assertEqual(out["authority"], "none")
+
+    def test_caller_platform_untrusted_without_flag(self):
+        out = control_plane_brief(platform={"ok": True})
+        self.assertTrue(any("untrusted" in c["text"].lower() for c in out["claims"]))
+        self.assertFalse(out["engine_platform"])
 
 
 if __name__ == "__main__":
