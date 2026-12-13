@@ -64,7 +64,7 @@
 | `deploy/release-checksums.json` | `ddeaf4b89c5974337bfb4eed5a8fa64153aa536f067c777358e5da593449f3af` |
 | `deploy/manifest.json` | `c38ca755e10aeafb847a10bd2d50af6fb6c5fcfb922b9eada20ab95cd7294a61` |
 | `deploy/sec15-findings-register.json` | `6358953676f045facdc8a7c63960c6e6915aedd9765889f2e1018482e0ce2321` |
-| `deploy/sec15-medium-low-acceptances.json` | `42092e4946f09bbdd0cc6647ba088864a5981e464eb7e11b6abf9fca4ae77e1a` |
+| `deploy/sec15-medium-low-acceptances.json` | See tip (AUD-R2-04 schema 2 @ report tip — was `9a92c8c3…` @ `8e9f3c8`) |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
 | `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
 | `staging/Dockerfile.agent` | `6afe6c59ab0a9cc00f6c9b5a14bdfdde87b7d29e3e3bdbe06a561bb28594c79f` |
@@ -292,9 +292,10 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ---
 
-## 1c. Report/SBOM digests (at tip)
+## 1c. Report/SBOM / AUD-R2-04 register digests (at tip)
 
 | Artifact | SHA-256 |
 |----------|---------|
 | `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
+| `deploy/sec15-medium-low-acceptances.json` | `42092e4946f09bbdd0cc6647ba088864a5981e464eb7e11b6abf9fca4ae77e1a` |
