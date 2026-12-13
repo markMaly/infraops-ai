@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:776f0cea-193b-4ed6-b851-171099923800",
+  "serialNumber": "urn:uuid:5e7d2952-d2b3-43f4-9afb-b33a279fb2b1",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-13T13:38:12+00:00",
+    "timestamp": "2026-12-13T14:13:18+00:00",
     "tools": {
       "components": [
         {
@@ -20,18 +20,18 @@
       ]
     },
     "component": {
-      "bom-ref": "pkg:oci/infraops-ai-agent@sha256:30463d8ee130dbb2cbedd13092359fb5cc187d3101a8cce71565bcc5ee296585?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
+      "bom-ref": "pkg:oci/infraops-ai-agent@sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
       "type": "container",
-      "name": "sha256:30463d8ee130dbb2cbedd13092359fb5cc187d3101a8cce71565bcc5ee296585",
-      "purl": "pkg:oci/infraops-ai-agent@sha256:30463d8ee130dbb2cbedd13092359fb5cc187d3101a8cce71565bcc5ee296585?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
+      "name": "sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d",
+      "purl": "pkg:oci/infraops-ai-agent@sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
       "properties": [
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:2c2e3b71b350431113adcb4b465a609a33a3542458e4077a394e6eca6b599f56"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
@@ -43,11 +43,11 @@
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:93a61af51aa8557cc7f3e08fc0da48aee2ef682fb288a62e1cbf3cdb54d87a04"
+          "value": "sha256:7d43951a09759457e60ed59bbbb83d0f87ac0452c46b3c7f3e3fcac71a993a6a"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:83082e29b5f4d4d5e204dc0c529ec1b55b7b60f83d6866423b5eae5825e48a37"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
@@ -55,27 +55,27 @@
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:e1beed03d15a898c7106b87ab2c37ddd392bd1f69b08600b6c886b5b80bc1ae6"
+          "value": "sha256:ddf48e814b3d71b1cf4e2be3f8e3ae1017cf2edf74e80cb3378a6e9aa811568b"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:f0fe1a8eb4d349b8c3d0c66c2b1cee0e84f21d9d76c32401e4226b32ca43eb9c"
+          "value": "sha256:e1beed03d15a898c7106b87ab2c37ddd392bd1f69b08600b6c886b5b80bc1ae6"
         },
         {
           "name": "aquasecurity:trivy:ImageID",
-          "value": "sha256:30463d8ee130dbb2cbedd13092359fb5cc187d3101a8cce71565bcc5ee296585"
+          "value": "sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d"
         },
         {
           "name": "aquasecurity:trivy:Reference",
-          "value": "infraops-ai-agent:aud-r2-02-0b52812"
+          "value": "infraops-ai-agent:aud-r2-02-82b25b9"
         },
         {
           "name": "aquasecurity:trivy:RepoDigest",
-          "value": "infraops-ai-agent@sha256:30463d8ee130dbb2cbedd13092359fb5cc187d3101a8cce71565bcc5ee296585"
+          "value": "infraops-ai-agent@sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d"
         },
         {
           "name": "aquasecurity:trivy:RepoTag",
-          "value": "infraops-ai-agent:aud-r2-02-0b52812"
+          "value": "infraops-ai-agent:aud-r2-02-82b25b9"
         },
         {
           "name": "aquasecurity:trivy:SchemaVersion",
@@ -83,14 +83,14 @@
         },
         {
           "name": "aquasecurity:trivy:Size",
-          "value": "173438464"
+          "value": "189504512"
         }
       ]
     }
   },
   "components": [
     {
-      "bom-ref": "bc72f675-b26d-439b-82a7-d009aa9f44ff",
+      "bom-ref": "efd32da7-1a56-4b91-8aec-3d66ead19b85",
       "type": "operating-system",
       "name": "debian",
       "version": "13.8",
@@ -2783,11 +2783,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2899,11 +2899,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3156,11 +3156,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3298,11 +3298,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3549,11 +3549,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3691,11 +3691,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3757,11 +3757,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3808,11 +3808,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3859,11 +3859,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -6816,11 +6816,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:43ae54d3dc574be86c739119f72b3d74d8a1611276366f081159eb6cc2be38e9"
+          "value": "sha256:3ef27925ef2750e85d4e87d07783a934a6e09d1b9a4b5cccecae3a39de167dbe"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:ebd40f99043c2c749e6bfaa0cdd04b873d69b767801a35a549759d6a6b1a7042"
+          "value": "sha256:a7972abf0d4fdfcd0b1f8b26624bb6160fa33a42b5d15c8b4b9ee1ac0b421ab4"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -7862,11 +7862,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -7894,11 +7894,75 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/autocommand@2.2.2",
+      "type": "library",
+      "name": "autocommand",
+      "version": "2.2.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0-only"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/autocommand@2.2.2",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/autocommand-2.2.2.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/backports.tarfile@1.2.0",
+      "type": "library",
+      "name": "backports.tarfile",
+      "version": "1.2.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/backports.tarfile@1.2.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/backports.tarfile-1.2.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -7926,11 +7990,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -7958,11 +8022,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -7988,11 +8052,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8020,11 +8084,43 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/importlib-metadata@8.7.1",
+      "type": "library",
+      "name": "importlib_metadata",
+      "version": "8.7.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/importlib-metadata@8.7.1",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/importlib_metadata-8.7.1.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8052,11 +8148,199 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/jaraco.context@6.1.0",
+      "type": "library",
+      "name": "jaraco.context",
+      "version": "6.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/jaraco.context@6.1.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/jaraco_context-6.1.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/jaraco.functools@4.4.0",
+      "type": "library",
+      "name": "jaraco.functools",
+      "version": "4.4.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/jaraco.functools@4.4.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/jaraco_functools-4.4.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/jaraco.text@4.0.0",
+      "type": "library",
+      "name": "jaraco.text",
+      "version": "4.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/jaraco.text@4.0.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/jaraco.text-4.0.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/more-itertools@10.8.0",
+      "type": "library",
+      "name": "more-itertools",
+      "version": "10.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/more-itertools@10.8.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/more_itertools-10.8.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/packaging@26.3",
+      "type": "library",
+      "name": "packaging",
+      "version": "26.3",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR BSD-2-Clause"
+        }
+      ],
+      "purl": "pkg:pypi/packaging@26.3",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/packaging-26.3.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/packaging@26.4",
+      "type": "library",
+      "name": "packaging",
+      "version": "26.4",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR BSD-2-Clause"
+        }
+      ],
+      "purl": "pkg:pypi/packaging@26.4",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/packaging-26.4.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8084,11 +8368,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8097,10 +8381,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/pip@25.0.1",
+      "bom-ref": "pkg:pypi/pip@26.3.1",
       "type": "library",
       "name": "pip",
-      "version": "25.0.1",
+      "version": "26.3.1",
       "licenses": [
         {
           "license": {
@@ -8108,19 +8392,51 @@
           }
         }
       ],
-      "purl": "pkg:pypi/pip@25.0.1",
+      "purl": "pkg:pypi/pip@26.3.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:FilePath",
-          "value": "usr/local/lib/python3.12/site-packages/pip-25.0.1.dist-info/METADATA"
+          "value": "usr/local/lib/python3.12/site-packages/pip-26.3.1.dist-info/METADATA"
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e1beed03d15a898c7106b87ab2c37ddd392bd1f69b08600b6c886b5b80bc1ae6"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/platformdirs@4.4.0",
+      "type": "library",
+      "name": "platformdirs",
+      "version": "4.4.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/platformdirs@4.4.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/platformdirs-4.4.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8148,11 +8464,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8180,11 +8496,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8212,11 +8528,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8237,11 +8553,11 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8269,11 +8585,171 @@
         },
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:d39e7ddfc82c9e7b5d347488d74a1c85874bcb37f75c3eeaf63d240498e03001"
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:736116ad727d02b2d0fbd8148c945fd39412a8e8134519d0621c035641726fa6"
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/setuptools@84.2.1",
+      "type": "library",
+      "name": "setuptools",
+      "version": "84.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/setuptools@84.2.1",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools-84.2.1.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/tomli@2.4.0",
+      "type": "library",
+      "name": "tomli",
+      "version": "2.4.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/tomli@2.4.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/tomli-2.4.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/wheel@0.46.3",
+      "type": "library",
+      "name": "wheel",
+      "version": "0.46.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/wheel@0.46.3",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/wheel-0.46.3.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/wheel@0.48.0",
+      "type": "library",
+      "name": "wheel",
+      "version": "0.48.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/wheel@0.48.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/wheel-0.48.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/zipp@3.23.0",
+      "type": "library",
+      "name": "zipp",
+      "version": "3.23.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/zipp@3.23.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/local/lib/python3.12/site-packages/setuptools/_vendor/zipp-3.23.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:347b2ec61ed29be92bbac8ae33fd8509b075604f655b73b35af5f81edf04ac7c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:8f04ec3c9ade2504d233e1220e07442e58d849013c04d81c1ae699472c1c6f19"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -8284,7 +8760,7 @@
   ],
   "dependencies": [
     {
-      "ref": "bc72f675-b26d-439b-82a7-d009aa9f44ff",
+      "ref": "efd32da7-1a56-4b91-8aec-3d66ead19b85",
       "dependsOn": [
         "pkg:deb/debian/apt@3.0.4?arch=amd64&distro=debian-13.8",
         "pkg:deb/debian/bash@5.2.37-2%2Bb10?arch=amd64&distro=debian-13.8",
@@ -8960,23 +9436,38 @@
       ]
     },
     {
-      "ref": "pkg:oci/infraops-ai-agent@sha256:30463d8ee130dbb2cbedd13092359fb5cc187d3101a8cce71565bcc5ee296585?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
+      "ref": "pkg:oci/infraops-ai-agent@sha256:2b8cfa8c62ef2e77c231c08c46a4f743c3de63f9a225fe0dcab3b8d2ed70237d?arch=amd64&repository_url=index.docker.io%2Flibrary%2Finfraops-ai-agent",
       "dependsOn": [
-        "bc72f675-b26d-439b-82a7-d009aa9f44ff",
+        "efd32da7-1a56-4b91-8aec-3d66ead19b85",
         "pkg:pypi/argon2-cffi-bindings@25.1.0",
         "pkg:pypi/argon2-cffi@25.1.0",
+        "pkg:pypi/autocommand@2.2.2",
+        "pkg:pypi/backports.tarfile@1.2.0",
         "pkg:pypi/bcrypt@5.1.0",
         "pkg:pypi/cffi@2.1.1",
         "pkg:pypi/cryptography@51.0.1",
         "pkg:pypi/dnspython@2.9.2",
+        "pkg:pypi/importlib-metadata@8.7.1",
         "pkg:pypi/invoke@3.0.3",
+        "pkg:pypi/jaraco.context@6.1.0",
+        "pkg:pypi/jaraco.functools@4.4.0",
+        "pkg:pypi/jaraco.text@4.0.0",
+        "pkg:pypi/more-itertools@10.8.0",
+        "pkg:pypi/packaging@26.3",
+        "pkg:pypi/packaging@26.4",
         "pkg:pypi/paramiko@5.1.0",
-        "pkg:pypi/pip@25.0.1",
+        "pkg:pypi/pip@26.3.1",
+        "pkg:pypi/platformdirs@4.4.0",
         "pkg:pypi/pyasn1@0.6.5",
         "pkg:pypi/pycparser@3.12",
         "pkg:pypi/pynacl@1.6.2",
         "pkg:pypi/pysnmp@7.1.36",
-        "pkg:pypi/pysnmpcrypto@0.1.0"
+        "pkg:pypi/pysnmpcrypto@0.1.0",
+        "pkg:pypi/setuptools@84.2.1",
+        "pkg:pypi/tomli@2.4.0",
+        "pkg:pypi/wheel@0.46.3",
+        "pkg:pypi/wheel@0.48.0",
+        "pkg:pypi/zipp@3.23.0"
       ]
     },
     {
@@ -8985,6 +9476,14 @@
     },
     {
       "ref": "pkg:pypi/argon2-cffi@25.1.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/autocommand@2.2.2",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/backports.tarfile@1.2.0",
       "dependsOn": []
     },
     {
@@ -9004,7 +9503,35 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:pypi/importlib-metadata@8.7.1",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:pypi/invoke@3.0.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/jaraco.context@6.1.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/jaraco.functools@4.4.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/jaraco.text@4.0.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/more-itertools@10.8.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/packaging@26.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/packaging@26.4",
       "dependsOn": []
     },
     {
@@ -9012,7 +9539,11 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/pip@25.0.1",
+      "ref": "pkg:pypi/pip@26.3.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/platformdirs@4.4.0",
       "dependsOn": []
     },
     {
@@ -9033,6 +9564,26 @@
     },
     {
       "ref": "pkg:pypi/pysnmpcrypto@0.1.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/setuptools@84.2.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/tomli@2.4.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/wheel@0.46.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/wheel@0.48.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/zipp@3.23.0",
       "dependsOn": []
     }
   ],

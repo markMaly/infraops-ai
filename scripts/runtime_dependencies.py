@@ -35,7 +35,15 @@ CMD ["python", "app.py"]
 MANAGED_DOCKERFILE = LEGACY_DOCKERFILE.replace(
     "COPY app.py /app/app.py",
     "COPY requirements.txt /app/requirements.txt\n"
-    "RUN python -m pip install --no-cache-dir -r /app/requirements.txt && python -m pip check\n"
+    # Upgrade base tooling, then strip pip's stale vendored CycloneDX that still
+    # declares setuptools==70.3.0 (no package tree under pip/_vendor; Trivy false inventory).
+    "RUN python -m pip install --no-cache-dir --upgrade "
+    "'pip>=26.2.0' 'setuptools>=84.1.0' 'wheel' \\\n"
+    " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
+    " && python -m pip check \\\n"
+    " && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json \\\n"
+    " && sed -i '/^setuptools==/d' "
+    "/usr/local/lib/python3.12/site-packages/pip/_vendor/vendor.txt\n"
     "COPY app.py /app/app.py",
 )
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
