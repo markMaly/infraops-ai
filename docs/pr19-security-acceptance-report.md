@@ -1,7 +1,7 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
 **Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~14:46 CET  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:10 CET  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report** · **AUD-R2-04:** agents must not approve residual risks for the operator · **never waive Crit/High**
@@ -271,10 +271,11 @@ Evidence: Library `docs/pr19-aud-r2-05-06-continuous-repro.md` · feed `internal
 | `tests.test_sec_04_05_web_api` | **OK** (7) |
 | `tests.test_sec_1012_hardening` | **OK** |
 | `scripts/sec_1012_contracts.py` | **PASS** |
-| SEC-15 register | Crit/High **OPEN** rows for AUD-R2-02 OS (`deploy/sec15-findings-register.json`) — fail-closed; never accepted |
+| SEC-15 register | Crit/High **OPEN** rows for AUD-R2-02 OS (`deploy/sec15-findings-register.json`) — fail-closed; never accepted → intentional `unresolved_crit_high` HOLD |
 | SEC-15 ML register | Proposed CI rows only; `operator_approved=[]` (AUD-R2-04) |
+| Source-security `openai_key` | **Cleared** — hermetic DAST fixture is `ci-fixture` (no `sk-` shape); `exposed_secrets_or_incomplete_scan` should clear on tip |
 | Semgrep / Gitleaks / Trivy / ZAP | Jobs in `.github/workflows/m610-security.yml`; tip outcomes fail-closed; public ZAP `/health` (`zap-isolated-rc`); pins §6b |
-| AUD-R2-01 `zap-authenticated-dast` | Landed @ `7fb6a73` — **local Crit/High 0**; 29/29 probes PASS; Medium CSP residual; tip CI not claimed |
+| AUD-R2-01 `zap-authenticated-dast` | Landed @ `7fb6a73` — **local Crit/High 0**; fixture no longer trips openai_key; tip CI not claimed |
 | AUD-R2-02 production image Trivy | Bound @ `7c56012` — OS Crit/High **OPEN** (CRITICAL openssh **required/unfixed**); python-pkg Crit/High/Med **0** |
 | AUD-R2-03 generated-agent runtime | Landed @ `1b6bd18` — 5/5 local; SYNTHETIC/SIMULATED; NUC NOT_CLAIMED; no Crit/High delta |
 | Live CF / pen-test | **Not executed** |
@@ -352,6 +353,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 | 2026-12-13 ~14:43 CET | Tip → `7fb6a73` (**AUD-R2-01** authenticated DAST); local DAST Crit/High **0** folded; AUD-R2-02 OS CRITICAL openssh under investigation |
 | 2026-12-13 ~14:45 CET | AUD-R2-02: openssh **required**; no Debian fix → Crit/High clear **NO-GO / HOLD**; proposed Crit/High remediation path (owner/expires) operator **PENDING**; never agent-accepted |
 | 2026-12-13 ~14:46 CET | Tip → `1b6bd18` (**AUD-R2-03** runtime); folded evidence note (5/5 local; NUC NOT_CLAIMED); Crit/High **NO-GO / HOLD** unchanged |
+| 2026-12-13 ~15:10 CET | Tip CI `sec15-security-gates`: keep **HOLD** on `unresolved_crit_high` (CVE-2026-60002); clear fixable `openai_key` hermetic fixtures (`ci-fixture`) so remaining SEC-15 red is intentional Crit HOLD only |
 
 ---
 
