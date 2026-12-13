@@ -57,6 +57,11 @@ class AudR304ExactArtifactTests(unittest.TestCase):
         self.assertEqual(bind["ci"]["job"], "trivy-production-image")
         # Must not still claim tip baseline source/app.py as the scanned payload.
         self.assertNotEqual(bind["build_inputs"]["app_py"], "source/app.py")
+        # AUD-R3-02 privilege isolation must be reflected in the rebound exact image.
+        self.assertEqual(bind["image"].get("config_user"), "10001:10001")
+        self.assertEqual(bind["least_privilege"].get("default_euid_observed"), 10001)
+        self.assertEqual(bind["least_privilege"].get("required_default_euid"), 10001)
+        self.assertEqual(bind["trivy"].get("critical_high_library_count"), 0)
 
     def test_scan_script_and_ci_wire_exact_artifact(self):
         scan = (ROOT / "scripts" / "aud_r2_02_production_image_scan.py").read_text(
