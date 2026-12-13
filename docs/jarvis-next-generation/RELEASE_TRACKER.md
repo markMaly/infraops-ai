@@ -4,9 +4,11 @@
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
 **AUD-RC-19 consolidator:** Project store `docs/pr19-aud-rc-remediation-report.md` — BUG-FR + AUD-RC + UX-FIX + UX-19 + JI SHA/evidence ledger  
-**Identity:** source/CI tip `209aa5c` · content pin `377bf65` · evidence/bind `9551a72` · live Exact image `sha256:f98a2ed9…` / agent `b838674e…` / executor `8017fc96…`. **Superseded (not live):** `9c57eb69` · `b9433d94` · `5347626e` · `0c319f78`.  
-**Tip CI @ `209aa5c`:** **21 success · 0 failed · 1 skipped** (`extended`). Skipped **≠** pass. Do not claim 22/22 success.  
-**Final:** **NO-GO** (RC-05 · live CF · 72h). No merge / NUC / freeze lift.
+**Identity:** source HEAD `1def006` (docs) · content pin `377bf65` · bind `9551a72` · live Exact `sha256:f98a2ed9…` / agent `b838674e…` / executor `8017fc96…`. **Not Exact:** CI rebuild `02dae700…`. **Superseded:** `9c57eb69` · `b9433d94` · `5347626e` · `0c319f78`.  
+**Tip CI:** `7381255` / `1def006` — **21 success · 0 failed · 1 skipped** (`extended` ≠ pass). Do not claim 22/22 success.  
+**72h soak:** **NOT** the M6.9 `extended` 3600s/75min job. Isolated NUC `192.168.7.25` · `DURATION=259200` · Exact `f98a2ed9…` only · **not started**.  
+**PRs:** **Do not merge #19.** Extra [#21](https://github.com/markMaly/infraops-ai/pull/21) docs folded into #19 — **do not merge #21**. V2.39 is a **separate** PR.  
+**Final:** **NO-GO** (RC-05 · live CF · 72h). No NUC soak / freeze lift. Tar evidence: GitHub prerelease `evidence-exact-f98a2ed9` (not a product release).
 **AUD-RC software:** 01…18 landed (hermetic); 19 final gate feed `docs/pr19-final-architecture-aud-rc-gate.md` (store) — architecture **PASS**; production **NO-GO**  
 **Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
 **Checksum bind:** `deploy/release-checksums.json` must share content tip with `deploy/manifest.json` (`release_artifacts.py --write --update-manifest`)  
