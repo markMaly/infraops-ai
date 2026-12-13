@@ -47,9 +47,15 @@ EVIDENCE_LABELS = {
 
 
 def _require_ci() -> bool:
+    """True when a *generated-runtime / AUD-R2-03* job must fail-closed.
+
+    Do **not** treat INFRAOPS_REQUIRE_NET_SNMP_CI alone as generated-runtime CI:
+    the main ``tests`` job sets Net-SNMP for protocol interop but does not
+    provision ``/run/secrets/openai`` (that stays on dedicated generated-runtime
+    / AUD-R2-03 jobs). Coupling those flags made tip ``tests`` ERROR at setUpClass.
+    """
     return (
         os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1"
-        or os.environ.get("INFRAOPS_REQUIRE_NET_SNMP_CI") == "1"
         or os.environ.get("INFRAOPS_REQUIRE_AUD_R2_03_CI") == "1"
     )
 
