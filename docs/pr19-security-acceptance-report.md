@@ -1,7 +1,7 @@
 # PR #19 — JARVIS public security acceptance (SEC-01…17)
 
 **Status:** FINAL consolidator acceptance (SEC-17) — **committed on PR #19 tip for audit retrieval**  
-**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:25  
+**Timezone:** Europe/Bratislava · **Updated:** 2026-12-13 ~15:30  
 **Repo:** `markMaly/infraops-ai` · **Sole PR:** [#19](https://github.com/markMaly/infraops-ai/pull/19)  
 **Branch:** `feature/jarvis-next-generation`  
 **Constraints:** no new PR · no merge/deploy · no live Cloudflare/prod changes · **never put secrets/credentials in this report**
@@ -14,6 +14,7 @@
 |------|------|
 | This report (in-tree) | `docs/pr19-security-acceptance-report.md` |
 | Manual CF | `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` |
+| AUD-03 live enrollment | `docs/jarvis-next-generation/CLOUDFLARE_LIVE_ENROLLMENT.md` |
 | SEC-15 register | `deploy/sec15-findings-register.json` |
 | SEC-15 ML acceptances | `deploy/sec15-medium-low-acceptances.json` |
 | Release checksums | `deploy/release-checksums.json` |
@@ -29,8 +30,8 @@
 
 | Decision | Verdict |
 |----------|---------|
-| **SECURITY GO (Crit/High clear)** | **GO** (holds @ report tip **`ea37579`**) |
-| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `3a25e27` + report tip `86f34d6` |
+| **SECURITY GO (Crit/High clear)** | **GO** (holds @ report tip **`dcc9a58`**) |
+| Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `431b01c` + report tip `dcc9a58` |
 | Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
 | Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
 
@@ -46,30 +47,32 @@
 
 | Field | Value |
 |-------|-------|
-| **Evidence tip (controls)** | `3a25e27c0476e37c3d3802f5b6fcb25b20ee9ddc` (`3a25e27`) |
-| **Report tip (this file on #19)** | `ea37579f517fba52ba5a6b24fdeab44a2b545e45` (`ea37579`) — report+SBOM (`86f34d6`) + bind |
+| **Evidence tip (controls)** | `431b01c46188a3de95f94f0ebb0de06548bde7c2` (`431b01c`) — includes AUD-03 enrollment docs + CoreDNS/ZAP |
+| **Report tip (this file on #19)** | `dcc9a58121456b543b7a403d4a7201c80cad43f8` (`dcc9a58`) — AUD-05 in-tree report+SBOM on tip |
 | Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
 | F-03 / bind default | `cfb7fb6` |
 
-### 1b. Artifact digests (SHA-256 @ evidence tip `3a25e27`)
+### 1b. Artifact digests (SHA-256 @ evidence tip `431b01c`)
 
 | Artifact | SHA-256 |
 |----------|---------|
-| `deploy/release-checksums.json` | `0c1bbedf2aed42c57bc7c880ec7a20a36a27bd093a3ce24dd12d9e973bfbc2d7` |
-| `deploy/manifest.json` | `d687fe47b7732256c81b635242fe2fb66cc0b79d9cdc8c46672005e1897c47dd` |
+| `deploy/release-checksums.json` | `7dbfa5f8f4be0ae12f49514f8d84c05146f7df24c467ff04c83acd7d592ff9d3` |
+| `deploy/manifest.json` | `5c95d0f81437d8423107faa9f306390cdaa86feda7b01bb627a1c028be48dac3` |
 | `deploy/sec15-findings-register.json` | `6358953676f045facdc8a7c63960c6e6915aedd9765889f2e1018482e0ce2321` |
 | `deploy/sec15-medium-low-acceptances.json` | `9a92c8c350437e1e0ae7d4c4c6730d5485ccc5c7fa94aacbf8109d0e8026d4c3` |
 | `resolver/cloudflare_access.py` | `45ae4b53aed3068adf226db3717631b71f7713528ae2230b541463f4fc44817f` |
 | `resolver/http_security.py` | `676d244b7994c080cb24e64bd50bf9341483685fc403cd61c16085f5ca2a4a7b` |
 | `staging/Dockerfile.agent` | `6afe6c59ab0a9cc00f6c9b5a14bdfdde87b7d29e3e3bdbe06a561bb28594c79f` |
-| `staging/docker-compose.yml` | `d7ddc28607ca479a0f18e8628d78b045f3ecc295a6c6ffc2c90d14e49f514a32` |
+| `staging/docker-compose.yml` | `94bb9047feedf978b6421ea8ed094d3e1bebf25ad4c4bb27953c2b6798f5bd8a` |
 | `.semgrep.yml` | `757a3e35fdff59622e5e3a4e39cfcd8745c142d209965499cff822b6f31d0540` |
 | `.gitleaks.toml` | `b8750a28a9ca5f69aa023cc75165a562daa671e7066ac5233dfe76b1534eba4e` |
-| `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` | `f8cdf39a70ee1c79d8e6d24cf5a8671efeefda06e5817fe5b7ae91fda3f34e7e` |
+| `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md` | `7f5a6cbda9d0cfdcb87b3301030d6b4d6b3fb6131695ee45ed3e492be34cc3f1` |
+| `docs/jarvis-next-generation/CLOUDFLARE_LIVE_ENROLLMENT.md` | `48ca918a42dadd06686f9ff09352ce6181ef6656d5c9d29203e9e83669715cd2` |
 | `upgrades/upgrade-infraops-v237.py` | `bd1ec6384979cda122c816cd2117fc6a298e80078eb566616cd7d04aa0856c99` |
 | `upgrades/upgrade-infraops-v238.py` | `332dbe98fc8c60f32239809edeccd49eaa55887babc623ff15e0de1862b9d190` |
+| `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
 
 Digests of `docs/pr19-security-acceptance-report.md` and `docs/sec-12-cyclonedx-sbom.json` are recorded in §1c after they land on tip.
 
@@ -87,7 +90,7 @@ Digests of `docs/pr19-security-acceptance-report.md` and `docs/sec-12-cyclonedx-
 
 - **Live Cloudflare Access / Zero Trust enrollment Not verified** (`SEC15-ML-002`).
 - **Staging CoreDNS omit NNP** — `dns1`/`dns2` only (`dns_hardening`: still `cap_drop: ALL` + `NET_BIND_SERVICE` + `read_only`); **agent retains** `no-new-privileges` — **not** F-03 reopen.
-- Manual checklist §10 / `CLOUDFLARE_ZERO_TRUST_MANUAL.md` — complementary ops, never sole control.
+- Manual checklist §10 / `CLOUDFLARE_ZERO_TRUST_MANUAL.md` + AUD-03 `CLOUDFLARE_LIVE_ENROLLMENT.md` (public interactive HOLD until production security acceptance) — complementary ops, never sole control.
 
 ---
 
@@ -214,7 +217,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
 
-- [x] Crit/High SECURITY GO documented and **committed on #19** (`ea37579`)
+- [x] Crit/High SECURITY GO documented and **committed on #19** (`dcc9a58`)
 - [ ] Tip CI scanners green or documented residuals
 - [ ] §10 CF checklist with operator evidence (Medium residual)
 - [ ] Separate Final merge / NUC deploy GO
@@ -231,9 +234,10 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ---
 
-## 1c. Report/SBOM digests (@ `86f34d6` landing)
+## 1c. Report/SBOM digests (@ tip `dcc9a58`)
 
 | Artifact | SHA-256 |
 |----------|---------|
 | `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
+| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); rebind AUD-05 report tip as `dcc9a58`; Crit/High still **zero**; **GO holds**; push for GitHub retrieval |
