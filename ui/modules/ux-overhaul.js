@@ -443,16 +443,21 @@ homePage=async function homePage(root){
   :(infraHealth==='unknown'?(agentReachable&&!hasInfraEvidence?'Agent reachable; infrastructure health needs topology/WAN/device evidence.':'Unknown — incomplete evidence.')
   :t('operational'))))
  );
- banner.append(el('h2',headline),el('p',detail,'pic-health-sub muted'));
+ banner.append(el('h2',headline),el('p',detail,'pic-health-sub'));
  const metrics=el('div',undefined,'health-banner-metrics pic-metrics');
  const sum=incidentBrief?.summary||{};
  // Prefer brief summary counts; never invent availability %
- metrics.append(el('div',`Aktívne: ${sum.active==null?(openCount==null?'—':openCount):sum.active}`));
- metrics.append(el('div',`V riešení: ${sum.in_resolution==null?'—':sum.in_resolution}`));
- metrics.append(el('div',`Vyriešené dnes: ${sum.resolved_today==null?'—':sum.resolved_today}`));
+ function picMetric(label,value){
+  const cell=el('div',undefined,'pic-metric');
+  cell.append(el('div',value==null?'—':String(value),'v'),el('div',label,'l'));
+  return cell;
+ }
+ metrics.append(picMetric('Aktívne',sum.active==null?(openCount==null?null:openCount):sum.active));
+ metrics.append(picMetric('V riešení',sum.in_resolution==null?null:sum.in_resolution));
+ metrics.append(picMetric('Vyriešené dnes',sum.resolved_today==null?null:sum.resolved_today));
  banner.append(metrics);
  // Devices / AutoResolver honesty line (no fake 42/42 or 99.98%)
- const metaLine=el('p',undefined,'muted');
+ const metaLine=el('p',undefined,'pic-meta muted');
  let devices='Unavailable';
  if(ready&&(ready.enrolled_devices!=null||ready.device_count!=null||ready.inventory_count!=null)){
   const n=ready.enrolled_devices??ready.device_count??ready.inventory_count;
@@ -540,7 +545,9 @@ homePage=async function homePage(root){
 
  // JARVIS Intelligence — JI-14 /daily-briefing first (≠ UX-19 /homepage-incident-brief)
  const intel=el('section',undefined,'pic-intel');
- const intelH=el('h3',undefined,'pic-intel-title');intelH.textContent='✦ JARVIS Intelligence';intel.append(intelH);
+ const intelH=el('h3',undefined,'pic-intel-title');
+ intelH.append(el('span','✦','spark'),document.createTextNode(' JARVIS Intelligence'));
+ intel.append(intelH);
  const brief=el('article',undefined,'pic-brief daily-briefing-card');
  brief.append(el('div','Denný briefing','k'));
  let briefTitle='Briefing čaká na dôkazy.';
@@ -593,8 +600,11 @@ homePage=async function homePage(root){
  root.append(intel);
 
  const tiles=el('div',undefined,'pic-tiles');
- for(const [label,page] of [['Sieť','network'],['Služby','infrastructure'],['Smart Home','smarthome'],['Monitoring','monitoring'],['Automatiky','automations'],['História','incidents']]){
-  tiles.append(button(label,()=>navigate(page),'pic-tile'));
+ for(const [icon,label,page] of [['⬡','Sieť','network'],['▣','Služby','infrastructure'],['⌂','Smart Home','smarthome'],['▥','Monitoring','monitoring'],['⧉','Automatiky','automations'],['↺','História','incidents']]){
+  const tile=button('',()=>navigate(page),'pic-tile');
+  tile.setAttribute('aria-label',label);
+  tile.append(el('span',icon,'ic'),el('span',label,'lb'));
+  tiles.append(tile);
  }
  root.append(tiles);
 
@@ -871,36 +881,41 @@ function incidentCenterCard(item){
  const c=card(title);c.classList.add('incident-center-card');
  const headRow=el('div',undefined,'incident-card-head');
  const sev=item.severity||item.event?.labels?.severity||'unknown';
- headRow.append(statusBadge(sev,sev==='critical'?'critical':(sev==='warning'?'warning':(sev==='high'?'critical':'unknown'))));
+ const sevKind=sev==='critical'?'critical':(sev==='warning'||sev==='high'?'warning':'unknown');
+ headRow.append(el('h3',title,'incident-card-title'),statusBadge(sev==='critical'?'Critical':sev,sevKind));
+ // Prefer head title; hide duplicate card() h2 via CSS.
  c.append(headRow);
  c.append(el('p',incidentMetaLine(item),'muted incident-meta'));
  // Alert state ≠ remediation state — always show both.
- c.append(el('p',`Alert: ${item.alert_state||'pending_unknown'} · Remediácia: ${item.remediation_state||'pending_unknown'}`,'muted'));
+ c.append(el('p',`Alert: ${item.alert_state||'pending_unknown'} · Remediácia: ${item.remediation_state||'pending_unknown'}`,'muted incident-states'));
  const act=item.jarvis_activity||{};
  const mode=act.mode==='diagnosing'?'analyzing':(act.mode||'pending');
  if(mode==='analyzing'){
   const box=el('div',undefined,'jarvis-analysis');
   box.append(el('p',act.headline||'JARVIS analyzuje príčinu','jarvis-analysis-title'));
-  box.append(el('p',act.detail||'','muted'));
+  box.append(el('p',act.detail_sk||act.detail||'','muted'));
   const prog=item.progress||{};
-  const step=Number(prog.step||0),total=Number(prog.total||5)||5;
+  const frac=typeof act.progress==='number'?act.progress:(typeof prog.ratio==='number'?prog.ratio:null);
+  const total=Number(prog.total||5)||5;
+  const step=Number(prog.step!=null?prog.step:(frac!=null?Math.round(frac*total):0));
+  const pct=frac!=null?Math.round(Math.max(0,Math.min(1,frac))*100):Math.round(Math.max(0,Math.min(100,(step/total)*100)));
   const bar=el('div',undefined,'progress-track');
   const fill=el('div',undefined,'progress-fill');
-  fill.style.width=Math.max(0,Math.min(100,Math.round((step/total)*100)))+'%';
+  fill.style.width=pct+'%';
   bar.append(fill);box.append(bar);
-  box.append(el('p',act.progress_label||(`Krok ${step}/${total}`),'muted'));
+  box.append(el('p',act.steps_label||act.progress_label||(`Diagnostika · ${step}/${total} krokov`),'steps muted'));
   c.append(box);
  }else if(mode==='monitoring_only'){
-  c.append(el('p',act.headline||'Monitorovanie – bez zásahu','warning'));
+  c.append(el('p',act.headline||'Monitorovanie – bez zásahu','monitor warning'));
  }else if(mode==='verified'){
-  c.append(el('p',act.headline||'Automatická obnova nezávisle overená','success'));
+  c.append(el('p',act.headline||'Automatická obnova nezávisle overená','resolved-note success'));
  }else if(mode==='repaired_unverified'){
   c.append(el('p',act.headline||'Uzavreté bez nezávislého overenia','warning'));
  }else if(mode==='no_adapter'||mode==='failed'||mode==='excluded'){
   c.append(el('p',act.headline||'Vyžaduje operátora','error'));
-  if(act.detail)c.append(el('p',act.detail,'muted'));
+  if(act.detail_sk||act.detail)c.append(el('p',act.detail_sk||act.detail,'muted'));
  }else{
-  c.append(el('p',act.headline||'JARVIS pripravuje odporúčanie.','muted'));
+  c.append(el('p',act.headline||'JARVIS pripravuje odporúčanie.','prep muted'));
  }
  const explain=card('Why JARVIS decided this','Confirmed evidence vs hypothesis. Independent verification still required.');
  const claims=explainIncidentClaims(item);
