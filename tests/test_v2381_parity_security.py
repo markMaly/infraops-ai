@@ -129,16 +129,17 @@ class SecurityUnauthenticated(unittest.TestCase):
     def setUpClass(cls):
         _ensure_runtime()
 
-    def test_sensitive_routes_deny_without_auth(self):
+    def _fake(self, path="/metrics/workers", headers=None, client=("203.0.113.10", 12345)):
         from resolver.bootstrap import agent_handler as ah
 
+        ah._WRAPPED = None  # noqa: SLF001
         handler_cls = ah.resolve_handler()
 
         class FakeHandler(handler_cls):
             def __init__(self):
-                self.path = "/metrics/workers"
-                self.headers = {}
-                self.client_address = ("203.0.113.10", 12345)
+                self.path = path
+                self.headers = headers or {}
+                self.client_address = client
                 self._code = None
                 self._body = None
 
@@ -149,10 +150,96 @@ class SecurityUnauthenticated(unittest.TestCase):
             def valid(self):
                 return True
 
+        return FakeHandler()
+
+    def test_sensitive_routes_deny_without_auth(self):
         with mock.patch("resolver.cloudflare_access.access_misconfigured", return_value=True):
-            h = FakeHandler()
+            h = self._fake()
             h.do_GET()
             self.assertEqual(h._code, 401)
+
+    def test_origin_access_gate_typeerror_fail_closed(self):
+        """FIX-103: TypeError from origin_access_gate must deny (never return True)."""
+        with mock.patch("resolver.cloudflare_access.access_misconfigured", return_value=False):
+            with mock.patch("resolver.cloudflare_access.access_required", return_value=False):
+                with mock.patch("resolver.cloudflare_access.access_enforced", return_value=False):
+                    with mock.patch(
+                        "resolver.cloudflare_access.origin_access_gate",
+                        side_effect=TypeError("signature_drift"),
+                    ):
+                        h = self._fake()
+                        h.do_GET()
+                        self.assertEqual(h._code, 401)
+
+    def test_malformed_cf_jwt_fail_closed(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_DEPLOYMENT": "production",
+                "JARVIS_CF_ACCESS_TEAM": "example",
+                "JARVIS_CF_ACCESS_AUD": "aud-1",
+            },
+            clear=False,
+        ):
+            h = self._fake(headers={"Cf-Access-Jwt-Assertion": "not.a.jwt"})
+            h.do_GET()
+            self.assertEqual(h._code, 401)
+
+    def test_direct_origin_unauthenticated_fail_closed(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INFRAOPS_DEPLOYMENT": "production",
+                "JARVIS_CF_ACCESS_TEAM": "example",
+                "JARVIS_CF_ACCESS_AUD": "aud-1",
+            },
+            clear=False,
+        ):
+            h = self._fake(headers={}, client=("203.0.113.50", 443))
+            h.do_GET()
+            self.assertEqual(h._code, 401)
+
+    def test_parity_auth_uses_exact_origin_access_gate_contract(self):
+        """Validate keyword contract matches origin_access_gate signature."""
+        import inspect
+
+        from resolver.cloudflare_access import origin_access_gate
+
+        params = inspect.signature(origin_access_gate).parameters
+        for required in ("path", "headers_get", "host_valid"):
+            self.assertIn(required, params)
+        self.assertIn("client_address", params)
+        # Handler source must not contain the old fail-open TypeError branch.
+        from resolver.bootstrap import agent_handler as ah
+
+        src = Path(ah.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("except TypeError:\n                    return True", src)
+        self.assertIn("origin_access_gate(", src)
+
+
+class RuntimeNamespaceSafety(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_runtime()
+
+    def test_assert_runtime_namespace_safety(self):
+        from resolver.bootstrap.runtime_loader import (
+            AGENT_MODULE_NAME,
+            EXECUTOR_MODULE_NAME,
+            assert_runtime_namespace_safety,
+            load_agent_runtime,
+            reset_runtime_caches,
+        )
+
+        reset_runtime_caches()
+        load_agent_runtime()
+        evidence = assert_runtime_namespace_safety(RUNTIME)
+        self.assertTrue(evidence["ok"])
+        self.assertFalse(evidence["complete_module_isolation"])
+        self.assertEqual(evidence["agent_module"], AGENT_MODULE_NAME)
+        self.assertEqual(evidence["executor_module"], EXECUTOR_MODULE_NAME)
+        self.assertNotEqual(AGENT_MODULE_NAME, EXECUTOR_MODULE_NAME)
+        self.assertNotIn("app", (AGENT_MODULE_NAME, EXECUTOR_MODULE_NAME))
 
 
 class RealHttpParitySmoke(unittest.TestCase):

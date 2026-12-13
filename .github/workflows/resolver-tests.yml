@@ -501,10 +501,19 @@ jobs:
           assert r.get('real_agent_main') is True, r
           assert r.get('overwrites_f98a2ed9') is False, r
           assert r.get('production_go') is False, r
+          assert r.get('deployment') == 'production', r
           assert r.get('error') in (None, ''), r
+          sec=r.get('security_profile') or {}
+          assert sec.get('read_only_rootfs') is True, sec
+          assert sec.get('cap_drop_all') is True, sec
+          assert sec.get('no_new_privileges') is True, sec
+          assert sec.get('agent_uid') == 10001, sec
+          assert sec.get('no_0777_mounts') is True, sec
           launch=r['checks']['agent_main_launch']
           assert launch.get('check_import_safe') is False, launch
           assert 'agent_main' in ' '.join(launch.get('argv') or []), launch
+          assert r['checks'].get('http_probes_invalid_jwt'), r['checks']
+          assert r['checks'].get('missing_cf_config',{}).get('ok') is True, r['checks']
           print('v2381_prod_container_e2e_ok', r.get('image_id','')[:19])
           PY
       - name: Package-native process E2E + FIX-101 parity/security
@@ -517,7 +526,9 @@ jobs:
           echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
-          sudo chmod 777 /data
+          # NUC-like data dir: owner-only write (no 0777).
+          sudo chown "$(id -u):$(id -g)" /data
+          sudo chmod 750 /data
           python -B scripts/v2381_materialize_runtime.py --out build/v2381-runtime
           export INFRAOPS_V2381_RUNTIME_DIR="$PWD/build/v2381-runtime"
           export INFRAOPS_AGENT_DATABASE="$PWD/build/v2381-runtime/history.db"

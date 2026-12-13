@@ -229,6 +229,27 @@ def check_remount_helpers() -> list[str]:
         errors.append("remount_default_cmd_still_check_import_safe_only")
     if 'CMD ["-m", "resolver.bootstrap.agent_main"]' not in remount:
         errors.append("remount_default_cmd_missing_functional_entrypoint")
+    # FIX-102 / FIX-103 / FIX-104 contracts.
+    loader = (ROOT / "resolver" / "bootstrap" / "runtime_loader.py").read_text(encoding="utf-8")
+    if "complete module isolation" in loader.lower() and "does **not** provide" not in loader:
+        errors.append("runtime_loader_claims_complete_isolation")
+    if "assert_runtime_namespace_safety" not in loader:
+        errors.append("runtime_loader_missing_namespace_safety_assert")
+    if "infraops_v2381_agent_runtime" not in loader or "infraops_v2381_executor_runtime" not in loader:
+        errors.append("runtime_loader_missing_dedicated_module_names")
+    handler = (ROOT / "resolver" / "bootstrap" / "agent_handler.py").read_text(encoding="utf-8")
+    if "except TypeError:\n                    return True" in handler or "except TypeError:\n                return True" in handler:
+        errors.append("agent_handler_fail_open_typeerror")
+    prod_e2e = (ROOT / "scripts" / "v2381_prod_container_e2e.py").read_text(encoding="utf-8")
+    for needle in ("--read-only", "--cap-drop", "no-new-privileges", "INFRAOPS_DEPLOYMENT=production"):
+        if needle not in prod_e2e:
+            errors.append(f"prod_container_e2e_missing:{needle}")
+    for line in prod_e2e.splitlines():
+        if "chmod" in line and ("0o777" in line or "0o0777" in line or ", 777)" in line):
+            errors.append("prod_container_e2e_sets_0777_perms")
+            break
+    if "JARVIS_CF_ACCESS" not in prod_e2e or "invalid" not in prod_e2e.lower():
+        errors.append("prod_container_e2e_missing_cf_jwt_negative_path")
     return errors
 
 

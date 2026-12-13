@@ -45,6 +45,12 @@ def _wrap_handler(base_handler: type) -> type:
             return any(clean == p or clean.startswith(p + "/") for p in _SENSITIVE_PREFIXES)
 
         def _parity_authorized(self) -> bool:
+            """Fail-closed authorization (FIX-103).
+
+            Calls ``origin_access_gate`` with its exact keyword contract
+            (``path``, ``headers_get``, ``host_valid``, ``client_address``).
+            Any exception — including signature/TypeError — denies access.
+            """
             try:
                 from resolver.cloudflare_access import (
                     access_enforced,
@@ -60,20 +66,21 @@ def _wrap_handler(base_handler: type) -> type:
                 if access_required() or access_enforced():
                     if not cloudflare_access_authorized(headers_get):
                         return False
-                try:
-                    host_valid = True
-                    if hasattr(self, "valid") and callable(self.valid):
+                host_valid = True
+                if hasattr(self, "valid") and callable(self.valid):
+                    try:
                         host_valid = bool(self.valid())
-                    return bool(
-                        origin_access_gate(
-                            path=self.path,
-                            headers_get=headers_get,
-                            host_valid=host_valid,
-                            client_address=getattr(self, "client_address", None),
-                        )
+                    except Exception:
+                        return False
+                # Exact contract from resolver.cloudflare_access.origin_access_gate.
+                return bool(
+                    origin_access_gate(
+                        path=self.path,
+                        headers_get=headers_get,
+                        host_valid=host_valid,
+                        client_address=getattr(self, "client_address", None),
                     )
-                except TypeError:
-                    return True
+                )
             except Exception:
                 return False
 

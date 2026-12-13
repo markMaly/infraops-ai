@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 # Optional: cryptography is a pinned production dependency.
@@ -295,6 +296,37 @@ def _fetch_jwks_network_with_retries(team: str) -> dict[str, Any]:
     raise last_exc
 
 
+def _jwks_from_optional_file() -> dict[str, Any] | None:
+    """CI/lab override: ``JARVIS_CF_ACCESS_JWKS_FILE`` → kid→JWK map (no network).
+
+    Production NUC must leave this unset and use live Cloudflare JWKS. Missing or
+    unreadable file returns None so callers fail closed via normal fetch path.
+    """
+    raw = (os.environ.get("JARVIS_CF_ACCESS_JWKS_FILE") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_file():
+        raise RuntimeError("access_jwks_file_missing")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError("access_jwks_file_invalid") from exc
+    keys: dict[str, Any] = {}
+    if isinstance(payload, dict) and isinstance(payload.get("keys"), list):
+        for jwk in payload["keys"]:
+            if isinstance(jwk, dict) and isinstance(jwk.get("kid"), str):
+                keys[jwk["kid"]] = jwk
+    elif isinstance(payload, dict):
+        # Already a kid→JWK map.
+        for kid, jwk in payload.items():
+            if isinstance(kid, str) and isinstance(jwk, dict):
+                keys[kid] = jwk
+    if not keys:
+        raise RuntimeError("access_jwks_file_empty")
+    return keys
+
+
 def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = False) -> dict[str, Any]:
     """Fetch/cache Cloudflare Access JWKS for ``team`` (no secrets logged).
 
@@ -309,8 +341,19 @@ def fetch_access_jwks(team: str, *, now: float | None = None, force: bool = Fals
     - hard max stale age for exception / outage fallback
     - bounded refresh retries per single-flight attempt
     - degraded auth diagnostics when serving within the stale window
+
+    Optional ``JARVIS_CF_ACCESS_JWKS_FILE`` (CI/lab only) short-circuits network.
     """
     now = time.time() if now is None else float(now)
+    file_keys = _jwks_from_optional_file()
+    if file_keys is not None:
+        with _JWKS_STATE_LOCK:
+            _JWKS_CACHE["team"] = team
+            _JWKS_CACHE["keys"] = dict(file_keys)
+            _JWKS_CACHE["fetched_at"] = now
+            _JWKS_CACHE["last_fetch_at"] = now
+            _clear_jwks_degraded()
+        return dict(file_keys)
     if not force:
         cached = _cache_keys_if_fresh(team, now)
         if cached is not None:
