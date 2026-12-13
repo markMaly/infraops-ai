@@ -1,5 +1,9 @@
 # Staging / recovery-target image. Non-root, minimal attack surface.
 # AUD-R2-06: pin base by digest (see deploy/security-scanner-pins.json).
+# AUD-R4-08: keep useful Debian staging for compose (entrypoint/recovery/executor).
+# Production-equivalent acceptance is mandatory against the Chainguard/Wolfi
+# MANAGED candidate (scripts/aud_r4_08_prod_staging_accept.py) — do not replace
+# this Debian base with Chainguard here.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # Drop build caches; no secrets in layers.

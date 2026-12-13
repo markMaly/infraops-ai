@@ -37,6 +37,45 @@ def check_staging_dockerfile() -> list[str]:
     # AUD-R2-06: base image must be digest-pinned (no floating mutable tag alone).
     if not re.search(r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}\s*$", text):
         errors.append("dockerfile_base_missing_digest_pin")
+    # AUD-R4-08: Debian staging remains; Chainguard is the managed production candidate only.
+    if "python:3.12-slim@" not in text:
+        errors.append("dockerfile_debian_staging_base_replaced")
+    if "AUD-R4-08" not in text:
+        errors.append("dockerfile_missing_aud_r4_08_keep_debian_note")
+    return errors
+
+
+def check_aud_r4_08_prod_staging() -> list[str]:
+    """AUD-R4-08: mandatory production-equivalent acceptance stays wired."""
+    errors: list[str] = []
+    script = ROOT / "scripts" / "aud_r4_08_prod_staging_accept.py"
+    if not script.is_file():
+        errors.append("aud_r4_08_script_missing")
+        return errors
+    text = script.read_text(encoding="utf-8")
+    for needle, code in (
+        ("EXPECTED_IMAGE_ID", "aud_r4_08_missing_expected_image_id"),
+        ("0c319f788d8570f3847c06b8d9df7160b50b78137f902d9ec4f3c847bdf69e7d", "aud_r4_08_missing_authoritative_digest"),
+        ("tip_rebind", "aud_r4_08_missing_tip_rebind_path"),
+        ("INFRAOPS_REQUIRE_AUD_R4_08_CI", "aud_r4_08_missing_ci_require_flag"),
+        ("_hermetic_access_sso", "aud_r4_08_missing_access_sso_hermetic"),
+        ("_hermetic_backup_rollback", "aud_r4_08_missing_backup_rollback"),
+        ("_ui_and_webhook_workflows", "aud_r4_08_missing_ui_webhook"),
+        ("_probe_image_runtime", "aud_r4_08_missing_image_probes"),
+        ("debian_staging_preserved", "aud_r4_08_missing_debian_preserve_check"),
+    ):
+        if needle not in text:
+            errors.append(code)
+    workflow = _read(".github/workflows/staging-acceptance.yml")
+    if "prod-equivalent-accept:" not in workflow and "aud-r4-08-prod-staging:" not in workflow:
+        errors.append("aud_r4_08_ci_job_missing")
+    if "aud_r4_08_prod_staging_accept.py" not in workflow:
+        errors.append("aud_r4_08_ci_script_not_wired")
+    if "INFRAOPS_REQUIRE_AUD_R4_08_CI" not in workflow:
+        errors.append("aud_r4_08_ci_require_flag_missing")
+    bind = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+    if not bind.is_file():
+        errors.append("aud_r4_08_digest_bind_missing")
     return errors
 
 
@@ -418,6 +457,7 @@ def review() -> dict:
         check_staging_dockerfile,
         check_staging_compose,
         check_production_privilege_isolation,
+        check_aud_r4_08_prod_staging,
         check_security_workflow,
         check_continuous_scan_workflow,
         check_managed_production_dockerfile_digest,

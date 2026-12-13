@@ -20,6 +20,17 @@ INFRAOPS_STAGING=1 python staging/acceptance_smoke.py
 INFRAOPS_STAGING=1 python staging/acceptance_scenarios.py
 ```
 
+### AUD-R4-08 — production-equivalent (Chainguard) acceptance
+
+Debian `Dockerfile.agent` stays the compose/recovery image. Mandatory acceptance
+against the exact managed production candidate (digest bind / tip rebind) is a
+**separate** gate — no NUC/prod deploy:
+
+```bash
+INFRAOPS_REQUIRE_AUD_R4_08_CI=1 python3 -B scripts/aud_r4_08_prod_staging_accept.py \
+  --evidence-dir security-evidence --allow-tip-rebind
+```
+
 ## Tear down (staging only)
 
 ```bash
