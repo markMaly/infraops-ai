@@ -72,6 +72,8 @@ class UpgradeV238Tests(unittest.TestCase):
         self.assertIn("class MikrotikRestTransport", block)
         self.assertIn("def hybrid_advisory_execute", block)
         self.assertIn("def capacity_predictions_report", block)
+        self.assertIn("def capacity_snapshot", block)
+        self.assertIn("def capacity_collect", block)
         self.assertIn("/capacity-predictions", self.mod.V238_INTELLIGENT_GET)
         self.assertNotIn("b\"ISv3\"", block)
         self.assertNotIn("snmpv3_pack_get", block)

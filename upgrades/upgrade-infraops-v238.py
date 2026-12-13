@@ -584,8 +584,11 @@ def _intelligent_infrastructure_modules() -> str:
         "intelligent_discovery",
         "infrastructure_assistant",
         # Codex P2: runtime hook + Monitoring forecasts need these in the flatten.
+        # capacity_prediction (snapshot/collect) must precede capacity_predictions use-case
+        # so package-free generated agents can serve real telemetry without importlib.
         "domain/contracts/jarvis_api",
         "application/use_cases/jarvis_ai_bridge",
+        "capacity_prediction",
         "application/use_cases/capacity_predictions",
         "application/use_cases/digital_twin_brief",
         "application/use_cases/control_plane_brief",
