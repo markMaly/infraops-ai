@@ -2,13 +2,13 @@
   "audit": "AUD-R3-04",
   "prior_audit": "AUD-R2-02",
   "timezone_note": "Europe/Bratislava",
-  "generated_at_utc": "2026-12-13T14:46:42Z",
-  "tip_sha": "03ebb023e3c9708dab267540deb28f4cf12f1beb",
-  "source_sha": "03ebb023e3c9708dab267540deb28f4cf12f1beb",
+  "generated_at_utc": "2026-12-13T14:47:49Z",
+  "tip_sha": "b63b1a9e5a4cf836498ca09c7d3dd09582b8d8f7",
+  "source_sha": "b63b1a9e5a4cf836498ca09c7d3dd09582b8d8f7",
   "image": {
-    "id": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb",
-    "tag": "infraops-ai-agent:aud-r3-04-03ebb02",
-    "digest": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb",
+    "id": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd",
+    "tag": "infraops-ai-agent:aud-r3-04-b63b1a9",
+    "digest": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd",
     "config_user": "10001:10001",
     "size_bytes": 317796464,
     "created": "2026-12-13T14:46:37.402483048Z",
@@ -96,7 +96,7 @@
         "installed": "1:10.0p1-7+deb13u4",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "openssh: OpenSSH: Use-after-free vulnerability during host key re-exchange on the client side",
         "status": "affected"
       },
@@ -107,7 +107,7 @@
         "installed": "1:2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -118,7 +118,7 @@
         "installed": "1:2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -129,7 +129,7 @@
         "installed": "1:2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -140,7 +140,7 @@
         "installed": "1:2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -151,7 +151,7 @@
         "installed": "2.3.2-2+b1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "acl: Symlink traversal privilege escalation via libacl functions",
         "status": "affected"
       },
@@ -162,7 +162,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -173,7 +173,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -184,7 +184,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -195,7 +195,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -206,7 +206,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -217,7 +217,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -228,7 +228,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -239,7 +239,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -250,7 +250,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -261,7 +261,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -272,7 +272,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -283,7 +283,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -294,7 +294,7 @@
         "installed": "6.5+20250216-2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "ncurses: ncurses: Buffer overflow vulnerability may lead to arbitrary code execution.",
         "status": "affected"
       },
@@ -305,7 +305,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -316,7 +316,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -327,7 +327,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -338,7 +338,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -349,7 +349,7 @@
         "installed": "3.46.1-7+deb13u2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "sqlite: sqlite: Denial of service via heap-based buffer overflow in FTS5",
         "status": "affected"
       },
@@ -360,7 +360,7 @@
         "installed": "3.46.1-7+deb13u2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "sqlite: sqlite: Arbitrary code execution via corrupted FTS5 index",
         "status": "affected"
       },
@@ -371,7 +371,7 @@
         "installed": "3.46.1-7+deb13u2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "sqlite: sqlite: Arbitrary code execution via crafted session changesets",
         "status": "affected"
       },
@@ -382,7 +382,7 @@
         "installed": "257.13-1~deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "systemd: systemd-homed: Local privilege escalation via missing home-record signature verification",
         "status": "affected"
       },
@@ -393,7 +393,7 @@
         "installed": "6.5+20250216-2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "ncurses: ncurses: Buffer overflow vulnerability may lead to arbitrary code execution.",
         "status": "affected"
       },
@@ -404,7 +404,7 @@
         "installed": "257.13-1~deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "systemd: systemd-homed: Local privilege escalation via missing home-record signature verification",
         "status": "affected"
       },
@@ -415,7 +415,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -426,7 +426,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -437,7 +437,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -448,7 +448,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -459,7 +459,7 @@
         "installed": "1:4.16.0-2+really2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -470,7 +470,7 @@
         "installed": "1:4.16.0-2+really2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -481,7 +481,7 @@
         "installed": "1:4.16.0-2+really2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -492,7 +492,7 @@
         "installed": "1:4.16.0-2+really2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -503,7 +503,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -514,7 +514,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -525,7 +525,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -536,7 +536,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       },
@@ -547,7 +547,7 @@
         "installed": "6.5+20250216-2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "ncurses: ncurses: Buffer overflow vulnerability may lead to arbitrary code execution.",
         "status": "affected"
       },
@@ -558,7 +558,7 @@
         "installed": "6.5+20250216-2",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "ncurses: ncurses: Buffer overflow vulnerability may lead to arbitrary code execution.",
         "status": "affected"
       },
@@ -569,7 +569,7 @@
         "installed": "1:10.0p1-7+deb13u4",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "openssh: OpenSSH: Credential disclosure via failed GSSAPI authentication",
         "status": "affected"
       },
@@ -580,7 +580,7 @@
         "installed": "1:10.0p1-7+deb13u4",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "openssh: OpenSSH: Information disclosure via GSSAPI authentication state persistence",
         "status": "affected"
       },
@@ -591,7 +591,7 @@
         "installed": "1:10.0p1-7+deb13u4",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "openssh: openssh: Command injection via unvalidated command-line username",
         "status": "affected"
       },
@@ -602,7 +602,7 @@
         "installed": "1:10.0p1-7+deb13u4",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "openssh: OpenSSH sshd: Security bypass due to incorrect handling of forwarding and tunneling options",
         "status": "affected"
       },
@@ -613,7 +613,7 @@
         "installed": "1:10.0p1-7+deb13u4",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "openssh: OpenSSH: Denial of Service via excessive GSSAPI authentication attempts",
         "status": "affected"
       },
@@ -624,7 +624,7 @@
         "installed": "5.40.1-6+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "perl-Archive-Tar: perl-Archive-Tar: Denial of Service via crafted tar header with large entry size",
         "status": "fix_deferred"
       },
@@ -635,7 +635,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
         "status": "affected"
       },
@@ -646,7 +646,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: nsenter --join-cgroup leaks root cgroup migration authority",
         "status": "affected"
       },
@@ -657,7 +657,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: X-mount.subdir detached-tree resolution can escape via intermediate symlinks",
         "status": "affected"
       },
@@ -668,7 +668,7 @@
         "installed": "2.41.5-0+deb13u1",
         "fixed": null,
         "type": "debian",
-        "target": "sha256:45075aefb3120a573e10b2e5a547f395313e93b1e27ffaab2c5585c93f65feeb (debian 13.8)",
+        "target": "sha256:c48d94dfe8110d15ed03e67bb5928acaba0cdbdf7f501b5a9e655b10f1caa9cd (debian 13.8)",
         "title": "util-linux: util-linux: restricted bind mounts do not pin the source, allowing X-mount.owner/group/mode redirection",
         "status": "affected"
       }
@@ -682,7 +682,7 @@
   "sbom": {
     "path": "docs/aud-r2-02-production-image-sbom.json",
     "ci_copy": "security-evidence/sbom-production-image.json",
-    "sha256": "29558410d5d2a2a6edf6b25d40cf0b3a5e985cbd51371ff0fe2888c145a2ab0c",
+    "sha256": "50124bb9be9d4865626c813e8301932e89894d3e488b28410d3214afcb0167e0",
     "format": "CycloneDX (trivy image --format cyclonedx)",
     "component_count": 127
   },
