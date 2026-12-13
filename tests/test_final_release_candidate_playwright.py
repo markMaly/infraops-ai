@@ -104,8 +104,13 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
 
     def test_03_find_incident_and_phase_rail(self):
         self._goto("incidents")
+        # UX-19 Incident Center (not legacy English phase-rail chrome).
+        expect(self.page.locator("#main")).to_contain_text("Incident Center")
         expect(self.page.locator("#main")).to_contain_text("WANLatencyHigh")
-        expect(self.page.locator("#main")).to_contain_text("resolving")
+        expect(self.page.locator("#main")).to_contain_text("V riešení")
+        expect(self.page.locator("#main")).to_contain_text("Remediácia")
+        # Alert vs remediation stay separated in copy.
+        expect(self.page.locator("#main")).to_contain_text("Grafana")
         self._shot("desktop-incidents")
 
     def test_04_jarvis_ai_control_modes(self):
