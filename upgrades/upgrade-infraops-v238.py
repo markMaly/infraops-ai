@@ -262,6 +262,96 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(packs,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'ok':False,'packs':[],'authority':'none','invented_data':False,'parallel_db':False,'contract':'ux19_ji_shared_v1'}))
+        if self.path.split('?',1)[0]=='/unified-infrastructure-context':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # JI-01: provenance/freshness context — Bernolákovo+Malachov; consume shared packs.
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                packs=build_incident_evidence_packs(rows) if 'build_incident_evidence_packs' in globals() else None
+                ctx=unified_infrastructure_context(database=DB,evidence_packs=packs,incidents=rows) if 'unified_infrastructure_context' in globals() else {'ok':False,'authority':'none','invented_data':False,'feature':'JI-01'}
+                return self.respond(200,json.dumps(ctx,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'error':'unified_context_unavailable','authority':'none','invented_data':False,'feature':'JI-01'}))
+        if self.path.split('?',1)[0]=='/daily-briefing':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # JI-14: structured daily briefing for homepage consumers (no PIC UI edits).
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                ready=None
+                resolver=None
+                try:
+                    if 'ready_snapshot' in globals():
+                        ready=ready_snapshot()
+                    elif 'resolver_ready' in globals():
+                        ready=resolver_ready()
+                except Exception:
+                    ready=None
+                try:
+                    if 'resolver_settings' in globals():
+                        resolver={'settings':resolver_settings()}
+                except Exception:
+                    resolver=None
+                wan=None
+                try:
+                    if 'wan_snapshot' in globals() and __import__('os').environ.get('INFRAOPS_WAN_HEALTH_ENABLED')=='1':
+                        wan=wan_snapshot(DB)
+                except Exception:
+                    wan=None
+                brief=homepage_daily_brief(incidents=rows,wan=wan,ready=ready,resolver=resolver) if 'homepage_daily_brief' in globals() else {'ok':False,'authority':'none','invented_data':False,'feature':'JI-14'}
+                return self.respond(200,json.dumps(brief,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'error':'daily_briefing_unavailable','authority':'none','invented_data':False,'feature':'JI-14'}))
+        if self.path.split('?',1)[0]=='/hybrid-ai-optimization':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # JI-12: single hybrid budget authority; cloud-down → deterministic fallback.
+                stop=False
+                try:
+                    if 'ready_snapshot' in globals():
+                        stop=bool((ready_snapshot() or {}).get('unified_stop_active'))
+                    elif 'resolver_settings' in globals():
+                        stop=bool((resolver_settings() or {}).get('emergency_stop'))
+                except Exception:
+                    stop=False
+                mode=None
+                try:
+                    if 'resolver_settings' in globals():
+                        mode=(resolver_settings() or {}).get('ai_mode')
+                except Exception:
+                    mode=None
+                report=hybrid_ai_optimization(database=DB,mode=mode,emergency_stop=stop) if 'hybrid_ai_optimization' in globals() else {'ok':False,'authority':'none','feature':'JI-12','fallback':'deterministic'}
+                return self.respond(200,json.dumps(report,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'error':'hybrid_optimization_unavailable','authority':'none','fallback':'deterministic','feature':'JI-12'}))
+        if self.path.split('?',1)[0]=='/cascade-protection':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # JI-15: cascade precheck — advisory only; Emergency Stop / fencing preserved.
+                stop=False
+                try:
+                    if 'ready_snapshot' in globals():
+                        stop=bool((ready_snapshot() or {}).get('unified_stop_active'))
+                    elif 'resolver_settings' in globals():
+                        stop=bool((resolver_settings() or {}).get('emergency_stop'))
+                except Exception:
+                    stop=False
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                packs=build_incident_evidence_packs(rows) if 'build_incident_evidence_packs' in globals() else None
+                grafana_ok=None
+                try:
+                    if 'grafana_integration_health' in globals():
+                        gh=grafana_integration_health(database=DB)
+                        grafana_ok=False if not isinstance(gh,dict) or gh.get('status') in ('unavailable','down','error') else True
+                except Exception:
+                    grafana_ok=False
+                result=cascade_protection_precheck(emergency_stop=stop,unified_stop_active=stop,grafana_available=grafana_ok,evidence_packs=packs) if 'cascade_protection_precheck' in globals() else {'ok':False,'allowed':False,'authority':'none','feature':'JI-15'}
+                return self.respond(200,json.dumps(result,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'allowed':False,'error':'cascade_protection_unavailable','authority':'none','feature':'JI-15'}))
 '''
 
 V238_INTELLIGENT_POST = '''
@@ -317,6 +407,41 @@ V238_INTELLIGENT_POST = '''
                 return self.respond(400,json.dumps({'error':str(exc),'authority':'none'}))
             except Exception:
                 return self.respond(503,json.dumps({'error':'assistant_unavailable','authority':'none'}))
+        if self.path=='/cascade-protection':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                # JI-15 POST: enrolled blast-radius + stop/conflict gates (advisory only).
+                if not isinstance(body,dict):
+                    return self.respond(400,json.dumps({'error':'body_required','authority':'none','feature':'JI-15'}))
+                stop=bool(body.get('emergency_stop'))
+                try:
+                    if not stop and 'ready_snapshot' in globals():
+                        stop=bool((ready_snapshot() or {}).get('unified_stop_active'))
+                except Exception:
+                    pass
+                rows=incidents_list() if 'incidents_list' in globals() else []
+                packs=build_incident_evidence_packs(rows) if 'build_incident_evidence_packs' in globals() else body.get('evidence_packs')
+                result=cascade_protection_precheck(
+                    target=body.get('target'),
+                    dependencies=body.get('dependencies') if isinstance(body.get('dependencies'),dict) else None,
+                    critical=body.get('critical') if isinstance(body.get('critical'),list) else None,
+                    management=body.get('management') if isinstance(body.get('management'),list) else None,
+                    monitoring=body.get('monitoring') if isinstance(body.get('monitoring'),list) else None,
+                    recovery=body.get('recovery') if isinstance(body.get('recovery'),list) else None,
+                    operation_scope=str(body.get('operation_scope') or 'service'),
+                    emergency_stop=stop,
+                    unified_stop_active=stop,
+                    dns_peer_uncertain=body.get('dns_peer_uncertain') is True,
+                    conflicting_plans=body.get('conflicting_plans') if isinstance(body.get('conflicting_plans'),list) else None,
+                    grafana_available=body.get('grafana_available'),
+                    management_verified=body.get('management_verified') is True,
+                    http_status_ok=body.get('http_status_ok') is True,
+                    evidence_packs=packs if isinstance(packs,dict) else None,
+                ) if 'cascade_protection_precheck' in globals() else {'ok':False,'allowed':False,'authority':'none','feature':'JI-15'}
+                return self.respond(200,json.dumps(result,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'ok':False,'allowed':False,'error':'cascade_protection_unavailable','authority':'none','feature':'JI-15'}))
 '''
 
 
@@ -349,6 +474,7 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/control_plane_brief",
         "application/use_cases/control_plane_healing",
         "application/use_cases/recovery_verification",
+        "application/use_cases/wan_policy_brief",
         # UX-19 Grafana Incident Intelligence (hooks → inbox → AutoResolver only).
         # Order matters: flatten strips relative imports; callees must precede callers.
         "grafana_annotation_sanitize",
@@ -359,6 +485,12 @@ def _intelligent_infrastructure_modules() -> str:
         "grafana_incident_health",
         "incident_evidence_pack",
         "application/use_cases/grafana_incident_center",
+        "application/use_cases/incident_explanations",
+        "application/use_cases/daily_briefing",
+        # JI-01/12/14/15 façades — consume ux19_ji_shared_v1; no parallel authorities.
+        "application/use_cases/unified_infrastructure_context",
+        "application/use_cases/hybrid_ai_optimization",
+        "application/use_cases/cascade_protection",
     ):
         parts.append(_load(name))
     parts.append(
@@ -478,7 +610,7 @@ def patch_agent(source: str) -> str:
         source = once_if_present(
             source,
             "'/knowledge','/resolver'",
-            "'/knowledge','/resolver','/intelligent-discovery','/infrastructure-assistant'",
+            "'/knowledge','/resolver','/intelligent-discovery','/infrastructure-assistant','/cascade-protection'",
         )
 
     # Re-embed JARVIS UI assets.

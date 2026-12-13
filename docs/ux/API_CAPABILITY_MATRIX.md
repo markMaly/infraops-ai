@@ -16,6 +16,10 @@ Legend: **UI** = first-class page · **Partial** = used in Overview/Settings/Mor
 | `/incident-analytics` | GET | Incident Center analytics | Evidence-only MTTD/MTTR | Null when samples insufficient — never fabricated |
 | `/homepage-incident-brief` | GET | Homepage banner + denný briefing | Evidence-bound SK copy | No invented overnight wins |
 | `/incident-evidence-packs` | GET | JI-* / briefing / RCA shared read model | `ux19_ji_shared_v1` packs from AutoResolver rows (provenance + alert≠remediation) | **≠** V235 `/incident-evidence` (F145); no second incident DB |
+| `/unified-infrastructure-context` | GET | JI-01 API (homepage/topology consumers) | Bernolákovo+Malachov context + provenance/freshness | Never invents devices; unsupported ≠ healthy |
+| `/daily-briefing` | GET | JI-14 structured homepage briefing API | Overnight structured JSON + shared evidence packs | **≠** `/homepage-incident-brief` (UX-19); no PIC UI edits |
+| `/hybrid-ai-optimization` | GET | JI-12 hybrid optimization | Single budget authority; cloud-down → deterministic | No dual-budget fork; no mutation authority |
+| `/cascade-protection` | GET/POST | JI-15 cascade precheck | Blast-radius + Emergency Stop + conflict gates | Advisory only; HTTP 200 ≠ verified |
 | `/device-operations` | GET | Overview, Approvals | Pending ops | |
 | `/device-decision` | POST | Approvals | Approve/reject device op | Explicit mutation |
 | `/approvals` | GET | Approvals | Inventory notes | |

@@ -10,6 +10,7 @@
 **Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **UX-19:** Grafana Incident Intelligence `partial` — landing `be73554`; acceptance suite green (isolated Grafana + V2.38 embed); PIC Phase C UI lock; shared `ux19_ji_shared_v1` evidence packs for JI-*/briefing/RCA (no second DB); see `docs/ux/API_CAPABILITY_MATRIX.md`  
+**JI Engine:** JI-01/12/14/15 façades + routes landing on tip after `936312f` (consume `ux19_ji_shared_v1`; no parallel DB/budget/UI); remaining JI-02…11/13 wiring + acceptance matrix still open; **no soak claimed**  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
@@ -73,6 +74,7 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 12. Typed AI provider contracts — prompt-accepting transports (BUG-FR-021); recommend stubs remain honest  
 13. Chrome/nav races — **mitigated** (R8)  
 14. **UX-19 Unified Grafana Incident Intelligence** — `partial`: hooks + Incident Center + reconcile landed; mandatory hermetic acceptance green (`tests/test_ux19_acceptance_isolated_grafana.py`); JI-* share via `resolver/incident_evidence_pack.py` + `GET /incident-evidence-packs`; evidence in store `internal/ux19-acceptance-evidence.*`; operator visual RC-05 still open; no NUC  
+15. **JI Intelligence Engine (JI-01…15)** — `in_progress`: JI-01 `/unified-infrastructure-context`, JI-12 `/hybrid-ai-optimization`, JI-14 `/daily-briefing`, JI-15 `/cascade-protection` façades+routes; consume shared packs; tests `tests/test_ji_01_12_14_15.py`; mandatory scenario matrix still open; no merge/NUC/soak  
 
 ## Status legend
 

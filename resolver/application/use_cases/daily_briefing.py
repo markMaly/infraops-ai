@@ -210,10 +210,40 @@ def daily_infrastructure_briefing(
     else:
         lines.append("Active WAN: unknown")
 
+    structured = {
+        "overnight": {
+            "incident_count": len(overnight_incidents),
+            "unresolved_count": len(unresolved),
+            "completed_repair_count": len(completed_repairs),
+            "window": window,
+        },
+        "wan": {
+            "active_wan": wan_block.get("active_wan"),
+            "preferred_wan": wan_block.get("preferred_wan"),
+            "failover_wan": wan_block.get("failover_wan"),
+            "overwrites_multiwan_v10": False,
+        },
+        "control_plane": {
+            "ok": control_block.get("ok"),
+            "claim_count": len(control_block.get("claims") or [])
+            if isinstance(control_block, dict)
+            else 0,
+        },
+        "evidence": {
+            "pack_count": (evidence_packs or {}).get("count")
+            if isinstance(evidence_packs, dict)
+            else 0,
+            "contract": "ux19_ji_shared_v1",
+            "parallel_db": False,
+        },
+    }
+
     return {
         "ok": True,
+        "feature": "JI-14",
         "question": question,
         "answer": "\n".join(lines),
+        "structured": structured,
         "window": window,
         "incidents": incident_block,
         "overnight_incident_count": len(overnight_incidents),
@@ -235,5 +265,44 @@ def daily_infrastructure_briefing(
         "authority": "none",
         "invented_data": False,
         "requires_safety_validation": True,
+        "physical_writes": False,
+        "execution_authorization": False,
         "timezone": tz_name,
     }
+
+
+def homepage_daily_brief(
+    *,
+    incidents: list | None = None,
+    wan: dict | list | None = None,
+    ready: dict | None = None,
+    resolver: dict | None = None,
+    platform: dict | None = None,
+    now: float | None = None,
+    tz_name: str = DEFAULT_TZ,
+    wan_enrollment: list | None = None,
+    multiwan_snapshot: dict | None = None,
+    repairs: list | None = None,
+) -> dict[str, Any]:
+    """JI-14 homepage-facing structured daily briefing (API only; no UI edits)."""
+    brief = daily_infrastructure_briefing(
+        incidents=incidents,
+        wan=wan,
+        ready=ready,
+        resolver=resolver,
+        platform=platform,
+        question="Homepage daily infrastructure briefing",
+        now=now,
+        tz_name=tz_name,
+        wan_enrollment=wan_enrollment,
+        multiwan_snapshot=multiwan_snapshot,
+        repairs=repairs,
+    )
+    brief["consumer"] = "homepage"
+    brief["feature"] = "JI-14"
+    brief["ui_owned_by"] = "pic_ux19"
+    brief["note"] = (
+        "Structured daily briefing for homepage consumption. "
+        "Distinct from UX-19 /homepage-incident-brief; shares ux19_ji_shared_v1 packs."
+    )
+    return brief
