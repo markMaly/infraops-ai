@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "1a6f28a87618f2dd0f8c068de6ec1a926d83c922",
+  "commit": "86fdc9d33971a1f87b85793f543c05ceeac4e49c",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-1a6f28a87618 1a6f28a87618f2dd0f8c068de6ec1a926d83c922 -m \"InfraOps AI RC 2.38 1a6f28a87618f2dd0f8c068de6ec1a926d83c922\""
+    "tag_instruction": "git tag -s rc-2.38-86fdc9d33971 86fdc9d33971a1f87b85793f543c05ceeac4e49c -m \"InfraOps AI RC 2.38 86fdc9d33971a1f87b85793f543c05ceeac4e49c\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -172,7 +172,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "8cd7e525ad08ba1204784448ea4c02f404994c6e4e1696a2d54f3daa85b74dee",
+      "sha256": "61376d89640061146379bdadab7f1b90cdc5c59ef3a7b6a5d5f4bc642dc2c867",
       "bytes": 2687
     },
     "deploy/install.sh": {
@@ -224,18 +224,18 @@
       "bytes": 9162
     },
     "requirements-integrations.txt": {
-      "sha256": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
-      "bytes": 229
+      "sha256": "0082d14ae3f413ad55fcdf176b1157ba1df15d5872b010c8881403a49ba9ee3e",
+      "bytes": 362
     },
     "requirements-integrations.lock.txt": {
-      "sha256": "6edd1366b12110c7d20013d5557b9102b9bf489d34ebde1b448a18ba62ab94bc",
-      "bytes": 322
+      "sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
+      "bytes": 371
     }
   },
-  "package_sha256": "cd32cb3efa39a506d6eb43c1d0a8b6190315d38d9d08a3e614da2c7ff725f37f",
+  "package_sha256": "d33b4a911d3c6a09f93252480842f0c82fcb4751a7b2a553a5c82e6c23cef9f1",
   "dependencies": {
-    "requirements_integrations": "bba4e678f3fd7838ea7e113effa9234c70eefb2e44c6b59ae388fb075260d967",
-    "requirements_integrations_lock": "6edd1366b12110c7d20013d5557b9102b9bf489d34ebde1b448a18ba62ab94bc"
+    "requirements_integrations": "0082d14ae3f413ad55fcdf176b1157ba1df15d5872b010c8881403a49ba9ee3e",
+    "requirements_integrations_lock": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72"
   },
   "freeze": {
     "merge": true,
