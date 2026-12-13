@@ -40,7 +40,7 @@ class AssistantAnswer:
     reason: str | None = None
 
 
-def _claim(text: str, kind: str, source: str | None = None, freshness: float | None = None) -> dict[str, Any]:
+def _infra_assistant_claim(text: str, kind: str, source: str | None = None, freshness: float | None = None) -> dict[str, Any]:
     if kind not in ("confirmed", "hypothesis", "unknown"):
         raise ValueError("invalid_claim_kind")
     return {
@@ -53,14 +53,14 @@ def _claim(text: str, kind: str, source: str | None = None, freshness: float | N
 
 def _inventory_claims(inventory: dict | None, question: str) -> list[dict[str, Any]]:
     if inventory is None:
-        return [_claim("Inventory evidence unavailable.", "unknown", "inventory")]
+        return [_infra_assistant_claim("Inventory evidence unavailable.", "unknown", "inventory")]
     if not isinstance(inventory, dict):
-        return [_claim("Inventory payload invalid.", "unknown", "inventory")]
+        return [_infra_assistant_claim("Inventory payload invalid.", "unknown", "inventory")]
     if inventory.get("status") == "unavailable":
-        return [_claim("Inventory collector unavailable — not fabricated.", "unknown", "inventory")]
+        return [_infra_assistant_claim("Inventory collector unavailable — not fabricated.", "unknown", "inventory")]
     assets = inventory.get("assets") if isinstance(inventory.get("assets"), list) else None
     if assets is None:
-        return [_claim("Inventory assets unknown.", "unknown", "inventory")]
+        return [_infra_assistant_claim("Inventory assets unknown.", "unknown", "inventory")]
     q = question.lower()
     matched = []
     for asset in assets:
@@ -77,7 +77,7 @@ def _inventory_claims(inventory: dict | None, question: str) -> list[dict[str, A
         link = asset.get("link_type") or "unknown"
         cls = asset.get("device_class") or "unknown"
         matched.append(
-            _claim(
+            _infra_assistant_claim(
                 f"Observed asset {hostname}: class={cls}, link={link}, status={asset.get('status')}.",
                 "confirmed" if asset.get("status") in ("observed", "enrolled") else "unknown",
                 "inventory",
@@ -87,7 +87,7 @@ def _inventory_claims(inventory: dict | None, question: str) -> list[dict[str, A
     if matched:
         return matched[:12]
     return [
-        _claim(
+        _infra_assistant_claim(
             f"Inventory has {len(assets)} recorded asset(s); none matched this question.",
             "confirmed",
             "inventory",
@@ -97,9 +97,9 @@ def _inventory_claims(inventory: dict | None, question: str) -> list[dict[str, A
 
 def _incident_claims(incidents: list | None, question: str) -> list[dict[str, Any]]:
     if incidents is None:
-        return [_claim("Incident feed unavailable.", "unknown", "incidents")]
+        return [_infra_assistant_claim("Incident feed unavailable.", "unknown", "incidents")]
     if not isinstance(incidents, list):
-        return [_claim("Incident payload invalid.", "unknown", "incidents")]
+        return [_infra_assistant_claim("Incident payload invalid.", "unknown", "incidents")]
     open_rows = [
         row
         for row in incidents
@@ -113,7 +113,7 @@ def _incident_claims(incidents: list | None, question: str) -> list[dict[str, An
         hay = f"{alert} {row.get('state')} {labels}".lower()
         if any(tok in hay for tok in re.findall(r"[a-z0-9_-]{3,}", q)[:8]) or not q:
             hits.append(
-                _claim(
+                _infra_assistant_claim(
                     f"Open incident {alert} state={row.get('state')}.",
                     "confirmed",
                     "incidents",
@@ -124,7 +124,7 @@ def _incident_claims(incidents: list | None, question: str) -> list[dict[str, An
     if hits:
         return hits
     return [
-        _claim(
+        _infra_assistant_claim(
             f"{len(open_rows)} open incident(s) observed; none specifically matched the question.",
             "confirmed",
             "incidents",
@@ -134,17 +134,17 @@ def _incident_claims(incidents: list | None, question: str) -> list[dict[str, An
 
 def _telemetry_claims(telemetry: dict | None) -> list[dict[str, Any]]:
     if telemetry is None:
-        return [_claim("Telemetry unavailable.", "unknown", "telemetry")]
+        return [_infra_assistant_claim("Telemetry unavailable.", "unknown", "telemetry")]
     if not isinstance(telemetry, dict):
-        return [_claim("Telemetry payload invalid.", "unknown", "telemetry")]
+        return [_infra_assistant_claim("Telemetry payload invalid.", "unknown", "telemetry")]
     claims = []
     for key, value in list(telemetry.items())[:20]:
         if value is None:
-            claims.append(_claim(f"{key}: unknown", "unknown", f"telemetry.{key}"))
+            claims.append(_infra_assistant_claim(f"{key}: unknown", "unknown", f"telemetry.{key}"))
             continue
         if isinstance(value, dict) and value.get("status") in ("unavailable", "unknown", None):
             claims.append(
-                _claim(
+                _infra_assistant_claim(
                     f"{key}: {value.get('status') or 'unknown'}",
                     "unknown",
                     f"telemetry.{key}",
@@ -153,14 +153,14 @@ def _telemetry_claims(telemetry: dict | None) -> list[dict[str, Any]]:
             )
             continue
         claims.append(
-            _claim(
+            _infra_assistant_claim(
                 f"{key}: {value if not isinstance(value, dict) else value.get('status', value)}",
                 "confirmed",
                 f"telemetry.{key}",
                 value.get("observed") if isinstance(value, dict) and type(value.get("observed")) in (int, float) else None,
             )
         )
-    return claims or [_claim("Telemetry object empty.", "unknown", "telemetry")]
+    return claims or [_infra_assistant_claim("Telemetry object empty.", "unknown", "telemetry")]
 
 
 def _demote_client_claims(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -211,7 +211,7 @@ def ground_answer(
             matched_workflow = translated.get("workflow_id")
             if translated.get("answer"):
                 claims.append(
-                    _claim(
+                    _infra_assistant_claim(
                         str(translated["answer"]),
                         "confirmed" if translated.get("confidence") not in (None, "none") else "unknown",
                         translated.get("source") or "nl_investigation",
@@ -222,7 +222,7 @@ def ground_answer(
                 )
             elif translated.get("reason") == "missing_evidence":
                 claims.append(
-                    _claim(
+                    _infra_assistant_claim(
                         f"Workflow {matched_workflow} matched but evidence pack missing.",
                         "unknown",
                         "nl_investigation",
@@ -231,20 +231,20 @@ def ground_answer(
 
     if isinstance(hybrid_report, str) and hybrid_report.strip():
         claims.append(
-            _claim(
+            _infra_assistant_claim(
                 "Model assistance is hypothesis until independently verified against live evidence.",
                 "hypothesis",
                 "hybrid_ai",
             )
         )
-        claims.append(_claim(hybrid_report.strip()[:2000], "hypothesis", "hybrid_ai"))
+        claims.append(_infra_assistant_claim(hybrid_report.strip()[:2000], "hypothesis", "hybrid_ai"))
 
     # Smart-home safety: never suggest auto actuation.
     catalog_ids = {t["id"] for t in discovery_catalog()["targets"]}
     for token in re.findall(r"[a-z0-9_-]{3,}", q.lower()):
         if token in catalog_ids and smart_home_actuation_blocked(token):
             claims.append(
-                _claim(
+                _infra_assistant_claim(
                     f"{token}: smart-home actuation requires explicit authorization; assistant stays read-only.",
                     "confirmed",
                     "safety",

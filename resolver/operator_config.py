@@ -53,20 +53,54 @@ _PRESETS = {
 
 
 def _db_path():
-    # Prefer explicit override, then flattened agent DB global, then env bootstrap.
+    """Resolve Operator Config SQLite without flatten ``globals()`` dependency.
+
+    Order: explicit Operator Config DB → stop/history DB (prod) → INFRAOPS_DB →
+    local ``agent.sqlite``. Never reads flattened ``DB`` globals.
+    """
     for candidate in (
         os.environ.get("INFRAOPS_OPERATOR_CONFIG_DB"),
-        globals().get("DB"),
+        os.environ.get("INFRAOPS_AGENT_STOP_DATABASE"),
         os.environ.get("INFRAOPS_DB"),
     ):
-        if isinstance(candidate, str) and candidate:
-            return candidate
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
     return "agent.sqlite"
 
 
-def _connect(database=None):
+def _production_trust_required() -> bool:
+    if (os.environ.get("INFRAOPS_REQUIRE_TRUSTED_OPERATOR_DB") or "").strip() == "1":
+        return True
+    markers = frozenset(("production", "prod"))
+    return any(
+        (os.environ.get(name) or "").strip().lower() in markers
+        for name in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV")
+    )
+
+
+def _operator_config_connect(database=None):
     path = database or _db_path()
-    return sqlite3.connect(path)
+    # Production / remount: refuse untrusted absolute DB paths (UID/mode contract).
+    # Flatten-safe: avoid package-relative imports here (Exact strip is top-level only).
+    if _production_trust_required() and isinstance(path, str) and path.startswith("/"):
+        from pathlib import Path as _Path
+
+        trusted_fn = None
+        try:
+            trusted_fn = __import__("importlib").import_module(
+                "resolver.executor_guard"
+            ).trusted_agent_database
+        except Exception:
+            # Exact flattened agent: single-def security helper already embedded.
+            trusted_fn = globals().get("trusted_agent_database")
+        if not callable(trusted_fn) or not trusted_fn(_Path(path)):
+            raise RuntimeError("operator_config_database_untrusted")
+    conn = sqlite3.connect(path, timeout=30)
+    try:
+        conn.execute("PRAGMA busy_timeout=30000")
+    except sqlite3.Error:
+        pass
+    return conn
 
 
 def _ensure(db):
@@ -109,7 +143,7 @@ def operator_config_overlay_get(name, database=None):
 
         return None
     try:
-        with closing(_connect(database)) as db:
+        with closing(_operator_config_connect(database)) as db:
             _ensure(db)
             row = db.execute("SELECT value FROM operator_config WHERE key=?", (name,)).fetchone()
         if row and OPERATOR_CONFIG_CATALOG[name]["type"] == "secret":
@@ -321,7 +355,7 @@ def operator_config_snapshot(database=None):
         # Secret metadata must remain accessible for replacing a legacy or
         # undecryptable value without returning its contents.
         if meta["type"] == "secret":
-            with closing(_connect(database)) as db:
+            with closing(_operator_config_connect(database)) as db:
                 _ensure(db)
                 row = db.execute("SELECT value FROM operator_config WHERE key=?",(key,)).fetchone()
             entry = {"key":key,"label":meta["label"],"type":"secret","source":"overlay" if row else "env" if os.environ.get(key) else "unset","value":None,"configured":False}
@@ -371,7 +405,7 @@ def operator_config_save(database, values, *, clear_keys=None):
         raise ValueError("Invalid values")
     clear_keys = clear_keys if isinstance(clear_keys, list) else []
     now = time.time()
-    with closing(_connect(database)) as db, db:
+    with closing(_operator_config_connect(database)) as db, db:
         _ensure(db)
         db.execute("BEGIN IMMEDIATE")
         protected={"INFRAOPS_FORWARD_RECOVERY_BINDINGS","INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"}

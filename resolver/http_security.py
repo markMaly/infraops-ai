@@ -63,7 +63,7 @@ PUBLIC_ERRORS = {
 }
 
 
-def _env_int(name: str, default: int) -> int:
+def _http_security_env_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
@@ -118,7 +118,7 @@ def security_response_headers(content_type: str | None = None) -> list[tuple[str
         csp = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     headers.append(("Content-Security-Policy", csp))
     if hsts_enabled():
-        max_age = _env_int("JARVIS_HSTS_MAX_AGE", 31536000)
+        max_age = _http_security_env_int("JARVIS_HSTS_MAX_AGE", 31536000)
         headers.append(("Strict-Transport-Security", f"max-age={max_age}; includeSubDomains"))
     return headers
 
@@ -149,8 +149,8 @@ def api_rate_bucket_for_path(path: str, method: str = "GET") -> str:
 def _rate_limits_for(bucket: str) -> tuple[int, int]:
     base = _RATE_CLASSES.get(bucket, _RATE_CLASSES["admin"])
     # Optional operator overrides without code changes.
-    max_events = _env_int(f"JARVIS_RATE_{bucket.upper()}_MAX", base[0])
-    window = _env_int(f"JARVIS_RATE_{bucket.upper()}_WINDOW", base[1])
+    max_events = _http_security_env_int(f"JARVIS_RATE_{bucket.upper()}_MAX", base[0])
+    window = _http_security_env_int(f"JARVIS_RATE_{bucket.upper()}_WINDOW", base[1])
     return max_events, window
 
 
@@ -205,7 +205,7 @@ def admit_idempotency_key(
     raw = str(key).strip()
     if len(raw) > 256:
         return False
-    ttl = int(ttl_seconds if ttl_seconds is not None else _env_int("JARVIS_IDEMPOTENCY_TTL", 300))
+    ttl = int(ttl_seconds if ttl_seconds is not None else _http_security_env_int("JARVIS_IDEMPOTENCY_TTL", 300))
     digest = _idempotency_digest(raw, path.split("?", 1)[0], method)
     stamp = time.time() if now is None else float(now)
     with _LOCK:

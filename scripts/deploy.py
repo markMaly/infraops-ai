@@ -608,7 +608,7 @@ def application_version(source):
 				value = json.loads(node.value)
 			except ValueError:
 				continue
-			if isinstance(value, dict) and value.get('status') == 'ok' and re.fullmatch(r'\d+\.\d+', str(value.get('version', ''))):
+			if isinstance(value, dict) and value.get('status') == 'ok' and re.fullmatch(r'\d+\.\d+(?:\.\d+)?', str(value.get('version', ''))):
 				versions.add(value['version'])
 	if len(versions) != 1:
 		raise ValueError('Cannot identify exactly one installed /health version')
@@ -619,7 +619,8 @@ def upgrade_route(manifest, current):
 	if manifest.get('schema') != 1 or not isinstance(manifest.get('upgrades'), list):
 		raise ValueError('Unsupported deployment manifest')
 	latest = manifest.get('latest', '')
-	if not re.fullmatch(r'\d+\.\d+', latest):
+	# V2.38.1+: allow optional patch segment (N.M or N.M.P).
+	if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', latest):
 		raise ValueError('Invalid latest version')
 	route, seen = [], set()
 	while current != latest:
@@ -632,7 +633,7 @@ def upgrade_route(manifest, current):
 		if not candidates:
 			raise ValueError(f'No supported upgrade route from {current} to {latest}; no downgrade or snapshot overwrite allowed')
 		row = candidates[0]
-		if not re.fullmatch(r'upgrades/upgrade-infraops-v\d+\.py', row.get('script', '')) or not re.fullmatch(r'\d+\.\d+', row.get('version', '')):
+		if not re.fullmatch(r'upgrades/upgrade-infraops-v\d+\.py', row.get('script', '')) or not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', row.get('version', '')):
 			raise ValueError('Invalid upgrade manifest entry')
 		route.append(row)
 		current = row['version']

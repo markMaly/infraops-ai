@@ -55,7 +55,7 @@ def ensure_plan_schema(database):
     return path
 
 
-def _connect(database):
+def _lab_multi_step_connect(database):
     return sqlite3.connect(Path(database), timeout=5)
 
 
@@ -89,7 +89,7 @@ def execute_lab_dns_then_app(
     def halted():
         return stop() is not False
 
-    with closing(_connect(database)) as db:
+    with closing(_lab_multi_step_connect(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute(
             "SELECT status FROM lab_multi_step_plans WHERE dispatch=?",
@@ -105,7 +105,7 @@ def execute_lab_dns_then_app(
         db.commit()
 
     if halted():
-        with closing(_connect(database)) as db, db:
+        with closing(_lab_multi_step_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("blocked_stop", dispatch),
@@ -119,7 +119,7 @@ def execute_lab_dns_then_app(
         }
 
     if dns_peer_healthy() is not True:
-        with closing(_connect(database)) as db, db:
+        with closing(_lab_multi_step_connect(database)) as db, db:
             db.execute(
                 "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
                 (dispatch, "dns_peer_verify", "failed", time.time()),
@@ -135,7 +135,7 @@ def execute_lab_dns_then_app(
             "mutation_outcome": NOT_DISPATCHED,
         }
 
-    with closing(_connect(database)) as db, db:
+    with closing(_lab_multi_step_connect(database)) as db, db:
         db.execute(
             "INSERT INTO lab_multi_step_markers VALUES (?,?,?,?)",
             (dispatch, "dns_peer_verify", "verified", time.time()),
@@ -154,7 +154,7 @@ def execute_lab_dns_then_app(
         }
 
     if halted():
-        with closing(_connect(database)) as db, db:
+        with closing(_lab_multi_step_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_plans SET status=? WHERE dispatch=?",
                 ("blocked_stop", dispatch),
@@ -168,7 +168,7 @@ def execute_lab_dns_then_app(
         }
 
     # Durable executing marker committed BEFORE mutation.
-    with closing(_connect(database)) as db:
+    with closing(_lab_multi_step_connect(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         prior_marker = db.execute(
             "SELECT status FROM lab_multi_step_markers WHERE dispatch=? AND step_id=?",
@@ -214,7 +214,7 @@ def execute_lab_dns_then_app(
 
     # PR6-AUD-008: fresh DNS dependency observation after marker, before mutation.
     if dns_peer_healthy() is not True:
-        with closing(_connect(database)) as db, db:
+        with closing(_lab_multi_step_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
                 ("failed", time.time(), dispatch, "app_start"),
@@ -231,7 +231,7 @@ def execute_lab_dns_then_app(
         }
 
     if halted():
-        with closing(_connect(database)) as db, db:
+        with closing(_lab_multi_step_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
                 ("failed", time.time(), dispatch, "app_start"),
@@ -250,7 +250,7 @@ def execute_lab_dns_then_app(
 
     # Final unified Emergency Stop immediately before external mutation (PR7-AUD-010).
     if unified_executor_stop_active() is not False:
-        with closing(_connect(database)) as db, db:
+        with closing(_lab_multi_step_connect(database)) as db, db:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
                 ("failed", time.time(), dispatch, "app_start"),
@@ -290,7 +290,7 @@ def execute_lab_dns_then_app(
         mutation_outcome = UNCERTAIN
         writes = None
 
-    with closing(_connect(database)) as db, db:
+    with closing(_lab_multi_step_connect(database)) as db, db:
         if mutation_outcome in (UNCERTAIN, "AMBIGUOUS", "UNKNOWN") or writes is None:
             db.execute(
                 "UPDATE lab_multi_step_markers SET status=?, observed=? WHERE dispatch=? AND step_id=?",
@@ -353,7 +353,7 @@ def execute_lab_dns_then_app(
 def reconcile_lab_multi_step(database, dispatch, *, app_transport=None):
     """Startup reconciliation for interrupted or crashed lab multi-step plans."""
     ensure_plan_schema(database)
-    with closing(_connect(database)) as db, db:
+    with closing(_lab_multi_step_connect(database)) as db, db:
         row = db.execute(
             "SELECT status FROM lab_multi_step_plans WHERE dispatch=?",
             (dispatch,),
@@ -403,7 +403,7 @@ def reconcile_all_lab_multi_step(database):
     """Reconcile every non-terminal plan at startup without simulated interrupt flags."""
     ensure_plan_schema(database)
     results = []
-    with closing(_connect(database)) as db:
+    with closing(_lab_multi_step_connect(database)) as db:
         rows = db.execute(
             "SELECT dispatch FROM lab_multi_step_plans WHERE status IN ('running','interrupted')"
         ).fetchall()

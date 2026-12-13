@@ -30,7 +30,7 @@ if str(_REPO_ROOT) not in sys.path:
 	sys.path.insert(0, str(_REPO_ROOT))
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
-VERSION = re.compile(r"^\d+\.\d+$")
+VERSION = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 # Scope → checks that must PASS (never NOT_CONFIGURED / NOT_RUN) for GO.

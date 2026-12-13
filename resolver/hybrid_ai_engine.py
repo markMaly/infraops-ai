@@ -368,7 +368,7 @@ def _cache_key(mode: str, stage: str, prompt: str, provider: str) -> str:
 
 def cache_get(database: str, key: str, *, now: float | None = None) -> str | None:
     now = time.time() if now is None else now
-    with closing(_connect(database)) as db:
+    with closing(_hybrid_ai_connect(database)) as db:
         db.execute(CACHE_SCHEMA)
         row = db.execute(
             "SELECT response, expires FROM hybrid_ai_cache WHERE cache_key=?",
@@ -395,7 +395,7 @@ def cache_put(
     now: float | None = None,
 ) -> None:
     now = time.time() if now is None else now
-    db = _connect(database)
+    db = _hybrid_ai_connect(database)
     try:
         db.execute("BEGIN IMMEDIATE")
         db.execute(CACHE_SCHEMA)
@@ -411,7 +411,7 @@ def cache_put(
         db.close()
 
 
-def _connect(database: str) -> sqlite3.Connection:
+def _hybrid_ai_connect(database: str) -> sqlite3.Connection:
     """BUG-FR-017: busy timeout for hybrid SQLite access.
 
     Inline connect — staged agent artifacts forbid package-relative resolver imports.
@@ -443,7 +443,7 @@ def reserve_cloud_budget(
     now = time.time() if now is None else now
     day_start = now - (now % 86400)
     month_start = now - 30 * 86400
-    db = _connect(database)
+    db = _hybrid_ai_connect(database)
     try:
         db.execute("BEGIN IMMEDIATE")
         db.execute(USAGE_SCHEMA)
@@ -515,7 +515,7 @@ def settle_cloud_reservation(
         raise ValueError("invalid_usage_status")
     rate = _TOKEN_USD["cloud"] if billable else 0.0
     cost = round((prompt_tokens + completion_tokens) * rate, 8)
-    db = _connect(database)
+    db = _hybrid_ai_connect(database)
     try:
         db.execute("BEGIN IMMEDIATE")
         # Keep the reserved USD if settlement cost is lower — reservation already
@@ -570,7 +570,7 @@ def record_token_usage(
         rate = _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
     cost = round((prompt_tokens + completion_tokens) * rate, 8)
     now = time.time() if now is None else now
-    db = _connect(database)
+    db = _hybrid_ai_connect(database)
     try:
         db.execute("BEGIN IMMEDIATE")
         db.execute(USAGE_SCHEMA)
@@ -620,7 +620,7 @@ def record_provider_failure(
     }
     if not database:
         return row
-    db = _connect(database)
+    db = _hybrid_ai_connect(database)
     try:
         db.execute("BEGIN IMMEDIATE")
         db.execute(DIAGNOSTICS_SCHEMA)
@@ -641,7 +641,7 @@ def record_provider_failure(
 def _ai_cost_spend(database: str, *, since: float) -> float:
     """Include authoritative app ledger spend when present (unified budget view)."""
     try:
-        with closing(_connect(database)) as db:
+        with closing(_hybrid_ai_connect(database)) as db:
             row = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
             ).fetchone()
@@ -668,7 +668,7 @@ def budget_dashboard(
     day_start = now - (now % 86400)
     # Approximate month window as last 30 days for hermetic installs.
     month_start = now - 30 * 86400
-    with closing(_connect(database)) as db:
+    with closing(_hybrid_ai_connect(database)) as db:
         db.execute(USAGE_SCHEMA)
         daily = db.execute(
             "SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage WHERE created>=?",
@@ -1105,7 +1105,7 @@ def hybrid_ai_engine_snapshot(
 
 def ensure_hybrid_ai_schema(database: str) -> dict[str, Any]:
     """Idempotent DB migration for V2.38 Hybrid AI tables."""
-    db = _connect(database)
+    db = _hybrid_ai_connect(database)
     try:
         db.execute(CACHE_SCHEMA)
         db.execute(USAGE_SCHEMA)

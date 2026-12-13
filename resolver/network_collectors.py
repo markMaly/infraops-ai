@@ -24,7 +24,7 @@ from resolver.network_protocol_transports import (
     RouterOsCliTransport,
     SnmpV3Credentials,
     TransportError,
-    normalize_mac,
+    transport_normalize_mac,
     parse_link_speed_mbps,
     reconcile_identities,
     reconcile_sites,
@@ -777,7 +777,7 @@ def collect_arp_table(
                 continue
             entry = {
                 "ip": arp.get("address") or arp.get("ip"),
-                "mac": normalize_mac(arp.get("mac-address") or arp.get("mac")),
+                "mac": transport_normalize_mac(arp.get("mac-address") or arp.get("mac")),
                 "interface": arp.get("interface"),
                 "device_id": device_id,
                 "site": site,
@@ -792,7 +792,7 @@ def collect_arp_table(
             observations.append(
                 {
                     "identity": neigh.get("identity"),
-                    "mac": normalize_mac(neigh.get("mac-address") or neigh.get("mac")),
+                    "mac": transport_normalize_mac(neigh.get("mac-address") or neigh.get("mac")),
                     "interface": neigh.get("interface"),
                     "device_id": device_id,
                     "site": site,
@@ -806,7 +806,7 @@ def collect_arp_table(
                 continue
             observations.append(
                 {
-                    "mac": normalize_mac(host.get("mac-address") or host.get("mac")),
+                    "mac": transport_normalize_mac(host.get("mac-address") or host.get("mac")),
                     "interface": host.get("on-interface") or host.get("interface"),
                     "bridge": host.get("bridge"),
                     "device_id": device_id,
@@ -836,7 +836,7 @@ def collect_arp_table(
                     entries.append(
                         {
                             "ip": row.get("address"),
-                            "mac": normalize_mac(row.get("mac-address")),
+                            "mac": transport_normalize_mac(row.get("mac-address")),
                             "interface": row.get("interface"),
                             "device_id": device_id,
                             "site": site,

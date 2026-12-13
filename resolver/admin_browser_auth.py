@@ -147,7 +147,7 @@ def _hasher():
     return _HASHER
 
 
-def _env_int(name: str, default: int) -> int:
+def _admin_auth_env_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
@@ -181,8 +181,8 @@ def load_auth_config(environ: dict[str, str] | None = None) -> AuthConfig:
         or env.get("INFRAOPS_JARVIS_ADMIN_SESSION_DB")
         or DEFAULT_SESSION_DB
     )
-    ttl_hours = _env_int("JARVIS_SESSION_TTL_HOURS", 12)
-    idle_minutes = _env_int("JARVIS_SESSION_IDLE_TIMEOUT_MINUTES", 30)
+    ttl_hours = _admin_auth_env_int("JARVIS_SESSION_TTL_HOURS", 12)
+    idle_minutes = _admin_auth_env_int("JARVIS_SESSION_IDLE_TIMEOUT_MINUTES", 30)
     role = normalize_role(env.get("JARVIS_ADMIN_ROLE") or ROLE_ADMIN, default=ROLE_ADMIN)
     if not role:
         raise AuthConfigError("JARVIS_ADMIN_ROLE invalid")
@@ -201,8 +201,8 @@ def load_auth_config(environ: dict[str, str] | None = None) -> AuthConfig:
         session_db=session_db,
         session_ttl_seconds=ttl_hours * 3600,
         idle_timeout_seconds=idle_minutes * 60,
-        max_login_attempts=_env_int("JARVIS_LOGIN_MAX_ATTEMPTS", 8),
-        lockout_seconds=_env_int("JARVIS_LOGIN_LOCKOUT_SECONDS", 300),
+        max_login_attempts=_admin_auth_env_int("JARVIS_LOGIN_MAX_ATTEMPTS", 8),
+        lockout_seconds=_admin_auth_env_int("JARVIS_LOGIN_LOCKOUT_SECONDS", 300),
         default_role=role,
         mfa_required=mfa_required,
         machine_password_recovery=machine_recovery,

@@ -26,9 +26,10 @@ class AudR304ExactArtifactTests(unittest.TestCase):
 
         compat = nuc_upgrade_compatibility("2.37")
         self.assertTrue(compat["compatible"], compat)
-        self.assertEqual(compat["latest"], "2.38")
-        self.assertEqual(len(compat["route"]), 1)
+        self.assertEqual(compat["latest"], "2.38.1")
+        self.assertEqual(len(compat["route"]), 2)
         self.assertEqual(compat["route"][0]["script"], "upgrades/upgrade-infraops-v238.py")
+        self.assertEqual(compat["route"][1]["script"], "upgrades/upgrade-infraops-v2381.py")
         self.assertIn("how_to_verify_on_nuc", compat)
 
     def test_promotion_guarantees_no_unverified_rebuild(self):

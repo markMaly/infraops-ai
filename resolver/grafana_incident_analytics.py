@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 
-def _finite(value: Any) -> float | None:
+def _grafana_analytics_finite(value: Any) -> float | None:
     if type(value) not in (int, float):
         return None
     v = float(value)
@@ -56,8 +56,8 @@ def compute_incident_analytics(
         if row.get("independently_verified") is True:
             verified_recoveries += 1
 
-        started = _finite(resolver.get("started")) or _finite(row.get("created"))
-        updated = _finite(row.get("updated")) or _finite(resolver.get("last_received"))
+        started = _grafana_analytics_finite(resolver.get("started")) or _grafana_analytics_finite(row.get("created"))
+        updated = _grafana_analytics_finite(row.get("updated")) or _grafana_analytics_finite(resolver.get("last_received"))
         phase = str(resolver.get("phase") or "").lower()
         grafana = str(resolver.get("grafana") or "").lower()
 
@@ -74,7 +74,7 @@ def compute_incident_analytics(
                 if not isinstance(entry, dict):
                     continue
                 if str(entry.get("phase") or "") in ("diagnosing", "detected"):
-                    ts = _finite(entry.get("ts"))
+                    ts = _grafana_analytics_finite(entry.get("ts"))
                     if ts is not None:
                         diag_ts = ts if diag_ts is None else min(diag_ts, ts)
             if diag_ts is not None and diag_ts >= started:
@@ -85,8 +85,8 @@ def compute_incident_analytics(
             for ep in episodes:
                 if not isinstance(ep, dict):
                     continue
-                es = _finite(ep.get("started"))
-                ee = _finite(ep.get("ended"))
+                es = _grafana_analytics_finite(ep.get("started"))
+                ee = _grafana_analytics_finite(ep.get("ended"))
                 outcome = str(ep.get("outcome") or "")
                 if es is not None and ee is not None and ee >= es and outcome in (
                     "resolved",

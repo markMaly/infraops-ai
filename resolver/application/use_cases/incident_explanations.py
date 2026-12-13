@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 
-def _claim(text: str, kind: str, source: str | None = None) -> dict[str, Any]:
+def _incident_explanation_claim(text: str, kind: str, source: str | None = None) -> dict[str, Any]:
     if kind not in ("confirmed", "hypothesis", "unknown"):
         raise ValueError("invalid_claim_kind")
     return {"text": text, "kind": kind, "source": source}
@@ -20,7 +20,7 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
         return {
             "ok": False,
             "summary": "Incident evidence unavailable.",
-            "claims": [_claim("Incident payload missing.", "unknown", "incident")],
+            "claims": [_incident_explanation_claim("Incident payload missing.", "unknown", "incident")],
             "authority": "none",
             "invented_data": False,
         }
@@ -35,21 +35,21 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
 
     alert = labels.get("alertname") or incident.get("summary") or incident.get("id")
     if alert:
-        claims.append(_claim(f"Observed alert: {alert}.", "confirmed", "incident"))
+        claims.append(_incident_explanation_claim(f"Observed alert: {alert}.", "confirmed", "incident"))
     else:
-        claims.append(_claim("Alert name unavailable.", "unknown", "incident"))
+        claims.append(_incident_explanation_claim("Alert name unavailable.", "unknown", "incident"))
 
     state = incident.get("state") or incident.get("status")
     if state:
-        claims.append(_claim(f"Incident state: {state}.", "confirmed", "incident"))
+        claims.append(_incident_explanation_claim(f"Incident state: {state}.", "confirmed", "incident"))
 
     resolver = incident.get("resolver") if isinstance(incident.get("resolver"), dict) else {}
     phase = resolver.get("phase")
     detail = resolver.get("detail")
     if phase:
-        claims.append(_claim(f"JARVIS phase: {phase}.", "confirmed", "resolver"))
+        claims.append(_incident_explanation_claim(f"JARVIS phase: {phase}.", "confirmed", "resolver"))
     if isinstance(detail, str) and detail.strip():
-        claims.append(_claim(detail.strip(), "hypothesis", "resolver"))
+        claims.append(_incident_explanation_claim(detail.strip(), "hypothesis", "resolver"))
 
     candidates = incident.get("root_cause_candidates")
     if isinstance(candidates, list) and candidates:
@@ -61,20 +61,20 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
             if type(score) in (int, float):
                 text += f" (score {score})"
             text += " — requires independent verification."
-            claims.append(_claim(text, "hypothesis", "root_cause"))
+            claims.append(_incident_explanation_claim(text, "hypothesis", "root_cause"))
         else:
-            claims.append(_claim("Root-cause candidates present but malformed.", "unknown", "root_cause"))
+            claims.append(_incident_explanation_claim("Root-cause candidates present but malformed.", "unknown", "root_cause"))
     elif "root_cause_candidates" in incident:
-        claims.append(_claim("No root-cause candidates recorded.", "unknown", "root_cause"))
+        claims.append(_incident_explanation_claim("No root-cause candidates recorded.", "unknown", "root_cause"))
 
     jira = labels.get("jira") or incident.get("jira")
     if jira:
-        claims.append(_claim(f"Linked Jira issue: {jira}.", "confirmed", "jira"))
+        claims.append(_incident_explanation_claim(f"Linked Jira issue: {jira}.", "confirmed", "jira"))
 
     recurrence = incident.get("recurrence") if isinstance(incident.get("recurrence"), dict) else None
     if recurrence and type(recurrence.get("occurrences")) is int:
         claims.append(
-            _claim(
+            _incident_explanation_claim(
                 f"Recurrence count: {recurrence['occurrences']} observed episode(s).",
                 "confirmed",
                 "recurrence",
@@ -84,7 +84,7 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
     correlated = incident.get("correlated_member_ids")
     if isinstance(correlated, list) and len(correlated) > 1:
         claims.append(
-            _claim(
+            _incident_explanation_claim(
                 f"Correlated symptom group size: {len(correlated)} "
                 f"(root candidate {incident.get('correlated_root_id') or incident.get('id')}).",
                 "hypothesis",
@@ -109,14 +109,14 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
             prov = evidence_pack.get("provenance") if isinstance(evidence_pack.get("provenance"), dict) else {}
             channel = prov.get("channel") or "unknown"
             claims.append(
-                _claim(
+                _incident_explanation_claim(
                     f"Evidence provenance channel: {channel}.",
                     "confirmed" if channel != "unknown" else "unknown",
                     "incident_evidence_pack",
                 )
             )
             claims.append(
-                _claim(
+                _incident_explanation_claim(
                     f"Alert state {evidence_pack.get('alert_state')} · remediation {evidence_pack.get('remediation_state')} (separate).",
                     "confirmed",
                     "incident_evidence_pack",
@@ -124,7 +124,7 @@ def explain_incident(incident: dict[str, Any] | None) -> dict[str, Any]:
             )
             if evidence_pack.get("grafana_resolved_is_not_verification"):
                 claims.append(
-                    _claim(
+                    _incident_explanation_claim(
                         "Grafana resolve is not independent repair verification.",
                         "confirmed",
                         "incident_evidence_pack",

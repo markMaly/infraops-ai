@@ -55,7 +55,7 @@ def _unix_perm_enforcement() -> bool:
     return os.name != "nt" and hasattr(os, "geteuid")
 
 
-def _finite(value) -> bool:
+def _enrollment_finite(value) -> bool:
     return type(value) in (int, float) and math.isfinite(float(value))
 
 
@@ -186,7 +186,7 @@ def _validate_test_evidence(evidence: dict) -> str | None:
     for key in ("suite", "observed_at", "operator"):
         if key not in evidence:
             return f"test_evidence_missing_{key}"
-    if not _finite(evidence.get("observed_at")):
+    if not _enrollment_finite(evidence.get("observed_at")):
         return "test_evidence_invalid_timestamp"
     if not isinstance(evidence.get("suite"), str) or not evidence["suite"]:
         return "test_evidence_suite_required"
@@ -291,11 +291,11 @@ def validate_acceptance_evidence(
         return {"status": "rejected", "reason": "operator_required", "enrolled": False}
 
     stamp = time.time() if now is None else float(now)
-    if not _finite(stamp):
+    if not _enrollment_finite(stamp):
         return {"status": "rejected", "reason": "invalid_clock", "enrolled": False}
     accepted_at = payload.get("accepted_at")
     expires_at = payload.get("expires_at")
-    if not _finite(accepted_at) or not _finite(expires_at):
+    if not _enrollment_finite(accepted_at) or not _enrollment_finite(expires_at):
         return {"status": "rejected", "reason": "acceptance_timestamps_required", "enrolled": False}
     if not (accepted_at <= stamp <= expires_at):
         return {"status": "rejected", "reason": "acceptance_expired_or_future", "enrolled": False}

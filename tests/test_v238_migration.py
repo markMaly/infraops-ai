@@ -18,10 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 class V238MigrationTests(unittest.TestCase):
     def test_manifest_route_includes_238(self):
         manifest = json.loads((ROOT / "deploy" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["latest"], "2.38")
+        self.assertEqual(manifest["latest"], "2.38.1")
         versions = [row["version"] for row in manifest["upgrades"]]
         self.assertIn("2.37", versions)
         self.assertIn("2.38", versions)
+        self.assertIn("2.38.1", versions)
         route = []
         current = "2.37"
         by_from = {}
@@ -31,7 +32,7 @@ class V238MigrationTests(unittest.TestCase):
         while current in by_from:
             current = by_from[current]
             route.append(current)
-        self.assertEqual(route, ["2.38"])
+        self.assertEqual(route, ["2.38", "2.38.1"])
 
     def test_schema_migration_creates_v238_tables(self):
         with tempfile.TemporaryDirectory() as tmp:

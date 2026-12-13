@@ -20,11 +20,12 @@ class UpgradeV236Tests(unittest.TestCase):
 
     def test_manifest_lists_236(self):
         manifest = json.loads((ROOT / "deploy" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["latest"], "2.38")
+        self.assertEqual(manifest["latest"], "2.38.1")
         versions = {row["version"] for row in manifest["upgrades"]}
         self.assertIn("2.36", versions)
         self.assertIn("2.37", versions)
         self.assertIn("2.38", versions)
+        self.assertIn("2.38.1", versions)
 
     def test_patch_embeds_authority_symbols(self):
         agent = '{"status":"ok","version":"2.35"}\nclass Handler(\n):\n    pass\n'
