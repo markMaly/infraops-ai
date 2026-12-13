@@ -3,22 +3,22 @@
   "prior_audit": "AUD-R2-02",
   "evidence_integrity_audit": "AUD-R4-02",
   "timezone_note": "Europe/Bratislava",
-  "generated_at_utc": "2026-12-13T16:52:10Z",
-  "scan_started_at_utc": "2026-12-13T16:52:06Z",
-  "scan_finished_at_utc": "2026-12-13T16:52:10Z",
-  "tip_sha": "24a6fbdb82ffadb9b5cf835f0a8394accb0cbf26",
-  "source_sha": "24a6fbdb82ffadb9b5cf835f0a8394accb0cbf26",
+  "generated_at_utc": "2026-12-13T17:27:27Z",
+  "scan_started_at_utc": "2026-12-13T17:27:23Z",
+  "scan_finished_at_utc": "2026-12-13T17:27:27Z",
+  "tip_sha": "428c6380ba1f739d5dc4800765bf3ae1118b183b",
+  "source_sha": "428c6380ba1f739d5dc4800765bf3ae1118b183b",
   "image": {
-    "id": "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
-    "config_id": "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
-    "tag": "infraops-ai-agent:aud-r3-04-24a6fbd",
-    "digest": "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
+    "id": "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
+    "config_id": "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
+    "tag": "infraops-ai-agent:aud-r3-04-428c638",
+    "digest": "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
     "digest_field_note": "Legacy alias of config_id for deployable local image Id. Use registry_manifest_digest for OCI registry manifests.",
     "registry_manifest_digest": null,
     "registry_manifest_source": "repo_digest_equals_config_id_not_registry_manifest",
     "config_user": "10001:10001",
-    "size_bytes": 37194162,
-    "created": "2026-12-13T16:52:08.285489478Z",
+    "size_bytes": 37194522,
+    "created": "2026-12-13T17:27:25.264002138Z",
     "architecture": "amd64",
     "os": "linux",
     "rootfs_layers": 13
@@ -34,9 +34,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v238",
-    "app_py_sha256": "e8df365e91bd0c9dabd6c44a8a4c4012e8950f7d4448186cded623609737babc",
-    "executor_sha256": "bcc3459222b7abeddd7a46f68e7fe7bd1048a23963d222925b7377ce2613ab99",
-    "release_content_sha256": "d6efca78ef5c92c733d0acc47c2af627315fa3bf070eb26939ba0dca4f3c48cb",
+    "app_py_sha256": "9e06ad0c70d88e7ec854a632ebb4624dc06ccdb66246f53637303a3fd87da5bd",
+    "executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
+    "release_content_sha256": "c12de1fad113d934f8624f7fb767f33a75e089157864d05c7cbc99ed5ef6a6b5",
     "baseline_source_app_py_sha256": "9ce3e92e7795ad54005f4044390f19823048ed23f064fe7e7984cdbe2b069f14",
     "app_py_note": "Exact release agent via supported upgrade chain ending at upgrade-infraops-v238.py \u2014 NOT tip source/app.py. Matches prepare_agent payload provenance on NUC deploy.",
     "provenance": {
@@ -113,13 +113,13 @@
     "critical_high_count": 0,
     "critical_high_os_count": 0,
     "critical_high_library_count": 0,
-    "vuln_json": "security-evidence/trivy-production-image-vuln.json",
-    "vuln_table": "security-evidence/trivy-production-image-vuln.txt"
+    "vuln_json": "/agent/repos/infraops-ai/security-evidence/trivy-production-image-vuln.json",
+    "vuln_table": "/agent/repos/infraops-ai/security-evidence/trivy-production-image-vuln.txt"
   },
   "sbom": {
     "path": "docs/aud-r2-02-production-image-sbom.json",
     "ci_copy": "security-evidence/sbom-production-image.json",
-    "sha256": "dd4572f7c570c0e5ad924438e7254c1c0ddbcf37b8cca399fc558a38391efb32",
+    "sha256": "1b2abf4b18fdb747e455c2f75c388403dec374680ffc00c3fef8aad10445c5d3",
     "format": "CycloneDX (trivy image --format cyclonedx)",
     "component_count": 45
   },
@@ -142,9 +142,9 @@
     "default_euid_observed": 10001,
     "required_default_euid": 10001,
     "smoke_nonroot_uid": 65534,
-    "smoke_result": "nonroot_smoke_ok 65534 e8df365e91bd",
+    "smoke_result": "nonroot_smoke_ok 65534 9e06ad0c70d8",
     "default_result": "default_euid 10001",
-    "embedded_agent_sha256_verified": "e8df365e91bd0c9dabd6c44a8a4c4012e8950f7d4448186cded623609737babc",
+    "embedded_agent_sha256_verified": "9e06ad0c70d88e7ec854a632ebb4624dc06ccdb66246f53637303a3fd87da5bd",
     "smoke_flags": [
       "--network none",
       "--read-only",
@@ -163,7 +163,7 @@
   "evidence_integrity": {
     "audit": "AUD-R4-02",
     "schema": 1,
-    "release_content_sha256": "d6efca78ef5c92c733d0acc47c2af627315fa3bf070eb26939ba0dca4f3c48cb",
+    "release_content_sha256": "c12de1fad113d934f8624f7fb767f33a75e089157864d05c7cbc99ed5ef6a6b5",
     "release_content_formula": "sha256(agent_bytes || 0x00 || executor_bytes)",
     "scanner": {
       "name": "trivy",
@@ -178,26 +178,26 @@
       "next_update": "2026-12-14T13:00:50.366494448Z",
       "downloaded_at": "2026-12-13T14:34:21.993736729Z"
     },
-    "scan_started_at_utc": "2026-12-13T16:52:06Z",
-    "scan_finished_at_utc": "2026-12-13T16:52:10Z",
+    "scan_started_at_utc": "2026-12-13T17:27:23Z",
+    "scan_finished_at_utc": "2026-12-13T17:27:27Z",
     "image_identity": {
-      "config_id": "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
+      "config_id": "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
       "config_id_note": "Docker image config Id from build --iidfile / docker inspect .Id. This is what prepare_agent promotes and verify_started_image checks.",
       "registry_manifest_digest": null,
       "registry_manifest_source": "repo_digest_equals_config_id_not_registry_manifest",
       "repo_digests": [
-        "infraops-ai-agent@sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154"
+        "infraops-ai-agent@sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c"
       ],
       "config_id_equals_repo_digest": true,
       "registry_manifest_note": "OCI registry manifest digest is distinct from config Id. Local installer builds record null until the image is pushed/pulled; a RepoDigest equal to config Id is not a registry manifest proof."
     },
     "digests": {
-      "agent_sha256": "e8df365e91bd0c9dabd6c44a8a4c4012e8950f7d4448186cded623609737babc",
-      "executor_sha256": "bcc3459222b7abeddd7a46f68e7fe7bd1048a23963d222925b7377ce2613ab99",
+      "agent_sha256": "9e06ad0c70d88e7ec854a632ebb4624dc06ccdb66246f53637303a3fd87da5bd",
+      "executor_sha256": "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405",
       "dockerfile_sha256": "068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a",
       "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
-      "sbom_sha256": "dd4572f7c570c0e5ad924438e7254c1c0ddbcf37b8cca399fc558a38391efb32",
-      "release_content_sha256": "d6efca78ef5c92c733d0acc47c2af627315fa3bf070eb26939ba0dca4f3c48cb"
+      "sbom_sha256": "1b2abf4b18fdb747e455c2f75c388403dec374680ffc00c3fef8aad10445c5d3",
+      "release_content_sha256": "c12de1fad113d934f8624f7fb767f33a75e089157864d05c7cbc99ed5ef6a6b5"
     },
     "completeness": {
       "deployable_image_config_id": true,
@@ -223,7 +223,7 @@
       "non_reproducible_rebuild_requires_fresh_scan_before_promotion": true
     },
     "authorization": {
-      "authorizes_image_config_id": "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
+      "authorizes_image_config_id": "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
       "does_not_authorize_other_config_ids": true,
       "payload_sha_match_alone_insufficient": true,
       "registry_manifest_digest_alone_insufficient_without_config_id_match": true

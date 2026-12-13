@@ -171,7 +171,7 @@ class AudR402CommittedBindTests(unittest.TestCase):
         self.assertEqual(result["status"], "PASS", result["errors"])
         self.assertEqual(
             bind["image"]["config_id"],
-            "sha256:5347626e5ea80887653871612521983348423db5dff04b6e9b226015520e4154",
+            "sha256:b9433d94ebe7dc6569c9c4c5bcdd943fe0d6b8c81b5b815cfecbb8395facb26c",
         )
         self.assertIn("registry_manifest_digest", bind["image"])
         self.assertNotEqual(
