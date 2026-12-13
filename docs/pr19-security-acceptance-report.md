@@ -30,7 +30,7 @@
 
 | Decision | Verdict |
 |----------|---------|
-| **SECURITY GO (Crit/High clear)** | **GO** (holds @ report tip **`dcc9a58`**) |
+| **SECURITY GO (Crit/High clear)** | **GO** (holds @ report tip **`26d6b1b`**) |
 | Independent review (SEC-16) | **GO** @ `93631fc` (F-02 fail-closed Verified); consolidator re-attest through evidence tip `431b01c` + report tip `dcc9a58` |
 | Live Cloudflare Verified | **No** — Not verified (forbidden); **Medium** residual only |
 | Confidence | High (SEC-16 + consolidator unit contracts + `sec_1012_contracts` PASS) |
@@ -48,7 +48,7 @@
 | Field | Value |
 |-------|-------|
 | **Evidence tip (controls)** | `431b01c46188a3de95f94f0ebb0de06548bde7c2` (`431b01c`) — includes AUD-03 enrollment docs + CoreDNS/ZAP |
-| **Report tip (this file on #19)** | `dcc9a58121456b543b7a403d4a7201c80cad43f8` (`dcc9a58`) — AUD-05 in-tree report+SBOM on tip |
+| **Report tip (this file on #19)** | `26d6b1bac6a9c3c5a545e677fdb4025c633b164a` (`26d6b1b`) — AUD-05 in-tree report+SBOM on tip |
 | Prior SECURITY GO tip | `93631fc` — F-02 fail-closed Verified (ancestor) |
 | F-02 fail-closed content | `e1e6428` · bind `947e0f0` |
 | F-01 content | `dde15f7` |
@@ -217,7 +217,7 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ## 11. Post-SECURITY GO (out of scope for this Crit/High gate)
 
-- [x] Crit/High SECURITY GO documented and **committed on #19** (`dcc9a58`)
+- [x] Crit/High SECURITY GO documented and **committed on #19** (`26d6b1b`)
 - [ ] Tip CI scanners green or documented residuals
 - [ ] §10 CF checklist with operator evidence (Medium residual)
 - [ ] Separate Final merge / NUC deploy GO
@@ -234,10 +234,10 @@ Source: `docs/jarvis-next-generation/CLOUDFLARE_ZERO_TRUST_MANUAL.md`
 
 ---
 
-## 1c. Report/SBOM digests (@ tip `dcc9a58`)
+## 1c. Report/SBOM digests (@ tip `26d6b1b`)
 
 | Artifact | SHA-256 |
 |----------|---------|
 | `docs/pr19-security-acceptance-report.md` | See tip blob (`git rev-parse HEAD:docs/pr19-security-acceptance-report.md`) |
 | `docs/sec-12-cyclonedx-sbom.json` | `3fc1227fb90afe8ed85eec712461c1cfa5f1f29e057e1f7ae37f9f8a7a6224fb` |
-| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); rebind AUD-05 report tip as `dcc9a58`; Crit/High still **zero**; **GO holds**; push for GitHub retrieval |
+| 2026-12-13 ~15:30 | Tip → `431b01c` (AUD-03 enrollment docs); rebind AUD-05 report tip as `26d6b1b`; Crit/High still **zero**; **GO holds**; push for GitHub retrieval |
