@@ -688,18 +688,55 @@ raise SystemExit(1)
         with self._post_webhook(port, payload) as resp:
             return resp.status
 
-    def _timeline(self, db, ident, t0, timeout=90.0):
+    def _resolve_case_row(self, conn, *, ident: str | None = None, fingerprint: str | None = None):
+        """Lookup resolver_cases by id, incident_aliases, or fingerprint (dup-webhook safe)."""
+        case = None
+        case_id = ident
+        if ident:
+            case = conn.execute(
+                "SELECT id,phase,detail,attempts,operation,grafana FROM resolver_cases WHERE id=?",
+                (ident,),
+            ).fetchone()
+            if case is None and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='incident_aliases'"
+            ).fetchone():
+                alias = conn.execute(
+                    "SELECT incident_id FROM incident_aliases WHERE event_id=?",
+                    (ident,),
+                ).fetchone()
+                if alias:
+                    case_id = alias[0]
+                    case = conn.execute(
+                        "SELECT id,phase,detail,attempts,operation,grafana FROM resolver_cases WHERE id=?",
+                        (case_id,),
+                    ).fetchone()
+        if case is None and fingerprint:
+            case = conn.execute(
+                "SELECT id,phase,detail,attempts,operation,grafana FROM resolver_cases "
+                "WHERE fingerprint=? ORDER BY last_received DESC LIMIT 1",
+                (fingerprint,),
+            ).fetchone()
+            if case:
+                case_id = case[0]
+        return case, case_id
+
+    def _timeline(self, db, ident, t0, timeout=90.0, fingerprint=None):
         """Collect phase timeline + latency marks until resolved/escalated or timeout."""
         marks = {"t0": t0}
         phases = []
         deadline = time.time() + timeout
         last = None
+        case = None
+        claim = None
+        journal_outcome = None
         while time.time() < deadline:
             with sqlite3.connect(db) as conn:
-                case = conn.execute(
-                    "SELECT phase,detail,attempts,operation,grafana FROM resolver_cases WHERE id=?",
-                    (ident,),
-                ).fetchone()
+                case, _case_id = self._resolve_case_row(
+                    conn, ident=ident, fingerprint=fingerprint
+                )
+                # Normalize to phase,detail,attempts,operation,grafana (drop id).
+                if case is not None:
+                    case = case[1:]
                 claim = None
                 journal_outcome = None
                 if conn.execute(
@@ -1070,27 +1107,47 @@ raise SystemExit(1)
     def test_10_dup_webhook_during_recovery(self):
         rt = self._start_runtime(with_jira=False)
         t0, _, _ = self._fire(rt["port"], ident="INC-S10", fingerprint="fp-s10")
-        # Duplicate firing while recovery in flight
+        # Wait until the primary episode is durable before duplicates. Concurrent
+        # inbox batches can otherwise win the first INSERT and leave INC-S10 as
+        # an alias only (timeline-by-id would see case=None).
+        primary = self._wait_case(rt["agent_db"], fingerprint="fp-s10", timeout=30)
+        self.assertIsNotNone(primary, "primary fp-s10 case never ingested")
+        case_id = primary["id"]
+        # Duplicate firing while recovery in flight (distinct occurrence ids).
         for i in range(3):
             self._fire(rt["port"], ident=f"INC-S10-DUP-{i}", fingerprint="fp-s10")
             time.sleep(0.3)
-        result = self._timeline(rt["agent_db"], "INC-S10", t0, timeout=90)
+        result = self._timeline(
+            rt["agent_db"], case_id, t0, timeout=90, fingerprint="fp-s10"
+        )
         with sqlite3.connect(rt["agent_db"]) as conn:
             cases = conn.execute(
                 "SELECT COUNT(*) FROM resolver_cases WHERE fingerprint='fp-s10'"
             ).fetchone()[0]
+            aliases = 0
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='incident_aliases'"
+            ).fetchone():
+                aliases = conn.execute(
+                    "SELECT COUNT(*) FROM incident_aliases WHERE incident_id=?",
+                    (case_id,),
+                ).fetchone()[0]
         mutations = int(rt["counter_path"].read_text() or "0")
         self.assertEqual(cases, 1)
+        self.assertIsNotNone(result["case"], result)
         # At most one mutation for the episode
         self.assertLessEqual(mutations, 1)
-        if result["case"]["phase"] == "resolved":
+        phase = result["case"]["phase"]
+        if phase == "resolved":
             self.assertEqual(mutations, 1)
             self.assertTrue((result["journal"] or {}).get("independent_verified"))
         self._mark(
             "10_dup_webhook_during_recovery",
             cases=cases,
+            aliases=aliases,
+            case_id=case_id,
             mutations=mutations,
-            phase=result["case"]["phase"],
+            phase=phase,
             verified=(result["journal"] or {}).get("independent_verified"),
             latencies=result["latencies_ms"],
         )
