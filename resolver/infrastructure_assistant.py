@@ -163,6 +163,21 @@ def _telemetry_claims(telemetry: dict | None) -> list[dict[str, Any]]:
     return claims or [_claim("Telemetry object empty.", "unknown", "telemetry")]
 
 
+def _demote_client_claims(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """BUG-FR-010: client-supplied evidence may never be Confirmed."""
+    out = []
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        row = dict(claim)
+        if row.get("kind") == "confirmed":
+            row["kind"] = "hypothesis"
+            row["text"] = f"[untrusted client evidence] {row.get('text')}"
+            row["client_supplied"] = True
+        out.append(row)
+    return out
+
+
 def ground_answer(
     question: str,
     *,
@@ -172,14 +187,19 @@ def ground_answer(
     evidence_packs: dict | None = None,
     nl_enrollment: list | None = None,
     hybrid_report: str | None = None,
+    evidence_authority: str = "server",
 ) -> dict[str, Any]:
     if not isinstance(question, str) or not _QUESTION.fullmatch(question.strip()):
         raise ValueError("invalid_question")
+    if evidence_authority not in ("server", "client"):
+        raise ValueError("invalid_evidence_authority")
     q = question.strip()
     claims: list[dict[str, Any]] = []
     claims.extend(_inventory_claims(inventory, q))
     claims.extend(_incident_claims(incidents, q))
     claims.extend(_telemetry_claims(telemetry))
+    if evidence_authority == "client":
+        claims = _demote_client_claims(claims)
 
     matched_workflow = None
     if evidence_packs is not None and nl_enrollment is not None:

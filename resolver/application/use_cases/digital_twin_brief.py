@@ -1,10 +1,26 @@
 """FR-08 — digital twin briefing for UI (observed vs desired, blast radius).
 
 Advisory only. Never authorizes mutation. Missing evidence stays unavailable.
+BUG-FR-013: load digital_twin_snapshot when database is provided — never invent
+Confirmed twin claims from untrusted caller dicts alone.
 """
 from __future__ import annotations
 
 from typing import Any
+
+
+def _load_snapshot(database: str | None) -> dict[str, Any] | None:
+    if not database:
+        return None
+    try:
+        from resolver.digital_twin import digital_twin_snapshot
+    except ImportError:
+        return None
+    try:
+        snap = digital_twin_snapshot(database)
+    except Exception:
+        return None
+    return snap if isinstance(snap, dict) else None
 
 
 def twin_brief(
@@ -12,8 +28,31 @@ def twin_brief(
     observed: dict[str, Any] | None = None,
     desired: dict[str, Any] | None = None,
     impact: dict[str, Any] | list | None = None,
+    database: str | None = None,
+    allow_caller_observed: bool = False,
 ) -> dict[str, Any]:
     claims: list[dict[str, Any]] = []
+    engine_snap = _load_snapshot(database)
+    if engine_snap is not None:
+        observed = engine_snap
+        claims.append(
+            {
+                "kind": "confirmed",
+                "text": "Observed twin loaded from digital_twin_snapshot.",
+                "source": "digital_twin",
+            }
+        )
+    elif observed is not None and not allow_caller_observed:
+        # Refuse Confirmed claims from arbitrary caller payloads (BUG-FR-013).
+        claims.append(
+            {
+                "kind": "hypothesis",
+                "text": "Caller-supplied observed twin is untrusted until loaded from digital_twin_snapshot.",
+                "source": "observed",
+            }
+        )
+        observed = None
+
     if observed is None:
         claims.append({"kind": "unknown", "text": "Observed twin state unavailable.", "source": "observed"})
     elif isinstance(observed, dict):
@@ -21,7 +60,7 @@ def twin_brief(
         if isinstance(nodes, list):
             claims.append(
                 {
-                    "kind": "confirmed",
+                    "kind": "confirmed" if engine_snap is not None else "hypothesis",
                     "text": f"Observed twin reports {len(nodes)} resource(s).",
                     "source": "observed",
                 }
@@ -29,7 +68,7 @@ def twin_brief(
         else:
             claims.append(
                 {
-                    "kind": "confirmed",
+                    "kind": "confirmed" if engine_snap is not None else "hypothesis",
                     "text": "Observed twin payload present.",
                     "source": "observed",
                 }
@@ -42,7 +81,7 @@ def twin_brief(
     elif isinstance(desired, dict):
         claims.append(
             {
-                "kind": "confirmed",
+                "kind": "hypothesis",
                 "text": "Desired state is tracked separately from observed state.",
                 "source": "desired",
             }

@@ -19,11 +19,21 @@ class DigitalTwinBriefTests(unittest.TestCase):
             observed={"nodes": ["a", "b"]},
             desired={"drift": ["dns"]},
             impact={"blast_radius": ["app", "dns"]},
+            allow_caller_observed=True,
         )
         self.assertTrue(out["requires_simulation_before_apply"])
         texts = " ".join(c["text"] for c in out["claims"])
         self.assertIn("2 resource", texts)
         self.assertIn("blast radius", texts.lower())
+        # Caller-supplied observed stays hypothesis without digital_twin_snapshot.
+        kinds = {c["kind"] for c in out["claims"] if c.get("source") == "observed"}
+        self.assertNotIn("confirmed", kinds)
+
+    def test_caller_observed_untrusted_without_flag(self):
+        out = twin_brief(observed={"nodes": ["a", "b"]})
+        texts = " ".join(c["text"] for c in out["claims"])
+        self.assertIn("untrusted", texts.lower())
+        self.assertTrue(any(c["kind"] == "unknown" for c in out["claims"]))
 
 
 if __name__ == "__main__":

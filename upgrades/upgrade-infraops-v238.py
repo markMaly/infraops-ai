@@ -180,14 +180,29 @@ V238_INTELLIGENT_POST = '''
             try:
                 if not isinstance(body,dict) or not isinstance(body.get('question'),str):
                     return self.respond(400,json.dumps({'error':'question_required'}))
+                # BUG-FR-010: never treat client inventory/incidents/telemetry as Confirmed.
+                # Authoritative packs load server-side only; body payloads are ignored.
+                server_inventory=None
+                server_incidents=None
+                try:
+                    if 'list_discovery_inventory' in globals() and 'DB' in globals():
+                        server_inventory=list_discovery_inventory(DB)
+                except Exception:
+                    server_inventory=None
+                try:
+                    if 'list_open_incidents' in globals() and 'DB' in globals():
+                        server_incidents=list_open_incidents(DB)
+                except Exception:
+                    server_incidents=None
                 answer=ground_answer(
                     body.get('question'),
-                    inventory=body.get('inventory'),
-                    incidents=body.get('incidents'),
-                    telemetry=body.get('telemetry'),
+                    inventory=server_inventory,
+                    incidents=server_incidents,
+                    telemetry=None,
                     evidence_packs=body.get('evidence_packs'),
                     nl_enrollment=body.get('nl_enrollment'),
                     hybrid_report=body.get('hybrid_report'),
+                    evidence_authority='server',
                 )
                 return self.respond(200,json.dumps(answer,default=str))
             except ValueError as exc:

@@ -361,7 +361,7 @@ def _cache_key(mode: str, stage: str, prompt: str, provider: str) -> str:
 
 def cache_get(database: str, key: str, *, now: float | None = None) -> str | None:
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(database)) as db:
+    with closing(_connect(database)) as db:
         db.execute(CACHE_SCHEMA)
         row = db.execute(
             "SELECT response, expires FROM hybrid_ai_cache WHERE cache_key=?",
@@ -388,12 +388,150 @@ def cache_put(
     now: float | None = None,
 ) -> None:
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(database)) as db, db:
+    db = _connect(database)
+    try:
+        db.execute("BEGIN IMMEDIATE")
         db.execute(CACHE_SCHEMA)
         db.execute(
             "INSERT OR REPLACE INTO hybrid_ai_cache VALUES (?,?,?,?,?,?,?)",
             (key, mode, stage, response, provider, now, now + max(60, ttl_seconds)),
         )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _connect(database: str) -> sqlite3.Connection:
+    """BUG-FR-017: shared busy timeout for hybrid SQLite access."""
+    try:
+        from resolver.sqlite_util import connect as sqlite_connect
+    except ImportError:
+        db = sqlite3.connect(database, timeout=30.0)
+        db.execute("PRAGMA busy_timeout=30000")
+        return db
+    return sqlite_connect(database)
+
+
+def reserve_cloud_budget(
+    database: str,
+    *,
+    estimate_usd: float,
+    session: str | None,
+    provider: str,
+    daily_limit: float,
+    monthly_limit: float,
+    now: float | None = None,
+) -> int | None:
+    """BUG-FR-014: atomically reserve cloud spend under BEGIN IMMEDIATE.
+
+    Returns the reservation row id, or None when the budget is exhausted.
+    """
+    if estimate_usd < 0:
+        raise ValueError("invalid_estimate_usd")
+    now = time.time() if now is None else now
+    day_start = now - (now % 86400)
+    month_start = now - 30 * 86400
+    db = _connect(database)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(USAGE_SCHEMA)
+        daily = float(
+            db.execute(
+                "SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage WHERE created>=?",
+                (day_start,),
+            ).fetchone()[0]
+            or 0.0
+        )
+        monthly = float(
+            db.execute(
+                "SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage WHERE created>=?",
+                (month_start,),
+            ).fetchone()[0]
+            or 0.0
+        )
+        try:
+            row = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
+            ).fetchone()
+            if row:
+                daily += float(
+                    db.execute(
+                        "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                        (day_start,),
+                    ).fetchone()[0]
+                    or 0.0
+                )
+                monthly += float(
+                    db.execute(
+                        "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                        (month_start,),
+                    ).fetchone()[0]
+                    or 0.0
+                )
+        except sqlite3.Error:
+            pass
+        if daily + estimate_usd > daily_limit + 1e-12 or monthly + estimate_usd > monthly_limit + 1e-12:
+            db.rollback()
+            return None
+        cur = db.execute(
+            "INSERT INTO hybrid_ai_token_usage "
+            "(session,backend,provider,prompt_tokens,completion_tokens,estimated_usd,created,estimated,status) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (session, "cloud", provider, 0, 0, float(estimate_usd), now, 1, "reserved"),
+        )
+        reservation_id = int(cur.lastrowid)
+        db.commit()
+        return reservation_id
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def settle_cloud_reservation(
+    database: str,
+    reservation_id: int,
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    status: str = "ok",
+    billable: bool = True,
+) -> float:
+    """Convert a budget reservation into measured usage (or mark failed)."""
+    if status not in ("ok", "failed", "cancelled"):
+        raise ValueError("invalid_usage_status")
+    rate = _TOKEN_USD["cloud"] if billable else 0.0
+    cost = round((prompt_tokens + completion_tokens) * rate, 8)
+    db = _connect(database)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        # Keep the reserved USD if settlement cost is lower — reservation already
+        # gated the spend; never reduce ledger after concurrent callers checked it.
+        row = db.execute(
+            "SELECT estimated_usd FROM hybrid_ai_token_usage WHERE id=?",
+            (reservation_id,),
+        ).fetchone()
+        if row is None:
+            db.rollback()
+            raise ValueError("unknown_reservation")
+        reserved = float(row[0] or 0.0)
+        final_cost = max(reserved, cost) if billable else 0.0
+        db.execute(
+            "UPDATE hybrid_ai_token_usage SET prompt_tokens=?, completion_tokens=?, "
+            "estimated_usd=?, estimated=?, status=? WHERE id=?",
+            (prompt_tokens, completion_tokens, final_cost, 1, status, reservation_id),
+        )
+        db.commit()
+        return final_cost
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def record_token_usage(
@@ -413,7 +551,7 @@ def record_token_usage(
         raise ValueError("invalid_prompt_tokens")
     if type(completion_tokens) is not int or completion_tokens < 0 or completion_tokens > 2_000_000:
         raise ValueError("invalid_completion_tokens")
-    if status not in ("ok", "failed", "cancelled"):
+    if status not in ("ok", "failed", "cancelled", "reserved"):
         raise ValueError("invalid_usage_status")
     # Local inference never consumes cloud USD budget. When the runtime already
     # reserved via ai_cost/reserve_cost, billable=False prevents double-counting.
@@ -423,7 +561,9 @@ def record_token_usage(
         rate = _TOKEN_USD.get(backend, _TOKEN_USD["cloud"])
     cost = round((prompt_tokens + completion_tokens) * rate, 8)
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(database)) as db, db:
+    db = _connect(database)
+    try:
+        db.execute("BEGIN IMMEDIATE")
         db.execute(USAGE_SCHEMA)
         db.execute(
             "INSERT INTO hybrid_ai_token_usage "
@@ -441,6 +581,12 @@ def record_token_usage(
                 status,
             ),
         )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
     return cost
 
 
@@ -465,20 +611,28 @@ def record_provider_failure(
     }
     if not database:
         return row
-    with closing(sqlite3.connect(database)) as db, db:
+    db = _connect(database)
+    try:
+        db.execute("BEGIN IMMEDIATE")
         db.execute(DIAGNOSTICS_SCHEMA)
         db.execute(
             "INSERT INTO hybrid_ai_provider_diagnostics "
             "(session,backend,provider,error_type,reason,created) VALUES (?,?,?,?,?,?)",
             (session, backend, provider, error_type, reason, now),
         )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
     return row
 
 
 def _ai_cost_spend(database: str, *, since: float) -> float:
     """Include authoritative app ledger spend when present (unified budget view)."""
     try:
-        with closing(sqlite3.connect(database)) as db:
+        with closing(_connect(database)) as db:
             row = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
             ).fetchone()
@@ -505,7 +659,7 @@ def budget_dashboard(
     day_start = now - (now % 86400)
     # Approximate month window as last 30 days for hermetic installs.
     month_start = now - 30 * 86400
-    with closing(sqlite3.connect(database)) as db:
+    with closing(_connect(database)) as db:
         db.execute(USAGE_SCHEMA)
         daily = db.execute(
             "SELECT COALESCE(SUM(estimated_usd),0) FROM hybrid_ai_token_usage WHERE created>=?",
@@ -660,8 +814,38 @@ def run_hybrid_ai(
     failures: list[dict[str, Any]] = []
     for backend in selection.backends:
         call, provider_kind, provider_obj = callers[backend]
+        reservation_id = None
         # Cloud USD budget must not block local-only inference.
-        if backend == "cloud" and budget is not None and budget.blocked:
+        # BUG-FR-014: reserve under IMMEDIATE before the cloud call (not check-then-act).
+        if backend == "cloud" and database and not cloud_usage_accounted_externally:
+            prompt_tokens_est = max(1, len(compressed) // 4)
+            estimate_usd = round(prompt_tokens_est * _TOKEN_USD["cloud"], 8)
+            # Floor estimate so near-limit races still serialize on one unit of spend.
+            estimate_usd = max(estimate_usd, 0.000002)
+            reservation_id = reserve_cloud_budget(
+                database,
+                estimate_usd=estimate_usd,
+                session=session,
+                provider=provider_kind,
+                daily_limit=daily_budget,
+                monthly_limit=monthly_budget,
+                now=now,
+            )
+            if reservation_id is None:
+                last_reason = "budget_exceeded"
+                failures.append(
+                    record_provider_failure(
+                        database,
+                        session=session,
+                        backend=backend,
+                        provider=provider_kind,
+                        error_type="BudgetExceeded",
+                        reason="budget_exceeded",
+                        now=now,
+                    )
+                )
+                continue
+        elif backend == "cloud" and budget is not None and budget.blocked:
             last_reason = "budget_exceeded"
             failures.append(
                 record_provider_failure(
@@ -742,18 +926,28 @@ def run_hybrid_ai(
             )
             if database:
                 prompt_tokens = max(1, len(compressed) // 4)
-                record_token_usage(
-                    database,
-                    session=session,
-                    backend=backend,
-                    provider=provider_kind,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=0,
-                    now=now,
-                    estimated=True,
-                    status="failed",
-                    billable=not (backend == "cloud" and cloud_usage_accounted_externally),
-                )
+                if reservation_id is not None:
+                    settle_cloud_reservation(
+                        database,
+                        reservation_id,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=0,
+                        status="failed",
+                        billable=True,
+                    )
+                else:
+                    record_token_usage(
+                        database,
+                        session=session,
+                        backend=backend,
+                        provider=provider_kind,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=0,
+                        now=now,
+                        estimated=True,
+                        status="failed",
+                        billable=not (backend == "cloud" and cloud_usage_accounted_externally),
+                    )
             continue
         validation = validate_structured_response(report if isinstance(report, str) else "", stage=stage)
         if not validation["valid"]:
@@ -776,18 +970,28 @@ def run_hybrid_ai(
         completion_tokens = max(1, len(report) // 4)
         if database:
             # Always record usage independently of caching (FR-03 / BUG-FR-003).
-            record_token_usage(
-                database,
-                session=session,
-                backend=backend,
-                provider=provider_kind,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                now=now,
-                estimated=True,
-                status="ok",
-                billable=not (backend == "cloud" and cloud_usage_accounted_externally),
-            )
+            if reservation_id is not None:
+                settle_cloud_reservation(
+                    database,
+                    reservation_id,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    status="ok",
+                    billable=True,
+                )
+            else:
+                record_token_usage(
+                    database,
+                    session=session,
+                    backend=backend,
+                    provider=provider_kind,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    now=now,
+                    estimated=True,
+                    status="ok",
+                    billable=not (backend == "cloud" and cloud_usage_accounted_externally),
+                )
             if cache_key:
                 cache_put(
                     database,

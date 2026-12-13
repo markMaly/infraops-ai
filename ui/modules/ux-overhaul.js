@@ -306,6 +306,7 @@ syncNavCurrent=function syncNavCurrent(){
  }
 };
 let navQuery={};
+let navGeneration=0;
 const _navigate=navigate;
 navigate=async function navigate(name,query){
  if(name==='dashboard'||name==='overview')name='home';
@@ -314,9 +315,17 @@ navigate=async function navigate(name,query){
  if(name==='recovery'||name==='automatic')name='automations';
  if(name==='wifi')name='network';
  if(name==='internet'&&query&&query.forceInternet)name='internet';
+ // BUG-FR-019: stamp generation so in-flight pages can detect superseded navigations.
+ const generation=++navGeneration;
  navQuery=query&&typeof query==='object'?{...query}:{};
- return _navigate(name);
+ const result=await _navigate(name);
+ if(generation!==navGeneration)return result;
+ return result;
 };
+function currentNavQuery(){
+ // Snapshot — pages must not read the live object across awaits.
+ return {...(navQuery||{}), _navGeneration:navGeneration};
+}
 homePage=async function homePage(root){
  pageHeader(root,'Overview','Answers the five operational questions. Unavailable evidence stays unavailable.');
  const paths=['/health','/device-operations','/incidents','/budget','/resolver','/wan-health','/ready','/topology','/hybrid-ai','/capacity-predictions'];
@@ -541,11 +550,12 @@ function renderTopologyCanvas(graph,host){
 }
 infrastructurePage=async function infrastructurePage(root){
  pageHeader(root,'Infrastructure','Live discovery preferred; static catalog is fallback only. Missing evidence stays unknown.');
+ const pageQuery=currentNavQuery();
  const tabs=el('div',undefined,'ds-tabs tab-row');
  const panes={inventory:el('div'),topology:el('div')};
- let tab=navQuery.view==='topology'?'topology':'inventory';
+ let tab=pageQuery.view==='topology'?'topology':'inventory';
  function show(next){
-  tab=next;navQuery.view=next;
+  tab=next;navQuery={...navQuery,view:next};
   for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
   panes.inventory.hidden=tab!=='inventory';
   panes.topology.hidden=tab!=='topology';
@@ -557,12 +567,12 @@ infrastructurePage=async function infrastructurePage(root){
  sourceCard.append(skeletonBlock(1));
  panes.inventory.append(sourceCard);
  const filterBar=el('div',undefined,'filter-bar');
- const q=el('input');q.type='search';q.placeholder='Filter devices…';q.value=navQuery.q||'';
+ const q=el('input');q.type='search';q.placeholder='Filter devices…';q.value=pageQuery.q||'';
  const group=el('select');
  for(const [v,t] of [['category','Category'],['location','Location'],['network','Network'],['health','Health'],['integration','Integration'],['remediation','Remediation'],['source','Evidence source']])group.append(new Option(t,v));
- group.value=navQuery.group||'category';
+ group.value=pageQuery.group||'category';
  filterBar.append(q,group);panes.inventory.append(filterBar);
- const focus=navQuery.device;
+ const focus=pageQuery.device;
  const grid=el('div',undefined,'device-grid');
  panes.inventory.append(grid);
  const live=await loadLiveDeviceCatalog();
@@ -726,12 +736,13 @@ resolverIncidents=async function resolverIncidents(root){
 }
 async function jarvisControlPage(root){
  pageHeader(root,'JARVIS AI','Assistant workspace and AI control — action lifecycle stays honest.');
+ const pageQuery=currentNavQuery();
  const wrap=el('div',undefined,'jarvis-workspace');
  const tabs=el('div',undefined,'ds-tabs tab-row');
  const panes={assistant:el('div'),control:el('div'),lifecycle:el('div')};
- let tab=['control','lifecycle'].includes(navQuery.tab)?navQuery.tab:'assistant';
+ let tab=['control','lifecycle'].includes(pageQuery.tab)?pageQuery.tab:'assistant';
  function show(next){
-  tab=next;navQuery.tab=next;
+  tab=next;navQuery={...navQuery,tab:next};
   for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));
   for(const [k,p] of Object.entries(panes))p.hidden=k!==tab;
  }
@@ -1118,7 +1129,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
    b.hidden=!!(term&&s&&!fuzzyIncludes(s.title+' '+s.id,term));
   }
  });
- show(navQuery.section||'general');
+ show(currentNavQuery().section||'general');
 };
 async function topologyCommandPage(root){
  pageHeader(root,'Topology','Observed links and enrolled dependencies — never fabricated.');

@@ -2082,11 +2082,22 @@ def resolver_network_auto_target(labels):
 		return None
 
 
+def resolver_management_path_verified():
+	"""BUG-FR-016: env flag alone never unlocks network auto writes."""
+	try:
+		from resolver.management_fencing import management_path_verified
+	except ImportError:
+		management_path_verified=globals().get('management_path_verified')
+		if management_path_verified is None:
+			return False
+	return bool(management_path_verified())
+
+
 def resolver_network_auto_impact(target):
 	import os
 	try:
 		# Independent management proof is explicit; never hard-code verified.
-		management_verified=os.environ.get('INFRAOPS_MANAGEMENT_PATH_VERIFIED')=='1'
+		management_verified=resolver_management_path_verified()
 		return network_auto_impact(target,json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),json.loads(os.environ.get('INFRAOPS_CRITICAL_DEVICES','[]')),json.loads(os.environ.get('INFRAOPS_MANAGEMENT_DEVICES','[]')),management_verified=management_verified,monitoring=json.loads(os.environ.get('INFRAOPS_MONITORING_DEVICES','[]')),recovery=json.loads(os.environ.get('INFRAOPS_RECOVERY_DEVICES','[]')))
 	except (ValueError,TypeError,KeyError,NameError):
 		return False
@@ -2434,7 +2445,10 @@ def resolver_troubleshoot(c,labels,service_target,docker_target):
 	endpoint=os.environ.get('INFRAOPS_LOCAL_AI_URL','')
 	model=settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','')
 	choose=None
-	if endpoint and model and settings.get('ai_mode')!='cloud_first' and RESOLVER_BACKEND_FAILURES.get(('local',model,endpoint),0)<=time.monotonic():
+	# BUG-FR-018: read circuit state under the same lock writers use.
+	with RESOLVER_BACKEND_LOCK:
+		local_circuit_open=RESOLVER_BACKEND_FAILURES.get(('local',model,endpoint),0)>time.monotonic()
+	if endpoint and model and settings.get('ai_mode')!='cloud_first' and not local_circuit_open:
 		choose=lambda remaining,observations:diagnostic_local_choice(endpoint,model,remaining,observations)
 	result=diagnostic_loop(checks,choose)
 	with resolver_database.connect(DB) as db:

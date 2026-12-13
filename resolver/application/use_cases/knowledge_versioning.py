@@ -95,11 +95,34 @@ def _migrate_entries_to_composite_pk(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE operational_knowledge_entries_v2 RENAME TO operational_knowledge_entries")
 
 
+def _connect(database: str) -> sqlite3.Connection:
+    """BUG-FR-017: busy_timeout + shared helper for knowledge writers."""
+    try:
+        from resolver.sqlite_util import connect as sqlite_connect
+    except ImportError:
+        db = sqlite3.connect(database, timeout=30.0)
+        db.execute("PRAGMA busy_timeout=30000")
+        return db
+    return sqlite_connect(database)
+
+
 def ensure_knowledge_schema(database: str) -> dict[str, Any]:
-    with closing(sqlite3.connect(database)) as db, db:
+    db = _connect(database)
+    try:
+        # executescript commits pending work; migrate under an IMMEDIATE lock after.
         db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
         _migrate_entries_to_composite_pk(db)
         pk = _pk_columns(db, "operational_knowledge_entries")
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        db.close()
     return {
         "ok": pk == ["entry_id", "version_id"],
         "tables": ["operational_knowledge_versions", "operational_knowledge_entries"],
@@ -115,7 +138,7 @@ def _sha(payload: Any) -> str:
 
 def knowledge_snapshot(database: str, *, version_id: str | None = None) -> dict[str, Any]:
     ensure_knowledge_schema(database)
-    with closing(sqlite3.connect(database)) as db:
+    with closing(_connect(database)) as db:
         db.row_factory = sqlite3.Row
         versions = [
             dict(row)
@@ -223,7 +246,9 @@ def publish_knowledge_version(
 
     version_id = f"kb-{_sha({'summary': summary, 'entries': normalized, 't': now})[:20]}"
     content_sha = _sha(normalized)
-    with closing(sqlite3.connect(database)) as db, db:
+    db = _connect(database)
+    try:
+        db.execute("BEGIN IMMEDIATE")
         if parent_version:
             parent = db.execute(
                 "SELECT version_id FROM operational_knowledge_versions WHERE version_id=?",
@@ -253,6 +278,12 @@ def publish_knowledge_version(
                     now,
                 ),
             )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
     return {
         "ok": True,
         "version_id": version_id,

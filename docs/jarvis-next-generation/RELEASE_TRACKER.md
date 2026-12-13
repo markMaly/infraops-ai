@@ -3,7 +3,7 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** pending on BUG-FR + auth tip (await CI after push)  
+**Tip CI:** pending after BUG-FR-010…020 push  
 **Prior verified tip:** green @ `50db0c7` (11/11) — FR-13…15 polish + tracker  
 **Checksum bind:** regenerate after tip commit  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
@@ -18,12 +18,13 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Partial** — BUG-FR-001…009 + auth hardening landed; tip CI not yet re-verified |
+| Draft PR ready for operator review? | **Partial** — BUG-FR-001…020 fixes landed locally; tip CI pending after push |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
-| Local regression (BUG-FR + auth) | green @ local tip (see latest commits) |
+| Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
 | Prior verified green tip (11/11) | `50db0c7478e66e30ded280c6f64fc7813400a3f9` |
-| Content tip recorded in release-checksums | pending retip after auth/BUG-FR commits |
+| Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
+| Content tip recorded in release-checksums | pending retip after BUG-FR-010…020 commits |
 
 ## Complete vs residual (release-scoped)
 
@@ -32,30 +33,29 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | Epic | Complete means (this draft) | Status |
 |------|-----------------------------|--------|
 | FR-01 | Audit + migration inventory + contracts | `partial` → release-scoped **complete**; monolith residual |
-| FR-02 | Command Center + live inventory overlay | `partial` → release-scoped **complete**; index duplication residual |
-| FR-03 | Auth session + Connection wizard | `partial` → release-scoped **complete** |
-| FR-04 | Incident explanation claims façade | `partial` → release-scoped **complete**; correlator unify residual |
+| FR-02 | Command Center + live inventory overlay + status separation | `partial` → release-scoped **complete**; index duplication residual |
+| FR-03 | Auth session + Connection wizard + Origin/port CSRF | `partial` → release-scoped **complete** |
+| FR-04 | Incident explanation + request-local correlator façade | `partial` → release-scoped **complete**; deeper correlator unify residual |
 | FR-05 | Telemetry-gated capacity predictions | `partial` → release-scoped **complete** |
 | FR-06 | Inferred links + live discovery merge | `partial` → release-scoped **complete**; SNMP collectors residual |
 | FR-07 | WAN policy briefing (no V10 overwrite) | `partial` → release-scoped **complete** |
-| FR-08 | Twin briefing + Topology card | `partial` → release-scoped **complete** |
-| FR-09 | Versioned KB; no auto-retrain / no unverified runbooks | `partial` → release-scoped **complete** |
+| FR-08 | Twin briefing loads `digital_twin_snapshot` when DB given | `partial` → release-scoped **complete** |
+| FR-09 | Versioned KB + IMMEDIATE writers; no auto-retrain | `partial` → release-scoped **complete** |
 | FR-10 | Capability matrix + observe-only UI | `partial` → release-scoped **complete**; live adapters residual |
 | FR-11 | Control-plane briefing | `partial` → release-scoped **complete** |
-| FR-12 | Daily briefing + assistant bridge + JARVIS brief | `partial` → release-scoped **complete**; voice residual |
-| FR-13 | Hybrid bridge + runtime hook + UI status + policy | `partial` → release-scoped **complete**; provider stubs residual |
+| FR-12 | Daily briefing + assistant bridge (server evidence only) | `partial` → release-scoped **complete**; voice residual |
+| FR-13 | Hybrid bridge + IMMEDIATE budget reserve + UI status | `partial` → release-scoped **complete**; provider stubs residual |
 | FR-14 | 2.38 align + freeze-true checksums + notes | `partial` → release-scoped **complete**; signing external |
-| FR-15 | Tip CI green + acceptance evidence doc | `partial` → release-scoped **complete**; Playwright opt-in residual |
+| FR-15 | Tip CI + acceptance + mandatory Playwright job | `partial` → release-scoped **complete**; tip CI re-verify after push |
 
 ### Residuals (not claimed production-complete)
 
 1. Flat resolver monolith + upgrade string-surgery sprawl  
-2. `ui/index.html` ↔ `ux-overhaul.js` duplication drift  
-3. Multiple incident correlators (explanations are a façade only)  
+2. `ui/index.html` ↔ `ux-overhaul.js` duplication (mitigated by `build_ui.py`)  
+3. Multiple incident correlators beyond the request-local façade  
 4. Hue/Nanoleaf/Tapo/Nuki dedicated live adapters  
-5. `AiInferenceProvider.recommend` hermetic stubs; dual budget ledgers  
-6. Default-CI Playwright (still opt-in)  
-7. Live hardware / NUC acceptance (blocked by freeze)
+5. `AiInferenceProvider.recommend` hermetic stubs  
+6. Live hardware / NUC acceptance (blocked by freeze)
 
 ## Status legend
 
@@ -74,32 +74,50 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | Epic | Title | Status | Primary surfaces | Tests / evidence | Notes / residuals |
 |------|-------|--------|------------------|------------------|-------------------|
 | FR-01 | Architecture & clean code | `partial` | audit, migration framework, contracts | `test_migration_framework.py`, `test_jarvis_api_contracts.py` | Monolith + upgrade sprawl residual |
-| FR-02 | Complete JARVIS UI redesign | `partial` | `ux-overhaul.js` live overlay | Playwright E2E, mock discovery | Index duplication residual |
-| FR-03 | Authentication & onboarding | `partial` | auth + Connection wizard | auth + Playwright | Residual: deeper IdP polish only |
-| FR-04 | Intelligent incident management | `partial` | `incident_explanations.py` | `test_incident_explanations.py` | Correlator unification residual |
+| FR-02 | Complete JARVIS UI redesign | `partial` | `ux-overhaul.js` live overlay | Playwright E2E (CI required), mock discovery | Index duplication residual |
+| FR-03 | Authentication & onboarding | `partial` | auth + Origin port-exact + Sec-Fetch-Site | auth + Playwright | Residual: deeper IdP polish only |
+| FR-04 | Intelligent incident management | `partial` | explanations + correlator façade | facade + BUG-FR-012 tests | Deeper correlator unify residual |
 | FR-05 | Predictive monitoring | `partial` | `capacity_predictions` | `test_capacity_predictions_use_case.py` | Richer UI presentation residual |
 | FR-06 | Dynamic infrastructure topology | `partial` | topology + discovery overlay | discovery + topology tests | Live SNMP/ARP collectors residual |
 | FR-07 | Autonomous network optimization | `partial` | `wan_policy_brief.py` | `test_wan_policy_brief.py` | Intentional: no V10 overwrite |
-| FR-08 | Infrastructure Digital Twin | `partial` | `digital_twin_brief.py` | `test_digital_twin_brief.py` | Full twin platform residual |
-| FR-09 | Continuous learning | `partial` | `knowledge_versioning.py` | `test_knowledge_versioning.py` | Intentional: no online retrain |
+| FR-08 | Infrastructure Digital Twin | `partial` | `digital_twin_brief.py` → snapshot | `test_digital_twin_brief.py`, BUG-FR-013 | Full twin platform residual |
+| FR-09 | Continuous learning | `partial` | `knowledge_versioning.py` + sqlite_util | `test_knowledge_versioning.py` | Intentional: no online retrain |
 | FR-10 | Smart Home Intelligence | `partial` | `smart_home_capabilities.py` | `test_smart_home_capabilities.py` | Non-Fibaro live adapters residual |
 | FR-11 | Self-healing control plane | `partial` | `control_plane_brief.py` | `test_control_plane_brief.py` | Cluster CP residual |
-| FR-12 | Personal AI assistant | `partial` | `daily_briefing.py`, bridge | `test_daily_briefing.py`, bridge tests | Voice / personal_* residual |
-| FR-13 | Hybrid AI | `partial` | bridge, runtime hook, Hybrid UI | `test_jarvis_ai_bridge.py`, hybrid tests | Provider recommend stubs residual |
+| FR-12 | Personal AI assistant | `partial` | `daily_briefing.py`, bridge | assistant + BUG-FR-010 | Voice / personal_* residual |
+| FR-13 | Hybrid AI | `partial` | bridge, reserve_cloud_budget | hybrid + BUG-FR-014 | Provider recommend stubs residual |
 | FR-14 | Release engineering | `partial` | preflight 2.38, checksums, notes | `test_phase39_release_engineering.py` | Signing = operator git tags |
-| FR-15 | Quality & acceptance | `partial` | CI + `ACCEPTANCE_EVIDENCE.md` | tip CI green @ `50db0c7` (11/11) | Playwright default-CI residual |
+| FR-15 | Quality & acceptance | `partial` | CI + Playwright job + evidence | BUG-FR-001…017 suites; `ui-playwright-e2e` | Tip CI re-verify after push |
+
+## Bug ledger (software)
+
+| ID | Severity | Status | Evidence |
+|----|----------|--------|----------|
+| BUG-FR-001…009 | P0/P1 | **fixed** | `tests/test_bug_fr_001_009_regression.py` |
+| BUG-FR-010 | P0 | **fixed** | server-only assistant evidence; client demotion |
+| BUG-FR-011 | P0 | **fixed** | index hero no longer maps `/health`→operational |
+| BUG-FR-012 | P1 | **fixed** | request-local correlator + real labels |
+| BUG-FR-013 | P1 | **fixed** | twin_brief → `digital_twin_snapshot` |
+| BUG-FR-014 | P1 | **fixed** | `reserve_cloud_budget` BEGIN IMMEDIATE |
+| BUG-FR-015 | P1 | **fixed** | Origin host:port exact; Sec-Fetch-Site fail-closed |
+| BUG-FR-016 | P0 | **fixed** | fencing proof via `management_fencing.py` |
+| BUG-FR-017 | P1 | **fixed** | `sqlite_util` busy_timeout + IMMEDIATE writers |
+| BUG-FR-018 | P2 | **fixed** | circuit read under `RESOLVER_BACKEND_LOCK` |
+| BUG-FR-019 | P2 | **fixed** | nav generation + `currentNavQuery()` snapshot |
+| BUG-FR-020 | P2 | **fixed** | Stop button → Automations consistently |
 
 ## Definition of Done (release)
 
 - [x] Exactly one feature release PR (this branch / draft #19)
 - [ ] All 15 epics `done` or explicitly `blocked` with reason *(currently all `partial` with residuals listed)*
 - [ ] No duplicated implementations for the same responsibility *(known residuals documented)*
-- [x] No known unresolved critical/high-severity defects on tip CI
-- [x] All required CI checks green on verified tip `50db0c7` (docs-only follow-ups may move HEAD)
+- [x] No known unresolved critical/high-severity defects on tip (BUG-FR-001…020 addressed locally)
+- [ ] All required CI checks green on latest tip *(pending after push)*
 - [x] Existing production behavior preserved (safety gates, empty PRODUCTION_* registries)
 - [x] Feature-specific acceptance evidence attached
 - [x] Live hardware verification clearly distinguished from simulated testing
 - [x] Production deployment remains subject to operator authorization — **do not merge**
+- [x] Playwright E2E is a **required** CI job (`ui-playwright-e2e`)
 
 ## Decision log
 
@@ -115,6 +133,8 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 | 2026-12-12 | FR-13…15 polish: hybrid policy/UI, preflight 2.38, freeze-true checksums, acceptance + release notes; tracker states honest complete vs residual. |
 | 2026-12-12 | Epics stay `partial` until residuals are cleared or explicitly `blocked` — release-scoped complete ≠ production `done`. |
 | 2026-12-13 | Tip CI green @ `50db0c7` (11/11). Draft ready for operator review; still no merge/NUC. |
+| 2026-12-13 | Override: stop passive CI-watch; actively fix BUG-FR-001…009 (verified) and BUG-FR-010…020; same PR #19 only. |
+| 2026-12-13 | Playwright residual corrected: required CI job already enables `INFRAOPS_PLAYWRIGHT=1`. |
 
 ## Commit plan (logical slices)
 
@@ -125,3 +145,4 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 5. FR-14 version/SHA + release notes + checksum bind  
 6. FR-15 tip CI green + acceptance evidence  
 7. FR-13…15 polish + honest complete/residual tracker refresh  
+8. BUG-FR-010…020 audit fixes + regression suite + tracker evidence  

@@ -176,6 +176,37 @@ class AdminBrowserAuthTests(unittest.TestCase):
                 sec_fetch_site="same-origin",
             )
         )
+        # BUG-FR-015: missing / none Sec-Fetch-Site fail-closed for mutations.
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=session["csrf"],
+                method="POST",
+                origin_header="https://jarvis.example",
+                host_header="jarvis.example",
+                sec_fetch_site=None,
+            )
+        )
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=session["csrf"],
+                method="POST",
+                origin_header="https://jarvis.example",
+                host_header="jarvis.example",
+                sec_fetch_site="none",
+            )
+        )
+        self.assertFalse(
+            auth.origin_matches_host(
+                origin_header="https://jarvis.example:9",
+                host_header="jarvis.example:8443",
+            )
+        )
 
     def test_session_ids_hashed_at_rest(self):
         auth.initialize_from_password_file()

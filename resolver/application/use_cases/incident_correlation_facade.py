@@ -3,21 +3,24 @@
 Does not create a parallel correlator. Groups open incidents by shared
 fingerprint / service / temporal window and ranks a single root-cause
 candidate when downstream symptoms share an upstream dependency.
+
+BUG-FR-012: use a request-local engine, pass real labels into find_correlated,
+and allow cross-fingerprint clusters when the engine links them.
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 
-def _load_engine():
-    try:
-        from resolver.incident_correlation import (
-            correlation_engine,
-            find_correlated_incidents,
-        )
-    except ImportError:
-        return None, None
-    return correlation_engine, find_correlated_incidents
+def _labels_for(row: dict[str, Any]) -> dict[str, str]:
+    labels: dict[str, Any] = {}
+    event = row.get("event")
+    if isinstance(event, dict) and isinstance(event.get("labels"), dict):
+        labels = event["labels"]
+    elif isinstance(row.get("labels"), dict):
+        labels = row["labels"]
+    return {str(k): str(v) for k, v in labels.items()}
 
 
 def correlate_open_incidents(
@@ -45,7 +48,6 @@ def correlate_open_incidents(
             "physical_writes": False,
         }
 
-    engine_factory, find_correlated = _load_engine()
     open_rows = [
         row
         for row in incidents
@@ -54,26 +56,27 @@ def correlate_open_incidents(
         not in ("resolved", "closed", "test")
     ]
 
-    # Always start with fingerprint grouping — never invent cross-fingerprint edges here.
     by_fp: dict[str, list[dict[str, Any]]] = {}
     for row in open_rows:
         fp = str(row.get("fingerprint") or row.get("id") or "unknown")
         by_fp.setdefault(fp, []).append(row)
 
-    clusters: list[dict[str, Any]] = []
+    engine = None
+    find_related = None
     engine_used = False
-    if engine_factory is not None and find_correlated is not None:
-        engine = engine_factory()
+    try:
+        from resolver.incident_correlation import IncidentCorrelation
+    except ImportError:
+        IncidentCorrelation = None  # type: ignore[misc, assignment]
+
+    if IncidentCorrelation is not None:
+        # Request-local engine — never mutate the process-global singleton (BUG-FR-012).
+        engine = IncidentCorrelation()
         engine_used = True
         for row in open_rows:
             incident_id = str(row.get("id") or "")
             fingerprint = str(row.get("fingerprint") or incident_id or "unknown")
-            labels = {}
-            event = row.get("event")
-            if isinstance(event, dict) and isinstance(event.get("labels"), dict):
-                labels = event["labels"]
-            elif isinstance(row.get("labels"), dict):
-                labels = row["labels"]
+            labels = _labels_for(row)
             observation = str(labels.get("alertname") or row.get("summary") or fingerprint)
             stamp = row.get("observed") or row.get("created") or now or 0.0
             try:
@@ -81,49 +84,61 @@ def correlate_open_incidents(
                     incident_id,
                     fingerprint,
                     observation,
-                    {str(k): str(v) for k, v in labels.items()},
+                    labels,
                     float(stamp) if type(stamp) in (int, float) else 0.0,
                 )
             except (TypeError, ValueError):
                 continue
+        find_related = getattr(engine, "find_correlations_for_incident", None)
+        if not callable(find_related):
+            find_related = None
 
+    clusters: list[dict[str, Any]] = []
+    claimed: set[str] = set()
+
+    # Build clusters; allow cross-fingerprint membership when the engine links them.
     for fp, members in by_fp.items():
+        if all(str(m.get("id")) in claimed for m in members if m.get("id") is not None):
+            continue
         member_ids = [str(m.get("id")) for m in members if m.get("id") is not None]
-        # Enrich with engine links that share this fingerprint only.
-        if engine_used and find_correlated is not None:
+        if engine_used and callable(find_related):
             for member in members:
                 incident_id = str(member.get("id") or "")
-                related = find_correlated(
+                labels = _labels_for(member)
+                related = find_related(
                     incident_id,
-                    fp,
-                    str(member.get("summary") or fp),
-                    {},
+                    str(member.get("fingerprint") or fp),
+                    str(labels.get("alertname") or member.get("summary") or fp),
+                    labels,
+                    float(now) if type(now) in (int, float) else time.time(),
                 )
-                if isinstance(related, list):
-                    for item in related:
-                        rid = None
-                        if isinstance(item, dict):
-                            rid = item.get("id") or item.get("correlated_incident_id") or item.get("episode")
-                        elif isinstance(item, str):
-                            rid = item
-                        if rid and str(rid) in {str(m.get("id")) for m in open_rows}:
-                            # Only accept engine links that remain inside this fingerprint set.
-                            if any(str(m.get("id")) == str(rid) for m in members):
-                                member_ids.append(str(rid))
+                if not isinstance(related, list):
+                    continue
+                for item in related:
+                    rid = None
+                    if isinstance(item, dict):
+                        rid = item.get("id") or item.get("correlated_incident_id") or item.get("episode")
+                    elif isinstance(item, str):
+                        rid = item
+                    if rid is None:
+                        continue
+                    rid_s = str(rid)
+                    if any(str(r.get("id")) == rid_s for r in open_rows):
+                        member_ids.append(rid_s)
         member_ids = list(dict.fromkeys(member_ids))
+        for mid in member_ids:
+            claimed.add(mid)
         root_id = member_ids[0] if member_ids else None
         for mid in member_ids:
-            member = next((r for r in members if str(r.get("id")) == mid), None)
+            member = next((r for r in open_rows if str(r.get("id")) == mid), None)
             if not isinstance(member, dict):
                 continue
-            labels = {}
-            event = member.get("event")
-            if isinstance(event, dict) and isinstance(event.get("labels"), dict):
-                labels = event["labels"]
+            labels = _labels_for(member)
             alert = str(labels.get("alertname") or "").lower()
             if any(tok in alert for tok in ("router", "wan", "core", "gateway", "dns")):
                 root_id = mid
                 break
+        cross_fp = len({str(r.get("fingerprint") or r.get("id")) for r in open_rows if str(r.get("id")) in set(member_ids)}) > 1
         clusters.append(
             {
                 "fingerprint": fp,
@@ -131,6 +146,7 @@ def correlate_open_incidents(
                 "member_ids": member_ids,
                 "member_count": len(member_ids),
                 "classification": "root" if len(member_ids) <= 1 else "correlated_symptoms",
+                "cross_fingerprint": cross_fp,
                 "source": "incident_correlation" if engine_used else "fingerprint_fallback",
             }
         )
@@ -144,4 +160,5 @@ def correlate_open_incidents(
         "physical_writes": False,
         "parallel_correlator": False,
         "advisory_only": True,
+        "request_local_engine": engine_used,
     }

@@ -315,7 +315,8 @@ def _connect_sessions(cfg: AuthConfig) -> sqlite3.Connection:
     if parent.exists() and not parent.is_dir():
         raise AuthConfigError("session database parent is not a directory")
     _secure_db_permissions(cfg.session_db)
-    conn = sqlite3.connect(str(cfg.session_db), timeout=5, isolation_level=None)
+    conn = sqlite3.connect(str(cfg.session_db), timeout=30, isolation_level=None)
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute(
@@ -646,10 +647,28 @@ def origin_matches_host(
     for item in trusted_hosts or []:
         if isinstance(item, str) and item.strip():
             allowed.add(item.strip().lower())
-    # Allow host without port to match origin with default ports.
-    host_no_port = host.split(":")[0]
-    origin_no_port = origin_host.split(":")[0]
-    return origin_host in allowed or origin_no_port == host_no_port
+    # BUG-FR-015: require exact host:port match (or explicit trusted host with port).
+    # Default-port equivalence only when Host omits the port and Origin uses :80/:443.
+    if origin_host in allowed:
+        return True
+    host_name, _, host_port = host.partition(":")
+    origin_name, _, origin_port = origin_host.partition(":")
+    if host_name != origin_name:
+        return False
+    if not host_port and origin_port in ("", "80", "443"):
+        # Host header without port — allow scheme-default Origin ports only.
+        if origin.scheme == "https" and origin_port in ("", "443"):
+            return True
+        if origin.scheme == "http" and origin_port in ("", "80"):
+            return True
+        return False
+    if not origin_port and host_port in ("80", "443"):
+        if origin.scheme == "https" and host_port == "443":
+            return True
+        if origin.scheme == "http" and host_port == "80":
+            return True
+        return False
+    return host_port == origin_port
 
 
 def application_admin_authorized(
@@ -690,9 +709,10 @@ def application_admin_authorized(
             audit("admin_origin_or_host_missing")
             return False
         site = (sec_fetch_site or "").strip().lower()
-        if site and site not in ("same-origin", "same-site", "none"):
-            # "none" is allowed for some privacy modes; cross-site is not.
-            audit("admin_fetch_site_rejected", site=site)
+        # BUG-FR-015: missing / "none" Sec-Fetch-Site is fail-closed for mutations;
+        # only same-origin / same-site may proceed (still requires Origin match).
+        if site not in ("same-origin", "same-site"):
+            audit("admin_fetch_site_rejected", site=site or "missing")
             return False
         if not origin_matches_host(
             origin_header=origin_header,
