@@ -68,9 +68,11 @@ def _load(name):
 
 
 # SEC-16 F-02: early Access JWT gate for interactive/public routes (webhooks excluded).
+# Production/release fails closed when TEAM+AUD unset (origin_access_deny_reason).
 ORIGIN_ACCESS_GET = '''
         if 'origin_access_gate' in globals() and not origin_access_gate(path=self.path,headers_get=self.headers,host_valid=self.valid(),client_address=self.client_address):
-            return self.respond(401,json.dumps({'error':'cloudflare_access_required','hint':'Cf-Access-Jwt-Assertion'}))
+            _access_err=origin_access_deny_reason() if 'origin_access_deny_reason' in globals() else 'cloudflare_access_required'
+            return self.respond(401,json.dumps({'error':_access_err,'hint':'Cf-Access-Jwt-Assertion'}))
 '''
 
 AUTH_ROUTE_POST = '''
@@ -84,8 +86,10 @@ AUTH_ROUTE_POST = '''
         except Exception:
             return self.respond(429,json.dumps({'error':'rate_limited'}))
         # SEC-16 F-02: Access JWT at origin for interactive POSTs (webhook path bypasses below).
+        # Production/release without JARVIS_CF_ACCESS_* → fail closed (misconfigured).
         if 'origin_access_gate' in globals() and not origin_access_gate(path=self.path,headers_get=self.headers,host_valid=self.valid(),client_address=self.client_address):
-            return self.respond(401,json.dumps({'error':'cloudflare_access_required'}))
+            _access_err=origin_access_deny_reason() if 'origin_access_deny_reason' in globals() else 'cloudflare_access_required'
+            return self.respond(401,json.dumps({'error':_access_err}))
         # UX-19 / SEC-07: Grafana Alertmanager webhook — dedicated M2M auth before CSRF/admin.
         # Bypass Cloudflare Access interactive gate; never trust session cookies or admin Bearer.
         # Preserves inbox hooks: authorize → accept_grafana_webhook → write_inbox_batch → resolver_ingest.
@@ -659,7 +663,7 @@ def patch_agent(source: str) -> str:
         supplied=self.headers.get_all('Authorization') or []
         return self.valid() and len(admin)>=32 and len(supplied)==1 and hmac.compare_digest(supplied[0].encode(),('Bearer '+admin).encode())"""
     new_gate = """    def application_admin_authorized(self):
-        # SEC-06: when JARVIS_CF_ACCESS_* set, require Access JWT at origin (interactive only).
+        # SEC-06/F-02: Access JWT when configured; production/release fails closed if unset.
         if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):
             return False
         return application_admin_authorized(

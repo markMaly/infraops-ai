@@ -1,22 +1,33 @@
-# Cloudflare Zero Trust — manual operator checklist (SEC-06)
+# Cloudflare Zero Trust — manual operator checklist (SEC-06 / SEC-16 F-02)
 
 **Do not apply these from CI or agents.** This document is the required **manual** Cloudflare / edge configuration for internet-exposed JARVIS on PR #19. No live Cloudflare API, dashboard, or production tunnel changes are performed by automation unless an operator explicitly authorizes them.
 
 Timezone for acceptance notes: Europe/Bratislava.
 
-## Goals (closes SEC-16 F-02 when attested + env set)
+## Software control vs manual steps (F-02 architecture)
+
+| Layer | Role |
+|-------|------|
+| **Software (mandatory)** | When `INFRAOPS_DEPLOYMENT` / `INFRAOPS_ENV` is `production` / `prod` / `release`, origin **fails closed** unless `JARVIS_CF_ACCESS_TEAM` + `JARVIS_CF_ACCESS_AUD` are set **and** interactive/public requests present a valid `Cf-Access-Jwt-Assertion`. Missing config → `401 cloudflare_access_misconfigured`. This is the durable control against direct public-origin bypass; operator attestation alone is **not** sufficient. |
+| **Manual CF (complementary)** | Tunnel-only ingress, Access app + MFA enrollment, WAF/rate-limit, port deny — required for a complete edge posture, but **not** the sole F-02 control. |
+| **M2M webhooks** | Separate path: Access JWT bypass + Host gate + Bearer/HMAC (SEC-07). Not weakened by the fail-closed interactive gate. |
+| **Bind** | Default / recommended `JARVIS_HTTP_BIND=127.0.0.1` (tunnel-friendly). |
+
+`JARVIS_CF_ACCESS_REQUIRED=0` is **ignored** under production/release labels — operators cannot disable the fail-closed mandate there. Non-production (e.g. `INFRAOPS_DEPLOYMENT=test`) may run without Access for CI/lab; set `JARVIS_CF_ACCESS_REQUIRED=1` to force the same fail-closed posture in staging.
+
+## Goals (F-02 High — severity not downgraded)
 
 | Goal | Requirement |
 |------|-------------|
 | No direct origin | Agent HTTP not reachable from the public Internet except via Cloudflare Tunnel |
 | Admin behind Access + MFA | Interactive JARVIS UI/API requires Cloudflare Access with MFA |
-| Origin validates Access | When `JARVIS_CF_ACCESS_TEAM` + `JARVIS_CF_ACCESS_AUD` are set, origin rejects missing/invalid `Cf-Access-Jwt-Assertion` on **public + admin** routes (not docs-only) |
+| Origin validates Access | Production/release **requires** TEAM+AUD; rejects missing/invalid JWT on **public + admin** routes |
 | Separate M2M webhooks | Grafana webhooks bypass Access JWT but **must** pass Host gate (`valid()` loopback Host **or** `JARVIS_WEBHOOK_TRUSTED_HOSTS`) + Bearer/HMAC |
 | WAF / DDoS / rate limit | Cloudflare WAF + rate limiting on public hostnames |
 | No spoofed proxy headers | Origin never trusts `X-Forwarded-*` / `CF-Connecting-IP` for auth |
 | Restrict ports | Origin listens on loopback (or private Docker network) only; tunnel connector is the sole ingress |
 
-**Software control (tip):** `resolver/cloudflare_access.py` → `origin_access_gate` in generated V2.38 `do_GET`/`do_POST`. Loopback `/health` may bypass Access for local probes. Live CF dashboard changes remain **manual only**.
+**Software control (tip):** `resolver/cloudflare_access.py` → `origin_access_gate` / `access_misconfigured` in generated V2.38 `do_GET`/`do_POST`. Loopback `/health` may bypass Access for local probes. Live CF dashboard changes remain **manual only**.
 
 ## A. Tunnel (cloudflared)
 
@@ -37,10 +48,13 @@ Timezone for acceptance notes: Europe/Bratislava.
 1. Access application covering `jarvis.<your-domain>` (all paths except any explicitly documented public shell if required).
 2. Policy: allow listed operators / IdP groups **with MFA**.
 3. Session duration short enough for operator risk appetite; require re-auth for sensitive changes if supported.
-4. Set on the agent (secrets via secret files / env, never git):
+4. Set on the agent (secrets via secret files / env, never git) — **required** when `INFRAOPS_DEPLOYMENT=production|prod|release`:
    - `JARVIS_CF_ACCESS_TEAM=<team-name>`
    - `JARVIS_CF_ACCESS_AUD=<Access application AUD>`
-5. Smoke: request without Access JWT → origin admin API **403/unauthorized**; browser through Access login → session auth works.
+5. Smoke:
+   - Production without TEAM/AUD → origin returns `401` / `cloudflare_access_misconfigured` on interactive/public routes
+   - Request without Access JWT (config present) → `401` / `cloudflare_access_required`
+   - Browser through Access login → session auth works
 
 ## C. Webhook hostname (M2M — SEC-07)
 
@@ -52,6 +66,7 @@ Timezone for acceptance notes: Europe/Bratislava.
    - Headers: `X-InfraOps-Webhook-Timestamp`, `X-InfraOps-Webhook-Signature: v1=<hex>`
 4. Grafana contact point must send Bearer (+ HMAC headers if using a proxy that can sign). If Grafana cannot HMAC, terminate HMAC at a small signing sidecar **or** keep Bearer + Cloudflare rate limit + IP allowlist for Grafana Cloud egress — document the residual.
 5. Webhook path **must not** accept JARVIS session cookies or admin Bearer.
+6. Host gate: tunnel rewrite to loopback **or** list public hooks host in `JARVIS_WEBHOOK_TRUSTED_HOSTS`.
 
 ## D. WAF / DDoS / rate limiting
 
@@ -77,12 +92,15 @@ Timezone for acceptance notes: Europe/Bratislava.
 - Origin auth uses Host + Access JWT + session/CSRF or dedicated webhook Bearer/HMAC.
 - Login rate limits use TCP `client_address` (tunnel peer = localhost), **not** `X-Forwarded-For` / `CF-Connecting-IP`.
 - Do **not** enable middleware that sets auth identity from forwarded IP headers.
+- Spoofed proxy headers **never** satisfy `origin_access_gate` when Access is required/misconfigured.
 
 ## G. Operator verification (no automation)
 
 - [ ] External port scan: origin 8090 closed
+- [ ] `INFRAOPS_DEPLOYMENT=production` with TEAM+AUD set on agent
 - [ ] Interactive host requires Access + MFA
-- [ ] Origin rejects admin API without Access JWT when env set
+- [ ] Origin rejects interactive/public without Access JWT (`cloudflare_access_required`)
+- [ ] Origin rejects production boot posture without TEAM+AUD (`cloudflare_access_misconfigured`) — software gate
 - [ ] Webhook host accepts only machine auth; rejects admin token / cookies
 - [ ] Oversize / missing Content-Length / TE rejected
 - [ ] Duplicate webhook delivery idempotent (no recovery bypass)

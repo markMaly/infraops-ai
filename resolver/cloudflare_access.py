@@ -1,8 +1,13 @@
-"""Cloudflare Access JWT validation at the origin (SEC-06).
+"""Cloudflare Access JWT validation at the origin (SEC-06 / SEC-16 F-02).
 
-When ``JARVIS_CF_ACCESS_TEAM`` and ``JARVIS_CF_ACCESS_AUD`` are set, interactive
-admin routes must present a valid ``Cf-Access-Jwt-Assertion``. Machine webhooks
-must NOT use this path — they stay on dedicated Bearer/HMAC auth (SEC-07).
+**Architectural control (not docs-only):** in production/release deployment,
+origin Access trust is **mandatory**. Missing ``JARVIS_CF_ACCESS_TEAM`` /
+``JARVIS_CF_ACCESS_AUD`` fails closed for interactive and public routes — an
+operator attestation checklist is complementary, never the sole control.
+
+When configured, interactive/public routes must present a valid
+``Cf-Access-Jwt-Assertion``. Machine webhooks must NOT use this path — they
+stay on dedicated Bearer/HMAC auth (SEC-07).
 
 Never trusts ``X-Forwarded-*``, ``X-Real-IP``, or ``CF-Connecting-IP`` for auth.
 """
@@ -31,13 +36,47 @@ except Exception:  # pragma: no cover - import probed in tests
 _JWKS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "keys": {}, "team": ""}
 _JWKS_TTL_SECONDS = 3600
 ACCESS_JWT_HEADER = "Cf-Access-Jwt-Assertion"
+_PRODUCTION_DEPLOYMENTS = frozenset({"production", "prod", "release"})
+
+
+def production_or_release_mode() -> bool:
+    """True for production/release deployment labels (fail-closed Access mandate).
+
+    Checks ``INFRAOPS_DEPLOYMENT`` and ``INFRAOPS_ENV`` (same production markers
+    used elsewhere in the runtime). Labels: production, prod, release.
+    """
+    for name in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV"):
+        if (os.environ.get(name) or "").strip().lower() in _PRODUCTION_DEPLOYMENTS:
+            return True
+    return False
 
 
 def access_enforced() -> bool:
-    """True when origin-side Access validation is configured (fail-closed)."""
+    """True when origin-side Access TEAM+AUD are configured."""
     team = (os.environ.get("JARVIS_CF_ACCESS_TEAM") or "").strip()
     aud = (os.environ.get("JARVIS_CF_ACCESS_AUD") or "").strip()
     return bool(team and aud)
+
+
+def access_required() -> bool:
+    """SEC-16 F-02: Access trust required for production/release (or explicit flag).
+
+    Explicit ``JARVIS_CF_ACCESS_REQUIRED=0`` is ignored under production/release
+    labels — operators cannot disable the fail-closed mandate there.
+    """
+    if production_or_release_mode():
+        return True
+    flag = (os.environ.get("JARVIS_CF_ACCESS_REQUIRED") or "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    return access_enforced()
+
+
+def access_misconfigured() -> bool:
+    """Production/release (or required) without TEAM+AUD — fail closed."""
+    return access_required() and not access_enforced()
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -184,11 +223,14 @@ def cloudflare_access_authorized(
     now: float | None = None,
     jwks: dict[str, Any] | None = None,
 ) -> bool:
-    """Return True when Access is not configured, or JWT validates.
+    """Authorize interactive callers via Access JWT when required/configured.
 
-    ``headers_get`` is a callable ``(name) -> str|None`` or a mapping with ``.get``.
+    Production/release without TEAM+AUD → **False** (fail closed).
+    Non-production without Access config → True (dev/CI convenience).
     Never reads forwarded client IP headers.
     """
+    if access_misconfigured():
+        return False
     if not access_enforced():
         return True
     team = (os.environ.get("JARVIS_CF_ACCESS_TEAM") or "").strip()
@@ -312,6 +354,13 @@ def access_identity_for_rate_limit(
     return fallback
 
 
+def origin_access_deny_reason() -> str:
+    """Stable public error token for Access denials (no secrets)."""
+    if access_misconfigured():
+        return "cloudflare_access_misconfigured"
+    return "cloudflare_access_required"
+
+
 def origin_access_gate(
     *,
     path: str,
@@ -321,15 +370,19 @@ def origin_access_gate(
     now: float | None = None,
     jwks: dict[str, Any] | None = None,
 ) -> bool:
-    """SEC-16 F-02: when Access is configured, require JWT on interactive/public routes.
+    """SEC-16 F-02: require Access trust on interactive/public routes.
 
-    Webhooks bypass Access (machine auth elsewhere). Loopback ``/health`` may bypass
-    for cloudflared/local probes. Spoofed ``X-Forwarded-*`` never grants access.
+    Production/release **always** requires configured TEAM+AUD + valid JWT
+    (fail closed). Webhooks bypass Access (machine auth elsewhere). Loopback
+    ``/health`` may bypass for cloudflared/local probes. Spoofed
+    ``X-Forwarded-*`` never grants access.
     """
-    if not access_enforced():
-        return True
     if path_bypasses_access_jwt(path):
         return True
     if loopback_health_bypass_allowed(path, host_valid=host_valid, client_address=client_address):
         return True
+    if not access_required() and not access_enforced():
+        return True
+    if access_misconfigured():
+        return False
     return cloudflare_access_authorized(headers_get, now=now, jwks=jwks)

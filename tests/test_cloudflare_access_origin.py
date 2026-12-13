@@ -54,11 +54,16 @@ class CloudflareAccessOriginTests(unittest.TestCase):
         for key in (
             "JARVIS_CF_ACCESS_TEAM",
             "JARVIS_CF_ACCESS_AUD",
+            "JARVIS_CF_ACCESS_REQUIRED",
+            "INFRAOPS_DEPLOYMENT",
+            "INFRAOPS_ENV",
             "JARVIS_WEBHOOK_TRUSTED_HOSTS",
             "JARVIS_WEBHOOK_ALLOW_TRUSTED_HOSTS",
             "JARVIS_TRUSTED_HOSTS",
         ):
             os.environ.pop(key, None)
+        # Hermetic non-production baseline (CI may export INFRAOPS_DEPLOYMENT=test).
+        os.environ["INFRAOPS_DEPLOYMENT"] = "test"
 
     def tearDown(self):
         self._env.stop()
