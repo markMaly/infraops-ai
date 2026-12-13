@@ -39,4 +39,4 @@ Bodies move only in later sequenced PRs on this branch, one slice at a time, wit
 - Manifest / checksum / Exact rebind  
 - Replacing `runtime.py` with a second 3k-line module  
 - Merge to `main`  
-- **BUG-V238-PROD-001** / **V2.38.1** production blockers: continue on the hotfix PR lane from `main` tip `38e3893`. Do **not** cherry-pick into or from that work. Do **not** put V2.39 features on the V2.38.1 branch. Do **not** restack #23 onto mid-flight V2.38.1 commits without an explicit operator order. **A-V239-07** stays a V2.39 design note only.
+- **BUG-V238-PROD-001** / **V2.38.1** parity/security remount remediation: continues on a new PR from `main` tip `7c6128d`. Do **not** cherry-pick into or from that work. Do **not** put V2.39 features on the V2.38.1 branch. Do **not** restack #23 onto mid-flight V2.38.1 commits without an explicit operator order. **A-V239-07** stays a V2.39 design note only.
