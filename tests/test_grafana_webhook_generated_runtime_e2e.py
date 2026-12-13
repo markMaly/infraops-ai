@@ -330,6 +330,8 @@ raise SystemExit(1)
                 "ssh_alias": "app1-host",
                 "unit": unit,
                 "allow_auto_start": True,
+                # Bound restart for Technitium process_active + DNS-unhealthy (not start).
+                "allow_restart": True,
                 "independent_health_enrolled": True,
                 "management_independent": True,
                 "device_fencing": "host-helper-v1",
@@ -820,17 +822,19 @@ raise SystemExit(1)
         # Missed webhook: only visible via Grafana runtime reconcile → inbox → ingest
         state, server, base = start_isolated_grafana()
         self.addCleanup(getattr(server, "graceful_stop", server.shutdown))
+        # Recon-only alert must NOT match service_recovery enrollment (no recover_technitium
+        # on the shared device) — otherwise sibling races mutate hermetic state before recovery.
         state.set_firing(
             [
                 {
                     "state": "firing",
                     "fingerprint": "fp-recon-e2e",
                     "labels": {
-                        "alertname": "InfraOps Technitium stopped",
+                        "alertname": "InfraOps Grafana sync gap",
                         "site": "Bernolákovo",
-                        "instance": "dns1.example",
-                        "device": "app1",
-                        "infraops_action": "recover_technitium",
+                        "instance": "grafana-recon.example",
+                        "device": "grafana",
+                        "infraops_action": "observe_only",
                     },
                     "annotations": {"summary": "missed webhook"},
                     "activeAt": "INC-WH-RECON-1",

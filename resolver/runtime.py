@@ -2001,7 +2001,14 @@ def resolver_service_tick(c,target,settings):
 		elif observation['status']=='stopped' and app['status']!='unhealthy':
 			observation={**observation,'status':'unknown'}
 	with resolver_database.connect(DB) as db:
-		resolver_log(db,ident,'service_recovery_observation',{'device':target['device'],'kind':target['kind'],'status':observation['status']})
+		resolver_log(db,ident,'service_recovery_observation',{
+			'device':target['device'],
+			'kind':target['kind'],
+			'status':observation['status'],
+			'process_status':observation.get('process_status'),
+			'dns_health':observation.get('dns_health'),
+			'independent_health':observation.get('independent_health'),
+		})
 	if c['operation']:
 		try:
 			op=next((x for x in device_rpc({'_ui':'list'}) if x.get('id')==c['operation']),None)
@@ -2039,8 +2046,23 @@ def resolver_service_tick(c,target,settings):
 	current=resolver_case(ident)
 	if not current or current['generation']!=generation:
 		return
-	if current['grafana']!='firing' or resolver_settings().get('emergency_stop') is not False or observation['status']!='stopped':
+	# Start path requires stopped process. Active-but-unhealthy uses restart proposal only.
+	restart_indicated=False
+	try:
+		restart_indicated=bool(service_recovery_restart_indicated(observation,target))
+	except NameError:
+		restart_indicated=False
+	if current['grafana']!='firing' or resolver_settings().get('emergency_stop') is not False:
 		resolver_move(ident,generation,'resolving','Service recovery prerequisites unavailable; no proposal.',next_at=time.time()+30)
+		return
+	if observation['status']!='stopped' and not restart_indicated:
+		resolver_move(
+			ident,
+			generation,
+			'resolving',
+			'Service recovery prerequisites unavailable; no proposal.',
+			next_at=time.time()+30,
+		)
 		return
 	if c['attempts']>=1:
 		resolver_move(ident,generation,'escalated','Service proposal already attempted; no automatic replay.')
@@ -2059,7 +2081,10 @@ def resolver_service_tick(c,target,settings):
 		if json.loads(c['event']).get('origin')=='preventive_maintenance' and (not resolver_preventive_guard(c) or policy.get('auto_mode')!='full' or not os_service_full_auto_enabled()):
 			resolver_move(ident,generation,'escalated','Preventive service dispatch no longer authorized.')
 			return
-		if policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
+		# Never use full_auto start for active-but-unhealthy (start-must-be-stopped).
+		if restart_indicated:
+			result=service_recovery_proposal(target,device_rpc,dispatch)
+		elif policy.get('auto_mode')=='full' and os_service_full_auto_enabled():
 			dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
 			resolver_prediction_intervention(c,dispatch)
 			result=device_rpc({'_ui':'full_auto_service_start','device':target['device'],'dispatch_id':dispatch,'expected_unit':target['unit']})
@@ -2072,7 +2097,13 @@ def resolver_service_tick(c,target,settings):
 	if status not in ('pending','executed') or result.get('id')!=dispatch:
 		resolver_move(ident,generation,'escalated','Service operation blocked or ambiguous; no replay.')
 		return
-	resolver_move(ident,generation,'verifying' if status=='executed' else 'awaiting_approval','Service start executed; independent application verification required.' if status=='executed' else 'Enrolled service restart requires existing executor approval.',operation=result['id'],next_at=time.time()+15)
+	if restart_indicated:
+		detail=('Service restart executed; independent DNS verification required.' if status=='executed'
+			else 'Enrolled service restart requires existing executor approval (process active, DNS unhealthy).')
+	else:
+		detail=('Service start executed; independent application verification required.' if status=='executed'
+			else 'Enrolled service restart requires existing executor approval.')
+	resolver_move(ident,generation,'verifying' if status=='executed' else 'awaiting_approval',detail,operation=result['id'],next_at=time.time()+15)
 
 
 def resolver_network_context(labels):
