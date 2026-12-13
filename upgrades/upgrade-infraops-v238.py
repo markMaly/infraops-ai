@@ -245,6 +245,10 @@ def patch_agent(source: str) -> str:
             cookie_header=self.headers.get('Cookie'),
             csrf_header=self.headers.get(CSRF_HEADER),
             method=self.command,
+            origin_header=self.headers.get('Origin'),
+            host_header=self.headers.get('Host'),
+            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),
+            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],
         )"""
     if old_gate in source:
         source = once(source, old_gate, new_gate)
@@ -253,7 +257,7 @@ def patch_agent(source: str) -> str:
         source = once_if_present(
             source,
             "def application_admin_authorized(self):\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
-            "def application_admin_authorized(self):\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+            "def application_admin_authorized(self):\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
         )
 
     # Extend respond() to accept optional Set-Cookie headers.

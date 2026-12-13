@@ -5,6 +5,7 @@ Browser administration uses HttpOnly session cookies + CSRF — never localStora
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -29,7 +30,6 @@ else:
 
 _LOCK = threading.RLock()
 _HASHER = None
-_LOGIN_FAILURES: dict[str, list[float]] = {}
 _AUDIT_HOOK = None
 
 COOKIE_NAME = "jarvis_admin_session"
@@ -37,6 +37,11 @@ CSRF_HEADER = "X-Jarvis-CSRF"
 CSRF_COOKIE = "jarvis_csrf"
 DEFAULT_STATE_PATH = "/var/lib/infraops/jarvis-admin-auth.json"
 DEFAULT_SESSION_DB = "/var/lib/infraops/jarvis-admin-sessions.sqlite3"
+
+
+def _hash_session_id(session_id: str) -> str:
+    """Store only hashed session identifiers (never plaintext at rest)."""
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
 class AuthConfigError(RuntimeError):
@@ -293,40 +298,30 @@ def _client_key(remote: str | None) -> str:
     return (remote or "unknown")[:128]
 
 
-def register_login_failure(remote: str | None, config: AuthConfig | None = None) -> None:
-    cfg = config or load_auth_config()
-    key = _client_key(remote)
-    now = time.time()
-    with _LOCK:
-        rows = [t for t in _LOGIN_FAILURES.get(key, []) if now - t < cfg.lockout_seconds]
-        rows.append(now)
-        _LOGIN_FAILURES[key] = rows
-
-
-def clear_login_failures(remote: str | None) -> None:
-    with _LOCK:
-        _LOGIN_FAILURES.pop(_client_key(remote), None)
-
-
-def login_rate_limited(remote: str | None, config: AuthConfig | None = None) -> bool:
-    cfg = config or load_auth_config()
-    key = _client_key(remote)
-    now = time.time()
-    with _LOCK:
-        rows = [t for t in _LOGIN_FAILURES.get(key, []) if now - t < cfg.lockout_seconds]
-        _LOGIN_FAILURES[key] = rows
-        return len(rows) >= cfg.max_login_attempts
+def _secure_db_permissions(path: Path) -> None:
+    """Ensure session DB and parent directory are not world-readable."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if hasattr(os, "chmod"):
+            os.chmod(path.parent, 0o700)
+            if path.exists():
+                os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def _connect_sessions(cfg: AuthConfig) -> sqlite3.Connection:
-    cfg.session_db.parent.mkdir(parents=True, exist_ok=True)
+    parent = cfg.session_db.parent
+    if parent.exists() and not parent.is_dir():
+        raise AuthConfigError("session database parent is not a directory")
+    _secure_db_permissions(cfg.session_db)
     conn = sqlite3.connect(str(cfg.session_db), timeout=5, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS sessions (
-            id TEXT PRIMARY KEY,
+            id_hash TEXT PRIMARY KEY,
             username TEXT NOT NULL,
             csrf TEXT NOT NULL,
             created_at INTEGER NOT NULL,
@@ -338,7 +333,119 @@ def _connect_sessions(cfg: AuthConfig) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS login_failures (
+            client_key TEXT NOT NULL,
+            failed_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS login_failures_client_time "
+        "ON login_failures(client_key, failed_at)"
+    )
+    # Drop legacy plaintext session table if present from older builds.
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    if "id" in cols and "id_hash" not in cols:
+        conn.execute("DROP TABLE IF EXISTS sessions_legacy_plain")
+        conn.execute("ALTER TABLE sessions RENAME TO sessions_legacy_plain")
+        conn.execute(
+            """
+            CREATE TABLE sessions (
+                id_hash TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                csrf TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_seen INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0,
+                remote TEXT,
+                user_agent TEXT
+            )
+            """
+        )
+        # Do not migrate plaintext ids — force re-login (session fixation / storage fix).
+        conn.execute("DROP TABLE sessions_legacy_plain")
+    _secure_db_permissions(cfg.session_db)
     return conn
+
+
+def register_login_failure(remote: str | None, config: AuthConfig | None = None) -> None:
+    cfg = config or load_auth_config()
+    key = _client_key(remote)
+    now = time.time()
+    with _LOCK:
+        conn = _connect_sessions(cfg)
+        try:
+            conn.execute(
+                "DELETE FROM login_failures WHERE client_key=? AND failed_at < ?",
+                (key, now - cfg.lockout_seconds),
+            )
+            conn.execute(
+                "INSERT INTO login_failures(client_key, failed_at) VALUES (?,?)",
+                (key, now),
+            )
+        finally:
+            conn.close()
+
+
+def clear_login_failures(remote: str | None, config: AuthConfig | None = None) -> None:
+    cfg = config or load_auth_config()
+    key = _client_key(remote)
+    with _LOCK:
+        conn = _connect_sessions(cfg)
+        try:
+            conn.execute("DELETE FROM login_failures WHERE client_key=?", (key,))
+        finally:
+            conn.close()
+
+
+def login_rate_limited(remote: str | None, config: AuthConfig | None = None) -> bool:
+    cfg = config or load_auth_config()
+    key = _client_key(remote)
+    now = time.time()
+    with _LOCK:
+        conn = _connect_sessions(cfg)
+        try:
+            conn.execute(
+                "DELETE FROM login_failures WHERE client_key=? AND failed_at < ?",
+                (key, now - cfg.lockout_seconds),
+            )
+            count = conn.execute(
+                "SELECT COUNT(*) FROM login_failures WHERE client_key=?",
+                (key,),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        return int(count) >= cfg.max_login_attempts
+
+
+def cleanup_expired_sessions(config: AuthConfig | None = None, *, now: float | None = None) -> int:
+    """Revoke expired sessions and prune old login failure rows."""
+    cfg = config or load_auth_config()
+    now_i = int(time.time() if now is None else now)
+    with _LOCK:
+        conn = _connect_sessions(cfg)
+        try:
+            cur = conn.execute(
+                "UPDATE sessions SET revoked=1 WHERE revoked=0 AND expires_at < ?",
+                (now_i,),
+            )
+            revoked = cur.rowcount
+            conn.execute(
+                "DELETE FROM sessions WHERE revoked=1 AND expires_at < ?",
+                (now_i - 7 * 86400,),
+            )
+            conn.execute(
+                "DELETE FROM login_failures WHERE failed_at < ?",
+                (float(now_i) - cfg.lockout_seconds * 4,),
+            )
+        finally:
+            conn.close()
+    if revoked:
+        audit("admin_sessions_expired_cleanup", count=revoked)
+    return revoked
 
 
 def create_session(
@@ -351,15 +458,16 @@ def create_session(
     cfg = config or load_auth_config()
     now = int(time.time())
     session_id = secrets.token_urlsafe(32)
+    session_hash = _hash_session_id(session_id)
     csrf = secrets.token_urlsafe(32)
     with _LOCK:
         conn = _connect_sessions(cfg)
         try:
             conn.execute(
-                "INSERT INTO sessions(id,username,csrf,created_at,last_seen,expires_at,revoked,remote,user_agent)"
+                "INSERT INTO sessions(id_hash,username,csrf,created_at,last_seen,expires_at,revoked,remote,user_agent)"
                 " VALUES(?,?,?,?,?,?,0,?,?)",
                 (
-                    session_id,
+                    session_hash,
                     username,
                     csrf,
                     now,
@@ -376,30 +484,33 @@ def create_session(
 
 
 def _load_session(session_id: str, cfg: AuthConfig) -> dict[str, Any] | None:
+    session_hash = _hash_session_id(session_id)
     with _LOCK:
         conn = _connect_sessions(cfg)
         try:
             row = conn.execute(
-                "SELECT id,username,csrf,created_at,last_seen,expires_at,revoked FROM sessions WHERE id=?",
-                (session_id,),
+                "SELECT id_hash,username,csrf,created_at,last_seen,expires_at,revoked "
+                "FROM sessions WHERE id_hash=?",
+                (session_hash,),
             ).fetchone()
         finally:
             conn.close()
     if not row:
         return None
-    keys = ("id", "username", "csrf", "created_at", "last_seen", "expires_at", "revoked")
+    keys = ("id_hash", "username", "csrf", "created_at", "last_seen", "expires_at", "revoked")
     return dict(zip(keys, row))
 
 
 def touch_session(session_id: str, config: AuthConfig | None = None) -> bool:
     cfg = config or load_auth_config()
     now = int(time.time())
+    session_hash = _hash_session_id(session_id)
     with _LOCK:
         conn = _connect_sessions(cfg)
         try:
             cur = conn.execute(
-                "UPDATE sessions SET last_seen=? WHERE id=? AND revoked=0 AND expires_at>=?",
-                (now, session_id, now),
+                "UPDATE sessions SET last_seen=? WHERE id_hash=? AND revoked=0 AND expires_at>=?",
+                (now, session_hash, now),
             )
             return cur.rowcount == 1
         finally:
@@ -408,10 +519,11 @@ def touch_session(session_id: str, config: AuthConfig | None = None) -> bool:
 
 def revoke_session(session_id: str, config: AuthConfig | None = None) -> None:
     cfg = config or load_auth_config()
+    session_hash = _hash_session_id(session_id)
     with _LOCK:
         conn = _connect_sessions(cfg)
         try:
-            conn.execute("UPDATE sessions SET revoked=1 WHERE id=?", (session_id,))
+            conn.execute("UPDATE sessions SET revoked=1 WHERE id_hash=?", (session_hash,))
         finally:
             conn.close()
     audit("admin_logout", session_prefix=session_id[:8])
@@ -513,6 +625,33 @@ def bearer_admin_authorized(authorization_values: list[str] | None, host_valid: 
     )
 
 
+def origin_matches_host(
+    *,
+    origin_header: str | None,
+    host_header: str | None,
+    trusted_hosts: list[str] | None = None,
+) -> bool:
+    """Same-origin check for browser mutations (Cloudflare Tunnel compatible)."""
+    if not origin_header or not host_header:
+        return False
+    try:
+        origin = urlparse(origin_header.strip())
+    except ValueError:
+        return False
+    if origin.scheme not in ("https", "http") or not origin.netloc:
+        return False
+    host = host_header.strip().lower().split(",")[0].strip()
+    origin_host = origin.netloc.lower()
+    allowed = {host}
+    for item in trusted_hosts or []:
+        if isinstance(item, str) and item.strip():
+            allowed.add(item.strip().lower())
+    # Allow host without port to match origin with default ports.
+    host_no_port = host.split(":")[0]
+    origin_no_port = origin_host.split(":")[0]
+    return origin_host in allowed or origin_no_port == host_no_port
+
+
 def application_admin_authorized(
     *,
     host_valid: bool,
@@ -520,8 +659,16 @@ def application_admin_authorized(
     cookie_header: str | None,
     csrf_header: str | None,
     method: str,
+    origin_header: str | None = None,
+    host_header: str | None = None,
+    trusted_hosts: list[str] | None = None,
+    sec_fetch_site: str | None = None,
 ) -> bool:
-    """Authorize privileged browser or M2M callers. Fail closed on auth errors."""
+    """Authorize privileged browser or M2M callers. Fail closed on auth errors.
+
+    Browser mutations require an explicit CSRF header — the CSRF cookie alone is
+    never accepted as a substitute (BUG-FR / FR-02).
+    """
     if bearer_admin_authorized(authorization_values, host_valid):
         return True
     if not host_valid:
@@ -532,9 +679,31 @@ def application_admin_authorized(
         return False
     session_id = parse_cookie_header(cookie_header, COOKIE_NAME)
     require_csrf = method.upper() not in ("GET", "HEAD", "OPTIONS")
+    if require_csrf:
+        # Mandatory explicit header — never fall back to CSRF cookie value.
+        if not csrf_header or not str(csrf_header).strip():
+            audit("admin_csrf_header_missing")
+            return False
+        # Same-origin protection when Origin/Host are supplied by the edge.
+        if origin_header or host_header:
+            site = (sec_fetch_site or "").strip().lower()
+            if site and site not in ("same-origin", "same-site", "none"):
+                audit("admin_fetch_site_rejected", site=site)
+                return False
+            if not origin_matches_host(
+                origin_header=origin_header,
+                host_header=host_header,
+                trusted_hosts=trusted_hosts,
+            ):
+                # Cloudflare Tunnel / mobile: allow when Sec-Fetch-Site is same-origin
+                # even if Host is the tunnel edge hostname mismatch is configured via
+                # trusted_hosts. Otherwise fail closed.
+                if site not in ("same-origin", "same-site"):
+                    audit("admin_origin_rejected")
+                    return False
     row = validate_session(
         session_id,
-        csrf=csrf_header or parse_cookie_header(cookie_header, CSRF_COOKIE),
+        csrf=csrf_header if require_csrf else None,
         require_csrf=require_csrf,
     )
     return row is not None

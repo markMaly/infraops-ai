@@ -32,7 +32,6 @@ class AdminBrowserAuthTests(unittest.TestCase):
         }
         self.patch = mock.patch.dict(os.environ, self.env, clear=False)
         self.patch.start()
-        auth._LOGIN_FAILURES.clear()
 
     def tearDown(self):
         self.patch.stop()
@@ -114,6 +113,48 @@ class AdminBrowserAuthTests(unittest.TestCase):
                 method="POST",
             )
         )
+
+    def test_csrf_cookie_alone_rejected_for_mutations(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=(
+                    f"{auth.COOKIE_NAME}={session['session_id']}; "
+                    f"{auth.CSRF_COOKIE}={session['csrf']}"
+                ),
+                csrf_header=None,
+                method="POST",
+            )
+        )
+
+    def test_session_ids_hashed_at_rest(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        import sqlite3
+
+        conn = sqlite3.connect(str(self.sessions))
+        try:
+            row = conn.execute("SELECT id_hash FROM sessions").fetchone()
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+        finally:
+            conn.close()
+        self.assertIn("id_hash", cols)
+        self.assertNotIn("id", cols)
+        self.assertIsNotNone(row)
+        self.assertNotEqual(row[0], session["session_id"])
+        self.assertEqual(row[0], auth._hash_session_id(session["session_id"]))
+
+    def test_persistent_rate_limit_survives_process_dict_clear(self):
+        auth.initialize_from_password_file()
+        for _ in range(3):
+            with self.assertRaises(auth.AuthDenied):
+                auth.authenticate_password("admin", "wrong-password!!", remote="9.9.9.9")
+        # No in-memory dict anymore — DB-backed limiter must still lock out.
+        with self.assertRaisesRegex(auth.AuthDenied, "too many"):
+            auth.authenticate_password("admin", "CorrectHorseBatteryStaple!", remote="9.9.9.9")
 
     def test_open_redirect_rejected(self):
         self.assertEqual(auth.safe_next_path("https://evil.example/"), "/")

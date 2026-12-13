@@ -3,9 +3,9 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** green @ `50db0c7` (11/11) — FR-13…15 polish + tracker  
-**Prior feature tip:** green @ `ce0ac0c` (11/11)  
-**Checksum bind:** `deploy/release-checksums.json` → content tip `96b0637`  
+**Tip CI:** pending on BUG-FR + auth tip (await CI after push)  
+**Prior verified tip:** green @ `50db0c7` (11/11) — FR-13…15 polish + tracker  
+**Checksum bind:** regenerate after tip commit  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
@@ -18,12 +18,12 @@ This is the **single in-repository release tracker** for all JARVIS Next Generat
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** — tip CI green; evidence docs landed |
+| Draft PR ready for operator review? | **Partial** — BUG-FR-001…009 + auth hardening landed; tip CI not yet re-verified |
 | Production merge ready? | **No** — keep draft; freeze; residuals remain; operator authorization required |
 | NUC / physical ready? | **No** — unless user explicitly asks |
-| Verified green tip (11/11) | `50db0c7478e66e30ded280c6f64fc7813400a3f9` |
-| Prior feature tip (CI green) | `ce0ac0c7d9f777d1f354f54b9701442890ad4ede` |
-| Content tip recorded in release-checksums | `96b0637fa842bbf61bd988a0c8a863184007604c` |
+| Local regression (BUG-FR + auth) | green @ local tip (see latest commits) |
+| Prior verified green tip (11/11) | `50db0c7478e66e30ded280c6f64fc7813400a3f9` |
+| Content tip recorded in release-checksums | pending retip after auth/BUG-FR commits |
 
 ## Complete vs residual (release-scoped)
 
