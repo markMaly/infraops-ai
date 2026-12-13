@@ -70,6 +70,8 @@ class V238MigrationTests(unittest.TestCase):
         self.assertIn("/hybrid-ai", source)
         self.assertIn("/intelligent-discovery", source)
         self.assertIn("/infrastructure-assistant", source)
+        self.assertIn("/digital-twin-brief", source)
+        self.assertIn("twin_brief", source)
 
 
 if __name__ == "__main__":
