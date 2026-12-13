@@ -30,7 +30,8 @@ DOCKER = "/usr/bin/docker"
 PYTHON_SLIM_DIGEST = "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 PYTHON_SLIM_IMAGE = "python:3.12-slim@" + PYTHON_SLIM_DIGEST
 # Exact build tooling (no floating >=). Hashes in requirements-build-tools.lock.txt.
-PIP_BUILD_TOOLS = "'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.45.1'"
+# wheel>=0.47.0 clears CVE-2026-24049 HIGH (0.45.1 affected). Align with R3-04 clean 0.48.0.
+PIP_BUILD_TOOLS = "'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.48.0'"
 # AUD-R3-02: public web/API identity (matches staging F-03). Privileged recovery
 # stays on the host systemd executor, not in this container.
 AGENT_RUNTIME_UID = 10001

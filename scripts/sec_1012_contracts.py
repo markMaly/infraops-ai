@@ -265,8 +265,13 @@ def check_managed_production_dockerfile_digest() -> list[str]:
         errors.append("managed_dockerfile_missing_base_digest_constant")
     if "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016" not in text:
         errors.append("managed_dockerfile_base_digest_mismatch_vs_pins")
-    if "pip==26.2.0" not in text or "setuptools==84.1.0" not in text or "wheel==0.45.1" not in text:
+    if "pip==26.2.0" not in text or "setuptools==84.1.0" not in text or "wheel==0.48.0" not in text:
         errors.append("managed_dockerfile_missing_exact_build_tool_pins")
+    if "wheel==0.45.1" in text and "PIP_BUILD_TOOLS" in text:
+        # Vulnerable pin must not remain in active PIP_BUILD_TOOLS (CVE-2026-24049 HIGH).
+        managed = text[text.find("PIP_BUILD_TOOLS"): text.find("PIP_BUILD_TOOLS") + 200]
+        if "wheel==0.45.1" in managed:
+            errors.append("managed_dockerfile_wheel_cve_2026_24049_pin")
     if "pip>=" in text and "MANAGED_DOCKERFILE =" in text:
         # Range pins may remain only in historical allowlist constant.
         managed_start = text.find("MANAGED_DOCKERFILE =")
