@@ -3,33 +3,36 @@
 **Branch:** `feature/jarvis-next-generation`  
 **Base:** `main` @ `65c1113` (includes merged V2.38 / PR #18)  
 **Release PR:** draft [#19](https://github.com/markMaly/infraops-ai/pull/19) (single PR; do not merge without operator authorization)  
-**Tip CI:** green @ `689edc4` (12/12) — awaiting re-verify after RC-01…04 tip `1a6f28a`  
+**AUD-RC-19 consolidator:** Project store `docs/pr19-aud-rc-remediation-report.md` — BUG-FR + AUD-RC + UX-FIX + UX-19 + JI SHA/evidence ledger  
+**Tip (HEAD):** re-verify after every push — do **not** claim green from stale `689edc4`  
 **Prior verified tip:** green @ `689edc4` (12/12); earlier `e01527a` (11/11)  
-**Checksum bind:** `deploy/release-checksums.json` → content tip `1a6f28a` (bind commit follows)  
+**Checksum bind:** `deploy/release-checksums.json` must share content tip with `deploy/manifest.json` (`release_artifacts.py --write --update-manifest`)  
 **Constraints:** no NUC deploy, no physical writes, no automatic production merge  
 **Do not deploy current `main` V2.38** — known UX defects; corrected V2.38 is draft #19 only  
 **Updated:** 2026-12-13 (Europe/Bratislava)  
-**UX-19:** Grafana Incident Intelligence `partial` — landing `be73554`; acceptance suite green (isolated Grafana + V2.38 embed); PIC Phase C UI lock; shared `ux19_ji_shared_v1` evidence packs for JI-*/briefing/RCA (no second DB); see `docs/ux/API_CAPABILITY_MATRIX.md`  
-**JI Engine:** JI-01…15 façades/panels + `/wan-policy-brief`; hermetic `tests/test_ji_acceptance_scenarios.py` + generated-runtime `tests/test_ji_generated_runtime_acceptance.py`; consume `ux19_ji_shared_v1`; **no parallel modules/authorities**; **no soak claimed**; tip CI watch on branch  
+**UX-19:** Grafana Incident Intelligence `partial` — Incident Center + honesty (`counts_trusted`) + `POST /grafana-webhook` + generated-runtime E2E (ingest PASS; verified recovery not proven); shared `ux19_ji_shared_v1`  
+**UX-FIX:** 01…20 PIC shell + gallery matrix landed; **RC-05 REOPENED** (operator visual)  
+**JI Engine:** JI-01…15 façades/panels + `/wan-policy-brief`; package + generated-runtime acceptance; **no parallel modules/authorities**; **no soak claimed**  
+**Architecture debt:** dead twins removed; hybrid/Grafana busy_timeout; single-budget guards — see store debt audit  
 **RC checklist:** `docs/jarvis-next-generation/PRODUCTION_RC_CHECKLIST.md`  
 **Capability audit:** `docs/jarvis-next-generation/CAPABILITY_AUDIT.md`  
 **Acceptance:** `docs/jarvis-next-generation/ACCEPTANCE_EVIDENCE.md`  
 **Release notes:** `docs/jarvis-next-generation/RELEASE_NOTES.md`
 
-This is the **single in-repository release tracker** for all JARVIS Next Generation epics (FR-01…FR-15). Update this file on every meaningful commit; do not open additional PRs.
+This is the **single in-repository release tracker** consolidating FR-01…FR-15 with BUG-FR / AUD-RC / UX-FIX / UX-19 / JI. Update on every meaningful commit; do not open additional PRs. Store AUD-RC-19 report is the cross-lane SHA ledger.
 
 ## Honest readiness (draft)
 
 | Question | Answer |
 |----------|--------|
-| Draft PR ready for operator review? | **Yes** — tip CI green @ `689edc4`; RC-01…04 collectors/lifecycle on `1a6f28a` (CI pending); RC-05 UI sibling |
+| Draft PR ready for operator review? | **Yes** as draft — tip CI must be re-verified on HEAD; RC-05 REOPENED |
 | Production merge ready? | **No** — keep draft; freeze; 72h soak + NUC + operator approval remain |
 | NUC / physical ready? | **No** — unless user explicitly asks |
-| Local regression (BUG-FR-001…017) | green — `tests/test_bug_fr_001_009_regression.py` + `tests/test_bug_fr_010_017_regression.py` |
-| Verified green tip (12/12) | `689edc4a7ca6b48573e043e7dd8ef2b9680636e6` |
-| Playwright in required CI | **Yes** — `ui-playwright-e2e` job sets `INFRAOPS_PLAYWRIGHT=1` (mandatory for tip green) |
-| Content tip recorded in release-checksums | `1a6f28a` (RC-01…04 content; bind commit follows) |
-| Finite software FR residuals left? | **RC program open** — RC-05 UI sibling; RC-08/09 host soak/NUC; checksum re-verify after tip CI |
+| Local regression (BUG-FR-001…027 + 028…) | suites present; FR-011 restored with PIC UX-FIX-11…19 |
+| Verified green tip (historical) | `689edc4` — **not** current HEAD |
+| Playwright in required CI | **Yes** — `ui-playwright-e2e` mandatory; PIC contracts `tests/test_pic_ux_fix_11_20_contracts.py` |
+| Content tip recorded in release-checksums | Must equal shared content pin (AUD-RC-19 rebinds on drift) |
+| Finite software residuals left? | **RC program open** — RC-05 operator visual; webhook verified-recovery; RC-08/09 soak/NUC |
 
 ## Complete vs residual (release-scoped)
 
