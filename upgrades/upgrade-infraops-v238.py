@@ -226,8 +226,9 @@ V238_INTELLIGENT_POST = '''
                 observations=body.get('observations') if isinstance(body,dict) else None
                 enrollment=body.get('enrollment') if isinstance(body,dict) else None
                 # Read-only discovery — observations must be supplied; never invent.
+                # BUG-FR-049: client observations are invented_data; persist refuses them.
                 result=discover_from_observations(observations,enrollment=enrollment)
-                if result.get('status')!='unavailable':
+                if result.get('status')!='unavailable' and result.get('invented_data') is not True:
                     persist_discovery_inventory(DB,result)
                 return self.respond(200,json.dumps(result,default=str))
             except ValueError as exc:

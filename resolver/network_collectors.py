@@ -191,6 +191,11 @@ def load_collector_targets() -> list[CollectorTarget]:
             )
         except ValueError:
             continue
+        # BUG-FR-048: do not enroll hollow snmpv3 targets (legacy keys / missing USM).
+        if transport == "snmpv3" and snmp is None:
+            continue
+        if transport == "mikrotik_rest" and rest is None:
+            continue
         targets.append(
             CollectorTarget(
                 device_id=device_id,

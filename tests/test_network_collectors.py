@@ -266,8 +266,10 @@ class NetSnmpInteropTests(unittest.TestCase):
             self.assertIn("timeout", bulk_outcome)
         elapsed_ms = (time.perf_counter() - t0) * 1000
         transport.close()
-        self.assertTrue(first.get("session_reused"))
+        # BUG-FR-046: first PDU is cold; subsequent reuse the SnmpEngine.
+        self.assertFalse(first.get("session_reused"))
         self.assertTrue(second.get("session_reused"))
+        self.assertTrue(third.get("session_reused"))
         self.assertTrue(third.get("varbinds"))
         self.assertLess(elapsed_ms, 8000.0)
 
@@ -311,8 +313,8 @@ class SnmpConfigIsolationTests(unittest.TestCase):
         )
         with mock.patch.dict(os.environ, {"INFRAOPS_NETWORK_COLLECTORS_JSON": raw}, clear=False):
             targets = load_collector_targets()
-        self.assertEqual(len(targets), 1)
-        self.assertIsNone(targets[0].snmp)
+        # BUG-FR-048: hollow snmpv3 rows are not enrolled at all.
+        self.assertEqual(len(targets), 0)
 
 
 class MikrotikHttpsPolicyTests(unittest.TestCase):
@@ -499,6 +501,30 @@ class BugFr036039ProtocolHonestyTests(unittest.TestCase):
         self.assertEqual(speed_mbps_from_if_mib(if_high_speed="0", if_speed_bps="100000000"), 100.0)
         self.assertEqual(parse_link_speed_mbps("1Gbps"), 1000.0)
         self.assertEqual(parse_link_speed_mbps("100Mbps"), 100.0)
+        # BUG-FR-045: bare large numerics / digit strings are bps, not Mbps.
+        self.assertEqual(parse_link_speed_mbps(1_000_000_000), 1000.0)
+        self.assertEqual(parse_link_speed_mbps("1000000000"), 1000.0)
+        self.assertEqual(parse_link_speed_mbps(100_000_000), 100.0)
+        self.assertEqual(parse_link_speed_mbps(1000), 1000.0)
+        self.assertEqual(parse_link_speed_mbps(100), 100.0)
+
+    def test_operation_deadline_resets_across_polls(self):
+        # BUG-FR-047: each public get() arms a fresh deadline window.
+        from resolver.network_protocol_transports import RfcSnmpV3Transport, SnmpV3Credentials
+
+        transport = RfcSnmpV3Transport(
+            host="127.0.0.1",
+            port=161,
+            creds=SnmpV3Credentials("u", "authpass1", "privpass1"),
+            deadline_seconds=0.6,
+        )
+        transport._begin_operation()
+        first_deadline = transport._deadline_mono
+        time.sleep(0.05)
+        transport._begin_operation()
+        self.assertIsNotNone(first_deadline)
+        self.assertGreater(transport._deadline_mono, first_deadline)
+        transport.close()
 
     def test_mikrotik_optional_does_not_swallow_401(self):
         class Handler(BaseHTTPRequestHandler):

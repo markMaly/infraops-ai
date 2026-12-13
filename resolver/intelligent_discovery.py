@@ -292,8 +292,10 @@ def discover_from_observations(
         "read_only": True,
         "auto_enroll": False,
         "authority": "none",
-        "invented_data": False,
+        # BUG-FR-049: caller-supplied observation rows are not live evidence.
+        "invented_data": True,
         "fabricated": False,
+        "provenance": "client_supplied_observations",
     }
 
 
@@ -305,6 +307,15 @@ def persist_discovery_inventory(
 ) -> dict[str, Any]:
     if discovery.get("status") == "unavailable":
         return {"stored": 0, "status": "unavailable", "authority": "none"}
+    # BUG-FR-049: refuse durable write of invented / client-supplied rows.
+    if discovery.get("invented_data") is True:
+        return {
+            "stored": 0,
+            "status": "refused_invented",
+            "reason": "client_supplied_observations_not_persisted",
+            "authority": "none",
+            "invented_data": True,
+        }
     now = time.time() if now is None else now
     assets = discovery.get("assets") if isinstance(discovery.get("assets"), list) else []
     stored = 0

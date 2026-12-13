@@ -250,12 +250,24 @@ def speed_mbps_from_if_mib(*, if_high_speed: Any = None, if_speed_bps: Any = Non
     return bps / 1_000_000.0
 
 
+def _bps_heuristic_to_mbps(amount: float) -> float:
+    """BUG-FR-045: unit-less large numbers are treated as bps, not Mbps.
+
+    Vendor APIs often return bare integers in bits/sec (1e8, 1e9). Values at or
+    above 10_000 without an explicit unit are interpreted as bps → Mbps.
+    Smaller bare numbers stay Mbps (e.g. 100, 1000).
+    """
+    if amount >= 10_000:
+        return amount / 1_000_000.0
+    return amount
+
+
 def parse_link_speed_mbps(raw: Any) -> float | None:
     """Normalize vendor speed strings (e.g. MikroTik 1Gbps) to Mbps."""
     if raw is None or raw == "":
         return None
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        return float(raw)
+        return _bps_heuristic_to_mbps(float(raw))
     if not isinstance(raw, str):
         return None
     text = raw.strip().lower().replace(" ", "")
@@ -263,7 +275,10 @@ def parse_link_speed_mbps(raw: Any) -> float | None:
     if not match:
         return None
     amount = float(match.group(1))
-    unit = match.group(2) or "mbps"
+    unit = match.group(2)
+    if unit is None:
+        # Digit-only string — same bps heuristic as bare numerics.
+        return _bps_heuristic_to_mbps(amount)
     if unit in ("gbps", "g"):
         return amount * 1000.0
     if unit in ("mbps", "m"):
@@ -293,6 +308,7 @@ class RfcSnmpV3Transport:
     _auth: Any = field(default=None, init=False, repr=False)
     _target: Any = field(default=None, init=False, repr=False)
     _deadline_mono: float | None = field(default=None, init=False, repr=False)
+    _session_used: bool = field(default=False, init=False, repr=False)
     _loop: Any = field(default=None, init=False, repr=False)
     _loop_thread: Any = field(default=None, init=False, repr=False)
     _lock: Any = field(default_factory=threading.RLock, init=False, repr=False)
@@ -300,6 +316,10 @@ class RfcSnmpV3Transport:
     def _require_endpoint(self) -> None:
         if not self.host or not isinstance(self.port, int) or not (1 <= self.port <= 65535):
             raise TransportError("invalid_snmp_endpoint")
+
+    def _begin_operation(self) -> None:
+        # BUG-FR-047: deadline bounds one poll/operation, not the transport lifetime.
+        self._deadline_mono = time.monotonic() + max(0.5, float(self.deadline_seconds))
 
     def _arm_deadline(self) -> None:
         if self._deadline_mono is None:
@@ -358,6 +378,7 @@ class RfcSnmpV3Transport:
             self._auth = None
             self._target = None
             self._deadline_mono = None
+            self._session_used = False
             self._loop = None
             self._loop_thread = None
         if engine is not None and loop is not None:
@@ -453,6 +474,9 @@ class RfcSnmpV3Transport:
             ordered.append({"oid": oid, "value": rendered, "exception": None})
         # BUG-FR-039: exception-only responses are not verified live evidence.
         substantive = bool(values)
+        # BUG-FR-046: first PDU after create is not a reuse; subsequent are.
+        reused = bool(self._session_used)
+        self._session_used = True
         return {
             "op": kind,
             "values": values,
@@ -463,16 +487,18 @@ class RfcSnmpV3Transport:
             "physical_writes": False,
             "protocol": "snmpv3_usm_authpriv",
             "library": "pysnmp",
-            "session_reused": True,
+            "session_reused": reused,
             "bulk_max_repetitions": reps if kind == "bulk" else None,
         }
 
     def get(self, oids: list[str]) -> dict[str, Any]:
         with self._lock:
+            self._begin_operation()
             return self._run_coro(self._cmd("get", oids))
 
     def get_next(self, oids: list[str]) -> dict[str, Any]:
         with self._lock:
+            self._begin_operation()
             return self._run_coro(self._cmd("next", oids))
 
     def get_bulk(
@@ -484,6 +510,7 @@ class RfcSnmpV3Transport:
     ) -> dict[str, Any]:
         reps = self.max_bulk_repetitions if max_repetitions is None else max_repetitions
         with self._lock:
+            self._begin_operation()
             return self._run_coro(
                 self._cmd("bulk", oids, non_repeaters=non_repeaters, max_repetitions=reps)
             )
@@ -500,26 +527,29 @@ class RfcSnmpV3Transport:
         current = root_oid
         prefix = root_oid if root_oid.endswith(".") else root_oid + "."
         root_exact = root_oid.rstrip(".")
-        for _ in range(limit):
-            self._check_deadline()
-            payload = self.get_next([current])
-            binds = payload.get("varbinds") or []
-            if not binds:
-                break
-            bind = binds[0]
-            oid = str(bind["oid"])
-            if bind.get("exception") == "endOfMibView":
-                break
-            if bind.get("exception") in ("NoSuchObject", "NoSuchInstance"):
-                # BUG-FR-039: never treat exception cells as observed values.
-                break
-            if not (oid == root_exact or oid.startswith(prefix) or oid.startswith(root_exact + ".")):
-                if re.match(r"^\d+(\.\d+)*$", oid):
+        with self._lock:
+            # BUG-FR-047: one deadline window for the whole walk (not per hop).
+            self._begin_operation()
+            for _ in range(limit):
+                self._check_deadline()
+                payload = self._run_coro(self._cmd("next", [current]))
+                binds = payload.get("varbinds") or []
+                if not binds:
                     break
-                if root_exact not in oid and not oid.startswith(root_exact):
+                bind = binds[0]
+                oid = str(bind["oid"])
+                if bind.get("exception") == "endOfMibView":
                     break
-            rows.append({"oid": oid, "value": bind.get("value")})
-            current = oid
+                if bind.get("exception") in ("NoSuchObject", "NoSuchInstance"):
+                    # BUG-FR-039: never treat exception cells as observed values.
+                    break
+                if not (oid == root_exact or oid.startswith(prefix) or oid.startswith(root_exact + ".")):
+                    if re.match(r"^\d+(\.\d+)*$", oid):
+                        break
+                    if root_exact not in oid and not oid.startswith(root_exact):
+                        break
+                rows.append({"oid": oid, "value": bind.get("value")})
+                current = oid
         return rows
 
     def collect_if_mib(self) -> dict[str, Any]:

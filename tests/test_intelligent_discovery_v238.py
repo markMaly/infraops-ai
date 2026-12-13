@@ -105,12 +105,24 @@ class IntelligentDiscoveryV238Tests(unittest.TestCase):
             ]
         )
         self.assertEqual(discovery["status"], "observed")
+        # BUG-FR-049: client-supplied observations are invented and not persisted.
+        self.assertTrue(discovery["invented_data"])
+        self.assertEqual(discovery.get("provenance"), "client_supplied_observations")
         ids = {a["target_id"] for a in discovery["assets"]}
         self.assertIn("hue", ids)
         self.assertIn("nuki", ids)
         hue = next(a for a in discovery["assets"] if a["target_id"] == "hue")
         self.assertEqual(hue["link_type"], "wireless")
-        stored = persist_discovery_inventory(self.db, discovery)
+        refused = persist_discovery_inventory(self.db, discovery)
+        self.assertEqual(refused["stored"], 0)
+        self.assertEqual(refused["status"], "refused_invented")
+        listed = list_discovery_inventory(self.db)
+        self.assertEqual(len(listed["assets"]), 0)
+        # Non-invented discovery rows may still persist (live collector path).
+        live = dict(discovery)
+        live["invented_data"] = False
+        live.pop("provenance", None)
+        stored = persist_discovery_inventory(self.db, live)
         self.assertEqual(stored["stored"], 2)
         listed = list_discovery_inventory(self.db)
         self.assertEqual(len(listed["assets"]), 2)
@@ -130,6 +142,7 @@ class IntelligentDiscoveryV238Tests(unittest.TestCase):
         self.assertEqual(asset["status"], "enrolled")
         self.assertFalse(asset["auto_enroll"])
         self.assertEqual(asset["authority"], "none")
+        self.assertTrue(discovery["invented_data"])
 
 
 if __name__ == "__main__":
