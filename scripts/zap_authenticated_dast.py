@@ -195,8 +195,7 @@ def _http(
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers.items()) if exc.headers else {}, exc.read() or b""
     except (http.client.RemoteDisconnected, http.client.IncompleteRead, ConnectionResetError) as exc:
-        # Authenticated handlers may still throw (e.g. residual /budget datetime bug).
-        # Treat as application error — not an authz denial — for DAST authz probes.
+        # Transport-level disconnect — treat as application error (not authz denial).
         return 500, {"X-Aud-R2-Transport": type(exc).__name__}, b""
 
 
@@ -477,17 +476,36 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
             },
             opener=opener,
         )
-        # Authenticated GETs should not be 401/403 (may be 200/500/404 depending on feature flags).
-        _expect(
-            findings,
-            f"admin_get{path.replace('/', '_') or '_root'}",
-            ok=code not in (401, 403),
-            detail=f"code={code}",
-        )
+        if path == "/budget":
+            # AUD-R3-03: authenticated /budget must succeed functionally (not authz-pass/500).
+            budget_ok = False
+            budget_detail = f"code={code}"
+            if code == 200:
+                try:
+                    payload = json.loads(body.decode() or "{}")
+                    budget_ok = isinstance(payload, dict) and "settings" in payload and "daily" in payload
+                    budget_detail = f"code={code} keys={sorted(payload)[:12]}"
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    budget_detail = f"code={code} json_error={exc}"
+            _expect(
+                findings,
+                "admin_get_budget_functional",
+                ok=budget_ok,
+                detail=budget_detail,
+                severity="high",
+            )
+        else:
+            # Authenticated GETs should not be 401/403 (may be 200/500/404 depending on feature flags).
+            _expect(
+                findings,
+                f"admin_get{path.replace('/', '_') or '_root'}",
+                ok=code not in (401, 403),
+                detail=f"code={code}",
+            )
 
     # Bearer admin (covers integrations' residual Bearer re-check + budget M2M).
     for path in ("/budget", "/integrations", "/incident-center"):
-        code, _, _ = _http(
+        code, _, body = _http(
             "GET",
             f"{base}{path}",
             headers={
@@ -496,12 +514,30 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
                 "Accept": "application/json",
             },
         )
-        _expect(
-            findings,
-            f"admin_bearer{path.replace('/', '_')}",
-            ok=code not in (401, 403),
-            detail=f"code={code}",
-        )
+        if path == "/budget":
+            budget_ok = False
+            budget_detail = f"code={code}"
+            if code == 200:
+                try:
+                    payload = json.loads(body.decode() or "{}")
+                    budget_ok = isinstance(payload, dict) and "settings" in payload and "monthly" in payload
+                    budget_detail = f"code={code} keys={sorted(payload)[:12]}"
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    budget_detail = f"code={code} json_error={exc}"
+            _expect(
+                findings,
+                "admin_bearer_budget_functional",
+                ok=budget_ok,
+                detail=budget_detail,
+                severity="high",
+            )
+        else:
+            _expect(
+                findings,
+                f"admin_bearer{path.replace('/', '_')}",
+                ok=code not in (401, 403),
+                detail=f"code={code}",
+            )
 
     # CSRF missing on state-changing request
     code, _, _ = _http(
@@ -756,9 +792,16 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
           - "X-Jarvis-CSRF: {csrf}"
           - "Origin: http://127.0.0.1:8090"
           - "Sec-Fetch-Site: same-origin"
-      # Note: authenticated /budget hits a residual datetime shadowing bug in the
-      # generated RC (AttributeError) and drops the connection — covered by
-      # python probes as authz-pass/500, excluded here so ZAP AF stays stable.
+      - url: http://127.0.0.1:8090/budget
+        method: GET
+        name: admin-budget-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
       - url: http://127.0.0.1:8090/integrations
         method: GET
         name: admin-integrations-authenticated

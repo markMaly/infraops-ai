@@ -38,7 +38,8 @@ def once_if_present(source, old, new):
     return source.replace(old, new, 1)
 
 
-def flatten_module(block):
+def _strip_package_imports(block: str) -> str:
+    """Drop package-relative imports for flattened agent/executor globals."""
     out = []
     skipping_import = False
     for line in block.splitlines():
@@ -58,6 +59,88 @@ def flatten_module(block):
             continue
         out.append(line)
     return "\n".join(out)
+
+
+def _self_shadowing_stdlib_imports(tree: ast.AST) -> set[str]:
+    """Names bound by ``from <mod> import <mod>`` (stdlib module self-shadow)."""
+    shadowed: set[str] = set()
+
+    class _Collect(ast.NodeVisitor):
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            if node.module and node.level == 0:
+                short = node.module.rsplit(".", 1)[-1]
+                for alias in node.names:
+                    if alias.name == short and alias.asname is None:
+                        shadowed.add(short)
+            self.generic_visit(node)
+
+    _Collect().visit(tree)
+    return shadowed
+
+
+def _rewrite_stdlib_self_shadow_imports(block: str) -> str:
+    """Keep stdlib modules bound under their module names after flatten.
+
+    Architectural rule for the shared generated-agent globals: an embedded
+    module must not rebind a stdlib *module* name to a class/attribute imported
+    from that module (classic ``from datetime import datetime``). Host code such
+    as ``cost_overview()`` uses ``datetime.datetime`` and breaks with
+    ``AttributeError`` once the class shadows the module.
+
+    Rewrite is local to the embedded block: keep ``import datetime`` and qualify
+    former class uses as ``datetime.datetime``. This is not a host-side alias
+    and not a post-embed ``import datetime`` unshadow that would break the
+    embedded module.
+    """
+    try:
+        tree = ast.parse(block)
+    except SyntaxError:
+        return block
+    shadowed = _self_shadowing_stdlib_imports(tree)
+    if not shadowed:
+        return block
+
+    class _Fix(ast.NodeTransformer):
+        def visit_ImportFrom(self, node: ast.ImportFrom):
+            self.generic_visit(node)
+            if not node.module or node.level != 0:
+                return node
+            short = node.module.rsplit(".", 1)[-1]
+            if short not in shadowed:
+                return node
+            keep: list[ast.alias] = []
+            hit = False
+            for alias in node.names:
+                if alias.name == short and alias.asname is None:
+                    hit = True
+                    continue
+                keep.append(alias)
+            if not hit:
+                return node
+            nodes: list[ast.AST] = [
+                ast.Import(names=[ast.alias(name=node.module, asname=None)])
+            ]
+            if keep:
+                nodes.append(ast.ImportFrom(module=node.module, names=keep, level=0))
+            return nodes
+
+        def visit_Name(self, node: ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id in shadowed:
+                return ast.Attribute(
+                    value=ast.Name(id=node.id, ctx=ast.Load()),
+                    attr=node.id,
+                    ctx=node.ctx,
+                )
+            return node
+
+    fixed = _Fix().visit(tree)
+    ast.fix_missing_locations(fixed)
+    return ast.unparse(fixed)
+
+
+def flatten_module(block):
+    stripped = _strip_package_imports(block)
+    return _rewrite_stdlib_self_shadow_imports(stripped)
 
 
 def _load(name):
