@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Stage V2.38: JARVIS auth shell + Intelligent Infrastructure first wave.
 
-Auth / UI (PR #17 baseline):
-- Embeds admin_browser_auth and wires session OR Bearer authorization.
+Auth / UI (PR #17 baseline + SEC-02/03):
+- Embeds rbac + admin_browser_auth; session OR Bearer with deny-by-default RBAC.
+- TOTP MFA on login; roles admin/operator/viewer/machine; path permission checks.
 - Adds /auth/login|/logout|/session|/password routes.
-- Re-embeds ui/index.html (login page, no Unlock API token UX).
+- Re-embeds ui/index.html (login page + TOTP, no Unlock API token UX).
 - Preserves INFRAOPS_INTEGRATION_ADMIN_TOKEN for machine-to-machine callers.
 
 Intelligent Infrastructure (F1/F2/F10/F11):
@@ -142,7 +143,12 @@ AUTH_ROUTE_POST = '''
                 if not isinstance(body,dict):
                     return self.respond(400,'{}')
                 remote=self.client_address[0] if self.client_address else None
-                session=authenticate_password(str(body.get('username') or ''),str(body.get('password') or ''),remote=remote)
+                session=authenticate_password(
+                    str(body.get('username') or ''),
+                    str(body.get('password') or ''),
+                    totp_code=(str(body.get('totp') or body.get('otp') or '') or None),
+                    remote=remote,
+                )
                 next_path=safe_next_path(body.get('next'))
                 secure=os.environ.get('JARVIS_COOKIE_SECURE','1')!='0'
                 # BUG-FR-026 residual: reuse session TTL/username from authenticate — never re-load cfg.
@@ -151,7 +157,7 @@ AUTH_ROUTE_POST = '''
                     ('Set-Cookie',session_cookie_header(session['session_id'],max_age=ttl,secure=secure)),
                     ('Set-Cookie',csrf_cookie_header(session['csrf'],max_age=ttl,secure=secure)),
                 ]
-                return self.respond(200,json.dumps({'ok':True,'username':session.get('username'),'csrf':session['csrf'],'next':next_path}),headers=headers)
+                return self.respond(200,json.dumps({'ok':True,'username':session.get('username'),'role':session.get('role'),'csrf':session['csrf'],'next':next_path,'mfa':True}),headers=headers)
             except AuthDenied as exc:
                 return self.respond(401,json.dumps({'error':str(exc)}))
             except AuthConfigError as exc:
@@ -589,9 +595,9 @@ def _intelligent_infrastructure_modules() -> str:
 
 
 def patch_agent(source: str) -> str:
-    # Embed auth + Access origin check before Handler class (SEC-06/07).
+    # Embed Access (SEC-06) + RBAC + auth before Handler (order matters for flatten).
     access_block = _load("cloudflare_access")
-    auth_block = _load("admin_browser_auth")
+    auth_block = _load("rbac") + "\n" + _load("admin_browser_auth")
     infra_block = _intelligent_infrastructure_modules()
     if "def application_admin_authorized(" in source and "COOKIE_NAME" not in source:
         start = source.index("class Handler(")
@@ -609,12 +615,18 @@ def patch_agent(source: str) -> str:
     elif "def ensure_hybrid_ai_schema(" not in source and "class Handler(" in source:
         start = source.index("class Handler(")
         source = source[:start] + "\n" + infra_block + "\n" + source[start:]
-    elif "def cloudflare_access_authorized(" not in source and "COOKIE_NAME" in source and "class Handler(" in source:
-        # Idempotent re-entry: inject Access module ahead of Handler if auth already present.
+    elif "COOKIE_NAME" in source and "class Handler(" in source:
         start = source.index("class Handler(")
-        source = source[:start] + "\n" + access_block + "\n" + source[start:]
+        # Idempotent re-entry: inject Access and/or RBAC ahead of Handler if missing.
+        prefix = ""
+        if "def cloudflare_access_authorized(" not in source:
+            prefix += access_block + "\n"
+        if "def permission_for_http(" not in source:
+            prefix += _load("rbac") + "\n"
+        if prefix:
+            source = source[:start] + "\n" + prefix + source[start:]
 
-    # Replace Bearer-only gate with session OR Bearer.
+    # Replace Bearer-only gate with Access + session/Bearer + server-side RBAC path checks.
     old_gate = """    def application_admin_authorized(self):
         import hmac
         admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
@@ -634,6 +646,7 @@ def patch_agent(source: str) -> str:
             host_header=self.headers.get('Host'),
             sec_fetch_site=self.headers.get('Sec-Fetch-Site'),
             trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],
+            path=self.path.split('?',1)[0],
         )"""
     if old_gate in source:
         source = once(source, old_gate, new_gate)
@@ -642,7 +655,13 @@ def patch_agent(source: str) -> str:
         source = once_if_present(
             source,
             "def application_admin_authorized(self):\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
-            "def application_admin_authorized(self):\n        if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):\n            return False\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+            "def application_admin_authorized(self):\n        if 'cloudflare_access_authorized' in globals() and not cloudflare_access_authorized(self.headers):\n            return False\n        return application_admin_authorized(\n            host_valid=self.valid(),\n            authorization_values=self.headers.get_all('Authorization') or [],\n            cookie_header=self.headers.get('Cookie'),\n            csrf_header=self.headers.get(CSRF_HEADER),\n            method=self.command,\n            origin_header=self.headers.get('Origin'),\n            host_header=self.headers.get('Host'),\n            sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n        )\n        import hmac\n        admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')",
+        )
+        # Upgrade prior session-only gate to include path for RBAC (and Access if missing).
+        source = once_if_present(
+            source,
+            "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n        )",
+            "sec_fetch_site=self.headers.get('Sec-Fetch-Site'),\n            trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],\n            path=self.path.split('?',1)[0],\n        )",
         )
 
     # Extend respond() to accept optional Set-Cookie headers.
@@ -699,7 +718,7 @@ def patch_agent(source: str) -> str:
         "            row=validate_session(parse_cookie_header(cookie,COOKIE_NAME),csrf=None,require_csrf=False)\n"
         "            if not row:\n"
         "                return self.respond(401,json.dumps({'authenticated':False}))\n"
-        "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'csrf':row['csrf']}))\n"
+        "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'role':row.get('role'),'csrf':row['csrf']}))\n"
         "        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg','/auth/session') or self.path.split('?',1)[0]=='/'",
     )
 

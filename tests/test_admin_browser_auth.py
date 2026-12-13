@@ -28,6 +28,8 @@ class AdminBrowserAuthTests(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "3",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            # Existing suite: MFA covered in dedicated tests / SecAuthHardeningTests.
+            "JARVIS_MFA_REQUIRED": "0",
             "INFRAOPS_INTEGRATION_ADMIN_TOKEN": "x" * 32,
         }
         self.patch = mock.patch.dict(os.environ, self.env, clear=False)
@@ -262,6 +264,162 @@ class AdminBrowserAuthTests(unittest.TestCase):
                 operator="cli",
             )
         self.assertIsNone(auth.validate_session(session["session_id"], require_csrf=False))
+
+
+class SecAuthHardeningTests(unittest.TestCase):
+    """SEC-02 / SEC-03: TOTP MFA, RBAC deny-by-default, session rotate, recovery."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="jarvis-sec-auth-")
+        base = Path(self.tmp.name)
+        self.state = base / "admin.json"
+        self.sessions = base / "sessions.sqlite3"
+        self.password_file = base / "password"
+        self.password_file.write_text("CorrectHorseBatteryStaple!", encoding="utf-8")
+        self.env = {
+            "JARVIS_ADMIN_USERNAME": "admin",
+            "JARVIS_ADMIN_PASSWORD_FILE": str(self.password_file),
+            "JARVIS_ADMIN_STATE_FILE": str(self.state),
+            "JARVIS_ADMIN_SESSION_DB": str(self.sessions),
+            "JARVIS_SESSION_TTL_HOURS": "12",
+            "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
+            "JARVIS_LOGIN_MAX_ATTEMPTS": "5",
+            "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            "JARVIS_MFA_REQUIRED": "1",
+            "INFRAOPS_INTEGRATION_ADMIN_TOKEN": "m" * 32,
+        }
+        self.patch = mock.patch.dict(os.environ, self.env, clear=False)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def _totp(self) -> str:
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        return auth.totp_at(state["totp_secret"])
+
+    def test_mfa_required_and_blocks_password_only(self):
+        auth.initialize_from_password_file()
+        with self.assertRaises(auth.AuthDenied):
+            auth.authenticate_password("admin", "CorrectHorseBatteryStaple!")
+        session = auth.authenticate_password(
+            "admin",
+            "CorrectHorseBatteryStaple!",
+            totp_code=self._totp(),
+        )
+        self.assertEqual(session["role"], "admin")
+        self.assertTrue(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=f"{auth.COOKIE_NAME}={session['session_id']}",
+                csrf_header=session["csrf"],
+                method="POST",
+                origin_header="https://jarvis.example",
+                host_header="jarvis.example",
+                sec_fetch_site="same-origin",
+                path="/topology",
+            )
+        )
+
+    def test_viewer_denied_write_and_recovery(self):
+        result = auth.initialize_admin_password(
+            "CorrectHorseBatteryStaple!",
+            force=False,
+            operator="cli",
+            role="viewer",
+        )
+        self.assertTrue(result["mfa_enabled"])
+        session = auth.authenticate_password(
+            "admin",
+            "CorrectHorseBatteryStaple!",
+            totp_code=self._totp(),
+        )
+        self.assertEqual(session["role"], "viewer")
+        cookie = f"{auth.COOKIE_NAME}={session['session_id']}"
+        self.assertTrue(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=None,
+                method="GET",
+                path="/topology",
+            )
+        )
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[],
+                cookie_header=cookie,
+                csrf_header=session["csrf"],
+                method="POST",
+                origin_header="https://jarvis.example",
+                host_header="jarvis.example",
+                sec_fetch_site="same-origin",
+                path="/resolver",
+            )
+        )
+
+    def test_machine_bearer_rbac_no_password_recovery_by_default(self):
+        auth.initialize_from_password_file()
+        self.assertTrue(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[f"Bearer {'m'*32}"],
+                cookie_header=None,
+                csrf_header=None,
+                method="POST",
+                path="/resolver",
+            )
+        )
+        self.assertFalse(
+            auth.application_admin_authorized(
+                host_valid=True,
+                authorization_values=[f"Bearer {'m'*32}"],
+                cookie_header=None,
+                csrf_header=None,
+                method="POST",
+                path="/auth/recovery",
+            )
+        )
+
+    def test_session_rotation_revokes_prior_id(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password(
+            "admin",
+            "CorrectHorseBatteryStaple!",
+            totp_code=self._totp(),
+        )
+        rotated = auth.rotate_session(session["session_id"])
+        self.assertIsNotNone(rotated)
+        self.assertNotEqual(rotated["session_id"], session["session_id"])
+        self.assertIsNone(auth.validate_session(session["session_id"], require_csrf=False))
+        self.assertIsNotNone(auth.validate_session(rotated["session_id"], require_csrf=False))
+
+    def test_no_user_enumeration_on_bad_user(self):
+        auth.initialize_from_password_file()
+        with self.assertRaisesRegex(auth.AuthDenied, "invalid username or password"):
+            auth.authenticate_password("nosuch", "CorrectHorseBatteryStaple!", totp_code="000000")
+
+    def test_blocked_default_password(self):
+        with self.assertRaises(auth.AuthDenied):
+            auth.hash_password("Password123!")  # blocked compact form
+        with self.assertRaises(auth.AuthDenied):
+            auth.hash_password("adminadmin!!!!")
+
+    def test_auth_survives_new_process_config_reload(self):
+        auth.initialize_from_password_file()
+        session = auth.authenticate_password(
+            "admin",
+            "CorrectHorseBatteryStaple!",
+            totp_code=self._totp(),
+        )
+        # Simulate container restart: new config object, same durable session DB + state.
+        cfg = auth.load_auth_config()
+        row = auth.validate_session(session["session_id"], require_csrf=False, config=cfg)
+        self.assertEqual(row["username"], "admin")
 
 
 if __name__ == "__main__":

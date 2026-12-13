@@ -60,6 +60,9 @@ class UpgradeV238Tests(unittest.TestCase):
         self.assertIn("clear_csrf_cookie_header", patched)
         self.assertIn('"version":"2.38"', patched)
         self.assertIn("COOKIE_NAME", patched)
+        self.assertIn("permission_for_http", patched)
+        self.assertIn("path=self.path.split('?',1)[0]", patched)
+        self.assertIn("totp_code=", self.mod.AUTH_ROUTE_POST)
 
     def test_intelligent_embed_includes_worker_helpers(self):
         block = self.mod._intelligent_infrastructure_modules()

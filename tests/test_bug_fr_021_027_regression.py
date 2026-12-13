@@ -199,6 +199,7 @@ class BugFr024SessionAtomicValidateTouch(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "8",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            "JARVIS_MFA_REQUIRED": "0",
         }
         (base / "password").write_text("CorrectHorseBatteryStaple!", encoding="utf-8")
         self.patch = mock.patch.dict(os.environ, self.env, clear=False)
@@ -262,6 +263,7 @@ class BugFr025LoginAdmissionReservation(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "5",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "120",
+            "JARVIS_MFA_REQUIRED": "0",
         }
         (base / "password").write_text("CorrectHorseBatteryStaple!", encoding="utf-8")
         self.patch = mock.patch.dict(os.environ, self.env, clear=False)
@@ -317,6 +319,7 @@ class BugFr026ClearLoginFailuresCfg(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "8",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            "JARVIS_MFA_REQUIRED": "0",
         }
         self.patch = mock.patch.dict(os.environ, self.env, clear=False)
         self.patch.start()
@@ -362,6 +365,7 @@ class BugFr027SessionDbPermissions(unittest.TestCase):
             "JARVIS_SESSION_IDLE_TIMEOUT_MINUTES": "30",
             "JARVIS_LOGIN_MAX_ATTEMPTS": "8",
             "JARVIS_LOGIN_LOCKOUT_SECONDS": "60",
+            "JARVIS_MFA_REQUIRED": "0",
         }
         (base / "password").write_text("CorrectHorseBatteryStaple!", encoding="utf-8")
         self.patch = mock.patch.dict(os.environ, self.env, clear=False)

@@ -751,9 +751,12 @@ function showLogin(errorText,nextHash){
   const passInput=document.createElement('input');passInput.id='login-pass';passInput.name='password';passInput.type='password';passInput.autocomplete='current-password';passInput.required=true;passInput.minLength=12;passInput.maxLength=256;
   const toggle=document.createElement('button');toggle.type='button';toggle.id='login-toggle';toggle.className='icon-btn';toggle.setAttribute('aria-label','Show password');toggle.textContent='Show';
   pwdRow.append(passInput,toggle);passLabel.append(pwdRow);
+  const totpLabel=document.createElement('label');totpLabel.append(document.createTextNode('Authenticator code'));
+  const totpInput=document.createElement('input');totpInput.id='login-totp';totpInput.name='totp';totpInput.inputMode='numeric';totpInput.autocomplete='one-time-code';totpInput.pattern='[0-9]{6,8}';totpInput.maxLength=8;totpInput.placeholder='6-digit TOTP';
+  totpLabel.append(totpInput);
   const submit=document.createElement('button');submit.className='primary';submit.id='login-submit';submit.type='submit';submit.textContent='Sign in';
   const errEl=document.createElement('p');errEl.id='login-error';errEl.className='error';errEl.hidden=true;
-  form.append(brand,userLabel,passLabel,submit,errEl);
+  form.append(brand,userLabel,passLabel,totpLabel,submit,errEl);
   gate.append(form);
   document.body.prepend(gate);
   document.getElementById('login-toggle').addEventListener('click',()=>{
@@ -769,7 +772,9 @@ function showLogin(errorText,nextHash){
    err.hidden=true;btn.disabled=true;btn.textContent='Signing in…';
    try{
     const next=safeInternalNext(nextHash||location.hash||'#home');
+    const totpEl=document.getElementById('login-totp');
     const body={username:document.getElementById('login-user').value.trim(),password:document.getElementById('login-pass').value,next};
+    if(totpEl&&totpEl.value.trim())body.totp=totpEl.value.trim();
     const r=await fetch('/auth/login',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw Error(d.error||'Sign-in failed');

@@ -218,6 +218,8 @@ def _init_admin(state: Path, sess: Path, pwfile: Path) -> None:
     os.environ["JARVIS_ADMIN_STATE_FILE"] = str(state)
     os.environ["JARVIS_ADMIN_SESSION_DB"] = str(sess)
     os.environ["JARVIS_COOKIE_SECURE"] = "0"
+    # Hermetic gallery captures: MFA exercised in SEC auth tests, not PNG matrix.
+    os.environ["JARVIS_MFA_REQUIRED"] = "0"
     from resolver.admin_browser_auth import initialize_from_password_file, load_auth_config
 
     initialize_from_password_file(config=load_auth_config(), force=True, operator="rc05-gallery")
