@@ -25,10 +25,21 @@ HOST_PACKAGES = {
 }
 IMPORTS = "from cryptography.fernet import Fernet; import paramiko; import dns.resolver"
 DOCKER = "/usr/bin/docker"
-# AUD-R3-06: production base image pinned by digest (see deploy/security-scanner-pins.json).
-# Deliberate bump only: update pins JSON + both Dockerfiles + re-scan + rebind digest.
+# AUD-R3-06 / SEC-15: production base pinned by digest (see deploy/security-scanner-pins.json).
+# Historical Debian slim pin retained for enrolled-host Dockerfile allowlist only.
 PYTHON_SLIM_DIGEST = "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 PYTHON_SLIM_IMAGE = "python:3.12-slim@" + PYTHON_SLIM_DIGEST
+# SEC-15 High=0 winner: Chainguard/Wolfi multi-stage (Paramiko B+C; no OpenSSH; no sid mix).
+CHAINGUARD_PYTHON_DIGEST = (
+    "sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d"
+)
+CHAINGUARD_PYTHON_DEV_DIGEST = (
+    "sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547"
+)
+CHAINGUARD_PYTHON_IMAGE = "cgr.dev/chainguard/python@" + CHAINGUARD_PYTHON_DIGEST
+CHAINGUARD_PYTHON_DEV_IMAGE = (
+    "cgr.dev/chainguard/python@" + CHAINGUARD_PYTHON_DEV_DIGEST
+)
 # Exact build tooling (no floating >=). Hashes in requirements-build-tools.lock.txt.
 # wheel>=0.47.0 clears CVE-2026-24049 HIGH (0.45.1 affected). Align with R3-04 clean 0.48.0.
 PIP_BUILD_TOOLS = "'pip==26.2.0' 'setuptools==84.1.0' 'wheel==0.48.0'"
@@ -107,11 +118,10 @@ _LEGACY_DOCKERFILE_PRE_R302 = LEGACY_DOCKERFILE_FLOATING.replace(
     "FROM python:3.12-slim",
     "FROM " + PYTHON_SLIM_IMAGE,
 )
-MANAGED_DOCKERFILE = LEGACY_DOCKERFILE.replace(
+# Pre-SEC-15 managed recipe (Debian trixie slim + apt upgrade, no openssh) — allowlist.
+_MANAGED_DOCKERFILE_PRE_SEC15 = LEGACY_DOCKERFILE.replace(
     "COPY app.py /app/app.py",
     "COPY requirements.txt /app/requirements.txt\n"
-    # Exact build tooling pins, then strip pip's stale vendored CycloneDX that still
-    # declares setuptools==70.3.0 (no package tree under pip/_vendor; Trivy false inventory).
     "RUN python -m pip install --no-cache-dir --upgrade "
     + PIP_BUILD_TOOLS + " \\\n"
     " && python -m pip install --no-cache-dir -r /app/requirements.txt \\\n"
@@ -120,6 +130,33 @@ MANAGED_DOCKERFILE = LEGACY_DOCKERFILE.replace(
     " && sed -i '/^setuptools==/d' "
     "/usr/local/lib/python3.12/site-packages/pip/_vendor/vendor.txt\n"
     "COPY app.py /app/app.py",
+)
+# SEC-15: Chainguard/Wolfi clears OS High=47 on trixie. Multi-stage keeps Paramiko
+# 5.1.0 from the lockfile, never installs OpenSSH, never mixes Debian sid.
+MANAGED_DOCKERFILE = (
+    "FROM " + CHAINGUARD_PYTHON_DEV_IMAGE + " AS builder\n"
+    "WORKDIR /build\n"
+    "USER root\n"
+    "COPY requirements.txt /build/requirements.txt\n"
+    "RUN python -m pip install --no-cache-dir --upgrade "
+    + PIP_BUILD_TOOLS + " \\\n"
+    " && python -m pip install --no-cache-dir --target /packages "
+    "-r /build/requirements.txt \\\n"
+    " && PYTHONPATH=/packages python -c "
+    "\"import paramiko; assert paramiko.__version__=='5.1.0'\" \\\n"
+    " && find /packages -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true\n"
+    "COPY app.py /build/app.py\n"
+    "\n"
+    "FROM " + CHAINGUARD_PYTHON_IMAGE + "\n"
+    "USER root\n"
+    "COPY --from=builder /packages /app/packages\n"
+    "COPY --from=builder /build/app.py /app/app.py\n"
+    "ENV PYTHONDONTWRITEBYTECODE=1\n"
+    "ENV PYTHONPATH=/app/packages\n"
+    "WORKDIR /app\n"
+    "USER " + AGENT_RUNTIME_USER + "\n"
+    # Base image ENTRYPOINT is already python — CMD must be the script only.
+    'CMD ["app.py"]\n'
 )
 # Pre-AUD-R3-01 managed: non-root + digest pin + current PIP pins, no apt upgrade.
 _MANAGED_DOCKERFILE_NONROOT_PRE_R301 = _LEGACY_DOCKERFILE_NONROOT_PRE_R301_PINNED.replace(
@@ -296,7 +333,9 @@ def _compose_recipe(config, *, run):
         _LEGACY_DOCKERFILE_NONROOT_PRE_R301_PINNED.strip(),
         _LEGACY_DOCKERFILE_NONROOT_WITH_OPENSSH_PINNED.strip(),
         MANAGED_DOCKERFILE.strip(),
-        MANAGED_DOCKERFILE.replace("python -m pip install", "pip install")
+        MANAGED_DOCKERFILE.replace("python -m pip install", "pip install").strip(),
+        _MANAGED_DOCKERFILE_PRE_SEC15.strip(),
+        _MANAGED_DOCKERFILE_PRE_SEC15.replace("python -m pip install", "pip install")
         .replace(" && python -m pip check", "").strip(),
         _managed_openssh.strip(),
         _managed_openssh.replace("python -m pip install", "pip install")
@@ -366,7 +405,21 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--user", "65534:65534", "--entrypoint", "python", image]
     _run(run, [*isolated, "-B", "-c", check], "docker_import_smoke_test", timeout=90)
-    _run(run, [*isolated, "-m", "pip", "check"], "docker_pip_check", timeout=90)
+    # Chainguard/distroless runtimes may omit pip; prefer pip check when present,
+    # otherwise verify locked runtime packages via importlib.metadata (fail-closed).
+    pip_or_metadata = (
+        "import importlib.util, sys\n"
+        "if importlib.util.find_spec('pip') is not None:\n"
+        "    import subprocess\n"
+        "    subprocess.check_call([sys.executable, '-m', 'pip', 'check'])\n"
+        "else:\n"
+        "    import importlib.metadata as md\n"
+        "    for req in ('cryptography', 'paramiko', 'dnspython', 'pysnmp'):\n"
+        "        md.version(req)\n"
+        "    assert md.version('paramiko') == '5.1.0'\n"
+        "    print('RUNTIME METADATA CHECK OK')\n"
+    )
+    _run(run, [*isolated, "-B", "-c", pip_or_metadata], "docker_pip_check", timeout=90)
     workers = sum(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                   and n.func.id in ("start_observed_worker", "Thread")
                   for n in ast.walk(ast.parse(agent)))

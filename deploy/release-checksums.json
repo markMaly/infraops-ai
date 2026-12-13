@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "fb81e8748fc703e7d7fb6af3a9da1f6c1136dd5f",
+  "commit": "44e33695d18168830098ca632c1a1ce9cdec1772",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-fb81e8748fc7 fb81e8748fc703e7d7fb6af3a9da1f6c1136dd5f -m \"InfraOps AI RC 2.38 fb81e8748fc703e7d7fb6af3a9da1f6c1136dd5f\""
+    "tag_instruction": "git tag -s rc-2.38-44e33695d181 44e33695d18168830098ca632c1a1ce9cdec1772 -m \"InfraOps AI RC 2.38 44e33695d18168830098ca632c1a1ce9cdec1772\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -172,7 +172,7 @@
   },
   "package_files": {
     "deploy/manifest.json": {
-      "sha256": "7b1dfeb13d0554ec8664051c55e1559f6b7b8795619b339b00a72c78efd0233b",
+      "sha256": "dac48bf9e0f70c6eaeb932649a93f0f35b76018d4fbbcc96637ba0d884fe15f5",
       "bytes": 2687
     },
     "deploy/install.sh": {
@@ -204,8 +204,8 @@
       "bytes": 115002
     },
     "scripts/runtime_dependencies.py": {
-      "sha256": "700026253a044a02ebc08f7d5d6df51d9073fd1f84264494784a5e55d17d44e4",
-      "bytes": 31894
+      "sha256": "d63e416b065d22cfbde160af6a92afd9d8598f4118896bc360da6616680dd0b1",
+      "bytes": 34344
     },
     "scripts/m610_deployment_readiness.py": {
       "sha256": "0989035f7f8e837627c783f7c2c6925d0081ef7f4f90b989c716fccf695ce880",
@@ -240,7 +240,7 @@
       "bytes": 371
     }
   },
-  "package_sha256": "bd688bb5bd17aaa397c2c977aa4196b417ff3932477b1836d02853c1eda689d6",
+  "package_sha256": "6213947a69ea93a9791d1bfa9525566c63be0309298ff98872f9d482eb69300b",
   "dependencies": {
     "requirements_integrations": "0082d14ae3f413ad55fcdf176b1157ba1df15d5872b010c8881403a49ba9ee3e",
     "requirements_integrations_lock": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72"

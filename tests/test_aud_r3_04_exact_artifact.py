@@ -62,16 +62,17 @@ class AudR304ExactArtifactTests(unittest.TestCase):
         self.assertEqual(bind["least_privilege"].get("default_euid_observed"), 10001)
         self.assertEqual(bind["least_privilege"].get("required_default_euid"), 10001)
         self.assertEqual(bind["trivy"].get("critical_high_library_count"), 0)
-        # AUD-R3-01 B+C: OpenSSH Crit cleared (package removed); High remain fail-closed.
+        # AUD-R3-01 B+C + SEC-15 Chainguard: Crit/High must be 0 (never waived).
         sev = bind["trivy"].get("severity_counts") or {}
         self.assertEqual(sev.get("CRITICAL", 0), 0)
-        self.assertGreater(sev.get("HIGH", 0), 0)  # residual OS High — not waived
+        self.assertEqual(sev.get("HIGH", 0), 0)
         openssh = [
             row
             for row in bind["trivy"].get("critical_high") or []
             if "openssh" in (row.get("pkg") or "").lower()
         ]
         self.assertEqual(openssh, [])
+        self.assertEqual(bind.get("base_image", {}).get("ref"), "cgr.dev/chainguard/python")
         self.assertEqual(
             bind["build_inputs"].get("app_py"), "generated_upgrade_chain_v238"
         )

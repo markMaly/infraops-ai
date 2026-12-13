@@ -273,13 +273,45 @@ def check_continuous_scan_workflow() -> list[str]:
 
 
 def check_managed_production_dockerfile_digest() -> list[str]:
-    """AUD-R3-06: production MANAGED_DOCKERFILE must pin base by digest."""
+    """AUD-R3-06 / SEC-15: production MANAGED_DOCKERFILE must pin base by digest."""
     text = _read("scripts/runtime_dependencies.py")
     errors = []
+    # Historical slim pin kept for enrolled-host allowlist; active MANAGED is Chainguard.
     if "PYTHON_SLIM_DIGEST" not in text or "PYTHON_SLIM_IMAGE" not in text:
         errors.append("managed_dockerfile_missing_base_digest_constant")
     if "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016" not in text:
         errors.append("managed_dockerfile_base_digest_mismatch_vs_pins")
+    if "CHAINGUARD_PYTHON_DIGEST" not in text or "CHAINGUARD_PYTHON_DEV_DIGEST" not in text:
+        errors.append("managed_dockerfile_missing_chainguard_digest_constants")
+    if "sha256:d6c32247381f39d69ee601d04edf8691c6cf53263623885eeb536311b8c92c2d" not in text:
+        errors.append("managed_dockerfile_chainguard_runtime_digest_mismatch")
+    if "sha256:30371a2658888f072852e17b80b1f4d7e18d70672564643004d8e61027a4f547" not in text:
+        errors.append("managed_dockerfile_chainguard_dev_digest_mismatch")
+    managed_start = text.find("MANAGED_DOCKERFILE =")
+    if managed_start < 0:
+        errors.append("managed_dockerfile_assignment_missing")
+    else:
+        # Active MANAGED ends before the next historical allowlist constant.
+        pre_sec15 = text.find("_MANAGED_DOCKERFILE_NONROOT_PRE_R301", managed_start)
+        managed_body = text[
+            managed_start : pre_sec15 if pre_sec15 > managed_start else managed_start + 2500
+        ]
+        if (
+            "CHAINGUARD_PYTHON_IMAGE" not in managed_body
+            and "cgr.dev/chainguard/python@" not in managed_body
+        ):
+            errors.append("managed_dockerfile_not_chainguard_pinned")
+        if "CHAINGUARD_PYTHON_DEV_IMAGE" not in managed_body and "AS builder" not in managed_body:
+            errors.append("managed_dockerfile_missing_chainguard_builder_stage")
+        # Package install lines only — comments may mention OpenSSH as forbidden.
+        install_lines = [
+            ln for ln in managed_body.splitlines()
+            if "apt-get install" in ln or "apk add" in ln
+        ]
+        if any("openssh" in ln.lower() for ln in install_lines):
+            errors.append("managed_dockerfile_must_not_install_openssh")
+        if "pip>=" in managed_body or "setuptools>=" in managed_body:
+            errors.append("managed_dockerfile_floating_build_tool_range")
     if "pip==26.2.0" not in text or "setuptools==84.1.0" not in text or "wheel==0.48.0" not in text:
         errors.append("managed_dockerfile_missing_exact_build_tool_pins")
     if "wheel==0.45.1" in text and "PIP_BUILD_TOOLS" in text:
@@ -287,13 +319,6 @@ def check_managed_production_dockerfile_digest() -> list[str]:
         managed = text[text.find("PIP_BUILD_TOOLS"): text.find("PIP_BUILD_TOOLS") + 200]
         if "wheel==0.45.1" in managed:
             errors.append("managed_dockerfile_wheel_cve_2026_24049_pin")
-    if "pip>=" in text and "MANAGED_DOCKERFILE =" in text:
-        # Range pins may remain only in historical allowlist constant.
-        managed_start = text.find("MANAGED_DOCKERFILE =")
-        pre = text.find("_MANAGED_DOCKERFILE_PRE_R306")
-        managed_body = text[managed_start:pre if pre > managed_start else managed_start + 800]
-        if "pip>=" in managed_body or "setuptools>=" in managed_body:
-            errors.append("managed_dockerfile_floating_build_tool_range")
     for rel in (
         "requirements-build-tools.lock.txt",
         "requirements-audit-tools.lock.txt",

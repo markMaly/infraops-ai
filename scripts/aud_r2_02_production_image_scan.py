@@ -161,8 +161,18 @@ def summarize_vulns(vuln_path: Path) -> dict:
     )
     os_rows = [r for r in rows if r["type"] != "python-pkg"]
     lib_rows = [r for r in rows if r["type"] == "python-pkg"]
+    severity_counts = {
+        "CRITICAL": int(counts.get("CRITICAL", 0)),
+        "HIGH": int(counts.get("HIGH", 0)),
+        "MEDIUM": int(counts.get("MEDIUM", 0)),
+        "LOW": int(counts.get("LOW", 0)),
+    }
+    # Preserve any unexpected severities without dropping the required keys.
+    for key, value in counts.items():
+        if key not in severity_counts:
+            severity_counts[key] = int(value)
     return {
-        "severity_counts": dict(counts),
+        "severity_counts": severity_counts,
         "by_package_type": dict(by_type),
         "critical_high": rows,
         "critical_high_count": len(rows),
@@ -213,14 +223,14 @@ def write_bind(
             "rootfs_layers": len((img.get("RootFS") or {}).get("Layers") or []),
         },
         "base_image": {
-            "ref": "python:3.12-slim",
+            "ref": "cgr.dev/chainguard/python",
             "resolved_from_build": base_digest,
         },
         "build_inputs": {
             "dockerfile": "scripts.runtime_dependencies.MANAGED_DOCKERFILE",
             "dockerfile_sha256": hashlib.sha256(dockerfile).hexdigest(),
             "dockerfile_ownership_note": (
-                "Recipe owned with OS-vuln (R3-01) / privilege (R3-02); "
+                "Recipe owned with OS-vuln (R3-01/SEC-15 Chainguard) / privilege (R3-02); "
                 "AUD-R3-04 only swaps app payload to generated release agent"
             ),
             "requirements": "requirements-integrations.lock.txt",
@@ -364,10 +374,13 @@ def main() -> int:
     try:
         image_id, tag = build_image(work, tip_short, release["agent"])
         # Resolve base digest from image history / local inspect best-effort.
-        base_digest = (
-            "docker.io/library/python:3.12-slim@"
-            "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+        from scripts.runtime_dependencies import (
+            CHAINGUARD_PYTHON_DIGEST,
+            CHAINGUARD_PYTHON_IMAGE,
         )
+
+        base_digest = CHAINGUARD_PYTHON_IMAGE
+        _ = CHAINGUARD_PYTHON_DIGEST
         hist = _run([_docker_bin(), "image", "inspect", image_id, "--format", "{{json .}}"])
         # Prefer RepoDigests of the FROM image when available via build metadata later.
         _ = hist
