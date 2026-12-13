@@ -4,7 +4,9 @@ Not a production release. Not a registry image. **NO-GO** for merge / NUC / depl
 
 This directory holds **small** checksums and OCI metadata extracted from
 `infraops-f98a2ed9.tar.gz` (36 866 833 bytes). The tar itself is **not** in git
-(deployable image bytes). Start at `../pr19-final-01-exact-tar-evidence.md`.
+(deployable image bytes). Full tar is the GitHub **prerelease** asset
+[evidence-exact-f98a2ed9](https://github.com/markMaly/infraops-ai/releases/tag/evidence-exact-f98a2ed9)
+(asset digest `sha256:9950e9fc…`). Start at `../pr19-final-01-exact-tar-evidence.md`.
 
 | File | Role |
 |------|------|

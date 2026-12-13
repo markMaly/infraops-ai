@@ -7,9 +7,12 @@
 
 Bind JSON was **not** rewritten. The Exact image was **not** rebuilt. Docker is **absent** on the worker that produced this pack (`docker load` not executed here).
 
-Inspectable files (this tree, no Agent Store required):
+Inspectable without the Agent Store:
 
-`docs/evidence/exact-f98a2ed9/`
+- Identity pack: `docs/evidence/exact-f98a2ed9/`
+- Full Exact tar (prerelease, **not** a product release): [evidence-exact-f98a2ed9](https://github.com/markMaly/infraops-ai/releases/tag/evidence-exact-f98a2ed9)  
+  Download: [infraops-f98a2ed9.tar.gz](https://github.com/markMaly/infraops-ai/releases/download/evidence-exact-f98a2ed9/infraops-f98a2ed9.tar.gz)  
+  GitHub asset digest: `sha256:9950e9fc45691add0552ea1119c4873f70d9537ccc93e787d74bb0641d53e2be` (matches sidecar)
 
 ---
 
@@ -136,7 +139,7 @@ print("identity_pack_ok")
 PY
 ```
 
-If you obtain the tar (prerelease asset if published, or operator copy):
+If you obtain the tar from the prerelease (or an operator copy):
 
 ```bash
 # FAIL CLOSED on transport or index mismatch. Then:
