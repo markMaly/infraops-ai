@@ -22,6 +22,8 @@ class ControlPlaneBriefTests(unittest.TestCase):
         out = control_plane_brief()
         self.assertFalse(out["invented_data"])
         self.assertEqual(out["authority"], "none")
+        self.assertEqual(out["cluster_control_plane"], "not_configured")
+        self.assertTrue(any("not_configured" in c["text"] for c in out["claims"]))
 
     def test_caller_platform_untrusted_without_flag(self):
         out = control_plane_brief(platform={"ok": True})

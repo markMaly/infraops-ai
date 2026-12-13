@@ -11,8 +11,10 @@ class DigitalTwinBriefTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertFalse(out["invented_data"])
         self.assertEqual(out["authority"], "none")
+        self.assertIs(out["full_twin_platform"], False)
         kinds = {c["kind"] for c in out["claims"]}
         self.assertIn("unknown", kinds)
+        self.assertTrue(any("full digital-twin" in c["text"].lower() for c in out["claims"]))
 
     def test_observed_desired_impact(self):
         out = twin_brief(

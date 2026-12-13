@@ -796,9 +796,20 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 
 
 def resolver_recurrence(fingerprint):
+	"""Episode recurrence aggregate for a fingerprint.
+
+	Package twin (hermetic/unit): resolver.domain.episode_recurrence
+	— keep this body for v235 raw embed; do not add package imports here.
+	"""
+	keys = ('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds')
 	with resolver_database.connect(DB) as db:
 		row = db.execute("SELECT COUNT(*),MIN(started),MAX(started),SUM(CASE WHEN outcome='resolved' THEN 1 ELSE 0 END),SUM(CASE WHEN outcome='escalated' THEN 1 ELSE 0 END),AVG(CASE WHEN outcome='resolved' THEN ended-started END) FROM resolver_episodes WHERE fingerprint=?", (fingerprint,)).fetchone()
-	return dict(zip(('occurrences','first_seen','last_seen','resolved','escalated','mean_recovery_seconds'),row))
+	if row is None:
+		return {key: None for key in keys}
+	values = list(row)[:len(keys)]
+	while len(values) < len(keys):
+		values.append(None)
+	return dict(zip(keys, values))
 
 
 def _resolver_eff_flag(name):

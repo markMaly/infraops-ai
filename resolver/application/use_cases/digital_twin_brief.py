@@ -133,6 +133,14 @@ def twin_brief(
             }
         )
 
+    claims.append(
+        {
+            "kind": "unknown",
+            "text": "Full digital-twin platform (continuous sim / what-if apply) is not enabled on this draft.",
+            "source": "platform",
+        }
+    )
+
     return {
         "ok": True,
         "claims": claims,
@@ -140,4 +148,5 @@ def twin_brief(
         "invented_data": False,
         "physical_writes": False,
         "requires_simulation_before_apply": True,
+        "full_twin_platform": False,
     }

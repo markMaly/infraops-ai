@@ -119,6 +119,13 @@ def control_plane_brief(
             "source": "safety",
         }
     )
+    claims.append(
+        {
+            "kind": "unknown",
+            "text": "Cluster control-plane orchestration is not_configured on this draft (single-node briefing only).",
+            "source": "cluster",
+        }
+    )
 
     return {
         "ok": True,
@@ -128,4 +135,5 @@ def control_plane_brief(
         "physical_writes": False,
         "prevent_restart_loops": True,
         "engine_platform": engine_platform is not None,
+        "cluster_control_plane": "not_configured",
     }

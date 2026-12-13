@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "release_version": "2.38",
-  "commit": "38fd608df20a0e5bc55c60223ad899bd43e29b5f",
+  "commit": "647c0fccd73bd373a1ca00e3a638da03fbd14cff",
   "generated_by": "scripts/release_artifacts.py",
   "signing": {
     "method": "git_ssh_allowed_signers",
     "signers_path_production": "/etc/infraops-allowed-signers",
     "verify_command": "python3 -B scripts/auto_deploy.py is not a CLI; install path verifies via deploy.py --signers + auto_deploy.verify_signed_revision",
-    "tag_instruction": "git tag -s rc-2.38-38fd608df20a 38fd608df20a0e5bc55c60223ad899bd43e29b5f -m \"InfraOps AI RC 2.38 38fd608df20a0e5bc55c60223ad899bd43e29b5f\""
+    "tag_instruction": "git tag -s rc-2.38-647c0fccd73b 647c0fccd73bd373a1ca00e3a638da03fbd14cff -m \"InfraOps AI RC 2.38 647c0fccd73bd373a1ca00e3a638da03fbd14cff\""
   },
   "upgrades": {
     "upgrades/upgrade-infraops-v222.py": {
@@ -169,6 +169,5 @@
     "physical_writes": true,
     "production_registries_empty": true,
     "note": "Freeze active until explicit operator authorization lifts it."
-  },
-  "artifact_checksums_updated": true
+  }
 }
