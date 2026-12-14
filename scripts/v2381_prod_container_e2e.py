@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -261,16 +262,15 @@ def _prepare_dirs(tmp_path: Path) -> dict[str, Path]:
 
 
 def _grant_runner_acl(path: Path) -> dict:
-    """Allow harness UID to traverse/read agent-owned 0750/0600 fixture trees.
+    """Grant harness dir traverse + restore 0750/0600 for agent trust.
 
-    Docker agent UID 10001 owns data after finalize; without ACL, runner
-    ``Path.exists()`` / ``sqlite3.connect`` raise PermissionError (seen after
-    missing-CF probes started succeeding past early returns).
+    Docker agent UID 10001 owns data after finalize. Named-user ACL on
+    directories keeps harness ``stat``/traverse after mode restore (mask tracks
+    group bits → ``r-x`` on 0750 dirs — parent trust only rejects ``0o022``).
 
-    After setfacl, restore unix mode bits to 0750/0600. Named-user ACL keeps
-    harness access, but POSIX ACL otherwise maps the mask into group bits
-    (e.g. 0770), which fails ``trusted_agent_database`` (``st_mode & 0o077``)
-    and surfaces as ``operator_config_database_untrusted`` in workers.
+    File ACL cannot stay effective under ``trusted_agent_database`` (requires
+    ``st_mode & 0o077 == 0``): restoring 0600 clears the ACL mask. Host SQLite
+    I/O must use ``_host_data_access`` instead of relying on file ACL.
     """
     uid = os.getuid()
     detail: dict = {"path": str(path), "uid": uid, "ok": False, "method": None}
@@ -330,6 +330,27 @@ def _grant_runner_acl(path: Path) -> dict:
     return detail
 
 
+@contextmanager
+def _host_data_access(data_dir: Path):
+    """Briefly own agent data as the harness for host-side SQLite collectors.
+
+    Effective file ACL is incompatible with ``trusted_agent_database`` once
+    modes are restored to 0600. Take runner ownership for host I/O, then
+    restore agent UID/GID + 0750/0600 + dir ACL so the container trust
+    contract holds again.
+    """
+    runner_uid = os.getuid()
+    runner_gid = os.getgid()
+    _chown_tree(data_dir, runner_uid, runner_gid)
+    try:
+        yield
+    finally:
+        _chown_tree(data_dir, AGENT_UID, AGENT_GID)
+        acl_detail = _grant_runner_acl(data_dir)
+        if not acl_detail.get("ok"):
+            raise RuntimeError(f"host_data_access_restore_failed:{acl_detail}")
+
+
 def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
     """Apply agent/root ownership after fixture files are written (FIX-122)."""
     for key in ("data_ok", "data_mis", "secrets", "jwks"):
@@ -338,8 +359,7 @@ def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
     # Root-owned sock dir (NUC model); agent gets ACL from executor bind.
     _chmod(dirs["sock"], 0o750)
     _chown_tree(dirs["sock"], 0, 0)
-    # Harness must still inspect/update seeded DBs and sock markers (E-Stop)
-    # without weakening agent/root owners (root 0750 sock blocked Path.is_file).
+    # Dir ACL for harness traverse/stat; file open uses _host_data_access.
     for key in ("data_ok", "data_mis", "sock"):
         _grant_runner_acl(dirs[key])
 
@@ -1192,35 +1212,38 @@ print(json.dumps(out))
         if not report["checks"]["live_runtime_materialize"]["ok"]:
             return _fail("live_runtime_materialize_failed", AGENT_CTR)
 
-        with sqlite3.connect(str(db_ok)) as conn:
-            conn.execute("DELETE FROM infra_sync_v221")
-            conn.execute("DELETE FROM infra_inventory_v221")
-            conn.commit()
         from scripts.v2381_mock_integrations import (
             run_live_inventory_collection,
             start_mock_stack,
             stop_mock_stack,
         )
 
-        mock_stack = start_mock_stack()
-        try:
-            live = run_live_inventory_collection(
-                database=str(db_ok),
-                grafana_url=mock_stack["grafana_url"],
-                prometheus_url=mock_stack["prometheus_url"],
-                mikrotik_url=mock_stack["mikrotik_url"],
-            )
-        finally:
-            stop_mock_stack(mock_stack)
+        # Host SQLite needs runner ownership; ACL cannot stay effective at 0600.
+        with _host_data_access(dirs["data_ok"]):
+            with sqlite3.connect(str(db_ok)) as conn:
+                conn.execute("DELETE FROM infra_sync_v221")
+                conn.execute("DELETE FROM infra_inventory_v221")
+                conn.commit()
+            mock_stack = start_mock_stack()
+            try:
+                live = run_live_inventory_collection(
+                    database=str(db_ok),
+                    grafana_url=mock_stack["grafana_url"],
+                    prometheus_url=mock_stack["prometheus_url"],
+                    mikrotik_url=mock_stack["mikrotik_url"],
+                )
+            finally:
+                stop_mock_stack(mock_stack)
         report["checks"]["live_inventory_simulation"] = {
             "detail": live,
             "ok": bool(live.get("ok")),
             "seed_only": False,
+            "host_data_access": True,
         }
         if not report["checks"]["live_inventory_simulation"]["ok"]:
             return _fail("live_inventory_simulation_failed", AGENT_CTR)
 
-        # Re-probe /health/inventory after live sync.
+        # Re-probe /health/inventory after live sync (DB trust restored).
         try:
             inv_probe = _http_probe(
                 {"Cf-Access-Jwt-Assertion": valid_token},
@@ -1248,13 +1271,14 @@ print(json.dumps(out))
             return _fail("health_inventory_grafana_failed", AGENT_CTR)
 
         # FIX-109: canonical E-Stop — missing must never count as success.
-        with sqlite3.connect(str(db_ok)) as conn:
-            row = conn.execute(
-                "SELECT data FROM resolver_settings WHERE id=1 LIMIT 2"
-            ).fetchall()
-            legacy = conn.execute(
-                "SELECT value FROM settings WHERE key='emergency_stop'"
-            ).fetchone()
+        with _host_data_access(dirs["data_ok"]):
+            with sqlite3.connect(str(db_ok)) as conn:
+                row = conn.execute(
+                    "SELECT data FROM resolver_settings WHERE id=1 LIMIT 2"
+                ).fetchall()
+                legacy = conn.execute(
+                    "SELECT value FROM settings WHERE key='emergency_stop'"
+                ).fetchone()
         if len(row) != 1:
             return _fail("resolver_settings_estop_missing_or_ambiguous", AGENT_CTR)
         try:
