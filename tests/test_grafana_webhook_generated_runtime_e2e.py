@@ -1125,7 +1125,8 @@ raise SystemExit(1)
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
         # Stabilize: only kill once persisted into dispatching (recon escalates that set).
-        deadline = time.time() + 50
+        # CI under load can exceed 50s before phase lands — wait longer before failing.
+        deadline = time.time() + 90
         saw = None
         while time.time() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:

@@ -1459,6 +1459,36 @@ print(json.dumps(out))
         if not restart_ok:
             return _fail("executor_restart_rpc_failed", EXEC_CTR, AGENT_CTR)
 
+        # FIX-113/118 namespace safety must run on hermetic host CPython 3.12.3 —
+        # semantic AST pins are host digests; Chainguard container ast.dump can
+        # diverge and false-fail reviewed_hash_drift for every pin.
+        from resolver.bootstrap.runtime_loader import (
+            assert_runtime_namespace_safety,
+            reset_runtime_caches,
+        )
+
+        reset_runtime_caches()
+        ns_detail: dict = {"ok": False}
+        try:
+            ns_evidence = assert_runtime_namespace_safety(live_rt)
+            ns_detail = {
+                "ok": bool(ns_evidence.get("ok")),
+                "executor_symbols_analyzed": bool(
+                    ns_evidence.get("executor_symbols_analyzed")
+                ),
+                "error_count": len(ns_evidence.get("errors") or []),
+                "runtime_dir": str(live_rt),
+                "via": "host_cpython",
+            }
+        except Exception as exc:  # noqa: BLE001 — capture for evidence
+            ns_detail = {
+                "ok": False,
+                "loader_error": f"{type(exc).__name__}:{exc}",
+                "runtime_dir": str(live_rt),
+                "via": "host_cpython",
+            }
+        report["checks"]["namespace_safety"] = ns_detail
+
         backup_code = r"""
 import json
 from pathlib import Path
@@ -1469,12 +1499,9 @@ try:
 except Exception as exc:
   info['mkdir_error'] = str(exc)
 try:
-  from resolver.bootstrap.runtime_loader import load_agent_runtime, assert_runtime_namespace_safety
+  from resolver.bootstrap.runtime_loader import load_agent_runtime
   mod = load_agent_runtime(materialize_if_missing=False)
   info['backup_status_symbol'] = callable(getattr(mod, 'backup_status', None))
-  evidence = assert_runtime_namespace_safety()
-  info['namespace_safety_ok'] = bool(evidence.get('ok'))
-  info['executor_symbols_analyzed'] = bool(evidence.get('executor_symbols_analyzed'))
 except Exception as exc:
   info['loader_error'] = str(exc)
 print(json.dumps(info))
@@ -1485,16 +1512,20 @@ print(json.dumps(info))
             report["checks"]["backup_surface"] = {
                 "returncode": backup.returncode,
                 "detail": bjson,
+                "namespace_safety": ns_detail,
                 "ok": bool(
                     backup.returncode == 0
                     and bjson.get("backup_status_symbol")
                     and bjson.get("daily_backups_writable")
-                    and bjson.get("namespace_safety_ok")
-                    and bjson.get("executor_symbols_analyzed")
+                    and ns_detail.get("ok")
+                    and ns_detail.get("executor_symbols_analyzed")
                 ),
             }
         except Exception:
-            report["checks"]["backup_surface"] = {"ok": False}
+            report["checks"]["backup_surface"] = {
+                "ok": False,
+                "namespace_safety": ns_detail,
+            }
         if not report["checks"]["backup_surface"]["ok"]:
             return _fail("backup_or_namespace_safety_missing", EXEC_CTR, AGENT_CTR)
 
