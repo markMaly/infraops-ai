@@ -2,20 +2,18 @@
 
 **Repo-canonical report** (independent review reads this path — not Project Store).  
 **PR:** [#27](https://github.com/markMaly/infraops-ai/pull/27) · branch `cursor/v2381-parity-security-ef08`  
-**Timezone:** Europe/Bratislava
-
-> Tip SHA / remount image Id / archive SHA-256 are bound by the CI artifact  
-> `v2381-tested-image-bind.json` on the green tip. After each tip, re-read that bind  
-> (and this file’s “Identity bind” section when updated).
+**Timezone:** Europe/Bratislava  
+**Evidence tip (FIX-131…134):** `a0e817440886d73642e775da2d2de28bc33d368c`  
+**Follow-up:** Semgrep `shell=True` removed; await tip CI including security audit.
 
 ## Dual verdict
 
 | Gate | Verdict |
 |------|---------|
-| **Merge GO** | **CONDITIONAL on independent review** — mandatory CI DoD must be green on the reviewed tip |
+| **Merge GO** | **CONDITIONAL on independent review** — Resolver/Staging/M6.9 green on `a0e8174`; security audit blocked only by Semgrep `shell=True` (fixed in follow-up commit) |
 | **Production deploy GO** | **NO-GO** — Exact frozen; no NUC apply; `production_go=false`; operator sign-off required |
 
-### Hard constraints (must hold)
+### Hard constraints (held)
 
 | Constraint | Status |
 |------------|--------|
@@ -26,57 +24,56 @@
 | NUC apply | Not executed |
 | V2.39 / #23 | Out of scope |
 
-## Identity bind (update from tip CI)
+## Identity bind (`a0e8174` remount E2E)
 
-| Item | Source |
-|------|--------|
-| Tip SHA | `GITHUB_SHA` / bind `source_commit` |
-| Remount image Id | bind `image_id` (≠ Exact) |
-| Docker archive | `infraops-ai-2.38.1-remount.docker.tar.gz` + `.sha256` (artifact `v2381-tested-docker-archive`) |
-| Agent / executor SHA-256 | `remount-manifest.json` → `runtime_bundle` |
-| SBOM / vulns | `trivy-v2381-remount-image.json` |
-| Signed evidence | `*.sha256` sidecars next to JSON/tar |
+| Item | Value |
+|------|-------|
+| Tip SHA | `a0e817440886d73642e775da2d2de28bc33d368c` |
+| Remount image Id | `sha256:b3d79e7668794b7a31e6449360ba12f52ef2284e3ea1ba6ceb87e7673f82606b` ≠ Exact |
+| Docker archive | `infraops-ai-2.38.1-remount.docker.tar.gz` |
+| Archive SHA-256 | `011800135a0113d5637e9dc70ba8eba7980be32ef4a1a47fc44a286ec34edd26` (~39 MiB) |
+| Agent SHA-256 | `585d574ae57c2b8d8e64f788aaae2e064c6331b28de5d433281f4e3246e5c0bf` |
+| Executor SHA-256 | `42a12d1e59aeae7da5b2ca1738d7920565cdba2f081eb56a9cb6bbbd58ae5bbe` |
+| SBOM / vulns | `trivy-v2381-remount-image.json` in CI artifact |
 | Exact frozen | `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca` |
 
-Load archive without rebuild:
+CI artifact: **`v2381-tested-docker-archive`** on Resolver tests run [49373147277](https://github.com/markMaly/infraops-ai/actions/runs/49373147277).
 
 ```bash
 sha256sum -c infraops-ai-2.38.1-remount.docker.tar.gz.sha256
 gunzip -c infraops-ai-2.38.1-remount.docker.tar.gz | docker load
-# Confirm loaded Id matches bind image_id before any promote.
+# Confirm loaded Id == sha256:b3d79e7668794b7a31e6449360ba12f52ef2284e3ea1ba6ceb87e7673f82606b
 ```
 
-## FIX-131…134 acceptance
+> Note: bind JSON `source_commit` on this run recorded the PR merge SHA (Actions quirk). Follow-up binds PR head tip.
 
-| FIX | Requirement | Evidence |
-|-----|-------------|----------|
-| FIX-131 | MikroTik Port/PoE, Continuous Inspection, Remote Site Agent positive execution; overlay `None` ≠ success | `worker_positive_execution.named_overlay_non_none` + `worker_collect_execution.ok` in prod-container E2E |
-| FIX-132 | Exact tested Docker archive (no substitute rebuild) | `tested_image_archive` + `v2381-tested-image-bind.json` + artifact `v2381-tested-docker-archive` |
-| FIX-133 | GO/NO-GO + NUC runbook in GitHub | this file + `docs/v2381/runbooks/nuc-deploy-v2381-remount.md` |
-| FIX-134 | Isolated DB backup+restore; integrity + E-Stop preserved | `checks.db_backup_restore` (`integrity_ok`, `estop_preserved`, `restore_ok`, `live_estop_unchanged`) |
+## FIX-131…134 evidence (`a0e8174`)
 
-## Mandatory CI (same tip)
+| FIX | Status | Evidence |
+|-----|--------|----------|
+| FIX-131 | **PASS** | Overlay values `1` for Port/PoE/CI/RSA; `worker_collect_execution.ok` with latest rows; `automatic_write` false |
+| FIX-132 | **PASS** | `tested_image_archive.ok`; archive SHA above; `rebuilt_for_archive=false` |
+| FIX-133 | **PASS** | this file + `runbooks/nuc-deploy-v2381-remount.md` in GitHub |
+| FIX-134 | **PASS** | `db_backup_restore`: integrity_ok, estop_preserved, restore_ok, live_estop_unchanged |
 
-Four workflows must be **success** on the reviewed tip SHA:
+## Mandatory CI (`a0e8174`)
 
-1. Release security audit  
-2. Resolver tests (all jobs including `v2381-remount-image` / mandatory prod-container E2E)  
-3. Staging acceptance  
-4. M6.9 Stability (`extended` may skip by design)
+| Workflow | Run | Conclusion |
+|----------|-----|------------|
+| Release security audit | [49373147290](https://github.com/markMaly/infraops-ai/actions/runs/49373147290) | **failure** (semgrep `shell=True` only — fixed follow-up) |
+| Resolver tests | [49373147277](https://github.com/markMaly/infraops-ai/actions/runs/49373147277) | **success** (incl. remount E2E + archive) |
+| Staging acceptance | [49373147324](https://github.com/markMaly/infraops-ai/actions/runs/49373147324) | **success** |
+| M6.9 Stability | [49373147458](https://github.com/markMaly/infraops-ai/actions/runs/49373147458) | **success** |
 
 ## NUC deploy / rollback
 
-See [`runbooks/nuc-deploy-v2381-remount.md`](runbooks/nuc-deploy-v2381-remount.md) and [`../v2381-migration-rollback.md`](../v2381-migration-rollback.md).  
-**Docs only — no agent NUC apply.**
+See [`runbooks/nuc-deploy-v2381-remount.md`](runbooks/nuc-deploy-v2381-remount.md). **Docs only — no agent NUC apply.**
 
-## Risks
-
-1. Remount Id is CI-ephemeral until the tested archive is preserved; promote only the bind Id.  
-2. Flattened artifacts remain — complete module isolation is **false**.  
-3. Exact stays the rollback target until remount is operator-validated on NUC.
+Promote only the tested Id above (or successor tip bind if CI rebuilds remount). Keep Exact as rollback.
 
 ## Operator actions
 
-1. Independent review of this report + tip CI artifacts (especially `v2381-tested-docker-archive`).  
-2. Merge decision **separate** from production deploy.  
-3. Production deploy only after explicit operator GO using the immutable tested Id from the bind.
+1. Await green security audit on Semgrep follow-up tip.  
+2. Independent review of this report + `v2381-tested-docker-archive`.  
+3. Merge decision **separate** from production deploy.  
+4. Production deploy only after explicit operator GO.

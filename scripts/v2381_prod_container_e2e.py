@@ -2099,17 +2099,33 @@ print(json.dumps(info))
                     return _fail("false_positive_listening_without_http", EXEC_CTR, AGENT_CTR)
 
         # FIX-132: publish exact tested image as downloadable Docker archive (no rebuild).
-        # gzip of `docker save` keeps the immutable tested Id; never retag/rebuild for export.
+        # docker save + gzip (argv only — no shell=True) keeps the immutable tested Id.
         archive_name = "infraops-ai-2.38.1-remount.docker.tar.gz"
         archive_path = evidence_dir / archive_name
+        raw_tar = evidence_dir / "infraops-ai-2.38.1-remount.docker.tar"
+        raw_tar.unlink(missing_ok=True)
+        archive_path.unlink(missing_ok=True)
         save = subprocess.run(
-            f"docker save {shlex.quote(image_id)} | gzip -1 > {shlex.quote(str(archive_path))}",
-            shell=True,
+            ["docker", "save", "-o", str(raw_tar), image_id],
             capture_output=True,
             text=True,
             timeout=900,
         )
-        archive_ok = save.returncode == 0 and archive_path.is_file() and archive_path.stat().st_size > 0
+        gzip_ok = False
+        if save.returncode == 0 and raw_tar.is_file() and raw_tar.stat().st_size > 0:
+            gz = subprocess.run(
+                ["gzip", "-1", "-f", str(raw_tar)],
+                capture_output=True,
+                text=True,
+                timeout=900,
+            )
+            # gzip -f renames *.tar → *.tar.gz in place.
+            gzip_ok = gz.returncode == 0 and archive_path.is_file()
+            if not gzip_ok and raw_tar.is_file():
+                raw_tar.unlink(missing_ok=True)
+        else:
+            raw_tar.unlink(missing_ok=True)
+        archive_ok = bool(gzip_ok and archive_path.is_file() and archive_path.stat().st_size > 0)
         archive_sha = _sha256_file(archive_path) if archive_ok else None
         if archive_ok:
             (evidence_dir / f"{archive_name}.sha256").write_text(
@@ -2127,14 +2143,26 @@ print(json.dumps(info))
                 executor_sha = bundle.get("executor_sha256")
             except Exception:
                 pass
-        source_commit = (
-            (os.environ.get("GITHUB_SHA") or "").strip()
-            or subprocess.run(
+        # pull_request workflows set GITHUB_SHA to the ephemeral merge commit —
+        # bind the PR head tip when present so independent review can verify the branch SHA.
+        source_commit = ""
+        event_path = os.environ.get("GITHUB_EVENT_PATH")
+        if event_path and Path(event_path).is_file():
+            try:
+                event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+                head = ((event.get("pull_request") or {}).get("head") or {}).get("sha")
+                if isinstance(head, str) and len(head) == 40:
+                    source_commit = head
+            except Exception:
+                source_commit = ""
+        if not source_commit:
+            source_commit = (os.environ.get("GITHUB_SHA") or "").strip()
+        if not source_commit:
+            source_commit = subprocess.run(
                 ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                 capture_output=True,
                 text=True,
             ).stdout.strip()
-        )
         trivy_path = evidence_dir / "trivy-v2381-remount-image.json"
         bind = {
             "kind": "v2381_tested_image_bind",

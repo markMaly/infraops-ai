@@ -22,8 +22,9 @@
 2. `INFRAOPS_ALLOW_PHYSICAL_WRITES=0`, `INFRAOPS_OPERATING_MODE=shadow`.
 3. Record live Exact Id: must still be `sha256:f98a2ed9…` until promote.
 4. Download tip CI artifact `v2381-tested-docker-archive` and verify bind:
-   - `v2381-tested-image-bind.json` → `image_id`, `source_commit`, `agent_sha256`, `executor_sha256`
+   - `v2381-tested-image-bind.json` → `image_id`, `source_commit` (PR head tip), `agent_sha256`, `executor_sha256`
    - `sha256sum -c infraops-ai-2.38.1-remount.docker.tar.gz.sha256`
+   - Accepted `a0e8174` evidence Id: `sha256:b3d79e7668794b7a31e6449360ba12f52ef2284e3ea1ba6ceb87e7673f82606b` (archive SHA-256 `011800135a0113d5…`); re-verify against successor tip bind if CI rebuilt.
 5. Backup `history.db` (online SQLite), executor ledger, CF/Grafana/Prometheus/Loki configs, compose/unit files. Validate backup integrity and that E-Stop remains `true` / `1` in the snapshot.
 
 ## Deploy exact tested immutable image (no rebuild on NUC)
