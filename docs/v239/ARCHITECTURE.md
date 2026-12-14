@@ -48,7 +48,7 @@ The generated agent is a **process**: HTTP listen + workers. Flatten / seed `app
 
 V2.39 M1 already treats this as a contract: `resolver/runtime_slices/*` must not `import resolver.runtime` (flatten globals). Future extracts must stay **import-safe** — listen only from a dedicated agent entry, never from a CLI or systemd `ExecStart` that imports the agent.
 
-**BUG-V238-PROD-001** / **V2.38.1** parity/security remount remediation continues on a PR from `main` `7c6128d`. **Not this PR.** No cherry-pick into or from that lane. No V2.39 features on V2.38.1. **A-V239-07** on this tree is the **design note only**.
+**BUG-V238-PROD-001** / **V2.38.1** final acceptance continues on **PR #27 only** (from `main` `7c6128d`). **Not this PR.** No cherry-pick into or from that lane. No V2.39 features on V2.38.1. **A-V239-07** on this tree is the **design note only**.
 
 ---
 
