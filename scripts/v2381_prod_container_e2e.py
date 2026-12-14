@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -265,6 +266,11 @@ def _grant_runner_acl(path: Path) -> dict:
     Docker agent UID 10001 owns data after finalize; without ACL, runner
     ``Path.exists()`` / ``sqlite3.connect`` raise PermissionError (seen after
     missing-CF probes started succeeding past early returns).
+
+    After setfacl, restore unix mode bits to 0750/0600. Named-user ACL keeps
+    harness access, but POSIX ACL otherwise maps the mask into group bits
+    (e.g. 0770), which fails ``trusted_agent_database`` (``st_mode & 0o077``)
+    and surfaces as ``operator_config_database_untrusted`` in workers.
     """
     uid = os.getuid()
     detail: dict = {"path": str(path), "uid": uid, "ok": False, "method": None}
@@ -284,17 +290,41 @@ def _grant_runner_acl(path: Path) -> dict:
         text=True,
     )
     if acl.returncode == 0:
-        detail["ok"] = True
-        detail["method"] = "setfacl"
+        # Restore NUC-like modes so agent trust checks still pass.
+        restore = subprocess.run(
+            [
+                "sudo",
+                "bash",
+                "-lc",
+                "find "
+                + shlex.quote(str(path))
+                + " \\( -type d -exec chmod 0750 {} + \\) -o "
+                + "\\( -type f -exec chmod 0600 {} + \\)",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        detail["ok"] = restore.returncode == 0
+        detail["method"] = "setfacl+mode_restore"
+        if restore.returncode != 0:
+            detail["restore_stderr"] = (restore.stderr or "")[-200:]
         return detail
-    # Fallback when ACL tools are absent — still keep owner agent UID.
+    # Fallback when ACL tools are absent — owner-only modes (no o+rwx).
     fb = subprocess.run(
-        ["sudo", "chmod", "-R", "u+rwX,g+rX,o+rX", str(path)],
+        [
+            "sudo",
+            "bash",
+            "-lc",
+            "find "
+            + shlex.quote(str(path))
+            + " \\( -type d -exec chmod 0750 {} + \\) -o "
+            + "\\( -type f -exec chmod 0600 {} + \\)",
+        ],
         capture_output=True,
         text=True,
     )
     detail["ok"] = fb.returncode == 0
-    detail["method"] = "chmod_fallback"
+    detail["method"] = "chmod_owner_only_fallback"
     detail["acl_stderr"] = (acl.stderr or "")[-200:]
     detail["chmod_stderr"] = (fb.stderr or "")[-200:]
     return detail
@@ -896,6 +926,25 @@ print(json.dumps(out))
             return _fail("agent_main_not_listening", AGENT_CTR)
         report["real_agent_main"] = True
         report["real_http_server"] = True
+
+        # Operator Config SQLite trust: allow workers to tick once, then refuse
+        # residual operator_config_database_untrusted (V2.38 regression gate).
+        time.sleep(2.5)
+        logs2 = subprocess.run(
+            ["docker", "logs", AGENT_CTR],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        combined_logs = (logs2.stdout or "") + (logs2.stderr or "")
+        overlay_hits = combined_logs.count("operator_config_database_untrusted")
+        report["checks"]["operator_config_overlay_trust"] = {
+            "untrusted_hits": overlay_hits,
+            "ok": overlay_hits == 0,
+        }
+        (evidence_dir / "prod-container-agent.log").write_text(combined_logs, encoding="utf-8")
+        if overlay_hits:
+            return _fail("operator_config_database_untrusted_residual", AGENT_CTR)
 
         sec_inspect = subprocess.run(
             [
