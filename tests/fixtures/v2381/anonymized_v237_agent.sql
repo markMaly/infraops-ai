@@ -54,6 +54,17 @@ CREATE TABLE IF NOT EXISTS operator_config (
   updated REAL NOT NULL,
   source TEXT NOT NULL
 );
+-- FIX-131: seeded overlay values (None ≠ success). physical_acceptance=false keeps writes off.
+INSERT OR REPLACE INTO operator_config(key,value,updated,source) VALUES
+  ('INFRAOPS_JIRA_ENABLED','1',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED','1',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_MIKROTIK_POE_ENABLED','1',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_CONTINUOUS_INSPECTION_ENABLED','1',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_REMOTE_SITE_AGENT_ENABLED','1',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT','[{"instance":"sw1-ether8","device":"sw1","interface":"ether8","expected_enabled":true,"role":"access","physical_acceptance":false}]',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_MIKROTIK_POE_ENROLLMENT','[{"switch":"sw1","port":"ether8","endpoint":"ap-fixture","max_attempts":2,"cooldown_seconds":120,"physical_acceptance":false}]',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT','[{"target":"ap-fixture","site":"bernolakovo","checks":["wireless_availability"],"criticality":"normal","interval_seconds":60,"max_poll_per_hour":60}]',strftime('%s','now'),'fixture'),
+  ('INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT','[{"agent_id":"malachov-fixture","site_id":"malachov","write_authority_enrolled":false}]',strftime('%s','now'),'fixture');
 
 CREATE TABLE IF NOT EXISTS recovery_execution_claims (
   id INTEGER PRIMARY KEY,

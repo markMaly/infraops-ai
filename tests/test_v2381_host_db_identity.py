@@ -25,8 +25,7 @@ def _sudo_ok() -> bool:
     return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
 
 
-@unittest.skipUnless(_sudo_ok(), "sudo required for UID 10001 ownership probes")
-class V2381HostDbIdentity(unittest.TestCase):
+class V2381FixtureSeeds(unittest.TestCase):
     def test_fixture_heartbeat_accepts_four_value_insert(self):
         with tempfile.TemporaryDirectory(prefix="v2381-hb-") as tmp:
             db = Path(tmp) / "history.db"
@@ -45,6 +44,36 @@ class V2381HostDbIdentity(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(row, ("jira", "ok", 0))
 
+    def test_fixture_operator_config_seeds_are_non_none(self):
+        """FIX-131: overlay seeds must be present — None is not success."""
+        required = (
+            "INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED",
+            "INFRAOPS_MIKROTIK_POE_ENABLED",
+            "INFRAOPS_CONTINUOUS_INSPECTION_ENABLED",
+            "INFRAOPS_REMOTE_SITE_AGENT_ENABLED",
+            "INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT",
+            "INFRAOPS_MIKROTIK_POE_ENROLLMENT",
+            "INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT",
+            "INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT",
+        )
+        with tempfile.TemporaryDirectory(prefix="v2381-oc-") as tmp:
+            db = Path(tmp) / "history.db"
+            with sqlite3.connect(str(db)) as conn:
+                conn.executescript(FIXTURE.read_text(encoding="utf-8"))
+                rows = {
+                    r[0]: r[1]
+                    for r in conn.execute("SELECT key,value FROM operator_config")
+                }
+            for key in required:
+                self.assertIn(key, rows)
+                self.assertIsNotNone(rows[key])
+                self.assertNotEqual(rows[key], "")
+            self.assertEqual(rows["INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED"], "1")
+            self.assertIn("physical_acceptance", rows["INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT"])
+
+
+@unittest.skipUnless(_sudo_ok(), "sudo required for UID 10001 ownership probes")
+class V2381HostDbIdentity(unittest.TestCase):
     def test_agent_uid_sqlite_and_trust_after_acl_mode_restore(self):
         import sys
 

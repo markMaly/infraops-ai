@@ -535,6 +535,7 @@ jobs:
           test -s docs/v2381/evidence/v2381-prod-container-e2e-evidence.json
           python3 - <<'PY'
           import json
+          from pathlib import Path
           r=json.load(open('docs/v2381/evidence/v2381-prod-container-e2e-evidence.json'))
           assert r.get('skipped') is False, r
           assert r.get('import_safe_only') is False, r
@@ -556,6 +557,19 @@ jobs:
           assert 'agent_main' in ' '.join(launch.get('argv') or []), launch
           assert r['checks'].get('http_probes_invalid_jwt'), r['checks']
           assert r['checks'].get('missing_cf_config',{}).get('ok') is True, r['checks']
+          wp=r['checks']['worker_positive_execution']
+          assert wp.get('ok') is True, wp
+          assert wp.get('named_overlay_non_none') is True, wp
+          assert (wp.get('worker_collect_execution') or {}).get('ok') is True, wp
+          for label in ('mikrotik_port','mikrotik_poe','continuous_inspection','remote_site_agent'):
+            cfg=(wp.get('named_worker_config') or {}).get(label) or {}
+            assert cfg.get('positive') is True and cfg.get('value_is_none') is False, (label, cfg)
+          br=r['checks']['db_backup_restore']
+          assert br.get('ok') is True and br.get('estop_preserved') is True and br.get('restore_ok') is True, br
+          arch=r['checks']['tested_image_archive']
+          assert arch.get('ok') is True and arch.get('rebuilt_for_archive') is False, arch
+          assert Path('docs/v2381/evidence/v2381-tested-image-bind.json').is_file()
+          assert Path('docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz').is_file()
           print('v2381_prod_container_e2e_ok', r.get('image_id','')[:19])
           PY
       - name: Package-native process E2E + FIX-101 parity/security
@@ -591,6 +605,8 @@ jobs:
           assert r['checks']['live_inventory_simulation']['seed_only'] is False
           assert r['checks']['health_inventory_grafana']['live_collection'] is True
           assert r.get('immutable_image_evidence',{}).get('ok') is True
+          assert r['checks']['db_backup_restore']['ok'] is True
+          assert r['checks']['tested_image_archive']['ok'] is True
           print('v2381_fix115_117_evidence_ok')
           PY
       - if: always()
@@ -600,6 +616,21 @@ jobs:
           path: docs/v2381/evidence
           if-no-files-found: error
           retention-days: 30
+      - if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: v2381-tested-docker-archive
+          path: |
+            docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz
+            docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz.sha256
+            docs/v2381/evidence/v2381-tested-image-bind.json
+            docs/v2381/evidence/v2381-tested-image-bind.sha256
+            docs/v2381/evidence/trivy-v2381-remount-image.json
+            docs/v2381/evidence/remount-manifest.json
+            docs/v2381/evidence/v2381-prod-container-e2e-evidence.json
+            docs/v2381/evidence/v2381-prod-container-e2e-evidence.sha256
+          if-no-files-found: error
+          retention-days: 90
 
   v2381-remount-playwright:
     # FIX-116: authenticated JARVIS browser E2E against remount agent_main.

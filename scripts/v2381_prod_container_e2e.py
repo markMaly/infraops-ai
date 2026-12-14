@@ -86,6 +86,14 @@ def _docker_ok() -> bool:
     ) == 0
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _chown(path: Path, uid: int, gid: int) -> None:
     try:
         os.chown(path, uid, gid)
@@ -1086,59 +1094,191 @@ print(json.dumps(out))
         if overlay_hits:
             return _fail("operator_config_database_untrusted_residual", AGENT_CTR)
 
-        # FIX-128: positive worker execution — not log-absence alone.
+        # FIX-128/131: positive worker execution — not log-absence / None overlay alone.
         # Allow another heartbeat cycle after overlay trust is proven.
         time.sleep(4.0)
         worker_probe = _exec_py(
             AGENT_CTR,
-            "\n".join(
-                [
-                    "import json,os,sqlite3,time",
-                    "from pathlib import Path",
-                    "db=os.environ.get('INFRAOPS_AGENT_DATABASE','/data/history.db')",
-                    "out={'db':db}",
-                    # Operator Config overlay read must succeed (trusted DB).
-                    "try:",
-                    " from resolver.operator_config import operator_config_overlay_get, operator_config_snapshot",
-                    " snap=operator_config_snapshot(db)",
-                    " out['operator_config']={'ok':isinstance(snap,dict),'keys':sorted(list(snap.keys())[:12]) if isinstance(snap,dict) else []}",
-                    " # Force a successful overlay connect path even when empty.",
-                    " _=operator_config_overlay_get('INFRAOPS_JIRA_ENABLED', database=db)",
-                    " out['operator_config']['overlay_get_ok']=True",
-                    "except Exception as exc:",
-                    " out['operator_config']={'ok':False,'error':type(exc).__name__+':'+str(exc)[:200]}",
-                    # Heartbeats: incident/jira/ingestion must reach ok (not stuck error).
-                    "try:",
-                    " with sqlite3.connect(db,timeout=5) as c:",
-                    "  rows={r[0]:{'status':r[1],'updated':r[2],'errors':r[3]} for r in c.execute(",
-                    "   'SELECT worker,status,updated,errors FROM resolver_heartbeat')}",
-                    " out['heartbeats']=rows",
-                    " need=('incident','ingestion','jira')",
-                    " out['heartbeats_ok']=all(rows.get(w,{}).get('status')=='ok' for w in need)",
-                    "except Exception as exc:",
-                    " out['heartbeats']={}; out['heartbeats_ok']=False; out['heartbeats_error']=type(exc).__name__+':'+str(exc)[:160]",
-                    # Positive MikroTik / Continuous Inspection evidence: invoke overlay+enrollment
-                    # symbols (trusted) rather than relying on metrics JWT.
-                    "named={}",
-                    "for label, key in (",
-                    " ('mikrotik_port','INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED'),",
-                    " ('mikrotik_poe','INFRAOPS_MIKROTIK_POE_ENABLED'),",
-                    " ('continuous_inspection','INFRAOPS_CONTINUOUS_INSPECTION_ENABLED'),",
-                    " ('remote_site_agent','INFRAOPS_REMOTE_SITE_AGENT_ENABLED'),",
-                    " ('jira','INFRAOPS_JIRA_ENABLED'),",
-                    "):",
-                    " try:",
-                    "  val=operator_config_overlay_get(key, database=db)",
-                    "  named[label]={'overlay_get_ok':True,'value_is_none':val is None}",
-                    " except Exception as exc:",
-                    "  named[label]={'overlay_get_ok':False,'error':type(exc).__name__+':'+str(exc)[:120]}",
-                    "out['named_worker_config']=named",
-                    "out['named_workers_ok']=all(v.get('overlay_get_ok') for v in named.values())",
-                    "out['ok']=bool(out.get('operator_config',{}).get('ok')) and bool(out.get('heartbeats_ok')) and bool(out['named_workers_ok'])",
-                    "print(json.dumps(out))",
-                ]
-            ),
-            timeout=60,
+            r"""
+import json, os, sqlite3, time
+db = os.environ.get('INFRAOPS_AGENT_DATABASE', '/data/history.db')
+out = {'db': db, 'fix': 'FIX-131'}
+now = time.time()
+try:
+    from resolver.operator_config import (
+        operator_config_overlay_get,
+        operator_config_snapshot,
+        operator_config_effective_json,
+    )
+    snap = operator_config_snapshot(db)
+    out['operator_config'] = {
+        'ok': isinstance(snap, dict),
+        'keys': sorted(list(snap.keys())[:24]) if isinstance(snap, dict) else [],
+    }
+    jira = operator_config_overlay_get('INFRAOPS_JIRA_ENABLED', database=db)
+    out['operator_config']['overlay_get_ok'] = jira is not None
+    out['operator_config']['jira_value'] = jira
+except Exception as exc:
+    out['operator_config'] = {'ok': False, 'error': type(exc).__name__ + ':' + str(exc)[:200]}
+
+try:
+    with sqlite3.connect(db, timeout=5) as c:
+        rows = {
+            r[0]: {'status': r[1], 'updated': r[2], 'errors': r[3]}
+            for r in c.execute('SELECT worker,status,updated,errors FROM resolver_heartbeat')
+        }
+    out['heartbeats'] = rows
+    need = ('incident', 'ingestion', 'jira')
+    out['heartbeats_ok'] = all(rows.get(w, {}).get('status') == 'ok' for w in need)
+except Exception as exc:
+    out['heartbeats'] = {}
+    out['heartbeats_ok'] = False
+    out['heartbeats_error'] = type(exc).__name__ + ':' + str(exc)[:160]
+
+# Overlay non-None gates (config read returning None ≠ success).
+named = {}
+flag_keys = (
+    ('mikrotik_port', 'INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED'),
+    ('mikrotik_poe', 'INFRAOPS_MIKROTIK_POE_ENABLED'),
+    ('continuous_inspection', 'INFRAOPS_CONTINUOUS_INSPECTION_ENABLED'),
+    ('remote_site_agent', 'INFRAOPS_REMOTE_SITE_AGENT_ENABLED'),
+    ('jira', 'INFRAOPS_JIRA_ENABLED'),
+)
+for label, key in flag_keys:
+    try:
+        val = operator_config_overlay_get(key, database=db)
+        named[label] = {
+            'overlay_get_ok': True,
+            'value_is_none': val is None,
+            'value': val,
+            'positive': val is not None,
+        }
+    except Exception as exc:
+        named[label] = {
+            'overlay_get_ok': False,
+            'value_is_none': True,
+            'positive': False,
+            'error': type(exc).__name__ + ':' + str(exc)[:120],
+        }
+out['named_worker_config'] = named
+out['named_overlay_non_none'] = all(v.get('positive') for v in named.values())
+
+# Positive collect execution into durable latest tables (shadow; physical_acceptance=false).
+exec_detail = {}
+try:
+    from resolver.mikrotik_port_recovery import (
+        mikrotik_port_recovery_collect,
+        mikrotik_port_recovery_snapshot,
+    )
+    from resolver.mikrotik_poe_recovery import mikrotik_poe_collect, mikrotik_poe_snapshot
+    from resolver.continuous_inspection import (
+        continuous_inspection_collect,
+        continuous_inspection_snapshot,
+    )
+    from resolver.remote_site_agent import remote_site_agent_collect, remote_site_agent_snapshot
+
+    port_enr = operator_config_effective_json(
+        'INFRAOPS_MIKROTIK_PORT_RECOVERY_ENROLLMENT', default='[]', database=db
+    )
+    poe_enr = operator_config_effective_json(
+        'INFRAOPS_MIKROTIK_POE_ENROLLMENT', default='[]', database=db
+    )
+    ci_enr = operator_config_effective_json(
+        'INFRAOPS_CONTINUOUS_INSPECTION_ENROLLMENT', default='[]', database=db
+    )
+    rsa_enr = operator_config_effective_json(
+        'INFRAOPS_REMOTE_SITE_AGENT_ENROLLMENT', default='[]', database=db
+    )
+    mikrotik_port_recovery_collect(
+        db,
+        port_enr,
+        [{
+            'device': 'sw1', 'interface': 'ether8', 'link_down': True,
+            'link_down_sustained': True, 'observed': now, 'independent_path': False,
+        }],
+        now=now,
+    )
+    mikrotik_poe_collect(
+        db,
+        poe_enr,
+        [{
+            'switch': 'sw1', 'port': 'ether8', 'endpoint': 'ap-fixture',
+            'endpoint_mapped': True, 'endpoint_unreachable': True,
+            'independent_app_ok': False, 'observed': now,
+        }],
+        now=now,
+    )
+    continuous_inspection_collect(
+        db,
+        ci_enr,
+        {
+            'bernolakovo:ap-fixture': {
+                'wireless_availability': {
+                    'status': 'healthy', 'evidence': True, 'observed': now,
+                }
+            }
+        },
+        now=now,
+    )
+    remote_site_agent_collect(
+        db,
+        rsa_enr,
+        {'malachov-fixture': [{'kind': 'health', 'payload': {'ok': True}, 'observed': now}]},
+        {'malachov-fixture': True},
+        now=now,
+    )
+    port_snap = mikrotik_port_recovery_snapshot(db, now=now)
+    poe_snap = mikrotik_poe_snapshot(db, now=now)
+    ci_snap = continuous_inspection_snapshot(db, now=now)
+    rsa_snap = remote_site_agent_snapshot(db, now=now)
+    port_ok = bool(port_snap.get('ports')) and all(
+        p.get('automatic_write') is not True for p in port_snap['ports']
+    )
+    poe_ok = bool(poe_snap.get('ports')) and all(
+        p.get('automatic_write') is not True for p in poe_snap['ports']
+    )
+    ci_ok = bool(ci_snap.get('targets')) and all(
+        t.get('authority') == 'none' for t in ci_snap['targets']
+    )
+    rsa_ok = bool(rsa_snap.get('agents')) and rsa_snap.get('automatic_write_replay') is False
+    exec_detail = {
+        'mikrotik_port': {
+            'ok': port_ok,
+            'ports': len(port_snap.get('ports') or []),
+            'detections': (port_snap.get('ports') or [{}])[0].get('detections'),
+        },
+        'mikrotik_poe': {
+            'ok': poe_ok,
+            'ports': len(poe_snap.get('ports') or []),
+            'detections': (poe_snap.get('ports') or [{}])[0].get('detections'),
+        },
+        'continuous_inspection': {
+            'ok': ci_ok,
+            'targets': len(ci_snap.get('targets') or []),
+        },
+        'remote_site_agent': {
+            'ok': rsa_ok,
+            'agents': len(rsa_snap.get('agents') or []),
+        },
+        'physical_writes': False,
+    }
+    exec_detail['ok'] = all(
+        exec_detail[k]['ok']
+        for k in ('mikrotik_port', 'mikrotik_poe', 'continuous_inspection', 'remote_site_agent')
+    )
+except Exception as exc:
+    exec_detail = {'ok': False, 'error': type(exc).__name__ + ':' + str(exc)[:240]}
+out['worker_collect_execution'] = exec_detail
+out['named_workers_ok'] = bool(out.get('named_overlay_non_none')) and bool(exec_detail.get('ok'))
+out['ok'] = (
+    bool(out.get('operator_config', {}).get('ok'))
+    and bool(out.get('operator_config', {}).get('overlay_get_ok'))
+    and bool(out.get('heartbeats_ok'))
+    and bool(out['named_workers_ok'])
+)
+print(json.dumps(out))
+""",
+            timeout=90,
         )
         worker_detail: dict = {"ok": False}
         if worker_probe.returncode == 0 and (worker_probe.stdout or "").strip():
@@ -1810,24 +1950,101 @@ print(json.dumps(out))
             }
         report["checks"]["namespace_safety"] = ns_detail
 
+        # FIX-134: isolated online backup + restore with integrity + E-Stop preserved.
+        # Symbol/dir presence alone is not acceptance.
         backup_code = r"""
-import json
+import importlib.util, json, os, sqlite3, time
 from pathlib import Path
-info = {'daily_backups_writable': False, 'backup_status_symbol': False}
+
+info = {
+  'daily_backups_writable': False,
+  'backup_status_symbol': False,
+  'integrity_ok': False,
+  'estop_preserved': False,
+  'restore_ok': False,
+  'live_estop_unchanged': False,
+}
+db = Path(os.environ.get('INFRAOPS_AGENT_DATABASE', '/data/history.db'))
+backup_dir = Path('/data/daily-backups')
 try:
-  Path('/data/daily-backups').mkdir(mode=0o700, exist_ok=True)
-  info['daily_backups_writable'] = Path('/data/daily-backups').is_dir()
+  backup_dir.mkdir(mode=0o700, exist_ok=True)
+  os.chmod(backup_dir, 0o700)
+  info['daily_backups_writable'] = backup_dir.is_dir() and (backup_dir.stat().st_mode & 0o077) == 0
 except Exception as exc:
   info['mkdir_error'] = str(exc)
+
 try:
   from resolver.bootstrap.runtime_loader import load_agent_runtime
   mod = load_agent_runtime(materialize_if_missing=False)
   info['backup_status_symbol'] = callable(getattr(mod, 'backup_status', None))
 except Exception as exc:
   info['loader_error'] = str(exc)
+
+def _read_estop(path):
+  with sqlite3.connect(str(path), timeout=5) as c:
+    row = c.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()
+    legacy = c.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()
+  data = json.loads(row[0]) if row else {}
+  return {
+    'resolver_settings_emergency_stop': data.get('emergency_stop'),
+    'settings_emergency_stop': legacy[0] if legacy else None,
+  }
+
+try:
+  live_before = _read_estop(db)
+  info['live_before'] = live_before
+  spec = importlib.util.spec_from_file_location('sqlite_backup', '/app/scripts/sqlite_backup.py')
+  sb = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(sb)
+  stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+  backup_path = backup_dir / f'history-{stamp}.sqlite'
+  restore_path = backup_dir / f'restore-isolated-{stamp}.sqlite'
+  digest = sb.online_backup(db, backup_path, timeout=60)
+  info['backup_sha256'] = digest
+  info['backup_path'] = str(backup_path)
+  with sqlite3.connect(str(backup_path), timeout=5) as c:
+    integrity = c.execute('PRAGMA integrity_check').fetchone()
+  info['integrity'] = integrity[0] if integrity else None
+  info['integrity_ok'] = info['integrity'] == 'ok'
+  backed = _read_estop(backup_path)
+  info['backup_estop'] = backed
+  info['estop_preserved'] = (
+    backed.get('resolver_settings_emergency_stop') is True
+    and backed.get('settings_emergency_stop') == '1'
+  )
+  staged = sb.stage_recovery(backup_path, restore_path, digest, timeout=60)
+  info['restore_sha256'] = staged
+  restored = _read_estop(restore_path)
+  info['restore_estop'] = restored
+  with sqlite3.connect(str(restore_path), timeout=5) as c:
+    r_integrity = c.execute('PRAGMA integrity_check').fetchone()
+  info['restore_integrity'] = r_integrity[0] if r_integrity else None
+  info['restore_ok'] = (
+    staged == digest
+    and info['restore_integrity'] == 'ok'
+    and restored.get('resolver_settings_emergency_stop') is True
+    and restored.get('settings_emergency_stop') == '1'
+  )
+  live_after = _read_estop(db)
+  info['live_after'] = live_after
+  info['live_estop_unchanged'] = (
+    live_after == live_before
+    and live_after.get('resolver_settings_emergency_stop') is True
+  )
+  info['ok'] = bool(
+    info['daily_backups_writable']
+    and info['backup_status_symbol']
+    and info['integrity_ok']
+    and info['estop_preserved']
+    and info['restore_ok']
+    and info['live_estop_unchanged']
+  )
+except Exception as exc:
+  info['ok'] = False
+  info['error'] = type(exc).__name__ + ':' + str(exc)[:300]
 print(json.dumps(info))
 """
-        backup = _exec_py(AGENT_CTR, backup_code, timeout=90)
+        backup = _exec_py(AGENT_CTR, backup_code, timeout=120)
         try:
             bjson = json.loads(backup.stdout or "{}")
             report["checks"]["backup_surface"] = {
@@ -1836,19 +2053,29 @@ print(json.dumps(info))
                 "namespace_safety": ns_detail,
                 "ok": bool(
                     backup.returncode == 0
-                    and bjson.get("backup_status_symbol")
-                    and bjson.get("daily_backups_writable")
+                    and bjson.get("ok")
                     and ns_detail.get("ok")
                     and ns_detail.get("executor_symbols_analyzed")
                 ),
+            }
+            report["checks"]["db_backup_restore"] = {
+                "ok": bool(bjson.get("ok")),
+                "integrity_ok": bool(bjson.get("integrity_ok")),
+                "estop_preserved": bool(bjson.get("estop_preserved")),
+                "restore_ok": bool(bjson.get("restore_ok")),
+                "live_estop_unchanged": bool(bjson.get("live_estop_unchanged")),
+                "backup_sha256": bjson.get("backup_sha256"),
             }
         except Exception:
             report["checks"]["backup_surface"] = {
                 "ok": False,
                 "namespace_safety": ns_detail,
             }
+            report["checks"]["db_backup_restore"] = {"ok": False}
         if not report["checks"]["backup_surface"]["ok"]:
             return _fail("backup_or_namespace_safety_missing", EXEC_CTR, AGENT_CTR)
+        if not report["checks"]["db_backup_restore"]["ok"]:
+            return _fail("db_backup_restore_validation_failed", EXEC_CTR, AGENT_CTR)
 
         report["checks"]["production_security_profile"] = {
             "physical_writes": False,
@@ -1870,6 +2097,93 @@ print(json.dumps(info))
                 # Alive/empty responses are not acceptance — require prior hard gates.
                 if name in ("agent_listening",) and not report["real_http_server"]:
                     return _fail("false_positive_listening_without_http", EXEC_CTR, AGENT_CTR)
+
+        # FIX-132: publish exact tested image as downloadable Docker archive (no rebuild).
+        # gzip of `docker save` keeps the immutable tested Id; never retag/rebuild for export.
+        archive_name = "infraops-ai-2.38.1-remount.docker.tar.gz"
+        archive_path = evidence_dir / archive_name
+        save = subprocess.run(
+            f"docker save {shlex.quote(image_id)} | gzip -1 > {shlex.quote(str(archive_path))}",
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        archive_ok = save.returncode == 0 and archive_path.is_file() and archive_path.stat().st_size > 0
+        archive_sha = _sha256_file(archive_path) if archive_ok else None
+        if archive_ok:
+            (evidence_dir / f"{archive_name}.sha256").write_text(
+                f"{archive_sha}  {archive_name}\n", encoding="utf-8"
+            )
+        # Prefer remount-manifest agent/executor hashes when present (same CI evidence dir).
+        agent_sha = None
+        executor_sha = None
+        manifest_path = evidence_dir / "remount-manifest.json"
+        if manifest_path.is_file():
+            try:
+                man = json.loads(manifest_path.read_text(encoding="utf-8"))
+                bundle = man.get("runtime_bundle") or {}
+                agent_sha = bundle.get("agent_sha256")
+                executor_sha = bundle.get("executor_sha256")
+            except Exception:
+                pass
+        source_commit = (
+            (os.environ.get("GITHUB_SHA") or "").strip()
+            or subprocess.run(
+                ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        )
+        trivy_path = evidence_dir / "trivy-v2381-remount-image.json"
+        bind = {
+            "kind": "v2381_tested_image_bind",
+            "fix": "FIX-132",
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "source_commit": source_commit,
+            "image_tag": args.image_tag,
+            "image_id": image_id,
+            "exact_image_frozen": EXACT_FROZEN,
+            "overwrites_f98a2ed9": False,
+            "rebuilt_for_archive": False,
+            "archive": {
+                "format": "docker-archive-gzip",
+                "load_hint": "gunzip -c FILE | docker load",
+                "filename": archive_name,
+                "sha256": archive_sha,
+                "bytes": archive_path.stat().st_size if archive_ok else 0,
+                "ok": archive_ok,
+            },
+            "agent_sha256": agent_sha,
+            "executor_sha256": executor_sha,
+            "sbom_trivy": {
+                "path": trivy_path.name if trivy_path.is_file() else None,
+                "sha256": _sha256_file(trivy_path) if trivy_path.is_file() else None,
+            },
+            "prod_container_e2e": "v2381-prod-container-e2e-evidence.json",
+            "production_go": False,
+            "operator_signoff_required": True,
+        }
+        bind_path = evidence_dir / "v2381-tested-image-bind.json"
+        bind_payload = json.dumps(bind, indent=2) + "\n"
+        bind_path.write_text(bind_payload, encoding="utf-8")
+        (evidence_dir / "v2381-tested-image-bind.sha256").write_text(
+            f"{hashlib.sha256(bind_payload.encode()).hexdigest()}  {bind_path.name}\n",
+            encoding="utf-8",
+        )
+        report["checks"]["tested_image_archive"] = {
+            "ok": archive_ok and bool(archive_sha) and image_id != EXACT_FROZEN,
+            "image_id": image_id,
+            "archive_sha256": archive_sha,
+            "rebuilt_for_archive": False,
+            "bind": bind_path.name,
+        }
+        if not report["checks"]["tested_image_archive"]["ok"]:
+            return _fail(
+                "tested_image_archive_failed:" + ((save.stderr or "")[-200:]),
+                EXEC_CTR,
+                AGENT_CTR,
+            )
 
         _rm_ctr(EXEC_CTR)
         _rm_ctr(AGENT_CTR)
