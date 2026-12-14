@@ -330,25 +330,141 @@ def _grant_runner_acl(path: Path) -> dict:
     return detail
 
 
+def _run_as_agent_uid(
+    py_source: str,
+    *,
+    env: dict | None = None,
+    timeout: int = 180,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess:
+    """Run Python as UID/GID 10001 via root setuid (correct DB identity).
+
+    Does not chown the agent database away from 10001, so
+    ``trusted_agent_database`` and WAL/SHM ownership stay valid for the
+    running container. No passwd entry is required.
+    """
+    preamble = (
+        "import os\n"
+        f"os.setgid({AGENT_GID})\n"
+        f"os.setuid({AGENT_UID})\n"
+        "os.umask(0o077)\n"
+    )
+    full_env = os.environ.copy()
+    if env:
+        full_env.update({str(k): str(v) for k, v in env.items()})
+    return subprocess.run(
+        ["sudo", "-E", "python3", "-c", preamble + py_source],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=full_env,
+        cwd=str(cwd or ROOT),
+    )
+
+
+@contextmanager
+def _agent_owned_openai_secret():
+    """Temporarily own hermetic /run/secrets/openai as AGENT_UID for setuid imports.
+
+    Generated app.py reads that path at import. Restore runner ownership after
+    so unit-test hermetic contracts stay intact.
+    """
+    from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+    path = ensure_hermetic_openai_secret()
+    runner_uid, runner_gid = os.getuid(), os.getgid()
+    _chown(path, AGENT_UID, AGENT_GID)
+    _chmod(path, 0o600)
+    try:
+        yield path
+    finally:
+        _chown(path, runner_uid, runner_gid)
+        _chmod(path, 0o600)
+
+
+def _db_trust_sidecars(db_path: Path) -> dict:
+    """Privileged inspect: agent UID + no group/other bits on DB and WAL/SHM."""
+    probe = (
+        "import json,os,stat\n"
+        f"base={str(db_path)!r}\n"
+        f"uid={AGENT_UID}\n"
+        "out={}\n"
+        "ok=True\n"
+        "for suf in ('','-wal','-shm','-journal'):\n"
+        " p=base+suf\n"
+        " try:\n"
+        "  st=os.lstat(p)\n"
+        " except FileNotFoundError:\n"
+        "  out[suf or 'db']={'present':False}\n"
+        "  if suf=='': ok=False\n"
+        "  continue\n"
+        " mode=st.st_mode&0o777\n"
+        " row={'present':True,'uid':st.st_uid,'mode':oct(mode),"
+        " 'group_other_clear':(mode&0o077)==0,'nlink':st.st_nlink,"
+        " 'isreg':stat.S_ISREG(st.st_mode)}\n"
+        " row['trusted']=row['isreg'] and st.st_uid==uid and row['group_other_clear'] and st.st_nlink==1\n"
+        " ok=ok and row['trusted']\n"
+        " out[suf or 'db']=row\n"
+        "print(json.dumps({'ok':ok,'entries':out}))\n"
+    )
+    proc = subprocess.run(
+        ["sudo", "python3", "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        return {"ok": False, "error": (proc.stderr or proc.stdout or "")[-300:]}
+    try:
+        return json.loads((proc.stdout or "").strip().splitlines()[-1])
+    except (json.JSONDecodeError, IndexError) as exc:
+        return {"ok": False, "error": f"parse:{exc}"}
+
+
+def _ensure_agent_traverse(path: Path) -> None:
+    """Allow UID 10001 to traverse host fixture parents (mkdtemp is often 0700).
+
+    Bind mounts hide this inside the container; host setuid collectors still need
+    execute on every path component. Never widens the agent data tree itself.
+    """
+    path = path.resolve()
+    for parent in (path, *path.parents):
+        if parent == parent.anchor or str(parent) == "/":
+            break
+        try:
+            st = parent.stat()
+        except OSError:
+            continue
+        # Only open execute for others on harness-owned parents; never touch agent trees.
+        if st.st_uid == os.getuid() and (st.st_mode & 0o001) == 0:
+            _chmod(parent, (st.st_mode & 0o777) | 0o001)
+
+
 @contextmanager
 def _host_data_access(data_dir: Path):
-    """Briefly own agent data as the harness for host-side SQLite collectors.
+    """Host collectors run as AGENT_UID (setuid); DB ownership never leaves 10001.
 
-    Effective file ACL is incompatible with ``trusted_agent_database`` once
-    modes are restored to 0600. Take runner ownership for host I/O, then
-    restore agent UID/GID + 0750/0600 + dir ACL so the container trust
-    contract holds again.
+    File ACL cannot stay effective under ``trusted_agent_database`` once modes
+    are restored to 0600. Prefer correct identity over chown-to-runner.
+    Yields a helper ``run(py_source, **kw)`` bound to this data tree.
     """
-    runner_uid = os.getuid()
-    runner_gid = os.getgid()
-    _chown_tree(data_dir, runner_uid, runner_gid)
+    data_dir = data_dir.resolve()
+    _ensure_agent_traverse(data_dir)
+
+    def run(py_source: str, **kwargs) -> subprocess.CompletedProcess:
+        return _run_as_agent_uid(py_source, **kwargs)
+
     try:
-        yield
+        yield run
     finally:
+        # Re-assert NUC modes + dir ACL after agent-uid writes (WAL/new files).
         _chown_tree(data_dir, AGENT_UID, AGENT_GID)
         acl_detail = _grant_runner_acl(data_dir)
         if not acl_detail.get("ok"):
             raise RuntimeError(f"host_data_access_restore_failed:{acl_detail}")
+        trust = _db_trust_sidecars(data_dir / "history.db")
+        if not trust.get("ok"):
+            raise RuntimeError(f"host_data_access_trust_failed:{trust}")
 
 
 def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
@@ -672,6 +788,8 @@ def main(argv=None) -> int:
 
     # FIX-122: mkdtemp + privileged cleanup (TemporaryDirectory fails on chowned trees).
     tmp_path = Path(tempfile.mkdtemp(prefix="v2381-prod-e2e-"))
+    # Host setuid(10001) collectors must traverse fixture parents (mkdtemp is 0700).
+    _chmod(tmp_path, 0o755)
     report["checks"]["fixture_root"] = str(tmp_path)
     try:
         try:
@@ -966,6 +1084,100 @@ print(json.dumps(out))
         if overlay_hits:
             return _fail("operator_config_database_untrusted_residual", AGENT_CTR)
 
+        # FIX-128: positive worker execution — not log-absence alone.
+        # Allow another heartbeat cycle after overlay trust is proven.
+        time.sleep(4.0)
+        worker_probe = _exec_py(
+            AGENT_CTR,
+            "\n".join(
+                [
+                    "import json,os,sqlite3,time",
+                    "from pathlib import Path",
+                    "db=os.environ.get('INFRAOPS_AGENT_DATABASE','/data/history.db')",
+                    "out={'db':db}",
+                    # Operator Config overlay read must succeed (trusted DB).
+                    "try:",
+                    " from resolver.operator_config import operator_config_overlay_get, operator_config_snapshot",
+                    " snap=operator_config_snapshot(db)",
+                    " out['operator_config']={'ok':isinstance(snap,dict),'keys':sorted(list(snap.keys())[:12]) if isinstance(snap,dict) else []}",
+                    " # Force a successful overlay connect path even when empty.",
+                    " _=operator_config_overlay_get('INFRAOPS_JIRA_ENABLED', database=db)",
+                    " out['operator_config']['overlay_get_ok']=True",
+                    "except Exception as exc:",
+                    " out['operator_config']={'ok':False,'error':type(exc).__name__+':'+str(exc)[:200]}",
+                    # Heartbeats: incident/jira/ingestion must reach ok (not stuck error).
+                    "try:",
+                    " with sqlite3.connect(db,timeout=5) as c:",
+                    "  rows={r[0]:{'status':r[1],'updated':r[2],'errors':r[3]} for r in c.execute(",
+                    "   'SELECT worker,status,updated,errors FROM resolver_heartbeat')}",
+                    " out['heartbeats']=rows",
+                    " need=('incident','ingestion','jira')",
+                    " out['heartbeats_ok']=all(rows.get(w,{}).get('status')=='ok' for w in need)",
+                    "except Exception as exc:",
+                    " out['heartbeats']={}; out['heartbeats_ok']=False; out['heartbeats_error']=type(exc).__name__+':'+str(exc)[:160]",
+                    # Positive MikroTik / Continuous Inspection evidence: invoke overlay+enrollment
+                    # symbols (trusted) rather than relying on metrics JWT.
+                    "named={}",
+                    "for label, key in (",
+                    " ('mikrotik_port','INFRAOPS_MIKROTIK_PORT_RECOVERY_ENABLED'),",
+                    " ('mikrotik_poe','INFRAOPS_MIKROTIK_POE_ENABLED'),",
+                    " ('continuous_inspection','INFRAOPS_CONTINUOUS_INSPECTION_ENABLED'),",
+                    " ('remote_site_agent','INFRAOPS_REMOTE_SITE_AGENT_ENABLED'),",
+                    " ('jira','INFRAOPS_JIRA_ENABLED'),",
+                    "):",
+                    " try:",
+                    "  val=operator_config_overlay_get(key, database=db)",
+                    "  named[label]={'overlay_get_ok':True,'value_is_none':val is None}",
+                    " except Exception as exc:",
+                    "  named[label]={'overlay_get_ok':False,'error':type(exc).__name__+':'+str(exc)[:120]}",
+                    "out['named_worker_config']=named",
+                    "out['named_workers_ok']=all(v.get('overlay_get_ok') for v in named.values())",
+                    "out['ok']=bool(out.get('operator_config',{}).get('ok')) and bool(out.get('heartbeats_ok')) and bool(out['named_workers_ok'])",
+                    "print(json.dumps(out))",
+                ]
+            ),
+            timeout=60,
+        )
+        worker_detail: dict = {"ok": False}
+        if worker_probe.returncode == 0 and (worker_probe.stdout or "").strip():
+            try:
+                worker_detail = json.loads(worker_probe.stdout)
+            except json.JSONDecodeError:
+                worker_detail = {
+                    "ok": False,
+                    "error": "worker_probe_parse",
+                    "stdout": (worker_probe.stdout or "")[-400:],
+                }
+        else:
+            worker_detail = {
+                "ok": False,
+                "error": "worker_probe_failed",
+                "stderr": (worker_probe.stderr or "")[-400:],
+            }
+        logs3 = subprocess.run(
+            ["docker", "logs", AGENT_CTR],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        late_logs = (logs3.stdout or "") + (logs3.stderr or "")
+        (evidence_dir / "prod-container-agent.log").write_text(late_logs, encoding="utf-8")
+        jira_oe = late_logs.count("Jira worker error: OperationalError")
+        resolver_oe = late_logs.count("Resolver error: OperationalError")
+        ingest_oe = late_logs.count("Resolver ingestion error: OperationalError")
+        degraded_frames = late_logs.count('"degraded": true')
+        worker_detail["log_operational_errors"] = {
+            "jira": jira_oe,
+            "resolver": resolver_oe,
+            "ingestion": ingest_oe,
+        }
+        worker_detail["degraded_frames"] = degraded_frames
+        # Require positive heartbeat/operator_config evidence and no sustained OE spam.
+        worker_detail["ok"] = bool(worker_detail.get("ok")) and jira_oe == 0 and resolver_oe == 0 and ingest_oe == 0 and degraded_frames == 0
+        report["checks"]["worker_positive_execution"] = worker_detail
+        if not worker_detail.get("ok"):
+            return _fail("worker_positive_execution_failed", AGENT_CTR)
+
         sec_inspect = subprocess.run(
             [
                 "docker", "inspect", AGENT_CTR,
@@ -1212,33 +1424,77 @@ print(json.dumps(out))
         if not report["checks"]["live_runtime_materialize"]["ok"]:
             return _fail("live_runtime_materialize_failed", AGENT_CTR)
 
-        from scripts.v2381_mock_integrations import (
-            run_live_inventory_collection,
-            start_mock_stack,
-            stop_mock_stack,
-        )
+        from scripts.v2381_mock_integrations import start_mock_stack, stop_mock_stack
 
-        # Host SQLite needs runner ownership; ACL cannot stay effective at 0600.
-        with _host_data_access(dirs["data_ok"]):
-            with sqlite3.connect(str(db_ok)) as conn:
-                conn.execute("DELETE FROM infra_sync_v221")
-                conn.execute("DELETE FROM infra_inventory_v221")
-                conn.commit()
-            mock_stack = start_mock_stack()
-            try:
-                live = run_live_inventory_collection(
-                    database=str(db_ok),
-                    grafana_url=mock_stack["grafana_url"],
-                    prometheus_url=mock_stack["prometheus_url"],
-                    mikrotik_url=mock_stack["mikrotik_url"],
+        # Host SQLite / collectors as UID 10001 (ACL ineffective at 0600).
+        mock_stack = start_mock_stack()
+        try:
+            with _host_data_access(dirs["data_ok"]) as run_agent, _agent_owned_openai_secret():
+                clear = run_agent(
+                    "import sqlite3\n"
+                    f"c=sqlite3.connect({str(db_ok)!r})\n"
+                    "c.execute('DELETE FROM infra_sync_v221')\n"
+                    "c.execute('DELETE FROM infra_inventory_v221')\n"
+                    "c.commit(); c.close()\n"
+                    "print('cleared')\n"
                 )
-            finally:
-                stop_mock_stack(mock_stack)
+                if clear.returncode != 0:
+                    report["checks"]["live_inventory_simulation"] = {
+                        "ok": False,
+                        "error": "agent_uid_clear_failed",
+                        "stderr": (clear.stderr or "")[-400:],
+                    }
+                    return _fail("live_inventory_clear_failed", AGENT_CTR)
+                collect_py = (
+                    "import json,os,sys\n"
+                    f"sys.path[:0]=[{str(ROOT)!r},{str(ROOT/'tests')!r}]\n"
+                    f"os.environ['INFRAOPS_V2381_RUNTIME_DIR']={str(live_rt.resolve())!r}\n"
+                    "os.environ.setdefault('OPENAI_MODEL','gpt-test')\n"
+                    "from scripts.v2381_mock_integrations import run_live_inventory_collection\n"
+                    "out=run_live_inventory_collection(\n"
+                    f" database={str(db_ok)!r},\n"
+                    f" grafana_url={mock_stack['grafana_url']!r},\n"
+                    f" prometheus_url={mock_stack['prometheus_url']!r},\n"
+                    f" mikrotik_url={mock_stack['mikrotik_url']!r},\n"
+                    ")\n"
+                    "print(json.dumps(out))\n"
+                )
+                coll = run_agent(
+                    collect_py,
+                    env={
+                        "INFRAOPS_V2381_RUNTIME_DIR": str(live_rt.resolve()),
+                        "OPENAI_MODEL": os.environ.get("OPENAI_MODEL", "gpt-test"),
+                        "PYTHONPATH": f"tests:.:{os.environ.get('PYTHONPATH','')}",
+                    },
+                    timeout=180,
+                )
+                live = {"ok": False, "error": "agent_uid_collect_failed"}
+                if coll.returncode == 0 and (coll.stdout or "").strip():
+                    try:
+                        live = json.loads((coll.stdout or "").strip().splitlines()[-1])
+                    except json.JSONDecodeError:
+                        live = {
+                            "ok": False,
+                            "error": "collect_json_parse",
+                            "stdout": (coll.stdout or "")[-400:],
+                        }
+                else:
+                    live = {
+                        "ok": False,
+                        "error": "agent_uid_collect_failed",
+                        "stderr": (coll.stderr or "")[-500:],
+                        "stdout": (coll.stdout or "")[-300:],
+                    }
+        finally:
+            stop_mock_stack(mock_stack)
+        trust_after = _db_trust_sidecars(db_ok)
         report["checks"]["live_inventory_simulation"] = {
             "detail": live,
-            "ok": bool(live.get("ok")),
+            "ok": bool(live.get("ok")) and bool(trust_after.get("ok")),
             "seed_only": False,
             "host_data_access": True,
+            "agent_uid": AGENT_UID,
+            "db_trust_after": trust_after,
         }
         if not report["checks"]["live_inventory_simulation"]["ok"]:
             return _fail("live_inventory_simulation_failed", AGENT_CTR)
@@ -1271,14 +1527,24 @@ print(json.dumps(out))
             return _fail("health_inventory_grafana_failed", AGENT_CTR)
 
         # FIX-109: canonical E-Stop — missing must never count as success.
-        with _host_data_access(dirs["data_ok"]):
-            with sqlite3.connect(str(db_ok)) as conn:
-                row = conn.execute(
-                    "SELECT data FROM resolver_settings WHERE id=1 LIMIT 2"
-                ).fetchall()
-                legacy = conn.execute(
-                    "SELECT value FROM settings WHERE key='emergency_stop'"
-                ).fetchone()
+        with _host_data_access(dirs["data_ok"]) as run_agent:
+            estop_py = (
+                "import json,sqlite3\n"
+                f"c=sqlite3.connect({str(db_ok)!r})\n"
+                "row=c.execute('SELECT data FROM resolver_settings WHERE id=1 LIMIT 2').fetchall()\n"
+                "legacy=c.execute(\"SELECT value FROM settings WHERE key='emergency_stop'\").fetchone()\n"
+                "c.close()\n"
+                "print(json.dumps({'row':row,'legacy':legacy}))\n"
+            )
+            estop_proc = run_agent(estop_py)
+        if estop_proc.returncode != 0:
+            return _fail("resolver_settings_estop_read_failed", AGENT_CTR)
+        try:
+            estop_payload = json.loads((estop_proc.stdout or "").strip().splitlines()[-1])
+        except (json.JSONDecodeError, IndexError):
+            return _fail("resolver_settings_estop_read_parse_failed", AGENT_CTR)
+        row = estop_payload.get("row") or []
+        legacy = estop_payload.get("legacy")
         if len(row) != 1:
             return _fail("resolver_settings_estop_missing_or_ambiguous", AGENT_CTR)
         try:
@@ -1292,7 +1558,7 @@ print(json.dumps(out))
             return _fail("emergency_stop_filesystem_marker_missing", AGENT_CTR)
         report["checks"]["emergency_stop_canonical"] = {
             "resolver_settings_emergency_stop": settings.get("emergency_stop"),
-            "legacy_settings": legacy[0] if legacy else None,
+            "legacy_settings": legacy[0] if isinstance(legacy, (list, tuple)) and legacy else legacy,
             "filesystem_marker": str(stop_host),
             "filesystem_marker_present": True,
             "missing_counted_as_pass": False,

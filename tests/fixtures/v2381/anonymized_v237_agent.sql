@@ -22,13 +22,37 @@ INSERT OR REPLACE INTO resolver_settings(id, data) VALUES (
   '{"emergency_stop":true,"auto_mode":"safe","ai_mode":"cloud_only","analysis_model":"gpt-test","resolution_model":"gpt-test","verification_model":"gpt-test"}'
 );
 
+-- Must match runtime resolver_worker_heartbeat INSERT (4 columns).
+-- A wider pre-created schema makes INSERT VALUES (?,?,?,?) raise OperationalError
+-- (Jira / Resolver / ingestion workers) because CREATE IF NOT EXISTS will not rebuild.
 CREATE TABLE IF NOT EXISTS resolver_heartbeat (
   worker TEXT PRIMARY KEY,
-  status TEXT,
+  status TEXT NOT NULL,
+  updated REAL NOT NULL,
+  errors INTEGER NOT NULL
+);
+
+-- V2.14 incident queue tables (also created at app import; kept here for harness probes).
+CREATE TABLE IF NOT EXISTS incidents (
+  id TEXT PRIMARY KEY,
+  event TEXT NOT NULL,
+  state TEXT NOT NULL,
+  created REAL,
   updated REAL,
-  errors INTEGER,
-  last_op TEXT,
-  current_task TEXT
+  session TEXT,
+  report TEXT,
+  proposal TEXT
+);
+CREATE TABLE IF NOT EXISTS incident_aliases (
+  event_id TEXT PRIMARY KEY,
+  incident_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operator_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated REAL NOT NULL,
+  source TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS recovery_execution_claims (
