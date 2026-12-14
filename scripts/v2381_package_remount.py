@@ -38,11 +38,15 @@ RUN set -euo pipefail \\
 COPY resolver /build/resolver
 COPY scripts /build/scripts
 COPY runtime /build/runtime
+# FIX-113: runtime_loader assert_runtime_namespace_safety reads
+# /app/docs/v2381/namespace-collision-classifications.json (repo-relative).
+COPY docs/v2381/namespace-collision-classifications.json \\
+     /build/docs/v2381/namespace-collision-classifications.json
 # Host materialize keeps app.py/executor.py at 0600. Chainguard *runtime* has no
 # chmod binary — fix modes in the DEV builder so COPY --from preserves a+rX for
 # non-root agent UID 10001.
-RUN chmod -R a+rX /packages /build/resolver /build/scripts /build/runtime \\
- && python -c "import os; assert os.access('/build/runtime/app.py', os.R_OK); assert os.access('/build/runtime/executor.py', os.R_OK)"
+RUN chmod -R a+rX /packages /build/resolver /build/scripts /build/runtime /build/docs \\
+ && python -c "import os; assert os.access('/build/runtime/app.py', os.R_OK); assert os.access('/build/runtime/executor.py', os.R_OK); assert os.access('/build/docs/v2381/namespace-collision-classifications.json', os.R_OK)"
 
 FROM cgr.dev/chainguard/python@{CHAINGUARD_PYTHON_DIGEST}
 USER root
@@ -50,6 +54,7 @@ COPY --from=builder /packages /app/packages
 COPY --from=builder /build/resolver /app/resolver
 COPY --from=builder /build/scripts /app/scripts
 COPY --from=builder /build/runtime /app/runtime
+COPY --from=builder /build/docs /app/docs
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH=/app:/app/packages
 ENV INFRAOPS_ALLOW_PHYSICAL_WRITES=0
@@ -79,6 +84,16 @@ def materialize(context: Path, *, lock: Path) -> dict:
             dest,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
         )
+    # FIX-113 collision registry — required inside the image at /app/docs/v2381/.
+    classifications = (
+        ROOT / "docs" / "v2381" / "namespace-collision-classifications.json"
+    )
+    if not classifications.is_file():
+        raise SystemExit("namespace_collision_classifications_missing")
+    docs_dest = context / "docs" / "v2381"
+    docs_dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(classifications, docs_dest / classifications.name)
+
     # Full runtime bundle (not placeholders).
     sys.path.insert(0, str(ROOT))
     from scripts.v2381_materialize_runtime import materialize as materialize_runtime
