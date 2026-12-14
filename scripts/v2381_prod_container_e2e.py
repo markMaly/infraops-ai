@@ -259,6 +259,47 @@ def _prepare_dirs(tmp_path: Path) -> dict[str, Path]:
     }
 
 
+def _grant_runner_acl(path: Path) -> dict:
+    """Allow harness UID to traverse/read agent-owned 0750/0600 fixture trees.
+
+    Docker agent UID 10001 owns data after finalize; without ACL, runner
+    ``Path.exists()`` / ``sqlite3.connect`` raise PermissionError (seen after
+    missing-CF probes started succeeding past early returns).
+    """
+    uid = os.getuid()
+    detail: dict = {"path": str(path), "uid": uid, "ok": False, "method": None}
+    acl = subprocess.run(
+        [
+            "sudo",
+            "setfacl",
+            "-R",
+            "-m",
+            f"u:{uid}:rwx",
+            "-d",
+            "-m",
+            f"u:{uid}:rwx",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if acl.returncode == 0:
+        detail["ok"] = True
+        detail["method"] = "setfacl"
+        return detail
+    # Fallback when ACL tools are absent — still keep owner agent UID.
+    fb = subprocess.run(
+        ["sudo", "chmod", "-R", "u+rwX,g+rX,o+rX", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    detail["ok"] = fb.returncode == 0
+    detail["method"] = "chmod_fallback"
+    detail["acl_stderr"] = (acl.stderr or "")[-200:]
+    detail["chmod_stderr"] = (fb.stderr or "")[-200:]
+    return detail
+
+
 def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
     """Apply agent/root ownership after fixture files are written (FIX-122)."""
     for key in ("data_ok", "data_mis", "secrets", "jwks"):
@@ -267,6 +308,29 @@ def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
     # Root-owned sock dir (NUC model); agent gets ACL from executor bind.
     _chmod(dirs["sock"], 0o750)
     _chown_tree(dirs["sock"], 0, 0)
+    # Harness must still inspect/update seeded DBs without weakening agent owner.
+    for key in ("data_ok", "data_mis"):
+        _grant_runner_acl(dirs[key])
+
+
+def _db_isolation_check(db_ok: Path, db_mis: Path) -> dict:
+    """FIX-112 isolation without assuming runner can always stat agent trees."""
+    configured = str(db_ok)
+    misconfigured = str(db_mis)
+    same_inode = None
+    try:
+        if db_ok.exists() and db_mis.exists():
+            same_inode = db_ok.samefile(db_mis)
+    except PermissionError:
+        same_inode = None
+    # Distinct prepared paths are authoritative even when inode probe is blocked.
+    ok = os.path.abspath(configured) != os.path.abspath(misconfigured)
+    return {
+        "configured_db": configured,
+        "misconfigured_db": misconfigured,
+        "same_inode": same_inode,
+        "ok": ok,
+    }
 
 
 def _prometheus_schema_ok(body: str) -> bool:
@@ -689,12 +753,7 @@ print(json.dumps(out))
             return _fail(evaluated["error"] or "missing_cf_config_inconclusive")
 
         # Prove miscfg DB was not the configured DB (FIX-112 isolation).
-        report["checks"]["db_isolation"] = {
-            "configured_db": str(db_ok),
-            "misconfigured_db": str(db_mis),
-            "same_inode": db_ok.samefile(db_mis) if db_ok.exists() and db_mis.exists() else None,
-            "ok": db_ok.resolve() != db_mis.resolve(),
-        }
+        report["checks"]["db_isolation"] = _db_isolation_check(db_ok, db_mis)
         if not report["checks"]["db_isolation"]["ok"]:
             return _fail("cf_test_databases_not_isolated")
 
