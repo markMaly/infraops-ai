@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Build NEW immutable V2.38.1 remount image evidence (never overwrites Exact f98a2ed9).
 
-Materializes package-remount context, optionally ``docker build`` + Trivy scan, and
-writes signed-ish evidence JSON (sha256 digests). Does not NUC-apply, auto-deploy,
-clear E-Stop, or enable physical writes.
+Materializes package-remount context, ``docker build``, optional ``--check-import-safe``
+smoke, and Trivy. Real production HTTP E2E is **not** substituted here — see
+``scripts/v2381_prod_container_e2e.py`` (mandatory CI path that launches agent_main).
+
+Does not NUC-apply, auto-deploy, clear E-Stop, or enable physical writes.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,11 @@ def main(argv=None) -> int:
     parser.add_argument("--evidence-dir", required=True)
     parser.add_argument("--skip-docker", action="store_true")
     parser.add_argument("--skip-trivy", action="store_true")
+    parser.add_argument(
+        "--skip-import-safe-smoke",
+        action="store_true",
+        help="Skip optional --check-import-safe smoke (does not satisfy prod E2E).",
+    )
     args = parser.parse_args(argv)
 
     evidence_dir = Path(args.evidence_dir)
@@ -64,6 +70,9 @@ def main(argv=None) -> int:
             "auto_deploy": False,
             "nuc_apply": False,
             "docker": {"available": False, "built": False, "image_id": None},
+            "import_safe_smoke_only": True,
+            "satisfies_prod_container_e2e": False,
+            "prod_container_e2e_script": "scripts/v2381_prod_container_e2e.py",
             "trivy": {"ran": False, "path": None},
             "operator_signoff_required": True,
             "production_go": False,
@@ -109,6 +118,78 @@ def main(argv=None) -> int:
             assert image_id.startswith("sha256:")
             assert image_id != EXACT_FROZEN
 
+            # Optional smoke only — does NOT satisfy operator P0 production-container E2E.
+            if not args.skip_import_safe_smoke:
+                # Prove UID 10001 can read /app/runtime (0600 host materialize).
+                readable = subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "--entrypoint",
+                        "python",
+                        "--user",
+                        "10001:10001",
+                        IMAGE_TAG,
+                        "-c",
+                        "import os, pathlib; p=pathlib.Path('/app/runtime/app.py'); "
+                        "assert p.is_file() and os.access(p, os.R_OK); "
+                        "print('runtime_readable_ok')",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                report["docker"]["runtime_readable_as_agent"] = {
+                    "returncode": readable.returncode,
+                    "stdout": (readable.stdout or "")[-300:],
+                    "stderr": (readable.stderr or "")[-300:],
+                }
+                if readable.returncode != 0 or "runtime_readable_ok" not in (readable.stdout or ""):
+                    report["docker"]["error"] = "runtime_not_readable_as_uid_10001"
+                    (evidence_dir / "v2381-remount-image-evidence.json").write_text(
+                        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                    )
+                    print(json.dumps(report, indent=2))
+                    return 1
+                run = subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "--user",
+                        "10001:10001",
+                        "-e",
+                        "INFRAOPS_ALLOW_PHYSICAL_WRITES=0",
+                        "-e",
+                        "INFRAOPS_OPERATING_MODE=shadow",
+                        "-e",
+                        "JARVIS_HTTP_BIND=127.0.0.1",
+                        "-e",
+                        "OPENAI_MODEL=gpt-test",
+                        IMAGE_TAG,
+                        "-m",
+                        "resolver.bootstrap.agent_main",
+                        "--check-import-safe",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                report["docker"]["import_safe_smoke"] = {
+                    "returncode": run.returncode,
+                    "stdout": run.stdout[-500:],
+                    "stderr": run.stderr[-500:],
+                    "satisfies_prod_container_e2e": False,
+                }
+                if run.returncode != 0:
+                    report["docker"]["error"] = "import_safe_smoke_failed"
+                    (evidence_dir / "v2381-remount-image-evidence.json").write_text(
+                        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                    )
+                    print(json.dumps(report, indent=2))
+                    return 1
+
             if not args.skip_trivy and shutil.which("trivy"):
                 vuln_path = evidence_dir / "trivy-v2381-remount-image.json"
                 trivy = subprocess.run(
@@ -139,7 +220,6 @@ def main(argv=None) -> int:
                     "sha256": _sha256_file(vuln_path) if vuln_path.is_file() else None,
                 }
 
-        # Deploy/rollback validation is documentation + dry commands only (no NUC apply).
         rollback_doc = ROOT / "docs" / "v2381-migration-rollback.md"
         report["deploy_rollback_docs"] = {
             "path": str(rollback_doc.relative_to(ROOT)),

@@ -42,9 +42,18 @@ omit = [
   "scripts/security_scan_repro.py",
   "scripts/capture_pic_aud_rc_generated_gallery.py",
   "scripts/capture_pic_fix20_gallery.py",
+  "scripts/capture_ui_acceptance_gallery.py",
   "scripts/ui_ux_screenshots.py",
   "scripts/jarvis_admin_init.py",
   "scripts/m610_release_review.py",
+  # V2.38.1 CI gate/evidence harnesses — dedicated workflow jobs, not unittest.
+  "scripts/v2381_architecture_gates.py",
+  "scripts/v2381_namespace_collision_gates.py",
+  "scripts/v2381_remount_image_evidence.py",
+  "scripts/v2381_prod_container_e2e.py",
+  "scripts/install_trivy_pinned.py",
+  "scripts/aud_r4_08_prod_staging_accept.py",
+  "upgrades/upgrade-infraops-cloudflare-read.py",
 ]
 
 [tool.coverage.report]

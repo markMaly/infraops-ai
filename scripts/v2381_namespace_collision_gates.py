@@ -83,6 +83,11 @@ def _body_hash(source: str, node: ast.AST) -> str:
     return hashlib.sha256(seg.encode()).hexdigest()
 
 
+def _semantic_body_hash(source: str, node: ast.AST) -> str:
+    """Hash of AST dump — ignores comments/formatting-only tip refresh drift."""
+    return hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
+
+
 def _generate_v2381_artifacts() -> tuple[str, str]:
     sys.path.insert(0, str(ROOT / "tests"))
     import test_v237_production_artifact_acceptance as artifact
@@ -126,8 +131,18 @@ def check_generated(agent: str, executor: str, audit: dict) -> tuple[list[str], 
         for n in ("_operator_config_connect", "_hybrid_ai_connect", "_grafana_sync_connect")
         if n in agent_defs
     ]
+    required_qualified = (
+        "_operator_config_connect",
+        "_hybrid_ai_connect",
+        "_grafana_sync_connect",
+    )
     if not qualified:
         errors.append("connect_qualification_missing_in_generated_agent")
+    missing_q = [n for n in required_qualified if n not in agent_defs]
+    if missing_q:
+        errors.append("connect_qualification_incomplete:" + ",".join(missing_q))
+    if len(qualified) != 3:
+        errors.append(f"connect_qualification_count:{len(qualified)}")
     if len(agent_defs.get("_connect") or []) > 1:
         errors.append("connect_still_multi_def_after_qualification")
     if len(agent_defs.get("_connect") or []) == 0 and not qualified:
@@ -164,6 +179,40 @@ def check_generated(agent: str, executor: str, audit: dict) -> tuple[list[str], 
         if f"def {symbol}(" not in text:
             errors.append(f"package_remediation_missing:{path.relative_to(ROOT)}:{symbol}")
 
+    # Every audited duplicate symbol: validate body identity / allow-list status.
+    indexes = audit.get("indexes") or {}
+    audited_agent = set(indexes.get("agent_divergent") or []) | set(indexes.get("agent_identical") or [])
+    audited_exec = set(indexes.get("executor_divergent") or []) | set(indexes.get("executor_identical") or [])
+    tip = set(CHAIN_TIP_SHADOWS)
+    for name in sorted(audited_agent):
+        copies = agent_defs.get(name) or []
+        if len(copies) <= 1:
+            soft.append(f"audit_symbol_not_duplicated_in_generated:{name}")
+            continue
+        text_hashes = {_body_hash(agent, n) for n in copies}
+        sem_hashes = {_semantic_body_hash(agent, n) for n in copies}
+        if len(sem_hashes) > 1 and name not in tip:
+            if name in INCOMPATIBLE_AGENT:
+                errors.append(f"audited_divergent_unresolved:{name}")
+            else:
+                errors.append(f"audited_unexpected_divergent:{name}")
+        elif len(sem_hashes) > 1 and name in tip:
+            soft.append(f"intentional_tip_shadow_divergent:{name}")
+        elif len(text_hashes) > 1:
+            soft.append(f"audited_comment_only_tip_refresh:{name}")
+    for name in sorted(audited_exec):
+        copies = exec_defs.get(name) or []
+        if len(copies) <= 1:
+            continue
+        sem_hashes = {_semantic_body_hash(executor, n) for n in copies}
+        if len(sem_hashes) > 1:
+            errors.append(f"executor_audited_divergent:{name}")
+        elif len({_body_hash(executor, n) for n in copies}) > 1:
+            soft.append(f"executor_comment_only_tip_refresh:{name}")
+
+    if "def infraops_main_startup(" not in agent:
+        errors.append("infraops_main_startup_missing_in_generated_agent")
+
     return errors, soft
 
 
@@ -171,6 +220,7 @@ def main() -> int:
     audit = _load_audit()
     agent, executor = _generate_v2381_artifacts()
     errors, soft = check_generated(agent, executor, audit)
+    indexes = audit.get("indexes") or {}
     report = {
         "version": "2.38.1",
         "ok": not errors,
@@ -181,6 +231,10 @@ def main() -> int:
         "incompatible_tracked": list(INCOMPATIBLE_AGENT),
         "security_kickoff_tracked": list(SECURITY_KICKOFF),
         "intentional_tip_shadows": list(CHAIN_TIP_SHADOWS),
+        "audited_symbols_validated": {
+            "agent": len(set(indexes.get("agent_divergent") or []) | set(indexes.get("agent_identical") or [])),
+            "executor": len(set(indexes.get("executor_divergent") or []) | set(indexes.get("executor_identical") or [])),
+        },
         "audit": str(AUDIT_PATH.relative_to(ROOT)),
     }
     print(json.dumps(report, indent=2))

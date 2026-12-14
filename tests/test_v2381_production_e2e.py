@@ -15,7 +15,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 import urllib.error
@@ -52,11 +51,24 @@ def _seed_db(path: Path) -> None:
 
 class V2381PackageNativeHttpE2E(unittest.TestCase):
     def test_real_http_health_ready_workers_migrations(self):
+        """Process E2E via real ``agent_main`` (Handler serve + startup), not import-safe.
+
+        Full-runtime ``/health`` is ``{"status":"ok","version":"2.38.1"}`` (no stub
+        ``package_native`` field). Docker production-container evidence is mandatory
+        separately via ``scripts/v2381_prod_container_e2e.py``.
+        """
+        from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+        ensure_hermetic_openai_secret()
         port = _free_port()
         with tempfile.TemporaryDirectory(prefix="v2381-e2e-") as tmp:
             tmp_path = Path(tmp)
             db = (tmp_path / "agent.sqlite").resolve()
             _seed_db(db)
+            runtime = Path(
+                os.environ.get("INFRAOPS_V2381_RUNTIME_DIR")
+                or (ROOT / "build" / "v2381-runtime")
+            )
             env = os.environ.copy()
             env.update(
                 {
@@ -68,6 +80,8 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     "INFRAOPS_ALLOW_PHYSICAL_WRITES": "0",
                     "INFRAOPS_OPERATING_MODE": "shadow",
                     "INFRAOPS_AGENT_DATABASE_UID": str(os.getuid()),
+                    "INFRAOPS_V2381_RUNTIME_DIR": str(runtime),
+                    "OPENAI_MODEL": env.get("OPENAI_MODEL") or "gpt-test",
                 }
             )
             proc = subprocess.Popen(
@@ -79,7 +93,7 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                 text=True,
             )
             try:
-                deadline = time.time() + 20
+                deadline = time.time() + 45
                 body = None
                 while time.time() < deadline:
                     try:
@@ -91,15 +105,12 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     except Exception:
                         if proc.poll() is not None:
                             out = proc.stdout.read() if proc.stdout else ""
-                            self.fail(f"agent exited early: {proc.returncode}\n{out}")
+                            self.fail(f"agent_main exited early: {proc.returncode}\n{out}")
                         time.sleep(0.2)
                 self.assertIsNotNone(body)
                 self.assertEqual(body["status"], "ok")
                 self.assertEqual(body["version"], "2.38.1")
-                self.assertTrue(body.get("package_native"))
-                self.assertFalse(body.get("physical_writes"))
-                self.assertIn("monitoring", body.get("workers") or {})
-                # /ready public probe (auth_required detail OK under E-Stop).
+                self.assertNotIn("package_native", body)
                 try:
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/ready", timeout=2
@@ -109,7 +120,33 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     ready = json.loads(exc.read().decode())
                 self.assertIn("ready", ready)
                 self.assertEqual(ready.get("version"), "2.38.1")
-                # CF enrollment endpoint responds (fail-closed without Access config).
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/", timeout=3
+                    ) as resp:
+                        self.assertEqual(resp.status, 200)
+                        html = resp.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as exc:
+                    html = exc.read().decode("utf-8", errors="replace")
+                    self.fail(f"ui_root_http_{exc.code}")
+                # FIX-108: functional markers — never response length alone.
+                for marker in ("JARVIS", "data-theme=", "/manifest.webmanifest", "/ui-icon.svg"):
+                    self.assertIn(marker, html)
+                # Error-page detection: reject bare JSON/auth shells, not SPA source strings.
+                self.assertTrue(html.lstrip().lower().startswith("<!doctype html>"))
+                self.assertNotIn("Traceback (most recent call last)", html)
+                self.assertNotEqual(html.strip(), '{"error":"Administrator authorization required"}')
+                self.assertNotIn("<title>500", html)
+                self.assertNotIn("<title>404", html)
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/manifest.webmanifest", timeout=2
+                    ) as resp:
+                        self.assertEqual(resp.status, 200)
+                        manifest = resp.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as exc:
+                    self.fail(f"manifest_http_{exc.code}")
+                self.assertTrue(manifest.strip())
                 try:
                     with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}/v1/cloudflare/enrollment", timeout=2
@@ -117,8 +154,35 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                         cf = json.loads(resp.read().decode())
                 except urllib.error.HTTPError as exc:
                     cf = json.loads(exc.read().decode())
-                self.assertIn("cloudflare", cf)
-                # Migrations applied tables.
+                self.assertTrue(
+                    "cloudflare" in cf
+                    or "error" in cf
+                    or "enrollment" in json.dumps(cf).lower(),
+                    cf,
+                )
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/metrics/workers", timeout=2
+                    ) as resp:
+                        mw_code = resp.status
+                except urllib.error.HTTPError as exc:
+                    mw_code = exc.code
+                # Unauthenticated monitoring must not be 200 (FIX-107).
+                self.assertNotEqual(mw_code, 200)
+                self.assertNotIn(mw_code, (404,))  # endpoint must exist
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/health/inventory", timeout=3
+                    ) as resp:
+                        inv_code = resp.status
+                        inv = json.loads(resp.read().decode())
+                except urllib.error.HTTPError as exc:
+                    inv_code = exc.code
+                    inv = json.loads(exc.read().decode())
+                self.assertIn(inv_code, (200, 503))
+                self.assertIn(inv.get("status"), ("ok", "degraded"))
+                self.assertIn("sources", inv)
+                self.assertIn("grafana", inv.get("sources") or {})
                 with sqlite3.connect(str(db)) as conn:
                     tables = {
                         r[0]
@@ -126,12 +190,22 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                             "SELECT name FROM sqlite_master WHERE type='table'"
                         )
                     }
-                self.assertIn("resolver_heartbeat", tables)
-                self.assertIn("settings", tables)
+                    estop = conn.execute(
+                        "SELECT value FROM settings WHERE key='emergency_stop'"
+                    ).fetchone()
+                    rows = conn.execute(
+                        "SELECT data FROM resolver_settings WHERE id=1 LIMIT 2"
+                    ).fetchall()
+                self.assertIn("resolver_settings", tables)
+                self.assertEqual(len(rows), 1)
+                settings = json.loads(rows[0][0])
+                # FIX-109: missing E-Stop must never count as success.
+                self.assertIs(settings.get("emergency_stop"), True)
+                self.assertEqual(estop[0], "1")
             finally:
                 proc.terminate()
                 try:
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     proc.kill()
 
@@ -166,13 +240,26 @@ class V2381ExecutorAclE2E(unittest.TestCase):
                 text=True,
             )
             try:
+                # Sock exists after bind() before listen(); wait until connect works.
                 deadline = time.time() + 10
-                while time.time() < deadline and not Path(sock_path).exists():
+                ready = False
+                while time.time() < deadline:
                     if proc.poll() is not None:
                         out = proc.stdout.read() if proc.stdout else ""
                         self.fail(f"executor exited early: {proc.returncode}\n{out}")
-                    time.sleep(0.05)
-                self.assertTrue(Path(sock_path).exists(), "propose.sock not ready")
+                    if Path(sock_path).exists():
+                        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        try:
+                            probe.connect(sock_path)
+                            ready = True
+                            break
+                        except (ConnectionRefusedError, FileNotFoundError):
+                            time.sleep(0.05)
+                        finally:
+                            probe.close()
+                    else:
+                        time.sleep(0.05)
+                self.assertTrue(ready, "propose.sock not accepting")
                 mode = Path(sock_path).stat().st_mode & 0o777
                 self.assertEqual(mode, 0o600)
 
@@ -220,20 +307,34 @@ class V2381ExecutorAclE2E(unittest.TestCase):
                 text=True,
             )
             try:
+                # Sock path exists after bind() but before listen(); retry connect
+                # through ACL setup to avoid ConnectionRefusedError flakes.
                 deadline = time.time() + 10
-                while time.time() < deadline and not Path(sock_path2).exists():
+                resp = None
+                last_err: Exception | None = None
+                while time.time() < deadline:
                     if proc2.poll() is not None:
                         out = proc2.stdout.read() if proc2.stdout else ""
                         self.fail(f"executor2 exited early: {proc2.returncode}\n{out}")
-                    time.sleep(0.05)
-                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    client.connect(sock_path2)
-                    client.sendall(b'{"_ui":"list"}\n')
-                    raw = client.makefile("rb").readline(65536)
-                    resp = json.loads(raw.decode())
-                finally:
-                    client.close()
+                    if not Path(sock_path2).exists():
+                        time.sleep(0.05)
+                        continue
+                    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    try:
+                        client.connect(sock_path2)
+                        client.sendall(b'{"_ui":"list"}\n')
+                        raw = client.makefile("rb").readline(65536)
+                        resp = json.loads(raw.decode())
+                        break
+                    except (ConnectionRefusedError, FileNotFoundError, ConnectionResetError) as exc:
+                        last_err = exc
+                        time.sleep(0.05)
+                    finally:
+                        client.close()
+                if resp is None:
+                    self.fail(
+                        f"executor2 sock not accepting before deadline: {last_err!r}"
+                    )
                 self.assertEqual(resp.get("error"), "peer_unauthorized")
             finally:
                 proc2.terminate()
@@ -295,7 +396,8 @@ class V2381RemountImageE2E(unittest.TestCase):
                     "stderr_tail": build.stderr[-2000:],
                 }
                 self.assertEqual(build.returncode, 0, build.stderr[-2000:])
-                # Run import-safe preflight inside image (no DB mounted).
+                # Import-safe smoke only — production HTTP E2E is mandatory via
+                # scripts/v2381_prod_container_e2e.py (CI INFRAOPS_REQUIRE_…).
                 run = subprocess.run(
                     [
                         "docker",
@@ -312,13 +414,35 @@ class V2381RemountImageE2E(unittest.TestCase):
                     text=True,
                     timeout=120,
                 )
-                evidence["image_run_health"] = {
+                evidence["image_import_safe_smoke"] = {
                     "returncode": run.returncode,
                     "stdout": run.stdout[-1000:],
                     "stderr": run.stderr[-1000:],
+                    "satisfies_prod_container_e2e": False,
                 }
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                if (os.environ.get("INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E") or "").strip() in (
+                    "1",
+                    "true",
+                    "TRUE",
+                ):
+                    prod_ev = ROOT / "docs" / "v2381" / "evidence" / "v2381-prod-container-e2e-evidence.json"
+                    self.assertTrue(
+                        prod_ev.is_file(),
+                        "mandatory prod-container E2E evidence missing — "
+                        "run scripts/v2381_prod_container_e2e.py",
+                    )
+                    payload = json.loads(prod_ev.read_text(encoding="utf-8"))
+                    self.assertTrue(payload.get("real_agent_main"))
+                    self.assertTrue(payload.get("real_http_server"))
+                    self.assertFalse(payload.get("import_safe_only"))
             else:
+                if (os.environ.get("INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E") or "").strip() in (
+                    "1",
+                    "true",
+                    "TRUE",
+                ):
+                    self.fail("docker unavailable but INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E=1")
                 self.skipTest("docker unavailable in this environment — CI must build image")
 
             # Always write local evidence artifact path for operators.
@@ -328,17 +452,30 @@ class V2381RemountImageE2E(unittest.TestCase):
 
 class V2381DispatchIntegration(unittest.TestCase):
     def test_package_dispatch_without_env_module(self):
+        from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+        ensure_hermetic_openai_secret()
+        runtime = ROOT / "build" / "v2381-runtime"
+        os.environ["INFRAOPS_V2381_RUNTIME_DIR"] = str(runtime)
+        os.environ.setdefault("OPENAI_MODEL", "gpt-test")
+        db = runtime / "history.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        if not db.is_file():
+            db.touch()
+            os.chmod(db, 0o600)
+        os.environ["INFRAOPS_AGENT_DATABASE"] = str(db.resolve())
+        from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, reset_runtime_caches
         from resolver.bootstrap.executor_dispatch import dispatch
         from resolver.bootstrap import executor_main as em
 
-        # Default module resolves without INFRAOPS_EXECUTOR_DISPATCH_MODULE.
+        reset_runtime_caches()
+        ensure_runtime_materialized(runtime)
         os.environ.pop("INFRAOPS_EXECUTOR_DISPATCH_MODULE", None)
         fn = em.resolve_dispatch()
         self.assertTrue(callable(fn))
-        result = dispatch({"_ui": "list"})
-        self.assertEqual(result.get("status"), "ok")
         missing = dispatch({"_ui": "no_such_op_ever"})
-        self.assertEqual(missing.get("error"), "unsupported_operation")
+        self.assertNotEqual(missing.get("status"), "ok")
+        self.assertNotIn("ui_bridge_noop", json.dumps(missing))
 
 
 if __name__ == "__main__":

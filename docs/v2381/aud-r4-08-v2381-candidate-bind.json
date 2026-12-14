@@ -1,0 +1,32 @@
+{
+  "audit": "AUD-R4-08",
+  "lane": "v2381-hotfix-candidate",
+  "version": "2.38.1",
+  "timezone_note": "Europe/Bratislava",
+  "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+  "overwrites_f98a2ed9": false,
+  "production_go": false,
+  "image": {
+    "id": "sha256:v2381-hotfix-candidate-pending-ci-build",
+    "tag": "infraops-ai-agent:aud-r4-08-v2381-hotfix",
+    "note": "Managed Chainguard rebuild Id is tip-rebind until operator freezes a promote digest. Payload SHAs below are authoritative."
+  },
+  "build_inputs": {
+    "dockerfile": "scripts.runtime_dependencies.MANAGED_DOCKERFILE",
+    "dockerfile_sha256": "068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a",
+    "requirements": "requirements-integrations.lock.txt",
+    "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
+    "app_py": "generated_upgrade_chain_v2381",
+    "app_py_sha256": "585d574ae57c2b8d8e64f788aaae2e064c6331b28de5d433281f4e3246e5c0bf",
+    "executor_sha256": "42a12d1e59aeae7da5b2ca1738d7920565cdba2f081eb56a9cb6bbbd58ae5bbe",
+    "release_content_sha256": "91b5a9d180defdebb97e0b17cdaf54647d38d6d86d7e28a7a3ce8a19e3ff2ad3",
+    "provenance": {
+      "kind": "generated_upgrade_chain",
+      "route": "supported chain → 2.37 → upgrade-infraops-v238.py → 2.38 → upgrade-infraops-v2381.py → 2.38.1",
+      "upgrade_script": "upgrades/upgrade-infraops-v2381.py",
+      "upgrade_script_sha256": "111cf4c22043bf525a009e77049c74ede5b28230bea438b6f755d8caef2fdafe",
+      "not_exact_f98a2ed9": true,
+      "not_source_app_py": true
+    }
+  }
+}

@@ -25,11 +25,24 @@ class MigrationFrameworkTests(unittest.TestCase):
         versions = [m.version for m in rows]
         self.assertEqual(versions, sorted(versions))
         self.assertIn(238, versions)
+        self.assertIn(2381, versions)
         self.assertTrue(any(m.label == "upgrade-infraops-v238.py" for m in rows))
+        self.assertTrue(any(m.label == "upgrade-infraops-v2381.py" for m in rows))
+        by_label = {m.label: m for m in rows}
+        self.assertEqual(by_label["upgrade-infraops-v238.py"].semver, "2.38")
+        self.assertEqual(by_label["upgrade-infraops-v2381.py"].semver, "2.38.1")
+        # Semantic order: 2.38 before 2.38.1 (hotfix), never reverse/downgrade order.
+        idx238 = versions.index(238)
+        idx2381 = versions.index(2381)
+        self.assertLess(idx238, idx2381)
 
     def test_migration_plan_filters_range(self):
         rows = migration_plan(from_version=237, to_version=238, root=ROOT)
         self.assertEqual([m.version for m in rows], [238])
+        hotfix = migration_plan(from_version=238, to_version=2381, root=ROOT)
+        self.assertEqual([m.version for m in hotfix], [2381])
+        # Downgrade window yields no forward migrations.
+        self.assertEqual(migration_plan(from_version=2381, to_version=238, root=ROOT), [])
 
     def test_validate_all_migrations_parse(self):
         errors = validate_all(ROOT)

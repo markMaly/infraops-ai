@@ -38,17 +38,40 @@ CREATE TABLE IF NOT EXISTS migration_ledger (
 """
 
 
+def script_digits_to_semver(digits: str) -> str:
+    """Map upgrade script digit suffix to semantic version.
+
+    Historical three-digit scripts encode ``major*100 + minor`` (``238`` → ``2.38``).
+    Four-digit hotfix scripts encode ``N`` + ``MM`` + ``P`` (``2381`` → ``2.38.1``).
+    """
+    if not digits or not digits.isdigit():
+        raise ValueError(f"invalid_script_digits:{digits}")
+    if len(digits) <= 3:
+        n = int(digits)
+        return f"{n // 100}.{n % 100}"
+    if len(digits) == 4:
+        return f"{digits[0]}.{digits[1:3]}.{digits[3]}"
+    raise ValueError(f"unsupported_script_digits_len:{digits}")
+
+
+def parse_semver_tuple(value: str) -> tuple[int, ...]:
+    parts = value.split(".")
+    if not parts or any(not p.isdigit() for p in parts):
+        raise ValueError(f"invalid_semver:{value}")
+    return tuple(int(p) for p in parts)
+
+
 @dataclass(frozen=True)
 class Migration:
     version: int
     path: Path
     label: str
+    digits: str = ""
 
     @property
     def semver(self) -> str:
-        major = self.version // 100
-        minor = self.version % 100
-        return f"{major}.{minor}"
+        digits = self.digits or str(self.version)
+        return script_digits_to_semver(digits)
 
     def content_sha256(self) -> str:
         return hashlib.sha256(self.path.read_bytes()).hexdigest()
@@ -61,9 +84,14 @@ def discover_migrations(root: Path | None = None) -> list[Migration]:
         match = SCRIPT_RE.match(path.name)
         if not match:
             continue
-        version = int(match.group(1))
-        found.append(Migration(version=version, path=path, label=path.name))
-    return sorted(found, key=lambda m: m.version)
+        digits = match.group(1)
+        version = int(digits)
+        # Reject encodings whose semver cannot be derived (keeps integrity binding honest).
+        script_digits_to_semver(digits)
+        found.append(
+            Migration(version=version, path=path, label=path.name, digits=digits)
+        )
+    return sorted(found, key=lambda m: (parse_semver_tuple(m.semver), m.version))
 
 
 def _has_main_guard(tree: ast.AST) -> bool:
@@ -148,9 +176,20 @@ def validate_all(root: Path | None = None) -> list[str]:
     if not rows:
         return ["no_migrations_discovered"]
     versions = [m.version for m in rows]
-    if versions != sorted(set(versions)):
+    if len(versions) != len(set(versions)):
         errors.append("duplicate_or_unsorted_versions")
+    prev_semver: tuple[int, ...] | None = None
     for migration in rows:
+        try:
+            semver_t = parse_semver_tuple(migration.semver)
+        except ValueError as exc:
+            errors.append(f"{migration.label}:semver_error:{exc}")
+            continue
+        if prev_semver is not None and semver_t <= prev_semver:
+            errors.append(
+                f"{migration.label}:semver_not_increasing:{migration.semver}"
+            )
+        prev_semver = semver_t
         errors.extend(validate_migration_source(migration.path))
         try:
             sha = migration.content_sha256()

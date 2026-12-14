@@ -32,15 +32,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
+V2381_BIND_PATH = ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+EXACT_EVIDENCE_DIR = ROOT / "docs" / "evidence" / "exact-f98a2ed9"
 # Exact promote fallback (AUD-R3-04 / AUD-R4-02; software pin 377bf65 gallery honesty + UI flatten).
 # Authoritative source is BIND_PATH when present; this constant must match that bind.
 # CI rebuild Ids (tip_rebind) are NOT Exact promote digests — never greenwash them.
 EXPECTED_IMAGE_ID = (
     "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca"
 )
+EXACT_AGENT_SHA256 = "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a"
+EXACT_EXECUTOR_SHA256 = "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405"
 EVIDENCE_NAME = "aud-r4-08-prod-staging-evidence.json"
+EXACT_FREEZE_EVIDENCE_NAME = "aud-r4-08-exact-freeze-evidence.json"
+V2381_EVIDENCE_NAME = "aud-r4-08-v2381-hotfix-evidence.json"
 LOG_NAME = "aud-r4-08-prod-staging-redacted.log"
 PROGRESS_NAME = "aud-r4-08-ci-stage-progress.json"
+LANE_EXACT_FREEZE = "exact-freeze"
+LANE_V2381_HOTFIX = "v2381-hotfix"
 # AUD-R6-05: GHA steps that fail *before* the accept harness can write JSON.
 CI_PRE_HARNESS_STAGES = ("checkout", "python_setup", "dependency_install")
 # Later-stage labels that must never overwrite an earlier primary cause.
@@ -63,6 +71,7 @@ ACCEPT_STAGES = (
     "load_digest_bind",
     "checkout_sha",
     "generate_release_agent",
+    "verify_generation_deterministic",
     "verify_agent_executor_shas",
     "build_managed_image",
     "verify_image_id",
@@ -74,6 +83,18 @@ ACCEPT_STAGES = (
     "ui_webhook_workflows",
     "recovery_symbols",
     "production_failclosed",
+    "sbom_security_scan",
+    "sign_release_evidence",
+    "write_evidence",
+)
+# Exact freeze lane — validates frozen Exact identity without tip regenerate bind.
+EXACT_FREEZE_STAGES = (
+    "debian_staging_preserved",
+    "checkout_sha",
+    "load_exact_bind",
+    "verify_exact_identity_pack",
+    "verify_exact_not_overwritten",
+    "verify_exact_sbom_pin",
     "write_evidence",
 )
 
@@ -503,6 +524,18 @@ def _load_bind() -> dict:
     if not BIND_PATH.is_file():
         raise SystemExit(f"missing_digest_bind:{BIND_PATH}")
     return json.loads(BIND_PATH.read_text(encoding="utf-8"))
+
+
+def _load_v2381_bind() -> dict:
+    if not V2381_BIND_PATH.is_file():
+        raise SystemExit(f"missing_v2381_candidate_bind:{V2381_BIND_PATH}")
+    data = json.loads(V2381_BIND_PATH.read_text(encoding="utf-8"))
+    if data.get("overwrites_f98a2ed9") is True:
+        raise SystemExit("v2381_bind_claims_exact_overwrite")
+    frozen = str(data.get("exact_image_frozen") or "")
+    if frozen != EXPECTED_IMAGE_ID:
+        raise SystemExit(f"v2381_bind_exact_frozen_mismatch:{frozen}")
+    return data
 
 
 def _assert_debian_staging_preserved() -> dict:
@@ -1045,8 +1078,208 @@ def _production_failclosed_probe(image_id: str, work: Path) -> dict:
         _stop_container(name)
 
 
-def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict:
-    """Run prod-equivalent accept. Always writes evidence JSON (AUD-R5-03)."""
+def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
+    """Lane 1: frozen Exact V2.38 validation — never regenerates tip into Exact bind."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    stages = StageTracker(
+        progress_path=evidence_dir / "aud-r4-08-exact-freeze-progress.json",
+        names=EXACT_FREEZE_STAGES,
+    )
+    tip = ""
+    log_chunks: list[str] = []
+    evidence_name = EXACT_FREEZE_EVIDENCE_NAME
+
+    def _write(report: dict) -> dict:
+        path = evidence_dir / evidence_name
+        path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
+        (evidence_dir / evidence_name.replace(".json", ".sha256")).write_text(
+            hashlib.sha256(path.read_bytes()).hexdigest() + "\n", encoding="utf-8"
+        )
+        # Also publish under the canonical diagnostics name for CI collectors.
+        canon = evidence_dir / EVIDENCE_NAME
+        if not canon.is_file() or report.get("status") == "PASS":
+            # Prefer leaving v2381 evidence as canonical when both run; Exact freeze
+            # always writes its dedicated file and a freeze sidecar.
+            (evidence_dir / "aud-r4-08-exact-freeze-latest.json").write_text(
+                path.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+        print(json.dumps(report, indent=2, default=str))
+        return report
+
+    def _fail(stage: str, cause: str) -> dict:
+        log_chunks.append(cause)
+        stages.fail(stage, note=cause)
+        stages.skip_remaining()
+        return _write(
+            {
+                "audit": "AUD-R4-08",
+                "lane": LANE_EXACT_FREEZE,
+                "diagnostics_audit": "AUD-R5-03",
+                "status": "FAIL",
+                "checkout_sha": tip,
+                "failed_stage": stage,
+                "root_cause": cause,
+                "expected_image_id": EXPECTED_IMAGE_ID,
+                "actual_image_id": None,
+                "expected_agent_sha256": EXACT_AGENT_SHA256,
+                "actual_agent_sha256": None,
+                "build_fingerprints": {},
+                "stages": stages.as_dict(),
+                "executed_count": stages.counts()["executed"],
+                "failed_count": stages.counts()["failed"],
+                "skipped_count": stages.counts()["skipped"],
+                "redacted_logs": _redact_log("\n".join(log_chunks)),
+                "nuc_deploy": False,
+                "production_deploy": False,
+                "live_cloudflare": False,
+                "accept_marked_successful": False,
+                "overwrites_f98a2ed9": False,
+                "production_go": False,
+            }
+        )
+
+    try:
+        stages.begin("debian_staging_preserved")
+        staging_note = _assert_debian_staging_preserved()
+        stages.ok()
+
+        stages.begin("checkout_sha")
+        tip = _git_checkout_sha()
+        if tip.startswith("unavailable:"):
+            return _fail("checkout_sha", f"checkout_sha_unavailable:{tip}")
+        stages.ok(note=tip)
+
+        stages.begin("load_exact_bind")
+        bind = _load_bind()
+        image_id = str((bind.get("image") or {}).get("id") or "")
+        inputs = bind.get("build_inputs") or {}
+        agent = str(inputs.get("app_py_sha256") or "")
+        executor = str(inputs.get("executor_sha256") or "")
+        if image_id != EXPECTED_IMAGE_ID:
+            return _fail("load_exact_bind", f"exact_image_id_mutated:{image_id}")
+        if agent != EXACT_AGENT_SHA256:
+            return _fail("load_exact_bind", f"exact_agent_sha_mutated:{agent}")
+        if executor != EXACT_EXECUTOR_SHA256:
+            return _fail("load_exact_bind", f"exact_executor_sha_mutated:{executor}")
+        stages.ok(note=image_id)
+
+        stages.begin("verify_exact_identity_pack")
+        ident_path = EXACT_EVIDENCE_DIR / "identity.json"
+        if not ident_path.is_file():
+            return _fail("verify_exact_identity_pack", "exact_identity_pack_missing")
+        identity = json.loads(ident_path.read_text(encoding="utf-8"))
+        ids = identity.get("identities") or {}
+        if ids.get("bind_config_id_docker_image_id") != EXPECTED_IMAGE_ID:
+            return _fail("verify_exact_identity_pack", "identity_image_mismatch")
+        if ids.get("agent_sha256") != EXACT_AGENT_SHA256:
+            return _fail("verify_exact_identity_pack", "identity_agent_mismatch")
+        if ids.get("executor_sha256") != EXACT_EXECUTOR_SHA256:
+            return _fail("verify_exact_identity_pack", "identity_executor_mismatch")
+        if identity.get("bind_json_rewritten") is True:
+            return _fail("verify_exact_identity_pack", "identity_claims_bind_rewrite")
+        manifest = EXACT_EVIDENCE_DIR / "oci-manifest.json"
+        if manifest.is_file():
+            man_sha = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+            if man_sha != EXPECTED_IMAGE_ID:
+                return _fail(
+                    "verify_exact_identity_pack",
+                    f"oci_manifest_sha_mismatch:{man_sha}",
+                )
+        stages.ok()
+
+        stages.begin("verify_exact_not_overwritten")
+        remount_doc = (ROOT / "docs" / "v2381" / "prod-equivalent-accept-remount.md").read_text(
+            encoding="utf-8"
+        )
+        if "f98a2ed9" not in remount_doc or "rebind Exact" not in remount_doc:
+            return _fail("verify_exact_not_overwritten", "remount_doc_missing_exact_freeze_guard")
+        v2381_bind = _load_v2381_bind()
+        if v2381_bind.get("overwrites_f98a2ed9") is not False:
+            return _fail("verify_exact_not_overwritten", "v2381_bind_overwrite_flag")
+        if str((v2381_bind.get("image") or {}).get("id") or "") == EXPECTED_IMAGE_ID:
+            return _fail("verify_exact_not_overwritten", "v2381_bind_reuses_exact_image_id")
+        stages.ok()
+
+        stages.begin("verify_exact_sbom_pin")
+        sbom_path = ROOT / "docs" / "aud-r2-02-production-image-sbom.json"
+        if not sbom_path.is_file():
+            return _fail("verify_exact_sbom_pin", "exact_sbom_missing")
+        sbom_sha = hashlib.sha256(sbom_path.read_bytes()).hexdigest()
+        expected_sbom = str(ids.get("sbom_sha256") or "")
+        if expected_sbom and sbom_sha != expected_sbom:
+            return _fail(
+                "verify_exact_sbom_pin",
+                f"exact_sbom_sha_drift:actual={sbom_sha} expected={expected_sbom}",
+            )
+        stages.ok(note=sbom_sha[:16])
+
+        stages.begin("write_evidence")
+        stages.ok()
+        for name, state in list(stages.status.items()):
+            if state == "pending":
+                stages.status[name] = "executed"
+        return _write(
+            {
+                "audit": "AUD-R4-08",
+                "lane": LANE_EXACT_FREEZE,
+                "diagnostics_audit": "AUD-R5-03",
+                "status": "PASS",
+                "timezone_note": "Europe/Bratislava",
+                "checkout_sha": tip,
+                "failed_stage": None,
+                "root_cause": None,
+                "expected_image_id": EXPECTED_IMAGE_ID,
+                "actual_image_id": EXPECTED_IMAGE_ID,
+                "accepted_image_id": EXPECTED_IMAGE_ID,
+                "exact_digest_match": True,
+                "tip_rebind": False,
+                "expected_agent_sha256": EXACT_AGENT_SHA256,
+                "actual_agent_sha256": EXACT_AGENT_SHA256,
+                "agent_sha256": EXACT_AGENT_SHA256,
+                "expected_executor_sha256": EXACT_EXECUTOR_SHA256,
+                "actual_executor_sha256": EXACT_EXECUTOR_SHA256,
+                "executor_sha256": EXACT_EXECUTOR_SHA256,
+                "build_fingerprints": {
+                    "exact_bind": str(BIND_PATH.relative_to(ROOT)),
+                    "exact_evidence": str(EXACT_EVIDENCE_DIR.relative_to(ROOT)),
+                    "sbom_sha256": sbom_sha,
+                },
+                "stages": stages.as_dict(),
+                "executed_count": stages.counts()["executed"],
+                "failed_count": 0,
+                "skipped_count": 0,
+                "debian_staging": staging_note,
+                "redacted_logs": "",
+                "nuc_deploy": False,
+                "production_deploy": False,
+                "live_cloudflare": False,
+                "accept_marked_successful": True,
+                "overwrites_f98a2ed9": False,
+                "production_go": False,
+                "note": "Frozen Exact validated; tip regenerate is not Exact promote.",
+            }
+        )
+    except SystemExit as exc:
+        return _fail(stages.current or "unknown", str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _fail(stages.current or "unknown", f"exact_freeze_exception:{type(exc).__name__}:{exc}")
+
+
+def run_acceptance(
+    *,
+    evidence_dir: Path,
+    allow_tip_rebind: bool = True,
+    lane: str = LANE_V2381_HOTFIX,
+) -> dict:
+    """Run prod-equivalent accept. Always writes evidence JSON (AUD-R5-03).
+
+    ``lane=exact-freeze`` validates frozen Exact without tip SHA bind.
+    ``lane=v2381-hotfix`` generates V2.38.1 independently and verifies against the
+    remount/hotfix candidate bind (never Exact ``b838674e…``).
+    """
+    if lane == LANE_EXACT_FREEZE:
+        return run_exact_freeze_validation(evidence_dir=evidence_dir)
+
     evidence_dir.mkdir(parents=True, exist_ok=True)
     stages = StageTracker(progress_path=evidence_dir / PROGRESS_NAME)
     tip = ""
@@ -1059,10 +1292,13 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
     build_fingerprints: dict = {}
     staging_note: dict | None = None
     log_chunks: list[str] = []
+    evidence_out = V2381_EVIDENCE_NAME if lane == LANE_V2381_HOTFIX else EVIDENCE_NAME
+    sbom_meta: dict = {}
+    sign_meta: dict = {}
 
     def _fail(stage: str, cause: str, **kwargs: object) -> dict:
         log_chunks.append(cause)
-        return _failure_report(
+        report = _failure_report(
             evidence_dir=evidence_dir,
             stages=stages,
             root_cause=cause,
@@ -1077,8 +1313,14 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
             build_fingerprints=build_fingerprints,
             debian_staging=staging_note,
             redacted_logs="\n".join(log_chunks),
-            extra=kwargs if kwargs else None,
+            extra={**(kwargs if kwargs else {}), "lane": lane, "overwrites_f98a2ed9": False},
         )
+        # Mirror primary evidence path for CI collectors.
+        primary = evidence_dir / EVIDENCE_NAME
+        primary.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
+        if evidence_out != EVIDENCE_NAME:
+            (evidence_dir / evidence_out).write_text(primary.read_text(encoding="utf-8"), encoding="utf-8")
+        return report
 
     try:
         stages.begin("debian_staging_preserved")
@@ -1093,12 +1335,24 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
         stages.ok(note=tip)
 
         stages.begin("load_digest_bind")
-        bind = _load_bind()
-        expected_id = str((bind.get("image") or {}).get("id") or EXPECTED_IMAGE_ID)
-        inputs = bind.get("build_inputs") or {}
-        bind_agent = str(inputs.get("app_py_sha256") or "")
-        bind_executor = str(inputs.get("executor_sha256") or "")
+        if lane == LANE_V2381_HOTFIX:
+            bind = _load_v2381_bind()
+            expected_id = str((bind.get("image") or {}).get("id") or "")
+            inputs = bind.get("build_inputs") or {}
+            bind_agent = str(inputs.get("app_py_sha256") or "")
+            bind_executor = str(inputs.get("executor_sha256") or "")
+            if bind_agent == EXACT_AGENT_SHA256:
+                return _fail("load_digest_bind", "v2381_bind_must_not_equal_exact_agent")
+            if expected_id == EXPECTED_IMAGE_ID:
+                return _fail("load_digest_bind", "v2381_bind_must_not_equal_exact_image")
+        else:
+            bind = _load_bind()
+            expected_id = str((bind.get("image") or {}).get("id") or EXPECTED_IMAGE_ID)
+            inputs = bind.get("build_inputs") or {}
+            bind_agent = str(inputs.get("app_py_sha256") or "")
+            bind_executor = str(inputs.get("executor_sha256") or "")
         build_fingerprints = {
+            "lane": lane,
             "bind_image_id": expected_id,
             "dockerfile_sha256": inputs.get("dockerfile_sha256"),
             "requirements_sha256": inputs.get("requirements_sha256"),
@@ -1106,18 +1360,39 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
             "upgrade_script_sha256": (inputs.get("provenance") or {}).get("upgrade_script_sha256"),
             "bind_tip_sha": bind.get("tip_sha") or bind.get("source_sha"),
             "checkout_sha": tip,
+            "exact_image_frozen": EXPECTED_IMAGE_ID,
+            "overwrites_f98a2ed9": False,
         }
         stages.ok(note=expected_id)
 
         stages.begin("generate_release_agent")
         sys.path.insert(0, str(ROOT / "scripts"))
-        from release_agent_artifact import generate_release_agent_v238
+        from release_agent_artifact import (
+            generate_release_agent_v238,
+            generate_release_agent_v2381,
+        )
 
-        release = generate_release_agent_v238()
+        if lane == LANE_V2381_HOTFIX:
+            release = generate_release_agent_v2381()
+        else:
+            release = generate_release_agent_v238()
         actual_agent = str(release["agent_sha256"])
         actual_executor = str(release["executor_sha256"])
         build_fingerprints["generated_agent_sha256"] = actual_agent
         build_fingerprints["generated_executor_sha256"] = actual_executor
+        stages.ok()
+
+        stages.begin("verify_generation_deterministic")
+        if lane == LANE_V2381_HOTFIX:
+            release2 = generate_release_agent_v2381()
+        else:
+            release2 = generate_release_agent_v238()
+        if release2["agent_sha256"] != actual_agent or release2["executor_sha256"] != actual_executor:
+            return _fail(
+                "verify_generation_deterministic",
+                "release_generation_nondeterministic:"
+                f"a1={actual_agent} a2={release2['agent_sha256']}",
+            )
         stages.ok()
 
         stages.begin("verify_agent_executor_shas")
@@ -1180,9 +1455,9 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
 
             stages.begin("startup_health")
             health = _wait_health(port)
-            if str(health.get("version")) not in ("2.38", "2.37"):
-                if health.get("version") != "2.38":
-                    return _fail("startup_health", f"unexpected_version:{health}")
+            allowed_versions = ("2.38.1", "2.38", "2.37") if lane == LANE_V2381_HOTFIX else ("2.38", "2.37")
+            if str(health.get("version")) not in allowed_versions:
+                return _fail("startup_health", f"unexpected_version:{health}")
             stages.ok(note=str(health.get("version")))
 
             stages.begin("ui_webhook_workflows")
@@ -1210,6 +1485,105 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
             prod_fc = _production_failclosed_probe(image_id, work)
             stages.ok()
 
+            stages.begin("sbom_security_scan")
+            sbom_path = evidence_dir / (
+                "sbom-v2381-hotfix-image.json"
+                if lane == LANE_V2381_HOTFIX
+                else "sbom-production-image.json"
+            )
+            trivy_path = evidence_dir / (
+                "trivy-v2381-hotfix-image.json"
+                if lane == LANE_V2381_HOTFIX
+                else "trivy-production-image.json"
+            )
+            trivy_bin = shutil.which("trivy")
+            if not trivy_bin:
+                return _fail("sbom_security_scan", "trivy_missing")
+            sbom_run = subprocess.run(
+                [
+                    trivy_bin,
+                    "image",
+                    "--quiet",
+                    "--format",
+                    "cyclonedx",
+                    "--output",
+                    str(sbom_path),
+                    image_id,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            if sbom_run.returncode != 0 or not sbom_path.is_file():
+                return _fail(
+                    "sbom_security_scan",
+                    f"sbom_failed:rc={sbom_run.returncode}:{_redact_log(sbom_run.stderr)[:200]}",
+                )
+            vuln_run = subprocess.run(
+                [
+                    trivy_bin,
+                    "image",
+                    "--quiet",
+                    "--format",
+                    "json",
+                    "--output",
+                    str(trivy_path),
+                    "--severity",
+                    "HIGH,CRITICAL",
+                    "--exit-code",
+                    "0",
+                    image_id,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            if vuln_run.returncode != 0 or not trivy_path.is_file():
+                return _fail(
+                    "sbom_security_scan",
+                    f"trivy_failed:rc={vuln_run.returncode}:{_redact_log(vuln_run.stderr)[:200]}",
+                )
+            sbom_meta = {
+                "sbom_path": str(sbom_path.name),
+                "sbom_sha256": hashlib.sha256(sbom_path.read_bytes()).hexdigest(),
+                "trivy_path": str(trivy_path.name),
+                "trivy_sha256": hashlib.sha256(trivy_path.read_bytes()).hexdigest(),
+                "trivy_ran": True,
+            }
+            stages.ok(note=sbom_meta["sbom_sha256"][:16])
+
+            stages.begin("sign_release_evidence")
+            # Content-addressed attestation over immutable release identity fields.
+            attestation = {
+                "lane": lane,
+                "checkout_sha": tip,
+                "agent_sha256": actual_agent,
+                "executor_sha256": actual_executor,
+                "image_id": image_id,
+                "exact_image_frozen": EXPECTED_IMAGE_ID,
+                "overwrites_f98a2ed9": False,
+                "sbom_sha256": sbom_meta["sbom_sha256"],
+                "trivy_sha256": sbom_meta["trivy_sha256"],
+            }
+            att_bytes = json.dumps(attestation, sort_keys=True, separators=(",", ":")).encode()
+            signature = hashlib.sha256(att_bytes).hexdigest()
+            att_path = evidence_dir / (
+                "v2381-hotfix-release-attestation.json"
+                if lane == LANE_V2381_HOTFIX
+                else "release-attestation.json"
+            )
+            att_path.write_text(
+                json.dumps({**attestation, "signature_sha256": signature}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (evidence_dir / (att_path.name + ".sha256")).write_text(signature + "\n", encoding="utf-8")
+            sign_meta = {
+                "attestation_path": att_path.name,
+                "signature_sha256": signature,
+                "algorithm": "sha256-content-addressed",
+            }
+            stages.ok(note=signature[:16])
+
             stages.begin("write_evidence")
             failures: list[str] = []
             if probes.get("euid") != 10001:
@@ -1218,6 +1592,8 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
                 failures.append("paramiko_version")
             if tip_rebind and not allow_tip_rebind:
                 failures.append("tip_rebind_forbidden")
+            if lane == LANE_V2381_HOTFIX and image_id == EXPECTED_IMAGE_ID:
+                failures.append("v2381_image_collided_with_exact")
 
             if failures:
                 stages.fail("write_evidence", note=",".join(failures))
@@ -1242,7 +1618,12 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
                         "tip_rebind": tip_rebind,
                         "probes": probes,
                         "image_tag": tag,
+                        "lane": lane,
+                        "overwrites_f98a2ed9": False,
                     },
+                )
+                (evidence_dir / EVIDENCE_NAME).write_text(
+                    json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8"
                 )
                 print(json.dumps(report, indent=2, default=str))
                 return report
@@ -1254,6 +1635,7 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
 
             report = {
                 "audit": "AUD-R4-08",
+                "lane": lane,
                 "diagnostics_audit": "AUD-R5-03",
                 "status": "PASS",
                 "timezone_note": "Europe/Bratislava",
@@ -1265,7 +1647,7 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
                 "actual_image_id": image_id,
                 "accepted_image_id": image_id,
                 "image_tag": tag,
-                "exact_digest_match": image_id == expected_id,
+                "exact_digest_match": image_id == EXPECTED_IMAGE_ID,
                 "tip_rebind": tip_rebind,
                 "tip_rebind_path": tip_rebind,
                 "expected_agent_sha256": bind_agent,
@@ -1274,6 +1656,11 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
                 "expected_executor_sha256": bind_executor,
                 "actual_executor_sha256": actual_executor,
                 "executor_sha256": actual_executor,
+                "sbom": sbom_meta,
+                "signed_release_evidence": sign_meta,
+                "overwrites_f98a2ed9": False,
+                "exact_image_frozen": EXPECTED_IMAGE_ID,
+                "production_go": False,
                 "build_fingerprints": build_fingerprints,
                 "stages": stages.as_dict(),
                 "executed_count": stages.counts()["executed"],
@@ -1297,7 +1684,14 @@ def run_acceptance(*, evidence_dir: Path, allow_tip_rebind: bool = True) -> dict
                 "live_cloudflare": False,
                 "accept_marked_successful": True,
             }
-            _write_evidence(evidence_dir, report)
+            out = _write_evidence(evidence_dir, report)
+            if lane == LANE_V2381_HOTFIX:
+                (evidence_dir / V2381_EVIDENCE_NAME).write_text(
+                    out.read_text(encoding="utf-8"), encoding="utf-8"
+                )
+                (evidence_dir / (V2381_EVIDENCE_NAME + ".sha256")).write_text(
+                    hashlib.sha256(out.read_bytes()).hexdigest() + "\n", encoding="utf-8"
+                )
             print(json.dumps(report, indent=2, default=str))
             return report
         except SystemExit as exc:
@@ -1350,6 +1744,15 @@ def main() -> int:
         help="When rebuilt image Id differs but payload SHAs match bind, accept tip rebind path",
     )
     parser.add_argument(
+        "--lane",
+        choices=(LANE_EXACT_FREEZE, LANE_V2381_HOTFIX),
+        default=LANE_V2381_HOTFIX,
+        help=(
+            "exact-freeze: validate frozen Exact f98a2ed9/b838674e without tip regenerate. "
+            "v2381-hotfix: full accept against V2.38.1 candidate bind."
+        ),
+    )
+    parser.add_argument(
         "--record-ci-stage",
         choices=CI_PRE_HARNESS_STAGES,
         help="AUD-R6-05: record a GHA pre-harness stage (checkout / python_setup / dependency_install)",
@@ -1394,29 +1797,44 @@ def main() -> int:
         print(json.dumps(report, indent=2, default=str))
         return 0 if report.get("status") == "PASS" else 1
 
-    if not Path(_docker_bin()).exists() and not shutil.which("docker"):
-        msg = "docker_unavailable_for_aud_r4_08"
-        if _require_ci():
-            stages = StageTracker(progress_path=evidence_dir / PROGRESS_NAME)
-            stages.begin("build_managed_image")
-            report = _failure_report(
-                evidence_dir=evidence_dir,
-                stages=stages,
-                root_cause=msg,
-                failed_stage="build_managed_image",
-                tip_sha=_git_checkout_sha(),
-                redacted_logs=msg,
-            )
-            print(json.dumps(report, indent=2, default=str))
-            return 1
-        skip = {"status": "SKIP", "reason": msg, "diagnostics_audit": "AUD-R6-05"}
-        print(json.dumps(skip))
-        return 0
+    if args.lane != LANE_EXACT_FREEZE:
+        if not Path(_docker_bin()).exists() and not shutil.which("docker"):
+            msg = "docker_unavailable_for_aud_r4_08"
+            if _require_ci():
+                stages = StageTracker(progress_path=evidence_dir / PROGRESS_NAME)
+                stages.begin("build_managed_image")
+                report = _failure_report(
+                    evidence_dir=evidence_dir,
+                    stages=stages,
+                    root_cause=msg,
+                    failed_stage="build_managed_image",
+                    tip_sha=_git_checkout_sha(),
+                    redacted_logs=msg,
+                )
+                print(json.dumps(report, indent=2, default=str))
+                return 1
+            skip = {"status": "SKIP", "reason": msg, "diagnostics_audit": "AUD-R6-05"}
+            print(json.dumps(skip))
+            return 0
 
-    report = run_acceptance(evidence_dir=evidence_dir, allow_tip_rebind=args.allow_tip_rebind)
+    report = run_acceptance(
+        evidence_dir=evidence_dir,
+        allow_tip_rebind=args.allow_tip_rebind,
+        lane=args.lane,
+    )
     # AUD-R5-03 / AUD-R6-05: never treat FAIL/missing evidence as success.
     # Missing JSON infers the running stage from progress (not write_evidence noise).
     evidence_path = evidence_dir / EVIDENCE_NAME
+    if args.lane == LANE_EXACT_FREEZE:
+        evidence_path = evidence_dir / EXACT_FREEZE_EVIDENCE_NAME
+    elif args.lane == LANE_V2381_HOTFIX:
+        # Canonical collector path mirrors hotfix evidence.
+        hotfix = evidence_dir / V2381_EVIDENCE_NAME
+        if hotfix.is_file():
+            evidence_path = hotfix
+    if not evidence_path.is_file() or evidence_path.stat().st_size == 0:
+        # Fall back to canonical name.
+        evidence_path = evidence_dir / EVIDENCE_NAME
     if not evidence_path.is_file() or evidence_path.stat().st_size == 0:
         synthesize_ci_fallback(evidence_dir)
         return 1
@@ -1425,6 +1843,10 @@ def main() -> int:
         return 1
     if (report or {}).get("accept_marked_successful") is False:
         return 1
+    if args.lane == LANE_V2381_HOTFIX:
+        skipped = int((report or {}).get("skipped_count") or 0)
+        if skipped != 0:
+            return 1
     return 0
 
 

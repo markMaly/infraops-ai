@@ -7,7 +7,8 @@ permissions:
 jobs:
   monitoring-rules:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # apt install prometheus can exceed 10m on cold runners (seen cancelled mid-install on 24a8bce).
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:

@@ -460,6 +460,7 @@ class AudR203GeneratedAgentRuntimeTests(unittest.TestCase):
         self.assertIn("RfcSnmpV3Transport", block)
 
         # Load generated-agent module (stripped) so transport is the artifact's copy.
+        os.environ.setdefault("OPENAI_MODEL", "gpt-test")
         mod_name = f"aud_r2_03_snmp_{os.getpid()}"
         try:
             agent_mod = _load_generated_agent_module(self.agent_src, mod_name)

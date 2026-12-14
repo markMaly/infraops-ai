@@ -138,6 +138,21 @@ class V2381PackageRemount(unittest.TestCase):
             dockerfile = (out / "Dockerfile").read_text(encoding="utf-8")
             self.assertIn('CMD ["-m", "resolver.bootstrap.agent_main"]', dockerfile)
             self.assertNotIn("--check-import-safe", dockerfile.split("CMD", 1)[-1])
+            # UID 10001 must read runtime copied from 0600 host materialize
+            # (chmod in DEV builder — runtime Chainguard image has no chmod).
+            self.assertIn(
+                "chmod -R a+rX /packages /build/resolver /build/scripts /build/runtime /build/docs",
+                dockerfile,
+            )
+            self.assertIn("os.access('/build/runtime/app.py'", dockerfile)
+            self.assertIn("namespace-collision-classifications.json", dockerfile)
+            self.assertTrue(
+                (out / "docs" / "v2381" / "namespace-collision-classifications.json").is_file()
+            )
+            self.assertNotIn("chmod -R a+rX /app/", dockerfile)
+            # Never inherit Exact digest / Trivy multi-target CLI forms.
+            self.assertNotIn("f98a2ed9", dockerfile)
+            self.assertNotIn("--ignore-unfixed false", dockerfile)
 
 
 class V2381ArchitectureGatesScript(unittest.TestCase):

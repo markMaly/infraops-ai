@@ -80,6 +80,57 @@ def generate_release_agent_v238() -> dict:
     }
 
 
+def generate_release_agent_v2381() -> dict:
+    """Return generated V2.38.1 agent/executor bytes + provenance digests.
+
+    Independent of Exact ``f98a2ed9`` / agent ``b838674e…``. Remount / hotfix
+    acceptance must bind to these digests — never rebind Exact.
+    """
+    base = generate_release_agent_v238()
+    upgrade_path = ROOT / "upgrades" / "upgrade-infraops-v2381.py"
+    spec = importlib.util.spec_from_file_location("upgrade_v2381_release_artifact", upgrade_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("upgrade_v2381_load_failed")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    agent = mod.patch_agent(base["agent"].decode("utf-8"))
+    executor = mod.patch_executor(base["executor"].decode("utf-8"))
+    agent_b = agent.encode("utf-8") if isinstance(agent, str) else agent
+    executor_b = executor.encode("utf-8") if isinstance(executor, str) else executor
+    if b'"version":"2.38.1"' not in agent_b:
+        raise RuntimeError("release_agent_missing_version_2_38_1")
+    agent_sha = hashlib.sha256(agent_b).hexdigest()
+    executor_sha = hashlib.sha256(executor_b).hexdigest()
+    release_content = hashlib.sha256(agent_b + b"\0" + executor_b).hexdigest()
+    return {
+        "agent": agent_b,
+        "executor": executor_b,
+        "agent_sha256": agent_sha,
+        "executor_sha256": executor_sha,
+        "release_content_sha256": release_content,
+        "baseline_app_py_sha256": base.get("baseline_app_py_sha256"),
+        "v238_agent_sha256": base["agent_sha256"],
+        "v238_executor_sha256": base["executor_sha256"],
+        "provenance": {
+            "kind": "generated_upgrade_chain",
+            "route": (
+                "supported chain → 2.37 → upgrade-infraops-v238.py → 2.38 → "
+                "upgrade-infraops-v2381.py → 2.38.1"
+            ),
+            "upgrade_script": "upgrades/upgrade-infraops-v2381.py",
+            "upgrade_script_sha256": hashlib.sha256(upgrade_path.read_bytes()).hexdigest(),
+            "v238_upgrade_script_sha256": (base.get("provenance") or {}).get(
+                "upgrade_script_sha256"
+            ),
+            "synthetic_minimal_fixture": False,
+            "development_resolver_package": False,
+            "not_source_app_py": True,
+            "not_exact_f98a2ed9": True,
+            "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+        },
+    }
+
+
 def nuc_upgrade_compatibility(installed_version: str, *, manifest_path: Path | None = None) -> dict:
     """Verify the installed NUC version can reach manifest.latest via the supported route.
 

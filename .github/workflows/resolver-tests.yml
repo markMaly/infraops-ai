@@ -21,6 +21,32 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - run: pip install coverage
+      # FIX-121/125: isolated test secret — owner=runner, mode 0600; dir traversable.
+      # Do not weaken production secret policy (never world-readable).
+      - name: Prepare hermetic runtime fixtures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          sudo chmod 755 /run/secrets
+          # Runner-owned /data so flattened apps can open /data/history.db (UID match).
+          sudo chown "$(id -u):$(id -g)" /data
+          sudo chmod 755 /data
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          test -r /run/secrets/openai
+          test -w /data
+          python3 - <<'PY'
+          import os, stat
+          st = os.stat("/run/secrets/openai")
+          assert st.st_uid == os.getuid(), (st.st_uid, os.getuid())
+          assert stat.S_IMODE(st.st_mode) == 0o600, oct(st.st_mode)
+          assert not (st.st_mode & 0o077), "secret must not be group/world accessible"
+          open("/run/secrets/openai", "r", encoding="utf-8").read()
+          data = os.stat("/data")
+          assert data.st_uid == os.getuid(), (data.st_uid, os.getuid())
+          print("hermetic-openai-secret-ok")
+          PY
       # BUG-FR-034 / AUD-R2-03: Net-SNMP agent for RFC SNMPv3 USM interop (mandatory; no silent skip).
       - name: Install Net-SNMP for protocol interop
         run: |
@@ -50,6 +76,7 @@ jobs:
       - name: Unit + integration suite (Net-SNMP required — no silent SNMP skips)
         env:
           INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+          OPENAI_MODEL: gpt-test
         run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing
@@ -117,7 +144,8 @@ jobs:
           set -euo pipefail
           # Fixture must be readable by the non-root unittest process (PR12-AUD-006).
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -152,7 +180,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -204,7 +233,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -253,7 +283,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -371,7 +402,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
-          echo 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           sudo chmod 777 /data
@@ -475,18 +507,168 @@ jobs:
           assert r['docker']['built'] is True, r
           assert r['docker']['image_id'] != r['exact_image_frozen']
           assert r['production_go'] is False
+          assert r.get('satisfies_prod_container_e2e') is False
           print('v2381_remount_evidence_ok', r['docker']['image_id'][:19])
           PY
-      - name: Package-native process E2E (HTTP + ACL)
+      - name: Mandatory production-container E2E (real agent_main HTTP)
         env:
           PYTHONPATH: 'tests:.'
+          OPENAI_MODEL: gpt-test
+          INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E: '1'
         run: |
           set -euo pipefail
-          python -B -m unittest tests.test_v2381_production_e2e -v
+          # FIX-117 host collectors import generated app.py, which requires hermetic
+          # /run/secrets/openai (same fixture as unit / package-native E2E steps).
+          sudo mkdir -p /run/secrets /data
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          test -r /run/secrets/openai
+          sudo chown "$(id -u):$(id -g)" /data
+          sudo chmod 750 /data
+          # Reuses infraops-ai:2.38.1-remount from the previous step; launches real
+          # agent_main + executor under production security profile (not import-safe).
+          PYTHONPATH=tests:. python3 -B scripts/v2381_prod_container_e2e.py \
+            --evidence-dir docs/v2381/evidence \
+            --skip-build
+          test -s docs/v2381/evidence/v2381-prod-container-e2e-evidence.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.load(open('docs/v2381/evidence/v2381-prod-container-e2e-evidence.json'))
+          assert r.get('skipped') is False, r
+          assert r.get('import_safe_only') is False, r
+          assert r.get('check_import_safe_substituted') is False, r
+          assert r.get('real_http_server') is True, r
+          assert r.get('real_agent_main') is True, r
+          assert r.get('overwrites_f98a2ed9') is False, r
+          assert r.get('production_go') is False, r
+          assert r.get('deployment') == 'production', r
+          assert r.get('error') in (None, ''), r
+          sec=r.get('security_profile') or {}
+          assert sec.get('read_only_rootfs') is True, sec
+          assert sec.get('cap_drop_all') is True, sec
+          assert sec.get('no_new_privileges') is True, sec
+          assert sec.get('agent_uid') == 10001, sec
+          assert sec.get('no_0777_mounts') is True, sec
+          launch=r['checks']['agent_main_launch']
+          assert launch.get('check_import_safe') is False, launch
+          assert 'agent_main' in ' '.join(launch.get('argv') or []), launch
+          assert r['checks'].get('http_probes_invalid_jwt'), r['checks']
+          assert r['checks'].get('missing_cf_config',{}).get('ok') is True, r['checks']
+          wp=r['checks']['worker_positive_execution']
+          assert wp.get('ok') is True, wp
+          assert wp.get('named_overlay_non_none') is True, wp
+          assert (wp.get('worker_collect_execution') or {}).get('ok') is True, wp
+          for label in ('mikrotik_port','mikrotik_poe','continuous_inspection','remote_site_agent'):
+            cfg=(wp.get('named_worker_config') or {}).get(label) or {}
+            assert cfg.get('positive') is True and cfg.get('value_is_none') is False, (label, cfg)
+          br=r['checks']['db_backup_restore']
+          assert br.get('ok') is True and br.get('estop_preserved') is True and br.get('restore_ok') is True, br
+          arch=r['checks']['tested_image_archive']
+          assert arch.get('ok') is True and arch.get('rebuilt_for_archive') is False, arch
+          assert Path('docs/v2381/evidence/v2381-tested-image-bind.json').is_file()
+          assert Path('docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz').is_file()
+          print('v2381_prod_container_e2e_ok', r.get('image_id','')[:19])
+          PY
+      - name: Package-native process E2E + FIX-101 parity/security
+        env:
+          PYTHONPATH: 'tests:.'
+          OPENAI_MODEL: gpt-test
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          # NUC-like data dir: owner-only write (no 0777).
+          sudo chown "$(id -u):$(id -g)" /data
+          sudo chmod 750 /data
+          python -B scripts/v2381_materialize_runtime.py --out build/v2381-runtime
+          export INFRAOPS_V2381_RUNTIME_DIR="$PWD/build/v2381-runtime"
+          export INFRAOPS_AGENT_DATABASE="$PWD/build/v2381-runtime/history.db"
+          touch "$INFRAOPS_AGENT_DATABASE" && chmod 600 "$INFRAOPS_AGENT_DATABASE"
+          python -B -m unittest \
+            tests.test_v2381_parity_security \
+            tests.test_v2381_production_e2e \
+            tests.test_v2381_live_inventory_sim \
+            -v
+          python3 - <<'PY'
+          import json
+          r=json.load(open('docs/v2381/evidence/v2381-prod-container-e2e-evidence.json'))
+          assert r['checks']['executor_rpc_estop']['ok'] is True
+          assert r['checks']['executor_rpc_estop']['parsed'] == {'error':'emergency_stop_or_quarantine'}
+          assert r['checks']['executor_rpc_estop']['mutation_adapter_invoked'] is False
+          assert r['checks']['live_inventory_simulation']['ok'] is True
+          assert r['checks']['live_inventory_simulation']['seed_only'] is False
+          assert r['checks']['health_inventory_grafana']['live_collection'] is True
+          assert r.get('immutable_image_evidence',{}).get('ok') is True
+          assert r['checks']['db_backup_restore']['ok'] is True
+          assert r['checks']['tested_image_archive']['ok'] is True
+          print('v2381_fix115_117_evidence_ok')
+          PY
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: v2381-remount-image-evidence
           path: docs/v2381/evidence
           if-no-files-found: error
+          retention-days: 30
+      - if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: v2381-tested-docker-archive
+          path: |
+            docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz
+            docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz.sha256
+            docs/v2381/evidence/v2381-tested-image-bind.json
+            docs/v2381/evidence/v2381-tested-image-bind.sha256
+            docs/v2381/evidence/trivy-v2381-remount-image.json
+            docs/v2381/evidence/remount-manifest.json
+            docs/v2381/evidence/v2381-prod-container-e2e-evidence.json
+            docs/v2381/evidence/v2381-prod-container-e2e-evidence.sha256
+          if-no-files-found: error
+          retention-days: 90
+
+  v2381-remount-playwright:
+    # FIX-116: authenticated JARVIS browser E2E against remount agent_main.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install remount Playwright deps
+        run: |
+          set -euo pipefail
+          pip install -r requirements-ui-e2e.txt
+          pip install -r requirements-integrations.lock.txt
+          python -m playwright install --with-deps chromium
+      - name: Materialize runtime + run remount Playwright suite
+        env:
+          INFRAOPS_PLAYWRIGHT: '1'
+          INFRAOPS_V2381_PLAYWRIGHT_SHOTS: '${{ runner.temp }}/v2381-remount-playwright'
+          OPENAI_MODEL: gpt-test
+          PYTHONPATH: 'tests:.:scripts'
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets /data
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          python -B scripts/v2381_materialize_runtime.py --out build/v2381-runtime
+          export INFRAOPS_V2381_RUNTIME_DIR="$PWD/build/v2381-runtime"
+          python -B -m unittest tests.test_v2381_remount_playwright -v
+          test -d "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}"
+          test "$(find "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}" -name '*.png' | wc -l)" -ge 3
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: v2381-remount-playwright
+          path: ${{ runner.temp }}/v2381-remount-playwright
+          if-no-files-found: ignore
           retention-days: 30

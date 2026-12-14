@@ -119,9 +119,22 @@ class DeploymentTests(unittest.TestCase):
 		path.chmod(0o600)
 
 	def test_explicit_route_and_no_downgrades(self):
-		self.assertEqual([x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')], ['2.30', '2.31', '2.32', '2.33', '2.34', '2.35', '2.36', '2.37', '2.38'])
+		self.assertEqual(MANIFEST['latest'], '2.38.1')
+		self.assertEqual(
+			[x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.29')],
+			['2.30', '2.31', '2.32', '2.33', '2.34', '2.35', '2.36', '2.37', '2.38', '2.38.1'],
+		)
+		self.assertEqual(
+			[x['script'] for x in DEPLOY.upgrade_route(MANIFEST, '2.37')],
+			['upgrades/upgrade-infraops-v238.py', 'upgrades/upgrade-infraops-v2381.py'],
+		)
+		self.assertEqual(
+			[x['version'] for x in DEPLOY.upgrade_route(MANIFEST, '2.38')],
+			['2.38.1'],
+		)
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, MANIFEST['latest']), [])
 		self.assertEqual(DEPLOY.upgrade_route(MANIFEST, '2.21')[-1]['version'], MANIFEST['latest'])
+		# No downgrade / unknown hops — upgrade_route never walks backwards.
 		for value in ('2.39', '2.20', 'unknown'):
 			with self.assertRaises(ValueError):
 				DEPLOY.upgrade_route(MANIFEST, value)
