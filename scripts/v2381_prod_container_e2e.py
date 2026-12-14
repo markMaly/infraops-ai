@@ -327,6 +327,70 @@ def _is_file_priv(path: Path) -> bool:
         return proc.returncode == 0
 
 
+def _exists_priv(path: Path) -> bool:
+    """True if path exists; sudo when root sock ACL blocks runner (post executor bind)."""
+    try:
+        return path.exists()
+    except PermissionError:
+        proc = subprocess.run(
+            ["sudo", "test", "-e", str(path)],
+            capture_output=True,
+            text=True,
+        )
+        return proc.returncode == 0
+
+
+def _sock_meta_priv(path: Path) -> dict:
+    """Owner/mode/xattrs for propose.sock without requiring runner ACL on the sock.
+
+    Executor ``apply_propose_sock_acl`` replaces ACLs with root+agent only, so the
+    harness must inspect via sudo rather than re-granting runner access (which
+    would alter the security profile under test).
+    """
+    try:
+        st = path.stat()
+        try:
+            xattrs = list(os.listxattr(path))
+        except OSError:
+            xattrs = []
+        return {
+            "uid": int(st.st_uid),
+            "mode": int(st.st_mode & 0o777),
+            "xattrs": xattrs,
+            "via": "direct",
+            "ok": True,
+        }
+    except PermissionError:
+        probe = (
+            "import json,os\n"
+            f"p={str(path)!r}\n"
+            "st=os.stat(p)\n"
+            "try:\n"
+            " x=list(os.listxattr(p))\n"
+            "except OSError:\n"
+            " x=[]\n"
+            "print(json.dumps({'uid':st.st_uid,'mode':st.st_mode&0o777,'xattrs':x}))\n"
+        )
+        proc = subprocess.run(
+            ["sudo", "python3", "-c", probe],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            return {
+                "ok": False,
+                "via": "sudo",
+                "error": (proc.stderr or proc.stdout or "")[-300:],
+            }
+        try:
+            payload = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        except (json.JSONDecodeError, IndexError) as exc:
+            return {"ok": False, "via": "sudo", "error": f"parse:{exc}"}
+        payload["via"] = "sudo"
+        payload["ok"] = True
+        return payload
+
+
 def _db_isolation_check(db_ok: Path, db_mis: Path) -> dict:
     """FIX-112 isolation without assuming runner can always stat agent trees."""
     configured = str(db_ok)
@@ -1205,29 +1269,34 @@ print(json.dumps(out))
         sock_host = dirs["sock"] / "propose.sock"
         sock_ready = False
         for _ in range(100):
-            if sock_host.exists():
+            if _exists_priv(sock_host):
                 sock_ready = True
                 break
             time.sleep(0.1)
         if not sock_ready:
             return _fail("propose_sock_missing", EXEC_CTR, AGENT_CTR)
 
-        st = sock_host.stat()
-        mode = st.st_mode & 0o777
         # Root ownership preserved (not chown to agent). POSIX ACL may surface
         # the mask in group bits (e.g. 0660) — world bits must stay clear.
-        try:
-            sock_xattrs = os.listxattr(sock_host)
-        except OSError:
-            sock_xattrs = []
+        # Inspect via privileged helpers: executor ACL is root+agent only.
+        meta = _sock_meta_priv(sock_host)
+        if not meta.get("ok"):
+            report["checks"]["propose_sock"] = {"ready": True, "ok": False, **meta}
+            return _fail("propose_sock_meta_unavailable", EXEC_CTR, AGENT_CTR)
+        mode = int(meta["mode"])
+        owner_uid = int(meta["uid"])
+        sock_xattrs = list(meta.get("xattrs") or [])
         report["checks"]["propose_sock"] = {
             "ready": True,
             "mode": oct(mode),
-            "owner_uid": st.st_uid,
-            "root_owned": st.st_uid == 0,
+            "owner_uid": owner_uid,
+            "root_owned": owner_uid == 0,
             "posix_acl": "system.posix_acl_access" in sock_xattrs,
             "world_bits_clear": (mode & 0o007) == 0,
-            "ok": st.st_uid == 0 and (mode & 0o007) == 0 and "system.posix_acl_access" in sock_xattrs,
+            "inspect_via": meta.get("via"),
+            "ok": owner_uid == 0
+            and (mode & 0o007) == 0
+            and "system.posix_acl_access" in sock_xattrs,
             "agent_mount_ro": True,
         }
         if not report["checks"]["propose_sock"]["ok"]:
@@ -1248,8 +1317,15 @@ print(json.dumps(out))
 
         # FIX-115: structured JSON denial with exact error code + successful transport.
         mutation_marker = dirs["data_ok"] / "mutation-adapter-invoked"
-        if mutation_marker.exists():
-            mutation_marker.unlink()
+        if _exists_priv(mutation_marker):
+            try:
+                mutation_marker.unlink()
+            except PermissionError:
+                subprocess.run(
+                    ["sudo", "rm", "-f", str(mutation_marker)],
+                    capture_output=True,
+                    check=False,
+                )
         rc, rpc_body = _rpc_from(
             AGENT_CTR,
             {"_ui": "full_auto_service_start", "device": "fixture-mock"},
@@ -1262,7 +1338,7 @@ print(json.dumps(out))
             isinstance(resp, dict)
             and resp == {"error": "emergency_stop_or_quarantine"}
         )
-        adapter_invoked = mutation_marker.is_file()
+        adapter_invoked = _is_file_priv(mutation_marker)
         report["checks"]["executor_rpc_estop"] = {
             "returncode": rc,
             "response": rpc_body[:500],
@@ -1348,11 +1424,18 @@ print(json.dumps(out))
         if exec_run2.returncode != 0:
             return _fail("executor_relaunch_failed", EXEC_CTR, AGENT_CTR)
         for _ in range(100):
-            if sock_host.exists():
+            if _exists_priv(sock_host):
                 break
             time.sleep(0.1)
-        if mutation_marker.exists():
-            mutation_marker.unlink()
+        if _exists_priv(mutation_marker):
+            try:
+                mutation_marker.unlink()
+            except PermissionError:
+                subprocess.run(
+                    ["sudo", "rm", "-f", str(mutation_marker)],
+                    capture_output=True,
+                    check=False,
+                )
         rc2, body2 = _rpc_from(
             AGENT_CTR,
             {"_ui": "full_auto_service_start", "device": "fixture-mock-restart"},
@@ -1364,13 +1447,13 @@ print(json.dumps(out))
         restart_ok = (
             rc2 == 0
             and resp2 == {"error": "emergency_stop_or_quarantine"}
-            and not mutation_marker.is_file()
+            and not _is_file_priv(mutation_marker)
         )
         report["checks"]["executor_restart_rpc"] = {
             "returncode": rc2,
             "response": body2[:400],
             "parsed": resp2,
-            "mutation_adapter_invoked": mutation_marker.is_file(),
+            "mutation_adapter_invoked": _is_file_priv(mutation_marker),
             "ok": restart_ok,
         }
         if not restart_ok:
