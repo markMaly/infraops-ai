@@ -308,9 +308,23 @@ def finalize_fixture_ownership(dirs: dict[str, Path]) -> None:
     # Root-owned sock dir (NUC model); agent gets ACL from executor bind.
     _chmod(dirs["sock"], 0o750)
     _chown_tree(dirs["sock"], 0, 0)
-    # Harness must still inspect/update seeded DBs without weakening agent owner.
-    for key in ("data_ok", "data_mis"):
+    # Harness must still inspect/update seeded DBs and sock markers (E-Stop)
+    # without weakening agent/root owners (root 0750 sock blocked Path.is_file).
+    for key in ("data_ok", "data_mis", "sock"):
         _grant_runner_acl(dirs[key])
+
+
+def _is_file_priv(path: Path) -> bool:
+    """True if path is a regular file; use sudo when root/agent trees block runner."""
+    try:
+        return path.is_file()
+    except PermissionError:
+        proc = subprocess.run(
+            ["sudo", "test", "-f", str(path)],
+            capture_output=True,
+            text=True,
+        )
+        return proc.returncode == 0
 
 
 def _db_isolation_check(db_ok: Path, db_mis: Path) -> dict:
@@ -1137,7 +1151,7 @@ print(json.dumps(out))
         # Require explicit True — not merely "is not False" / missing.
         if not isinstance(settings, dict) or settings.get("emergency_stop") is not True:
             return _fail("resolver_settings_estop_not_explicit_true", AGENT_CTR)
-        if not stop_host.is_file():
+        if not _is_file_priv(stop_host):
             return _fail("emergency_stop_filesystem_marker_missing", AGENT_CTR)
         report["checks"]["emergency_stop_canonical"] = {
             "resolver_settings_emergency_stop": settings.get("emergency_stop"),
