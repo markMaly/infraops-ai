@@ -19,8 +19,11 @@ class V2381LiveInventorySimulation(unittest.TestCase):
         )
 
         ensure_hermetic_openai_secret()
+        import os
+
+        os.environ.setdefault("OPENAI_MODEL", "gpt-test")
         runtime = Path(
-            __import__("os").environ.get("INFRAOPS_V2381_RUNTIME_DIR")
+            os.environ.get("INFRAOPS_V2381_RUNTIME_DIR")
             or (ROOT / "build" / "v2381-runtime")
         )
         if not (runtime / "app.py").is_file():

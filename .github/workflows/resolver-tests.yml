@@ -28,10 +28,14 @@ jobs:
           set -euo pipefail
           sudo mkdir -p /run/secrets /data
           sudo chmod 755 /run/secrets
+          # Runner-owned /data so flattened apps can open /data/history.db (UID match).
+          sudo chown "$(id -u):$(id -g)" /data
+          sudo chmod 755 /data
           printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
           sudo chown "$(id -u):$(id -g)" /run/secrets/openai
           sudo chmod 600 /run/secrets/openai
           test -r /run/secrets/openai
+          test -w /data
           python3 - <<'PY'
           import os, stat
           st = os.stat("/run/secrets/openai")
@@ -39,6 +43,8 @@ jobs:
           assert stat.S_IMODE(st.st_mode) == 0o600, oct(st.st_mode)
           assert not (st.st_mode & 0o077), "secret must not be group/world accessible"
           open("/run/secrets/openai", "r", encoding="utf-8").read()
+          data = os.stat("/data")
+          assert data.st_uid == os.getuid(), (data.st_uid, os.getuid())
           print("hermetic-openai-secret-ok")
           PY
       # BUG-FR-034 / AUD-R2-03: Net-SNMP agent for RFC SNMPv3 USM interop (mandatory; no silent skip).
@@ -70,6 +76,7 @@ jobs:
       - name: Unit + integration suite (Net-SNMP required — no silent SNMP skips)
         env:
           INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
+          OPENAI_MODEL: gpt-test
         run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing

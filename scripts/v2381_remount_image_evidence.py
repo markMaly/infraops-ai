@@ -120,6 +120,38 @@ def main(argv=None) -> int:
 
             # Optional smoke only — does NOT satisfy operator P0 production-container E2E.
             if not args.skip_import_safe_smoke:
+                # Prove UID 10001 can read /app/runtime (0600 host materialize).
+                readable = subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "--entrypoint",
+                        "python",
+                        "--user",
+                        "10001:10001",
+                        IMAGE_TAG,
+                        "-c",
+                        "import os, pathlib; p=pathlib.Path('/app/runtime/app.py'); "
+                        "assert p.is_file() and os.access(p, os.R_OK); "
+                        "print('runtime_readable_ok')",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                report["docker"]["runtime_readable_as_agent"] = {
+                    "returncode": readable.returncode,
+                    "stdout": (readable.stdout or "")[-300:],
+                    "stderr": (readable.stderr or "")[-300:],
+                }
+                if readable.returncode != 0 or "runtime_readable_ok" not in (readable.stdout or ""):
+                    report["docker"]["error"] = "runtime_not_readable_as_uid_10001"
+                    (evidence_dir / "v2381-remount-image-evidence.json").write_text(
+                        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                    )
+                    print(json.dumps(report, indent=2))
+                    return 1
                 run = subprocess.run(
                     [
                         "docker",
@@ -133,6 +165,8 @@ def main(argv=None) -> int:
                         "INFRAOPS_OPERATING_MODE=shadow",
                         "-e",
                         "JARVIS_HTTP_BIND=127.0.0.1",
+                        "-e",
+                        "OPENAI_MODEL=gpt-test",
                         IMAGE_TAG,
                         "-m",
                         "resolver.bootstrap.agent_main",

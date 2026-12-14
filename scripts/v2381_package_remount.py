@@ -45,6 +45,11 @@ COPY --from=builder /packages /app/packages
 COPY --from=builder /build/resolver /app/resolver
 COPY --from=builder /build/scripts /app/scripts
 COPY --from=builder /build/runtime /app/runtime
+# Host materialize keeps app.py/executor.py at 0600; image must be readable by
+# non-root agent UID 10001 (PermissionError otherwise under --user 10001).
+RUN chmod -R a+rX /app/packages /app/resolver /app/scripts /app/runtime \\
+ && test -r /app/runtime/app.py \\
+ && test -r /app/runtime/executor.py
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH=/app:/app/packages
 ENV INFRAOPS_ALLOW_PHYSICAL_WRITES=0

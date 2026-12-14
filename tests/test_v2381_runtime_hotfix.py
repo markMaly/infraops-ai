@@ -138,6 +138,12 @@ class V2381PackageRemount(unittest.TestCase):
             dockerfile = (out / "Dockerfile").read_text(encoding="utf-8")
             self.assertIn('CMD ["-m", "resolver.bootstrap.agent_main"]', dockerfile)
             self.assertNotIn("--check-import-safe", dockerfile.split("CMD", 1)[-1])
+            # UID 10001 must read runtime copied from 0600 host materialize.
+            self.assertIn("chmod -R a+rX /app/packages /app/resolver /app/scripts /app/runtime", dockerfile)
+            self.assertIn("test -r /app/runtime/app.py", dockerfile)
+            # Never inherit Exact digest / Trivy multi-target CLI forms.
+            self.assertNotIn("f98a2ed9", dockerfile)
+            self.assertNotIn("--ignore-unfixed false", dockerfile)
 
 
 class V2381ArchitectureGatesScript(unittest.TestCase):
