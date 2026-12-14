@@ -517,6 +517,16 @@ jobs:
           INFRAOPS_REQUIRE_V2381_PROD_CONTAINER_E2E: '1'
         run: |
           set -euo pipefail
+          # FIX-117 host collectors import generated app.py, which requires hermetic
+          # /run/secrets/openai (same fixture as unit / package-native E2E steps).
+          sudo mkdir -p /run/secrets /data
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          test -r /run/secrets/openai
+          sudo chown "$(id -u):$(id -g)" /data
+          sudo chmod 750 /data
           # Reuses infraops-ai:2.38.1-remount from the previous step; launches real
           # agent_main + executor under production security profile (not import-safe).
           PYTHONPATH=tests:. python3 -B scripts/v2381_prod_container_e2e.py \

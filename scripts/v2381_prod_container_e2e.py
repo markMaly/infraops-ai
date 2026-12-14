@@ -1047,13 +1047,20 @@ print(json.dumps(out))
         live_rt = tmp_path / "live-runtime"
         live_meta = materialize_runtime(live_rt)
         os.environ["INFRAOPS_V2381_RUNTIME_DIR"] = str(live_rt.resolve())
+        os.environ.setdefault("OPENAI_MODEL", "gpt-test")
+        # Generated app.py reads /run/secrets/openai at import (FIX-121 hermetic).
+        from hermetic_openai_secret import ensure_hermetic_openai_secret
+
+        secret_path = ensure_hermetic_openai_secret()
         reset_runtime_caches()
         report["checks"]["live_runtime_materialize"] = {
             "path": str(live_rt),
             "overwrites_f98a2ed9": bool(live_meta.get("overwrites_f98a2ed9")),
             "app_present": (live_rt / "app.py").is_file(),
+            "openai_secret": str(secret_path),
             "ok": (live_rt / "app.py").is_file()
-            and live_meta.get("overwrites_f98a2ed9") is False,
+            and live_meta.get("overwrites_f98a2ed9") is False
+            and Path(secret_path).is_file(),
         }
         if not report["checks"]["live_runtime_materialize"]["ok"]:
             return _fail("live_runtime_materialize_failed", AGENT_CTR)
