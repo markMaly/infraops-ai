@@ -38,6 +38,11 @@ RUN set -euo pipefail \\
 COPY resolver /build/resolver
 COPY scripts /build/scripts
 COPY runtime /build/runtime
+# Host materialize keeps app.py/executor.py at 0600. Chainguard *runtime* has no
+# chmod binary — fix modes in the DEV builder so COPY --from preserves a+rX for
+# non-root agent UID 10001.
+RUN chmod -R a+rX /packages /build/resolver /build/scripts /build/runtime \\
+ && python -c "import os; assert os.access('/build/runtime/app.py', os.R_OK); assert os.access('/build/runtime/executor.py', os.R_OK)"
 
 FROM cgr.dev/chainguard/python@{CHAINGUARD_PYTHON_DIGEST}
 USER root
@@ -45,11 +50,6 @@ COPY --from=builder /packages /app/packages
 COPY --from=builder /build/resolver /app/resolver
 COPY --from=builder /build/scripts /app/scripts
 COPY --from=builder /build/runtime /app/runtime
-# Host materialize keeps app.py/executor.py at 0600; image must be readable by
-# non-root agent UID 10001 (PermissionError otherwise under --user 10001).
-RUN chmod -R a+rX /app/packages /app/resolver /app/scripts /app/runtime \\
- && test -r /app/runtime/app.py \\
- && test -r /app/runtime/executor.py
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH=/app:/app/packages
 ENV INFRAOPS_ALLOW_PHYSICAL_WRITES=0
