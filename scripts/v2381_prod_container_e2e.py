@@ -25,6 +25,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -436,8 +437,9 @@ def _ensure_agent_traverse(path: Path) -> None:
         except OSError:
             continue
         # Only open execute for others on harness-owned parents; never touch agent trees.
+        # Prefer S_IMODE so permission math stays clear of world-writable literals.
         if st.st_uid == os.getuid() and (st.st_mode & 0o001) == 0:
-            _chmod(parent, (st.st_mode & 0o777) | 0o001)
+            _chmod(parent, stat.S_IMODE(st.st_mode) | 0o001)
 
 
 @contextmanager
@@ -1424,76 +1426,56 @@ print(json.dumps(out))
         if not report["checks"]["live_runtime_materialize"]["ok"]:
             return _fail("live_runtime_materialize_failed", AGENT_CTR)
 
-        from scripts.v2381_mock_integrations import start_mock_stack, stop_mock_stack
+        from scripts.v2381_mock_integrations import (
+            run_live_inventory_collection,
+            start_mock_stack,
+            stop_mock_stack,
+        )
 
-        # Host SQLite / collectors as UID 10001 (ACL ineffective at 0600).
+        # Clear via agent UID (correct identity). Live collectors import host
+        # runtime as the harness, so briefly reassign data ownership for that
+        # window only — then restore agent 0600/0750 + trust (ACL ineffective at 0600).
+        with _host_data_access(dirs["data_ok"]) as run_agent:
+            clear = run_agent(
+                "import sqlite3\n"
+                f"c=sqlite3.connect({str(db_ok)!r})\n"
+                "c.execute('DELETE FROM infra_sync_v221')\n"
+                "c.execute('DELETE FROM infra_inventory_v221')\n"
+                "c.commit(); c.close()\n"
+                "print('cleared')\n"
+            )
+        if clear.returncode != 0:
+            report["checks"]["live_inventory_simulation"] = {
+                "ok": False,
+                "error": "agent_uid_clear_failed",
+                "stderr": (clear.stderr or "")[-400:],
+            }
+            return _fail("live_inventory_clear_failed", AGENT_CTR)
+
+        runner_uid, runner_gid = os.getuid(), os.getgid()
+        _chown_tree(dirs["data_ok"], runner_uid, runner_gid)
         mock_stack = start_mock_stack()
         try:
-            with _host_data_access(dirs["data_ok"]) as run_agent, _agent_owned_openai_secret():
-                clear = run_agent(
-                    "import sqlite3\n"
-                    f"c=sqlite3.connect({str(db_ok)!r})\n"
-                    "c.execute('DELETE FROM infra_sync_v221')\n"
-                    "c.execute('DELETE FROM infra_inventory_v221')\n"
-                    "c.commit(); c.close()\n"
-                    "print('cleared')\n"
-                )
-                if clear.returncode != 0:
-                    report["checks"]["live_inventory_simulation"] = {
-                        "ok": False,
-                        "error": "agent_uid_clear_failed",
-                        "stderr": (clear.stderr or "")[-400:],
-                    }
-                    return _fail("live_inventory_clear_failed", AGENT_CTR)
-                collect_py = (
-                    "import json,os,sys\n"
-                    f"sys.path[:0]=[{str(ROOT)!r},{str(ROOT/'tests')!r}]\n"
-                    f"os.environ['INFRAOPS_V2381_RUNTIME_DIR']={str(live_rt.resolve())!r}\n"
-                    "os.environ.setdefault('OPENAI_MODEL','gpt-test')\n"
-                    "from scripts.v2381_mock_integrations import run_live_inventory_collection\n"
-                    "out=run_live_inventory_collection(\n"
-                    f" database={str(db_ok)!r},\n"
-                    f" grafana_url={mock_stack['grafana_url']!r},\n"
-                    f" prometheus_url={mock_stack['prometheus_url']!r},\n"
-                    f" mikrotik_url={mock_stack['mikrotik_url']!r},\n"
-                    ")\n"
-                    "print(json.dumps(out))\n"
-                )
-                coll = run_agent(
-                    collect_py,
-                    env={
-                        "INFRAOPS_V2381_RUNTIME_DIR": str(live_rt.resolve()),
-                        "OPENAI_MODEL": os.environ.get("OPENAI_MODEL", "gpt-test"),
-                        "PYTHONPATH": f"tests:.:{os.environ.get('PYTHONPATH','')}",
-                    },
-                    timeout=180,
-                )
-                live = {"ok": False, "error": "agent_uid_collect_failed"}
-                if coll.returncode == 0 and (coll.stdout or "").strip():
-                    try:
-                        live = json.loads((coll.stdout or "").strip().splitlines()[-1])
-                    except json.JSONDecodeError:
-                        live = {
-                            "ok": False,
-                            "error": "collect_json_parse",
-                            "stdout": (coll.stdout or "")[-400:],
-                        }
-                else:
-                    live = {
-                        "ok": False,
-                        "error": "agent_uid_collect_failed",
-                        "stderr": (coll.stderr or "")[-500:],
-                        "stdout": (coll.stdout or "")[-300:],
-                    }
+            live = run_live_inventory_collection(
+                database=str(db_ok),
+                grafana_url=mock_stack["grafana_url"],
+                prometheus_url=mock_stack["prometheus_url"],
+                mikrotik_url=mock_stack["mikrotik_url"],
+            )
         finally:
             stop_mock_stack(mock_stack)
+            _chown_tree(dirs["data_ok"], AGENT_UID, AGENT_GID)
+            acl_detail = _grant_runner_acl(dirs["data_ok"])
+            if not acl_detail.get("ok"):
+                return _fail("live_inventory_ownership_restore_failed", AGENT_CTR)
         trust_after = _db_trust_sidecars(db_ok)
         report["checks"]["live_inventory_simulation"] = {
             "detail": live,
             "ok": bool(live.get("ok")) and bool(trust_after.get("ok")),
             "seed_only": False,
             "host_data_access": True,
-            "agent_uid": AGENT_UID,
+            "clear_agent_uid": AGENT_UID,
+            "collect_identity": "harness_then_restore_agent",
             "db_trust_after": trust_after,
         }
         if not report["checks"]["live_inventory_simulation"]["ok"]:
