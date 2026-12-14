@@ -1039,6 +1039,25 @@ print(json.dumps(out))
         }
 
         # FIX-117: live mock Grafana/Prometheus/MikroTik collection (not seed-only).
+        # Host collectors need materialized app.py. --skip-build reuses the docker
+        # image only; materialize a throwaway host runtime (never Exact).
+        from scripts.v2381_materialize_runtime import materialize as materialize_runtime
+        from resolver.bootstrap.runtime_loader import reset_runtime_caches
+
+        live_rt = tmp_path / "live-runtime"
+        live_meta = materialize_runtime(live_rt)
+        os.environ["INFRAOPS_V2381_RUNTIME_DIR"] = str(live_rt.resolve())
+        reset_runtime_caches()
+        report["checks"]["live_runtime_materialize"] = {
+            "path": str(live_rt),
+            "overwrites_f98a2ed9": bool(live_meta.get("overwrites_f98a2ed9")),
+            "app_present": (live_rt / "app.py").is_file(),
+            "ok": (live_rt / "app.py").is_file()
+            and live_meta.get("overwrites_f98a2ed9") is False,
+        }
+        if not report["checks"]["live_runtime_materialize"]["ok"]:
+            return _fail("live_runtime_materialize_failed", AGENT_CTR)
+
         with sqlite3.connect(str(db_ok)) as conn:
             conn.execute("DELETE FROM infra_sync_v221")
             conn.execute("DELETE FROM infra_inventory_v221")

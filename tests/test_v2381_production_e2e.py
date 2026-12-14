@@ -240,13 +240,26 @@ class V2381ExecutorAclE2E(unittest.TestCase):
                 text=True,
             )
             try:
+                # Sock exists after bind() before listen(); wait until connect works.
                 deadline = time.time() + 10
-                while time.time() < deadline and not Path(sock_path).exists():
+                ready = False
+                while time.time() < deadline:
                     if proc.poll() is not None:
                         out = proc.stdout.read() if proc.stdout else ""
                         self.fail(f"executor exited early: {proc.returncode}\n{out}")
-                    time.sleep(0.05)
-                self.assertTrue(Path(sock_path).exists(), "propose.sock not ready")
+                    if Path(sock_path).exists():
+                        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        try:
+                            probe.connect(sock_path)
+                            ready = True
+                            break
+                        except (ConnectionRefusedError, FileNotFoundError):
+                            time.sleep(0.05)
+                        finally:
+                            probe.close()
+                    else:
+                        time.sleep(0.05)
+                self.assertTrue(ready, "propose.sock not accepting")
                 mode = Path(sock_path).stat().st_mode & 0o777
                 self.assertEqual(mode, 0o600)
 
@@ -294,20 +307,34 @@ class V2381ExecutorAclE2E(unittest.TestCase):
                 text=True,
             )
             try:
+                # Sock path exists after bind() but before listen(); retry connect
+                # through ACL setup to avoid ConnectionRefusedError flakes.
                 deadline = time.time() + 10
-                while time.time() < deadline and not Path(sock_path2).exists():
+                resp = None
+                last_err: Exception | None = None
+                while time.time() < deadline:
                     if proc2.poll() is not None:
                         out = proc2.stdout.read() if proc2.stdout else ""
                         self.fail(f"executor2 exited early: {proc2.returncode}\n{out}")
-                    time.sleep(0.05)
-                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    client.connect(sock_path2)
-                    client.sendall(b'{"_ui":"list"}\n')
-                    raw = client.makefile("rb").readline(65536)
-                    resp = json.loads(raw.decode())
-                finally:
-                    client.close()
+                    if not Path(sock_path2).exists():
+                        time.sleep(0.05)
+                        continue
+                    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    try:
+                        client.connect(sock_path2)
+                        client.sendall(b'{"_ui":"list"}\n')
+                        raw = client.makefile("rb").readline(65536)
+                        resp = json.loads(raw.decode())
+                        break
+                    except (ConnectionRefusedError, FileNotFoundError, ConnectionResetError) as exc:
+                        last_err = exc
+                        time.sleep(0.05)
+                    finally:
+                        client.close()
+                if resp is None:
+                    self.fail(
+                        f"executor2 sock not accepting before deadline: {last_err!r}"
+                    )
                 self.assertEqual(resp.get("error"), "peer_unauthorized")
             finally:
                 proc2.terminate()
