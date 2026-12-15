@@ -667,9 +667,10 @@ class SqliteEventBus:
 
             with closing(sqlite3.connect(self.bus_path)) as db:
                 if any_unavailable:
+                    # Leave pending for when consumer returns (immediately retryable).
                     db.execute(
                         "UPDATE bus_outbox SET status='pending', available_at=?, last_error=? WHERE outbox_id=?",
-                        (time.time() + self.base_backoff_seconds, "consumer_unavailable", outbox_id),
+                        (time.time(), "consumer_unavailable", outbox_id),
                     )
                 elif any_error:
                     nxt_attempts = int(attempts) + 1
