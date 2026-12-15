@@ -1,58 +1,25 @@
-"""P2-G dispatcher lifecycle + durable domain consumers (EDA-007, no placeholder acks)."""
+"""P2-G dispatcher lifecycle + verification (ARCH-003: no application imports).
+
+Standard domain consumers are composed in bootstrap (``phase2_wiring``), not here.
+"""
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
-from resolver.application.use_cases.event_bus_domain_consumers import (
-    make_infrastructure_projection_consumer,
-    make_policy_observe_consumer,
-)
 from resolver.infrastructure.persistence.sqlite_event_bus import EventBusDispatcher, SqliteEventBus
 
 
-def register_standard_consumers(
+def build_dispatcher(
     bus: SqliteEventBus,
     *,
-    consumer_ids: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Wire durable domain consumers (restart-safe re-register; handlers re-injected).
-
-    ``projection.default`` → infrastructure/incident projection persistence.
-    ``policy.observe`` → durable policy-observe effects (mutates=True, physical denied).
-    """
-    store = getattr(bus, "store", None)
-    apply = getattr(store, "apply_projection_event", None) if store is not None else None
-    ids = list(consumer_ids or ("projection.default", "policy.observe"))
-    registered = []
-    for cid in ids:
-        if cid.startswith("policy."):
-            handler = make_policy_observe_consumer(apply)
-            mutates = True
-        else:
-            handler = make_infrastructure_projection_consumer(apply)
-            mutates = False
-        result = bus.register_consumer(
-            consumer_id=cid,
-            handler=handler,
-            group="standard",
-            idempotency_key=f"standard:{cid}",
-            mutates=mutates,
-            event_types=None,
-            require_durable_ack=True,
-        )
-        registered.append(result)
-    meta = bus.reload_consumer_registrations()
-    return {
-        "ok": True,
-        "registered": registered,
-        "durable_meta": meta,
-        "placeholder_acks_forbidden": True,
-        "domain_consumers": True,
-    }
-
-
-def build_dispatcher(bus: SqliteEventBus, *, idle_sleep: float = 0.01) -> EventBusDispatcher:
-    return EventBusDispatcher(bus, idle_sleep=idle_sleep)
+    idle_sleep: float = 0.01,
+    max_backoff_seconds: float = 2.0,
+) -> EventBusDispatcher:
+    return EventBusDispatcher(
+        bus,
+        idle_sleep=idle_sleep,
+        max_backoff_seconds=max_backoff_seconds,
+    )
 
 
 def verify_eda_lifecycle(stack: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -91,6 +58,7 @@ def verify_eda_lifecycle(stack: Mapping[str, Any] | None) -> dict[str, Any]:
     if consumers.get("placeholder_acks_forbidden") is False:
         issues.append("placeholder_acks_allowed")
     metrics = bus.metrics() if bus is not None and hasattr(bus, "metrics") else {}
+    health = dispatcher.health() if dispatcher is not None and hasattr(dispatcher, "health") else {}
     return {
         "ok": len(issues) == 0 and wired,
         "issues": issues,
@@ -98,12 +66,15 @@ def verify_eda_lifecycle(stack: Mapping[str, Any] | None) -> dict[str, Any]:
         "production_path": production_path,
         "sandbox": sandbox,
         "dispatcher_attached": dispatcher is not None,
+        "dispatcher_health": health,
         "worker_id": getattr(bus, "worker_id", None),
         "lease_seconds": getattr(bus, "lease_seconds", None),
         "fencing_enabled": True,
+        "strict_fencing_tokens": True,
         "consumers": consumers,
         "metrics_keys": sorted(metrics.keys()) if metrics else [],
         "physical_writes": False,
         "execution_authorization": False,
         "wired_via": stack.get("wired_via"),
+        "policy_context_source": getattr(getattr(bus, "policy_context", None), "source", None),
     }

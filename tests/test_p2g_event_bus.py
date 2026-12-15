@@ -6,9 +6,28 @@ import time
 import unittest
 from pathlib import Path
 
+from resolver.domain.contracts.bus_policy import BusPolicyContext
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
+
+
+def _hermetic_ctx() -> BusPolicyContext:
+    return BusPolicyContext(
+        operating_mode="autonomous",
+        emergency_stop=False,
+        unified_stop_active=False,
+        freeze_intact=True,
+        evidence_age_seconds=0.0,
+        budget_remaining=1.0,
+        in_maintenance_window=True,
+        device_authorized=True,
+        action_authorized=True,
+        blast_radius_ok=True,
+        enrollment_ok=True,
+        fencing_ok=True,
+        source="hermetic_test",
+    )
 
 
 class EventBusTests(unittest.TestCase):
@@ -22,6 +41,7 @@ class EventBusTests(unittest.TestCase):
             max_attempts=3,
             base_backoff_seconds=0.001,
             max_in_flight=4,
+            policy_context=_hermetic_ctx(),
         )
         self.seen: list[str] = []
 
@@ -187,6 +207,7 @@ class EventBusTests(unittest.TestCase):
             event_types=["recovery.plan"],
             idempotency_key="reg-mut",
             mutates=True,
+            kind="simulation",
         )
         # Payload requests physical writes → bus must deny and not invoke unauthorized action.
         self.bus.publish(
@@ -204,14 +225,14 @@ class EventBusTests(unittest.TestCase):
         self.assertFalse(drained["physical_writes"])
         self.assertFalse(drained["execution_authorization"])
 
-        # Clean simulated mutate (no physical request) may run handler but never authorize physical.
+        # Trusted context allows simulation; payload mode must not be required.
         self.bus.publish(
             infrastructure_event(
                 type="recovery.plan",
                 source="test",
                 subject="plan-2",
                 idempotency_key="mut-ok",
-                payload={"physical_writes_requested": False, "operating_mode": "full"},
+                payload={"physical_writes_requested": False},
             )
         )
         drained2 = self.bus.drain_outbox()

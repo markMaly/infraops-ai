@@ -296,6 +296,7 @@ class EventDrivenRecoverySandbox:
                 handler=on_plan,
                 idempotency_key="sandbox:recovery_from_plan",
                 mutates=True,
+                kind="simulation",
             ),
             self.bus.register_consumer(
                 consumer_id="verify_from_recovery",

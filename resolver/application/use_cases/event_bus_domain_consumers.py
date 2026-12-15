@@ -1,8 +1,8 @@
-"""P2-G / EDA-007 — durable domain consumers (no placeholder acks).
+"""P2-G / EDA-007/012 — durable domain consumers (no placeholder acks).
 
-Handlers persist real projection / policy-observe effects via an injected
-``apply_projection`` callable (composition/bootstrap supplies the store method).
-Placeholder ``{ok: True}`` responses without durable writes are forbidden.
+Handlers persist real projection effects via an injected ``apply_projection``
+callable (bootstrap supplies the store method). ARCH-003: application does not
+import infrastructure.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ ApplyProjection = Callable[..., Mapping[str, Any]]
 def make_infrastructure_projection_consumer(
     apply_projection: ApplyProjection | None,
 ) -> ConsumerHandler:
-    """Persist infrastructure/incident projection advances for discovery / evidence events."""
+    """Persist infrastructure/incident projection advances (observational)."""
 
     def handler(event: Mapping[str, Any]) -> dict[str, Any]:
         if apply_projection is None:
@@ -42,19 +42,18 @@ def make_infrastructure_projection_consumer(
 
 
 def make_policy_observe_consumer(apply_projection: ApplyProjection | None) -> ConsumerHandler:
-    """Durable policy-observe effect — records observe-only decisions, never mutates infra."""
+    """Durable policy-observe effect — simulation kind; never mutates infra physically."""
 
     def handler(event: Mapping[str, Any]) -> dict[str, Any]:
         if apply_projection is None:
             raise RuntimeError("domain_consumer_requires_apply_projection")
-        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
         effect = {
             "kind": "policy.observe",
             "event_id": event.get("event_id"),
             "type": event.get("type"),
             "subject": event.get("subject"),
             "observed_at": event.get("observed_at") or time.time(),
-            "operating_mode": payload.get("operating_mode"),
+            # SEC-001: do not copy operating_mode / fencing from event payload.
             "physical_writes_requested": False,
             "authority": "none",
         }
@@ -78,13 +77,46 @@ def make_policy_observe_consumer(apply_projection: ApplyProjection | None) -> Co
     return handler
 
 
-def is_placeholder_ack(result: Mapping[str, Any] | None) -> bool:
-    """True when a consumer ack looks like a non-durable placeholder."""
-    if not isinstance(result, Mapping):
-        return True
-    if result.get("placeholder") is True:
-        return True
-    if result.get("persisted") is True:
-        return False
-    keys = {k for k in result.keys() if k not in {"ok", "status"}}
-    return result.get("ok") is True and not keys
+def make_execution_projection_consumer(apply_projection: ApplyProjection | None) -> ConsumerHandler:
+    """EDA-012: durable execution/recovery projection consumer (simulation; no physical)."""
+
+    def handler(event: Mapping[str, Any]) -> dict[str, Any]:
+        if apply_projection is None:
+            raise RuntimeError("domain_consumer_requires_apply_projection")
+        etype = str(event.get("type") or "")
+        if not (etype.startswith("recovery.") or etype.startswith("execution.")):
+            # Still persist a filtered marker so ack is durable and non-placeholder.
+            effect = {
+                "kind": "execution.filter",
+                "event_id": event.get("event_id"),
+                "type": etype,
+                "matched": False,
+            }
+            applied = apply_projection("execution", event, effect_overlay=effect)
+        else:
+            effect = {
+                "kind": "execution.project",
+                "event_id": event.get("event_id"),
+                "type": etype,
+                "matched": True,
+                "physical_writes_requested": False,
+                "authority": "none",
+            }
+            applied = apply_projection("execution", event, effect_overlay=effect)
+        if not isinstance(applied, Mapping) or not applied.get("persisted"):
+            raise RuntimeError("execution_projection_persist_failed")
+        return {
+            "ok": True,
+            "persisted": True,
+            "placeholder": False,
+            "projection": "execution",
+            "effect": effect,
+            "event_id": event.get("event_id"),
+            "sequence": event.get("sequence"),
+            "last_sequence": applied.get("last_sequence"),
+            "projection_version": applied.get("projection_version"),
+            "physical_writes": False,
+            "execution_authorization": False,
+        }
+
+    return handler

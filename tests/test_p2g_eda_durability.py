@@ -13,13 +13,16 @@ import time
 import unittest
 from pathlib import Path
 
+from resolver.bootstrap.phase2_wiring import (
+    bootstrap_production_event_bus,
+    register_standard_consumers,
+    wire_event_bus_stack,
+)
+from resolver.domain.contracts.events import infrastructure_event
 from resolver.infrastructure.persistence.event_bus_lifecycle import (
     build_dispatcher,
-    register_standard_consumers,
     verify_eda_lifecycle,
 )
-from resolver.bootstrap.phase2_wiring import bootstrap_production_event_bus, wire_event_bus_stack
-from resolver.domain.contracts.events import infrastructure_event
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
 

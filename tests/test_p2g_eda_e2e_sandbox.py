@@ -11,9 +11,29 @@ from resolver.application.use_cases.event_driven_recovery_sandbox import (
 )
 from resolver.application.use_cases.infrastructure_events import project_infrastructure_events
 from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory, wire_phase2_runtime_ports
+from resolver.domain.contracts.bus_policy import BusPolicyContext
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
+
+
+def _sandbox_policy_context() -> BusPolicyContext:
+    """Trusted hermetic context for simulated recovery consumers (SEC-001)."""
+    return BusPolicyContext(
+        operating_mode="autonomous",
+        emergency_stop=False,
+        unified_stop_active=False,
+        freeze_intact=True,
+        evidence_age_seconds=0.0,
+        budget_remaining=1.0,
+        in_maintenance_window=True,
+        device_authorized=True,
+        action_authorized=True,
+        blast_radius_ok=True,
+        enrollment_ok=True,
+        fencing_ok=True,
+        source="hermetic_sandbox",
+    )
 
 
 class EdaE2ESandboxTests(unittest.TestCase):
@@ -21,7 +41,12 @@ class EdaE2ESandboxTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
         self.store = SqliteEventStore(self.db)
-        self.bus = SqliteEventBus(self.db, event_store=self.store, max_attempts=5)
+        self.bus = SqliteEventBus(
+            self.db,
+            event_store=self.store,
+            max_attempts=5,
+            policy_context=_sandbox_policy_context(),
+        )
         self.sandbox = EventDrivenRecoverySandbox(event_store=self.store, event_bus=self.bus)
 
     def tearDown(self):

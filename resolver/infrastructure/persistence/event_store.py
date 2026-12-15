@@ -61,6 +61,23 @@ class SqliteEventStore:
                 )
                 """
             )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS infra_projection_items (
+                    name TEXT NOT NULL,
+                    event_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL DEFAULT 0,
+                    body TEXT NOT NULL,
+                    PRIMARY KEY (name, event_id)
+                )
+                """
+            )
+            db.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_infra_projection_items_seq
+                    ON infra_projection_items(name, sequence)
+                """
+            )
             cols = {
                 row[1]
                 for row in db.execute("PRAGMA table_info(infra_projections)").fetchall()
@@ -321,23 +338,49 @@ class SqliteEventStore:
             "high_water_mark": high_water,
         }
 
-    def projection_snapshot(self, name: str) -> dict[str, Any]:
+    def projection_snapshot(self, name: str, *, item_limit: int = 1000) -> dict[str, Any]:
         if name not in _PROJECTIONS:
             raise ValueError(f"unknown_projection:{name}")
+        lim = max(0, min(int(item_limit), 10000))
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute(
                 "SELECT rebuilt_at, last_sequence, snapshot, projection_version "
                 "FROM infra_projections WHERE name=?",
                 (name,),
             ).fetchone()
-        if not row:
+            item_rows = db.execute(
+                """
+                SELECT body FROM infra_projection_items
+                WHERE name=? ORDER BY sequence ASC, event_id ASC LIMIT ?
+                """,
+                (name, lim),
+            ).fetchall()
+            total = db.execute(
+                "SELECT COUNT(*) FROM infra_projection_items WHERE name=?",
+                (name,),
+            ).fetchone()
+        if not row and not item_rows:
             return self.rebuild_projection(name)
+        items = [json.loads(r[0]) for r in item_rows]
+        meta = json.loads(row[2]) if row else {"projection": name}
+        # Prefer durable item table when present (PERF-001 scalable path).
+        if items or (isinstance(meta, dict) and meta.get("storage") == "infra_projection_items"):
+            snapshot = {
+                "projection": name,
+                "items": items,
+                "authority": "none",
+                "schema_version": EVENT_SCHEMA_VERSION,
+                "item_count": int(total[0] if total else len(items)),
+                "items_truncated": lim < int(total[0] if total else 0),
+            }
+        else:
+            snapshot = meta if isinstance(meta, dict) else {"projection": name, "items": []}
         return {
             "name": name,
-            "rebuilt_at": row[0],
-            "last_sequence": row[1],
-            "snapshot": json.loads(row[2]),
-            "projection_version": row[3],
+            "rebuilt_at": row[0] if row else time.time(),
+            "last_sequence": row[1] if row else 0,
+            "snapshot": snapshot,
+            "projection_version": row[3] if row else 0,
         }
 
     def apply_projection_event(
@@ -347,10 +390,11 @@ class SqliteEventStore:
         *,
         effect_overlay: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Incrementally persist one event into a named projection (EDA-007).
+        """Incrementally persist one event into a named projection (EDA-007 / PERF-001).
 
-        Durable write required — never a no-op ack. Idempotent on event_id within
-        the projection snapshot items list.
+        Uses ``infra_projection_items`` for O(1) idempotent inserts (scalable to 100k+).
+        Metadata row in ``infra_projections`` keeps last_sequence / version; snapshot
+        JSON is a compact summary (not the full item list).
         """
         if name not in _PROJECTIONS:
             raise ValueError(f"unknown_projection:{name}")
@@ -361,28 +405,57 @@ class SqliteEventStore:
         item = dict(row)
         if effect_overlay:
             item["effect"] = dict(effect_overlay)
+        should_store = self._event_matches_projection(name, item) or effect_overlay is not None
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 existing = db.execute(
-                    "SELECT last_sequence, projection_version, snapshot FROM infra_projections WHERE name=?",
+                    "SELECT last_sequence, projection_version FROM infra_projections WHERE name=?",
                     (name,),
                 ).fetchone()
+                dup = db.execute(
+                    "SELECT 1 FROM infra_projection_items WHERE name=? AND event_id=?",
+                    (name, event_id),
+                ).fetchone()
+                if dup is not None:
+                    db.execute("COMMIT")
+                    return {
+                        "ok": True,
+                        "persisted": True,
+                        "duplicate": True,
+                        "name": name,
+                        "last_sequence": int(existing[0]) if existing else seq,
+                        "projection_version": int(existing[1]) if existing else 0,
+                        "event_id": event_id,
+                    }
+                if should_store:
+                    db.execute(
+                        """
+                        INSERT INTO infra_projection_items(name, event_id, sequence, body)
+                        VALUES(?,?,?,?)
+                        """,
+                        (
+                            name,
+                            event_id,
+                            seq,
+                            json.dumps(item, sort_keys=True, default=str),
+                        ),
+                    )
+                count_row = db.execute(
+                    "SELECT COUNT(*) FROM infra_projection_items WHERE name=?",
+                    (name,),
+                ).fetchone()
+                count = int(count_row[0] if count_row else 0)
+                last_seq = max(int(existing[0]) if existing else 0, seq)
+                version = int(existing[1]) + 1 if existing is not None else 1
+                summary = {
+                    "projection": name,
+                    "authority": "none",
+                    "schema_version": EVENT_SCHEMA_VERSION,
+                    "item_count": count,
+                    "storage": "infra_projection_items",
+                }
                 if existing is None:
-                    snapshot = _project(name, [item] if self._event_matches_projection(name, item) else [])
-                    # Always record the effect item for policy overlays even when type filter misses.
-                    if effect_overlay is not None:
-                        items = list(snapshot.get("items") or [])
-                        if not any(str(i.get("event_id")) == event_id for i in items):
-                            items.append(item)
-                        snapshot = {
-                            "projection": name,
-                            "items": items,
-                            "authority": "none",
-                            "schema_version": EVENT_SCHEMA_VERSION,
-                        }
-                    version = 1
-                    last_seq = seq
                     db.execute(
                         """
                         INSERT INTO infra_projections(
@@ -394,34 +467,10 @@ class SqliteEventStore:
                             now,
                             last_seq,
                             version,
-                            json.dumps(snapshot, sort_keys=True, default=str),
+                            json.dumps(summary, sort_keys=True, default=str),
                         ),
                     )
                 else:
-                    last_seq = int(existing[0])
-                    version = int(existing[1]) + 1
-                    snapshot = json.loads(existing[2] or "{}")
-                    items = list(snapshot.get("items") or [])
-                    if any(str(i.get("event_id")) == event_id for i in items):
-                        db.execute("COMMIT")
-                        return {
-                            "ok": True,
-                            "persisted": True,
-                            "duplicate": True,
-                            "name": name,
-                            "last_sequence": last_seq,
-                            "projection_version": int(existing[1]),
-                            "event_id": event_id,
-                        }
-                    if self._event_matches_projection(name, item) or effect_overlay is not None:
-                        items.append(item)
-                    snapshot = {
-                        "projection": name,
-                        "items": items,
-                        "authority": "none",
-                        "schema_version": EVENT_SCHEMA_VERSION,
-                    }
-                    last_seq = max(last_seq, seq)
                     db.execute(
                         """
                         UPDATE infra_projections
@@ -432,7 +481,7 @@ class SqliteEventStore:
                             now,
                             last_seq,
                             version,
-                            json.dumps(snapshot, sort_keys=True, default=str),
+                            json.dumps(summary, sort_keys=True, default=str),
                             name,
                         ),
                     )
@@ -448,7 +497,7 @@ class SqliteEventStore:
             "last_sequence": last_seq,
             "projection_version": version,
             "event_id": event_id,
-            "count": len(snapshot.get("items") or []),
+            "count": count,
         }
 
     @staticmethod

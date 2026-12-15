@@ -3,18 +3,25 @@
 Production path (package-native): ``bootstrap_production_event_bus`` +
 ``production_runtime_event_bus_tick`` call ``wire_event_bus_stack`` and the
 flatten-safe application tick. Physical writes remain denied.
+
+ARCH-003: domain consumers are composed here (bootstrap), not in infrastructure.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from resolver.application.orchestration.composition import RuntimePorts, build_runtime_ports
 from resolver.application.orchestration.event_bus_runtime import run_event_bus_tick
+from resolver.application.use_cases.event_bus_domain_consumers import (
+    make_execution_projection_consumer,
+    make_infrastructure_projection_consumer,
+    make_policy_observe_consumer,
+)
+from resolver.domain.contracts.bus_policy import BusPolicyContext
 from resolver.infrastructure.persistence.event_bus_lifecycle import (
     build_dispatcher,
-    register_standard_consumers,
     verify_eda_lifecycle,
 )
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
@@ -31,6 +38,7 @@ def event_bus_factory(
     event_store: SqliteEventStore | None = None,
     worker_id: str | None = None,
     lease_seconds: float = 30.0,
+    policy_context: BusPolicyContext | None = None,
 ) -> SqliteEventBus:
     store = event_store or SqliteEventStore(database)
     return SqliteEventBus(
@@ -39,7 +47,52 @@ def event_bus_factory(
         worker_id=worker_id,
         lease_seconds=lease_seconds,
         auto_recover_on_start=True,
+        policy_context=policy_context or BusPolicyContext.fail_closed_default(),
     )
+
+
+def register_standard_consumers(
+    bus: SqliteEventBus,
+    *,
+    consumer_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Compose durable domain consumers at bootstrap (ARCH-003 / EDA-007 / EDA-012)."""
+    store = getattr(bus, "store", None)
+    apply = getattr(store, "apply_projection_event", None) if store is not None else None
+    ids = list(
+        consumer_ids
+        or ("projection.default", "policy.observe", "execution.project")
+    )
+    registered = []
+    for cid in ids:
+        # Standard consumers persist projections only (observational).
+        # Simulation / authorized_execution kinds require explicit registration + trusted context.
+        if cid.startswith("policy."):
+            handler = make_policy_observe_consumer(apply)
+        elif cid.startswith("execution."):
+            handler = make_execution_projection_consumer(apply)
+        else:
+            handler = make_infrastructure_projection_consumer(apply)
+        result = bus.register_consumer(
+            consumer_id=cid,
+            handler=handler,
+            group="standard",
+            idempotency_key=f"standard:{cid}",
+            mutates=False,
+            event_types=None,
+            require_durable_ack=True,
+            kind="observational",
+        )
+        registered.append(result)
+    meta = bus.reload_consumer_registrations()
+    return {
+        "ok": True,
+        "registered": registered,
+        "durable_meta": meta,
+        "placeholder_acks_forbidden": True,
+        "domain_consumers": True,
+        "composed_via": "bootstrap.phase2_wiring",
+    }
 
 
 def wire_event_bus_stack(
@@ -47,11 +100,27 @@ def wire_event_bus_stack(
     *,
     worker_id: str | None = None,
     register_consumers: bool = True,
+    policy_context: BusPolicyContext | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Produce store+bus+optional standard consumers + dispatcher (no physical writes)."""
+    ctx = policy_context
+    if ctx is None and environ is not None:
+        ctx = BusPolicyContext.from_environ(environ)
+    if ctx is None:
+        ctx = BusPolicyContext.fail_closed_default()
     store = event_store_factory(database)
-    bus = event_bus_factory(database, event_store=store, worker_id=worker_id)
-    consumers = register_standard_consumers(bus) if register_consumers else {"ok": True, "registered": []}
+    bus = event_bus_factory(
+        database,
+        event_store=store,
+        worker_id=worker_id,
+        policy_context=ctx,
+    )
+    consumers = (
+        register_standard_consumers(bus)
+        if register_consumers
+        else {"ok": True, "registered": [], "placeholder_acks_forbidden": True}
+    )
     dispatcher = build_dispatcher(bus)
     return {
         "ok": True,
@@ -59,6 +128,7 @@ def wire_event_bus_stack(
         "event_bus": bus,
         "dispatcher": dispatcher,
         "consumers": consumers,
+        "policy_context": ctx.as_dict(),
         "physical_writes": False,
         "execution_authorization": False,
         "sandbox": False,
@@ -95,6 +165,7 @@ def bootstrap_production_event_bus(
     environ: Mapping[str, str] | None = None,
     worker_id: str | None = None,
     start_dispatcher: bool | None = None,
+    policy_context: BusPolicyContext | None = None,
 ) -> dict[str, Any]:
     """Wire SqliteEventBus + standard consumers + dispatcher for production runtime.
 
@@ -126,7 +197,13 @@ def bootstrap_production_event_bus(
             "production_path": True,
             "authorize_mutation": False,
         }
-    stack = wire_event_bus_stack(db, worker_id=worker_id or env.get("INFRAOPS_EVENT_BUS_WORKER_ID"))
+    ctx = policy_context or BusPolicyContext.from_environ(env)
+    stack = wire_event_bus_stack(
+        db,
+        worker_id=worker_id or env.get("INFRAOPS_EVENT_BUS_WORKER_ID"),
+        policy_context=ctx,
+        environ=env,
+    )
     auto = start_dispatcher
     if auto is None:
         auto = (env.get("INFRAOPS_EVENT_BUS_DISPATCHER") or "").strip().lower() in (
@@ -148,7 +225,6 @@ def bootstrap_production_event_bus(
         "authorize_mutation": False,
         "runtime_ports": wire_phase2_runtime_ports(),
     }
-    # ARCH-002: attach lifecycle verification on the production bootstrap path.
     wired["lifecycle"] = verify_eda_lifecycle(wired)
     return wired
 

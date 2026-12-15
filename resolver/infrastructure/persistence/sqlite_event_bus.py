@@ -23,7 +23,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from resolver.application.use_cases.event_bus_domain_consumers import is_placeholder_ack
+from resolver.domain.contracts.bus_policy import (
+    BusPolicyContext,
+    ConsumerKind,
+    resolve_consumer_kind,
+)
 from resolver.domain.contracts.events import (
     EVENT_SCHEMA_VERSION,
     InfrastructureEvent,
@@ -36,6 +40,18 @@ from resolver.infrastructure.persistence.event_store import SqliteEventStore
 ConsumerHandler = Callable[[InfrastructureEvent], Mapping[str, Any] | None]
 
 
+def is_placeholder_ack(result: Mapping[str, Any] | None) -> bool:
+    """True when a consumer ack looks like a non-durable placeholder (ARCH-003 local)."""
+    if not isinstance(result, Mapping):
+        return True
+    if result.get("placeholder") is True:
+        return True
+    if result.get("persisted") is True:
+        return False
+    keys = {k for k in result.keys() if k not in {"ok", "status"}}
+    return result.get("ok") is True and not keys
+
+
 @dataclass
 class _Consumer:
     consumer_id: str
@@ -46,6 +62,7 @@ class _Consumer:
     mutates: bool = False
     available: bool = True
     require_durable_ack: bool = False
+    kind: ConsumerKind = "observational"
 
 
 @dataclass
@@ -106,6 +123,7 @@ class SqliteEventBus:
         lease_seconds: float = 30.0,
         auto_recover_on_start: bool = True,
         single_process: bool = False,
+        policy_context: BusPolicyContext | None = None,
     ):
         self.path = Path(database)
         self.store = event_store or SqliteEventStore(self.path)
@@ -123,6 +141,8 @@ class SqliteEventBus:
         self.worker_id = str(worker_id or f"worker-{uuid.uuid4().hex[:12]}")
         self.lease_seconds = max(0.05, float(lease_seconds))
         self.single_process = bool(single_process)
+        # SEC-001: trusted runtime context only — fail-closed default when unset.
+        self.policy_context = policy_context or BusPolicyContext.fail_closed_default()
         self._consumers: dict[str, _Consumer] = {}
         self._reg_keys: set[str] = set()
         self._lock = threading.RLock()
@@ -134,6 +154,13 @@ class SqliteEventBus:
         self.ensure_schema()
         if auto_recover_on_start:
             self.recover_inflight(only_expired=True)
+
+    def set_policy_context(self, context: BusPolicyContext) -> None:
+        """Replace trusted runtime policy context (never from event payloads)."""
+        if not isinstance(context, BusPolicyContext):
+            raise TypeError("policy_context_must_be_BusPolicyContext")
+        self.policy_context = context
+        self._trace("policy_context_set", source=context.source)
 
     def ensure_schema(self) -> None:
         self.bus_path.parent.mkdir(parents=True, exist_ok=True)
@@ -350,11 +377,13 @@ class SqliteEventBus:
         idempotency_key: str | None = None,
         mutates: bool = False,
         require_durable_ack: bool = False,
+        kind: str | None = None,
     ) -> dict[str, Any]:
         cid = str(consumer_id)
         grp = str(group or "default")
         key = str(idempotency_key or f"consumer:{cid}:{grp}")
         types = frozenset(str(t) for t in event_types) if event_types else None
+        consumer_kind = resolve_consumer_kind(mutates=bool(mutates), kind=kind)
         with self._lock:
             if key in self._reg_keys and cid in self._consumers:
                 return {
@@ -369,9 +398,10 @@ class SqliteEventBus:
                 handler=handler,
                 event_types=types,
                 idempotency_key=key,
-                mutates=bool(mutates),
+                mutates=bool(mutates) or consumer_kind != "observational",
                 available=True,
                 require_durable_ack=bool(require_durable_ack),
+                kind=consumer_kind,
             )
             self._reg_keys.add(key)
         now = time.time()
@@ -402,8 +432,21 @@ class SqliteEventBus:
                 (cid, grp, now),
             )
             db.commit()
-        self._trace("register_consumer", consumer_id=cid, group=grp, mutates=bool(mutates))
-        return {"ok": True, "status": "registered", "consumer_id": cid, "group": grp, "mutates": bool(mutates)}
+        self._trace(
+            "register_consumer",
+            consumer_id=cid,
+            group=grp,
+            mutates=bool(mutates),
+            consumer_kind=consumer_kind,
+        )
+        return {
+            "ok": True,
+            "status": "registered",
+            "consumer_id": cid,
+            "group": grp,
+            "mutates": bool(mutates) or consumer_kind != "observational",
+            "kind": consumer_kind,
+        }
 
     def reload_consumer_registrations(self) -> dict[str, Any]:
         """Load durable consumer metadata after process restart (handlers still injected)."""
@@ -577,42 +620,32 @@ class SqliteEventBus:
         base["lease_seconds"] = self.lease_seconds
         base["active_handler_claims"] = len(self._active_handler_claims)
         base["strict_fencing_tokens"] = True
+        base["policy_context_source"] = self.policy_context.source
+        base["policy_unknown_safety"] = self.policy_context.unknown_safety_fields()
         return base
 
     def _policy_gate(self, consumer: _Consumer, event: Mapping[str, Any], *, replay: bool) -> dict[str, Any]:
-        if not consumer.mutates:
-            return {"allow": True, "halt_reason": "ok", "skipped": True}
-        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
-        physical_requested = bool(payload.get("physical_writes_requested"))
-        raw_mode = str(payload.get("operating_mode") or "autonomous").strip()
-        mode = "autonomous" if raw_mode.lower() in {"full", "full_auto", ""} else raw_mode
-        decision = evaluate_and_enforce(
-            {
-                "intent": "recover",
-                "operating_mode": mode,
-                "emergency_stop": False,
-                "unified_stop_active": False,
-                "freeze_intact": True,
-                "physical_writes_requested": False,
-                "path_kind": "primary",
-                "evidence_age_seconds": float(payload.get("evidence_age_seconds") or 0),
-                "budget_remaining": 1,
-                "in_maintenance_window": True,
-                "device_authorized": True,
-                "action_authorized": True,
-                "blast_radius_ok": True,
-                "enrollment_ok": True,
-                "fencing_ok": True,
-                "detail": {
-                    "consumer_id": consumer.consumer_id,
-                    "event_id": event.get("event_id"),
-                    "replay": replay,
-                    "simulated_only": True,
-                    "worker_id": self.worker_id,
-                },
+        """SEC-001: trusted runtime policy context only — never event-payload defaults."""
+        kind = consumer.kind
+        # Observational consumers skip mutation gates but still never authorize physical writes.
+        if kind == "observational" and not consumer.mutates:
+            return {
+                "allow": True,
+                "halt_reason": "ok",
+                "skipped": True,
+                "kind": kind,
+                "allow_physical": False,
+                "execution_authorization": False,
+                "physical_writes": False,
             }
+
+        ctx = self.policy_context
+        # Payload may *request* physical writes (adversarial); never trust it for safety flags.
+        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+        physical_requested = bool(payload.get("physical_writes_requested")) or bool(
+            ctx.physical_writes_authorized
         )
-        if physical_requested:
+        if physical_requested or ctx.physical_writes_authorized:
             return {
                 "allow": False,
                 "halt_reason": "physical_writes_forbidden",
@@ -620,8 +653,82 @@ class SqliteEventBus:
                 "requires_admission": True,
                 "execution_authorization": False,
                 "skipped": False,
-                "as_dict": decision.as_dict(),
+                "kind": kind,
+                "physical_writes": False,
+                "detail": "physical_writes_held_on_bus_path",
             }
+
+        unknown = ctx.unknown_safety_fields()
+        if unknown:
+            return {
+                "allow": False,
+                "halt_reason": "fail_closed",
+                "allow_physical": False,
+                "requires_admission": False,
+                "execution_authorization": False,
+                "skipped": False,
+                "kind": kind,
+                "unknown_safety": unknown,
+                "detail": "unknown_safety_deny:" + ",".join(unknown),
+            }
+
+        # authorized_execution still cannot get physical writes on the bus path (held).
+        if kind == "authorized_execution":
+            return {
+                "allow": False,
+                "halt_reason": "physical_writes_forbidden",
+                "allow_physical": False,
+                "requires_admission": True,
+                "execution_authorization": False,
+                "skipped": False,
+                "kind": kind,
+                "detail": "authorized_execution_requires_admission_not_bus",
+            }
+
+        # simulation / mutating: evaluate from trusted context only (no payload mode/auth).
+        mode = str(ctx.operating_mode or "").strip()
+        if not mode or mode.lower() in {"", "unknown"}:
+            return {
+                "allow": False,
+                "halt_reason": "fail_closed",
+                "allow_physical": False,
+                "requires_admission": False,
+                "execution_authorization": False,
+                "skipped": False,
+                "kind": kind,
+                "detail": "operating_mode_unknown",
+            }
+        # Never default empty/full to autonomous from payload — mode comes from ctx only.
+        decision = evaluate_and_enforce(
+            {
+                "intent": "recover" if kind == "simulation" else "observe",
+                "operating_mode": mode,
+                "emergency_stop": ctx.emergency_stop,
+                "unified_stop_active": ctx.unified_stop_active,
+                "freeze_intact": ctx.freeze_intact,
+                "physical_writes_requested": False,
+                "path_kind": ctx.path_kind or "primary",
+                "evidence_age_seconds": ctx.evidence_age_seconds,
+                "max_evidence_age_seconds": ctx.max_evidence_age_seconds,
+                "budget_remaining": ctx.budget_remaining,
+                "in_maintenance_window": ctx.in_maintenance_window,
+                "device_authorized": ctx.device_authorized,
+                "action_authorized": ctx.action_authorized,
+                "blast_radius_ok": ctx.blast_radius_ok,
+                "enrollment_ok": ctx.enrollment_ok,
+                "fencing_ok": ctx.fencing_ok,
+                "detail": {
+                    "consumer_id": consumer.consumer_id,
+                    "event_id": event.get("event_id"),
+                    "replay": replay,
+                    "simulated_only": kind == "simulation",
+                    "worker_id": self.worker_id,
+                    "policy_source": ctx.source,
+                    # Explicit: payload safety fields are ignored.
+                    "payload_safety_ignored": True,
+                },
+            }
+        )
         return {
             "allow": bool(decision.allow) and not decision.allow_physical,
             "halt_reason": decision.halt_reason,
@@ -629,6 +736,8 @@ class SqliteEventBus:
             "requires_admission": bool(decision.requires_admission),
             "execution_authorization": False,
             "skipped": False,
+            "kind": kind,
+            "physical_writes": False,
             "as_dict": decision.as_dict(),
         }
 
@@ -658,12 +767,17 @@ class SqliteEventBus:
         to_dlq: bool = False,
         fencing_token: int | None = None,
     ) -> bool:
-        """Complete/retry/dlq only with matching worker + fencing token (EDA-006)."""
+        """Complete/retry/dlq only with explicit worker + fencing token (EDA-006/011).
+
+        EDA-011: fencing_token is required — never inferred from DB or active-claim map.
+        """
         now = time.time()
-        token = fencing_token
-        if token is None:
+        if fencing_token is None:
             with self._lock:
-                token = self._active_handler_claims.get(int(outbox_id))
+                self._metrics.fenced_rejects += 1
+            self._trace("fenced_reject", outbox_id=outbox_id, reason="fencing_token_required")
+            return False
+        token = int(fencing_token)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -679,11 +793,8 @@ class SqliteEventBus:
                     return False
                 claimed_by, _lease_expires, current_token = row
                 current_token = int(current_token or 0)
-                if token is None:
-                    token = current_token
-                # Strict fencing: owner + token must match. Expired lease alone is not enough
-                # for a stale worker to complete after a reclaimed claim.
-                if claimed_by != self.worker_id or int(token) != current_token:
+                # Strict fencing: owner + explicit token must match. No inference.
+                if claimed_by != self.worker_id or token != current_token:
                     db.execute("ROLLBACK")
                     with self._lock:
                         self._metrics.fenced_rejects += 1
@@ -754,7 +865,9 @@ class SqliteEventBus:
                 return {"status": "duplicate_receipt", "consumer_id": consumer.consumer_id, "event_id": event_id}
 
         gate = self._policy_gate(consumer, event, replay=replay)
-        if consumer.mutates and not gate.get("allow"):
+        # SEC-001: non-observational (and any mutate) must pass; deny on unknown safety.
+        needs_gate = consumer.kind != "observational" or consumer.mutates
+        if needs_gate and not gate.get("allow"):
             with self._lock:
                 self._metrics.policy_denied += 1
                 self._trace(
@@ -763,7 +876,19 @@ class SqliteEventBus:
                     event_id=event_id,
                     halt_reason=gate.get("halt_reason"),
                     replay=replay,
+                    consumer_kind=consumer.kind,
                 )
+            halt = str(gate.get("halt_reason") or "")
+            # Unknown safety / physical deny → error so outbox retries (no fabricated allow).
+            if halt in {"fail_closed", "physical_writes_forbidden"}:
+                return {
+                    "status": "error",
+                    "consumer_id": consumer.consumer_id,
+                    "event_id": event_id,
+                    "error": f"policy:{halt}",
+                    "physical_writes": False,
+                    "gate": gate,
+                }
             if not skip_receipt:
                 with closing(self._connect()) as db:
                     self._record_receipt(db, consumer.consumer_id, event_id)
@@ -776,11 +901,11 @@ class SqliteEventBus:
                 "gate": gate,
             }
 
-        if replay or consumer.mutates:
+        if replay or consumer.mutates or consumer.kind != "observational":
             event = dict(event)
             payload = dict(event.get("payload") or {})
             payload["physical_writes_requested"] = False
-            payload["simulated_recovery"] = True
+            payload["simulated_recovery"] = consumer.kind == "simulation"
             payload["replay"] = bool(replay)
             event["payload"] = payload
 
@@ -788,12 +913,31 @@ class SqliteEventBus:
         if not acquired:
             return {"status": "backpressure", "consumer_id": consumer.consumer_id}
         fencing_token: int | None = None
+        renew_stop: threading.Event | None = None
+        renew_thread: threading.Thread | None = None
         if outbox_id is not None:
             with self._lock:
                 fencing_token = self._active_handler_claims.get(int(outbox_id))
             if fencing_token is not None:
-                # EDA-006: renew lease while handler runs under this fencing token.
-                self.renew_lease(int(outbox_id), int(fencing_token))
+                # EDA-010: continuous lease renewal during long handlers.
+                renew_stop = threading.Event()
+                oid = int(outbox_id)
+                tok = int(fencing_token)
+                interval = max(0.01, self.lease_seconds / 3.0)
+
+                def _renew_loop() -> None:
+                    while not renew_stop.wait(interval):  # type: ignore[union-attr]
+                        result = self.renew_lease(oid, tok)
+                        if not result.get("renewed"):
+                            break
+
+                self.renew_lease(oid, tok)
+                renew_thread = threading.Thread(
+                    target=_renew_loop,
+                    name=f"eda-lease-renew-{oid}",
+                    daemon=True,
+                )
+                renew_thread.start()
         try:
             result = consumer.handler(event)  # type: ignore[arg-type]
         except Exception as exc:
@@ -806,6 +950,11 @@ class SqliteEventBus:
             }
         else:
             self._semaphore.release()
+        finally:
+            if renew_stop is not None:
+                renew_stop.set()
+            if renew_thread is not None and renew_thread.is_alive():
+                renew_thread.join(timeout=max(0.05, self.lease_seconds / 3.0))
 
         result_map = dict(result) if isinstance(result, Mapping) else {"ok": True}
         if consumer.require_durable_ack and is_placeholder_ack(result_map):
@@ -1107,10 +1256,27 @@ class SqliteEventBus:
         consumer_ids: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            consumers = list(self._consumers.values())
+            registered = dict(self._consumers)
+            consumers = list(registered.values())
+        # EDA-014: reject unknown replay consumer ids (fail closed).
         if consumer_ids is not None:
-            allow = set(str(c) for c in consumer_ids)
-            consumers = [c for c in consumers if c.consumer_id in allow]
+            allow = [str(c) for c in consumer_ids]
+            unknown = [cid for cid in allow if cid not in registered]
+            if unknown:
+                return {
+                    "ok": False,
+                    "status": "unknown_replay_consumers",
+                    "unknown_consumers": unknown,
+                    "events": 0,
+                    "delivered": 0,
+                    "errors": len(unknown),
+                    "physical_writes": False,
+                    "execution_authorization": False,
+                    "simulated_only": True,
+                    "delivery_semantics": "at_least_once",
+                }
+            allow_set = set(allow)
+            consumers = [c for c in consumers if c.consumer_id in allow_set]
 
         delivered = 0
         denied = 0
@@ -1318,42 +1484,105 @@ class SqliteEventBus:
 
 
 class EventBusDispatcher:
-    """Bounded lifecycle for drain loops — start / stop / restart-safe."""
+    """Bounded lifecycle for drain loops — start / stop / restart-safe (EDA-013)."""
 
-    def __init__(self, bus: SqliteEventBus, *, idle_sleep: float = 0.01):
+    def __init__(
+        self,
+        bus: SqliteEventBus,
+        *,
+        idle_sleep: float = 0.01,
+        max_backoff_seconds: float = 2.0,
+    ):
         self.bus = bus
         self.idle_sleep = float(idle_sleep)
+        self.max_backoff_seconds = max(idle_sleep, float(max_backoff_seconds))
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._running = False
+        self._lock = threading.RLock()
+        self._consecutive_errors = 0
+        self._last_drain_at: float | None = None
+        self._last_error: str | None = None
+        self._last_ok_at: float | None = None
+        self._drains = 0
 
     def start(self) -> dict[str, Any]:
-        if self._running:
-            return {"ok": True, "status": "already_running", "worker_id": self.bus.worker_id}
-        self._stop.clear()
-        self.bus._shutdown.clear()  # noqa: SLF001 — lifecycle owns bus shutdown flag
-        self._running = True
+        with self._lock:
+            # EDA-013: no duplicate threads — alive thread wins over stale _running flag.
+            if self._thread is not None and self._thread.is_alive():
+                self._running = True
+                return {
+                    "ok": True,
+                    "status": "already_running",
+                    "worker_id": self.bus.worker_id,
+                    "duplicate_prevented": True,
+                }
+            self._stop.clear()
+            self.bus._shutdown.clear()  # noqa: SLF001 — lifecycle owns bus shutdown flag
+            self._running = True
+            self._consecutive_errors = 0
 
-        def _loop() -> None:
-            while not self._stop.is_set() and not self.bus._shutdown.is_set():  # noqa: SLF001
-                result = self.bus.drain_outbox(max_batch=50)
-                if result.get("claimed", 0) == 0:
-                    time.sleep(self.idle_sleep)
+            def _loop() -> None:
+                backoff = self.idle_sleep
+                while not self._stop.is_set() and not self.bus._shutdown.is_set():  # noqa: SLF001
+                    try:
+                        result = self.bus.drain_outbox(max_batch=50)
+                        self._last_drain_at = time.time()
+                        self._drains += 1
+                        self._consecutive_errors = 0
+                        self._last_error = None
+                        self._last_ok_at = self._last_drain_at
+                        backoff = self.idle_sleep
+                        if result.get("claimed", 0) == 0:
+                            time.sleep(self.idle_sleep)
+                    except Exception as exc:  # noqa: BLE001 — dispatcher must stay alive
+                        self._consecutive_errors += 1
+                        self._last_error = f"{type(exc).__name__}:{exc}"
+                        self._last_drain_at = time.time()
+                        time.sleep(backoff)
+                        backoff = min(self.max_backoff_seconds, max(self.idle_sleep, backoff * 2))
 
-        self._thread = threading.Thread(target=_loop, name=f"eda-dispatcher-{self.bus.worker_id}", daemon=True)
-        self._thread.start()
-        return {"ok": True, "status": "started", "worker_id": self.bus.worker_id}
+            self._thread = threading.Thread(
+                target=_loop,
+                name=f"eda-dispatcher-{self.bus.worker_id}",
+                daemon=True,
+            )
+            self._thread.start()
+            return {"ok": True, "status": "started", "worker_id": self.bus.worker_id}
 
     def stop(self, *, timeout: float = 2.0) -> dict[str, Any]:
-        self._stop.set()
-        self.bus.request_shutdown()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=timeout)
-        self._running = False
-        alive = bool(self._thread and self._thread.is_alive())
+        with self._lock:
+            self._stop.set()
+            self.bus.request_shutdown()
+            thread = self._thread
+        if thread and thread.is_alive():
+            thread.join(timeout=timeout)
+        with self._lock:
+            alive = bool(self._thread and self._thread.is_alive())
+            if not alive:
+                self._running = False
+                self._thread = None
         return {
             "ok": not alive,
             "status": "stopped" if not alive else "stop_timeout",
             "worker_id": self.bus.worker_id,
             "outbox": self.bus.outbox_status_counts(),
+            "health": self.health(),
         }
+
+    def health(self) -> dict[str, Any]:
+        """EDA-013 liveness / health snapshot."""
+        with self._lock:
+            alive = bool(self._thread and self._thread.is_alive())
+            return {
+                "ok": alive and self._consecutive_errors == 0,
+                "alive": alive,
+                "running": self._running,
+                "worker_id": self.bus.worker_id,
+                "drains": self._drains,
+                "consecutive_errors": self._consecutive_errors,
+                "last_drain_at": self._last_drain_at,
+                "last_ok_at": self._last_ok_at,
+                "last_error": self._last_error,
+                "shutdown": self.bus._shutdown.is_set(),  # noqa: SLF001
+            }
