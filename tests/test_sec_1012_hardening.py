@@ -142,7 +142,20 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertIn("update_procedure", pins)
         self.assertIn("build_tools", pins)
         dockerfile = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
-        self.assertRegex(dockerfile, r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}\s*$")
+        # P2-H multi-stage: each FROM must be digest-pinned; optional AS <stage>.
+        self.assertRegex(
+            dockerfile,
+            r"(?m)^FROM\s+\S+@sha256:[0-9a-f]{64}(?:\s+AS\s+[A-Za-z0-9_-]+)?\s*$",
+        )
+        from_lines = [
+            line for line in dockerfile.splitlines() if line.startswith("FROM ")
+        ]
+        self.assertGreaterEqual(len(from_lines), 2, msg="multi-stage Dockerfile expected")
+        for line in from_lines:
+            self.assertRegex(
+                line,
+                r"^FROM\s+\S+@sha256:[0-9a-f]{64}(?:\s+AS\s+[A-Za-z0-9_-]+)?\s*$",
+            )
         runtime = (ROOT / "scripts" / "runtime_dependencies.py").read_text(encoding="utf-8")
         self.assertIn("PYTHON_SLIM_DIGEST", runtime)
         self.assertIn("pip==26.2.0", runtime)
