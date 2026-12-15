@@ -52,6 +52,14 @@ from .memory import (
     new_incident_memory,
     twin_dependent_predictive_statuses,
 )
+from .memory_catalog_bridge import (
+    incident_memory_event,
+    incident_memory_to_catalog,
+    project_memory_fact_event,
+    rca_memory_event,
+    rca_memory_to_catalog,
+    remediation_to_knowledge_record,
+)
 from .recovery import (
     AdmissionDecision,
     FenceToken,
@@ -104,11 +112,17 @@ __all__ = [
     "features_extended_from_runs",
     "forbid_id_without_run",
     "infrastructure_event",
+    "incident_memory_event",
+    "incident_memory_to_catalog",
     "new_incident_memory",
     "panel_ran",
     "project_discovery_observation",
     "project_grafana_pack",
     "project_many",
+    "project_memory_fact_event",
     "project_recovery_outcome",
+    "rca_memory_event",
+    "rca_memory_to_catalog",
+    "remediation_to_knowledge_record",
     "twin_dependent_predictive_statuses",
 ]

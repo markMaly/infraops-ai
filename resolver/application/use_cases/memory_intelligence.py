@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from resolver.application.ports.memory import MemoryStorePort
+from resolver.domain.contracts.events import InfrastructureEvent
 from resolver.domain.contracts.memory import (
     BehaviorBaseline,
     EvidenceRecommendation,
@@ -23,6 +24,13 @@ from resolver.domain.contracts.memory import (
     RemediationOutcomeMemory,
     new_incident_memory,
     twin_dependent_predictive_statuses,
+)
+from resolver.domain.contracts.memory_catalog_bridge import (
+    incident_memory_event,
+    incident_memory_to_catalog,
+    rca_memory_event,
+    rca_memory_to_catalog,
+    remediation_to_knowledge_record,
 )
 
 
@@ -44,6 +52,37 @@ class MemoryIntelligenceSnapshot:
     authority: str = "none"
     authorizes_physical_execution: bool = False
     automatic_write: bool = False
+
+
+@dataclass(frozen=True)
+class BaselineAnomalyObservation:
+    """Evidence-based anomaly vs captured baseline — no invented confidence."""
+
+    asset_id: str
+    metric: str
+    observed_value: float
+    baseline_median: float
+    baseline_sample_count: int
+    deviation_abs: float
+    deviation_ratio: float | None
+    anomalous: bool
+    evidence_ids: tuple[str, ...]
+    authority: str = "none"
+    authorizes_physical_execution: bool = False
+    invented_data: bool = False
+
+
+@dataclass(frozen=True)
+class KnowledgeRetrievalHit:
+    """Bounded knowledge hit from remediation / RCA memory — advisory only."""
+
+    kind: str
+    subject_id: str
+    fingerprint: str | None
+    summary: str
+    evidence_ids: tuple[str, ...]
+    observed_at: float
+    authority: str = "none"
 
 
 class MemoryIntelligenceService:
@@ -241,8 +280,134 @@ class MemoryIntelligenceService:
     def predictive_surface_readiness(
         self, now: float | None = None
     ) -> tuple[PredictiveSurfaceStatus, ...]:
-        """Honest BLOCKED markers for twin-gated predictive surfaces."""
+        """Honest DEPENDENCY_BLOCKED markers for twin-gated predictive surfaces (#31)."""
         return twin_dependent_predictive_statuses(now=now)
+
+    def observe_baseline_anomaly(
+        self,
+        *,
+        asset_id: str,
+        metric: str,
+        observed_value: float,
+        evidence_ids: Sequence[str],
+        relative_threshold: float = 0.5,
+    ) -> BaselineAnomalyObservation:
+        """Compare an observed sample to a stored baseline — refuse without evidence/baseline."""
+        if not evidence_ids:
+            raise ValueError("anomaly_evidence_required")
+        value = float(observed_value)
+        if value != value:
+            raise ValueError("observed_value_nan")
+        baseline = self._store.get_baseline(asset_id, metric)
+        if baseline is None:
+            raise ValueError("baseline_unavailable")
+        deviation = abs(value - baseline.median)
+        ratio = None if baseline.median == 0 else deviation / abs(baseline.median)
+        threshold = float(relative_threshold)
+        if threshold != threshold or threshold < 0:
+            raise ValueError("relative_threshold_invalid")
+        anomalous = False
+        if ratio is not None:
+            anomalous = ratio >= threshold
+        elif deviation > 0:
+            # Zero median: absolute deviation with evidence is flagged, not scored.
+            anomalous = True
+        return BaselineAnomalyObservation(
+            asset_id=asset_id,
+            metric=metric,
+            observed_value=value,
+            baseline_median=baseline.median,
+            baseline_sample_count=baseline.sample_count,
+            deviation_abs=deviation,
+            deviation_ratio=None if ratio is None else float(ratio),
+            anomalous=anomalous,
+            evidence_ids=tuple(evidence_ids),
+        )
+
+    def retrieve_knowledge(
+        self, fingerprint: str, *, limit: int = 20
+    ) -> tuple[KnowledgeRetrievalHit, ...]:
+        """Retrieve remediation + RCA knowledge for a fingerprint — no invented ranks."""
+        limit = max(1, min(int(limit), 50))
+        hits: list[KnowledgeRetrievalHit] = []
+        for rem in self._store.list_remediations(fingerprint, limit=limit):
+            hits.append(
+                KnowledgeRetrievalHit(
+                    kind="remediation",
+                    subject_id=rem.id,
+                    fingerprint=rem.fingerprint,
+                    summary=(
+                        f"{rem.outcome}:{rem.strategy_id}"
+                        + (f":{rem.failure_kind}" if rem.failure_kind else "")
+                    ),
+                    evidence_ids=rem.evidence_ids,
+                    observed_at=rem.observed_at,
+                )
+            )
+        for incident in self._store.list_by_fingerprint(fingerprint, limit=limit):
+            for rca in self._store.list_rca(incident.incident_id, limit=limit):
+                hits.append(
+                    KnowledgeRetrievalHit(
+                        kind="rca",
+                        subject_id=rca.id,
+                        fingerprint=fingerprint,
+                        summary=rca.hypothesis[:256],
+                        evidence_ids=rca.evidence_ids,
+                        observed_at=rca.observed_at,
+                    )
+                )
+        hits.sort(key=lambda h: h.observed_at, reverse=True)
+        return tuple(hits[:limit])
+
+    def project_incident_to_catalog(self, incident_id: str):
+        """Map stored incident memory to Phase 2 IncidentRecord (compat)."""
+        record = self._store.get_incident(incident_id)
+        if record is None:
+            raise ValueError("incident_memory_unavailable")
+        return incident_memory_to_catalog(record)
+
+    def project_rca_to_catalog(self, incident_id: str, *, require_confidence: bool = True):
+        """Map latest RCA memory row to Phase 2 RCAResult — fail closed without score."""
+        rows = list(self._store.list_rca(incident_id, limit=1))
+        if not rows:
+            raise ValueError("rca_memory_unavailable")
+        entry = rows[0]
+        if require_confidence and entry.confidence is None:
+            raise ValueError("catalog_rca_requires_explicit_confidence")
+        return rca_memory_to_catalog(entry)
+
+    def project_remediation_knowledge(self, fingerprint: str):
+        """Map remediation outcomes to Phase 2 KnowledgeRecord list."""
+        return tuple(
+            remediation_to_knowledge_record(rem)
+            for rem in self._store.list_remediations(fingerprint)
+        )
+
+    def eda_events_for_fingerprint(self, fingerprint: str) -> tuple[InfrastructureEvent, ...]:
+        """Build advisory InfrastructureEvents for EDA dual-write (authority=none)."""
+        events: list[InfrastructureEvent] = []
+        for incident in self._store.list_by_fingerprint(fingerprint):
+            events.append(incident_memory_event(incident))
+            for rca in self._store.list_rca(incident.incident_id):
+                events.append(rca_memory_event(rca))
+        for event in events:
+            if event.get("authority") != "none":
+                raise ValueError("memory_eda_authority_must_be_none")
+        return tuple(events)
+
+    def dual_write_eda_events(self, fingerprint: str, event_store) -> tuple[str, ...]:
+        """Append memory projections to a Phase 2 SqliteEventStore. No physical writes."""
+        appended: list[str] = []
+        for event in self.eda_events_for_fingerprint(fingerprint):
+            stored = event_store.append(event)
+            event_id = stored.get("event_id") if isinstance(stored, dict) else None
+            if not event_id:
+                # Some stores return the event mapping; others may return sequence.
+                event_id = event.get("event_id")
+            if not event_id:
+                raise ValueError("eda_append_missing_event_id")
+            appended.append(str(event_id))
+        return tuple(appended)
 
     def snapshot_for_fingerprint(
         self, fingerprint: str, *, now: float | None = None
@@ -287,14 +452,18 @@ def memory_feature_honesty() -> Mapping[str, str]:
         "rca_knowledge_base": "IMPLEMENTED BUT NOT VERIFIED",
         "remediation_outcome_memory": "IMPLEMENTED BUT NOT VERIFIED",
         "behavior_baselines_capture": "IMPLEMENTED BUT NOT VERIFIED",
+        "baseline_anomaly_observation": "IMPLEMENTED BUT NOT VERIFIED",
         "evidence_based_recommendations": "IMPLEMENTED BUT NOT VERIFIED",
         "feedback_learning_hooks": "IMPLEMENTED BUT NOT VERIFIED",
-        "topology_cascade_forecast": "BLOCKED",
-        "live_twin_recurrence_prediction": "BLOCKED",
-        "capacity_impact_via_twin_graph": "BLOCKED",
-        "cross_site_blast_radius_forecast": "BLOCKED",
+        "knowledge_retrieval": "IMPLEMENTED BUT NOT VERIFIED",
+        "phase2_catalog_bridge": "IMPLEMENTED BUT NOT VERIFIED",
+        "eda_memory_dual_write": "IMPLEMENTED BUT NOT VERIFIED",
+        "topology_cascade_forecast": "DEPENDENCY_BLOCKED",
+        "live_twin_recurrence_prediction": "DEPENDENCY_BLOCKED",
+        "capacity_impact_via_twin_graph": "DEPENDENCY_BLOCKED",
+        "cross_site_blast_radius_forecast": "DEPENDENCY_BLOCKED",
         "phase4_overall": "PARTIAL",
         "physical_execution": "DISABLED",
-        "depends_on_phase2_pr28": "NO",
-        "depends_on_phase3_twin": "PARTIAL (predictive surfaces only)",
+        "depends_on_phase2_pr28": "SATISFIED (merged main b7e39a5 / tip 0e224e19)",
+        "depends_on_phase3_twin_pr31": "DEPENDENCY_BLOCKED (draft #31 not on main)",
     }

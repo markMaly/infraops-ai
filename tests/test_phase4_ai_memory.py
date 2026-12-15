@@ -126,7 +126,8 @@ class Phase4AiMemoryContractTests(unittest.TestCase):
         for row in statuses:
             self.assertEqual(row.readiness, "blocked")
             self.assertEqual(row.authority, "none")
-            self.assertIn("Phase 3", row.reason)
+            self.assertIn("DEPENDENCY_BLOCKED", row.reason)
+            self.assertIn("#31", row.reason)
 
 
 class Phase4AiMemoryStoreTests(unittest.TestCase):
@@ -268,10 +269,115 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
 
     def test_honesty_matrix_marks_twin_surfaces_blocked(self):
         honesty = memory_feature_honesty()
-        self.assertEqual(honesty["depends_on_phase2_pr28"], "NO")
-        self.assertEqual(honesty["topology_cascade_forecast"], "BLOCKED")
+        self.assertIn("SATISFIED", honesty["depends_on_phase2_pr28"])
+        self.assertEqual(honesty["topology_cascade_forecast"], "DEPENDENCY_BLOCKED")
+        self.assertIn("DEPENDENCY_BLOCKED", honesty["depends_on_phase3_twin_pr31"])
         self.assertEqual(honesty["physical_execution"], "DISABLED")
         self.assertEqual(honesty["phase4_overall"], "PARTIAL")
+        self.assertEqual(honesty["baseline_anomaly_observation"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["phase2_catalog_bridge"], "IMPLEMENTED BUT NOT VERIFIED")
+
+    def test_anomaly_and_knowledge_retrieval(self):
+        self.svc.capture_behavior_baseline(
+            asset_id="dns_peer_1",
+            metric="query_latency_ms",
+            samples=[10.0, 11.0, 12.0, 10.5, 11.5],
+            window_seconds=600,
+            now=50.0,
+        )
+        anom = self.svc.observe_baseline_anomaly(
+            asset_id="dns_peer_1",
+            metric="query_latency_ms",
+            observed_value=30.0,
+            evidence_ids=("ev_metric_1",),
+            relative_threshold=0.5,
+        )
+        self.assertTrue(anom.anomalous)
+        self.assertEqual(anom.authority, "none")
+        with self.assertRaises(ValueError):
+            self.svc.observe_baseline_anomaly(
+                asset_id="dns_peer_1",
+                metric="query_latency_ms",
+                observed_value=30.0,
+                evidence_ids=(),
+            )
+
+        self.svc.remember_incident(
+            incident_id="inc_k",
+            fingerprint="fp-k",
+            status="open",
+            evidence_ids=("ev_1",),
+            now=60.0,
+        )
+        self.svc.record_remediation_outcome(
+            fingerprint="fp-k",
+            strategy_id="strat_k",
+            outcome="success",
+            evidence_ids=("ev_2",),
+            now=70.0,
+        )
+        self.svc.record_rca(
+            incident_id="inc_k",
+            hypothesis="peer flap",
+            evidence_ids=("ev_1",),
+            confidence=0.55,
+            now=80.0,
+        )
+        hits = self.svc.retrieve_knowledge("fp-k")
+        kinds = {h.kind for h in hits}
+        self.assertIn("remediation", kinds)
+        self.assertIn("rca", kinds)
+
+    def test_phase2_catalog_and_eda_compat(self):
+        from resolver.domain.contracts.catalog import SCHEMA_VERSION
+        from resolver.infrastructure.persistence.event_store import SqliteEventStore
+
+        self.svc.remember_incident(
+            incident_id="inc_compat",
+            fingerprint="fp-compat",
+            status="open",
+            severity="high",
+            evidence_ids=("ev_c1",),
+            correlation_ids=("corr_c1",),
+            now=100.0,
+        )
+        self.svc.record_rca(
+            incident_id="inc_compat",
+            hypothesis="dns timeout",
+            evidence_ids=("ev_c1", "ev_c2"),
+            confidence=0.7,
+            now=110.0,
+        )
+        self.svc.record_remediation_outcome(
+            fingerprint="fp-compat",
+            strategy_id="strat_compat",
+            outcome="success",
+            evidence_ids=("ev_c3",),
+            runbook="dns_peer_restart",
+            now=120.0,
+        )
+
+        catalog_inc = self.svc.project_incident_to_catalog("inc_compat")
+        self.assertEqual(catalog_inc.schema_version, SCHEMA_VERSION)
+        self.assertEqual(catalog_inc.fingerprint, "fp-compat")
+        catalog_rca = self.svc.project_rca_to_catalog("inc_compat")
+        self.assertEqual(catalog_rca.confidence, 0.7)
+        knowledge = self.svc.project_remediation_knowledge("fp-compat")
+        self.assertEqual(len(knowledge), 1)
+        self.assertTrue(knowledge[0].topic.startswith("remediation:"))
+
+        events = self.svc.eda_events_for_fingerprint("fp-compat")
+        self.assertGreaterEqual(len(events), 2)
+        self.assertTrue(all(e["authority"] == "none" for e in events))
+
+        eda_db = Path(self.tmp.name) / "eda.sqlite"
+        store = SqliteEventStore(eda_db)
+        ids = self.svc.dual_write_eda_events("fp-compat", store)
+        self.assertEqual(len(ids), len(events))
+        loaded = store.get(ids[0])
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["authority"], "none")
+        self.assertTrue(str(loaded["type"]).startswith("memory."))
 
 
 if __name__ == "__main__":
