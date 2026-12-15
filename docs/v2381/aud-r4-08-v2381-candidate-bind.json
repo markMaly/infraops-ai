@@ -6,11 +6,11 @@
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
   "production_go": false,
-  "tip_sha": "5b7cc04b4d66195a43413e7ac8b9f1d1325d4a89",
+  "tip_sha": "b53a8a922a9e76e64e34bd6da7bdb5985f4bde04",
   "image": {
     "id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
     "tag": "infraops-ai:2.38.1-remount",
-    "note": "BUILD-002: agent/executor rebound to tip generator digests (no weaken). Image Id 8797ed4f is stale remount from c49ecb5 — reject as freeze; CI --allow-tip-rebind rebuilds and remount of THIS tip replaces Id. \u2260 Exact f98a2ed9. \u2260 trivy-production-image 29343e7c.",
+    "note": "BUILD-002: agent/executor rebound to tip generator digests (no weaken). Image Id 8797ed4f is stale remount from c49ecb5 \u2014 reject as freeze; CI --allow-tip-rebind rebuilds and remount of THIS tip replaces Id. \u2260 Exact f98a2ed9. \u2260 trivy-production-image 29343e7c.",
     "ci_run_id": "49613036927",
     "ci_job_id": "152787297488",
     "tested_image_bind": "docs/v2381/v2381-tested-image-bind.json",
