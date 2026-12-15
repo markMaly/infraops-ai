@@ -167,7 +167,10 @@ except ImportError:
     _memory = None
 else:
     BehaviorBaseline = _memory.BehaviorBaseline
+    CapacityForecastRecord = _memory.CapacityForecastRecord
+    ConfidenceUncertaintyReport = _memory.ConfidenceUncertaintyReport
     EvidenceRecommendation = _memory.EvidenceRecommendation
+    FingerprintRecurrenceObservation = _memory.FingerprintRecurrenceObservation
     HistoricalCorrelationFact = _memory.HistoricalCorrelationFact
     IncidentMemoryRecord = _memory.IncidentMemoryRecord
     LearningFeedback = _memory.LearningFeedback
@@ -181,7 +184,10 @@ else:
     __all__ = [
         *__all__,
         "BehaviorBaseline",
+        "CapacityForecastRecord",
+        "ConfidenceUncertaintyReport",
         "EvidenceRecommendation",
+        "FingerprintRecurrenceObservation",
         "HistoricalCorrelationFact",
         "IncidentMemoryRecord",
         "LearningFeedback",

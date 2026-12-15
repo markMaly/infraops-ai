@@ -329,6 +329,111 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         self.assertEqual(honesty["phase4_overall"], "PARTIAL")
         self.assertEqual(honesty["baseline_anomaly_observation"], "IMPLEMENTED BUT NOT VERIFIED")
         self.assertEqual(honesty["phase2_catalog_bridge"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["fingerprint_recurrence_observation"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["ai_confidence_uncertainty"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["capacity_forecast_from_samples"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["live_twin_recurrence_prediction"], "DEPENDENCY_BLOCKED")
+
+    def test_recurrence_confidence_capacity_and_history_recommendations(self):
+        # Single incident → insufficient recurrence (no invented probability).
+        self.svc.remember_incident(
+            incident_id="inc_r1",
+            fingerprint="fp-recur",
+            status="open",
+            evidence_ids=("ev_r1",),
+            now=1_000.0,
+        )
+        short = self.svc.fingerprint_recurrence("fp-recur", now=1_100.0)
+        self.assertEqual(short.status, "insufficient")
+        self.assertFalse(short.invented_probability)
+
+        self.svc.remember_incident(
+            incident_id="inc_r2",
+            fingerprint="fp-recur",
+            status="open",
+            evidence_ids=("ev_r2",),
+            now=1_000.0 + 3600.0,
+        )
+        self.svc.remember_incident(
+            incident_id="inc_r3",
+            fingerprint="fp-recur",
+            status="open",
+            evidence_ids=("ev_r3",),
+            now=1_000.0 + 7200.0,
+        )
+        recur = self.svc.fingerprint_recurrence("fp-recur", now=10_000.0)
+        self.assertEqual(recur.status, "observed")
+        self.assertEqual(recur.occurrence_count, 3)
+        self.assertIsNotNone(recur.median_interval_seconds)
+
+        # Confidence unavailable without RCA score; available with evidence-backed score.
+        missing = self.svc.confidence_uncertainty_for_rca("inc_r1", now=10_100.0)
+        self.assertEqual(missing.status, "unavailable")
+        self.svc.record_rca(
+            incident_id="inc_r1",
+            hypothesis="repeat fingerprint",
+            evidence_ids=("ev_r1", "ev_r2"),
+            confidence=0.8,
+            now=10_200.0,
+        )
+        present = self.svc.confidence_uncertainty_for_rca("inc_r1", now=10_300.0)
+        self.assertEqual(present.status, "available")
+        self.assertEqual(present.confidence, 0.8)
+        self.assertAlmostEqual(present.uncertainty or -1, 0.2, places=5)
+
+        # Capacity forecast from samples (no live Prometheus / no twin graph).
+        now = 1_700_000_000.0
+        samples = [[now - 3600 * (10 - i), 40.0 + i] for i in range(10)]
+        forecast = self.svc.forecast_capacity_from_samples(
+            asset_id="disk_a",
+            metric="disk_used_percent",
+            samples=samples,
+            threshold=90.0,
+            evidence_ids=("ev_cap_1",),
+            now=now,
+        )
+        self.assertEqual(forecast.authority, "none")
+        self.assertFalse(forecast.invented_data)
+        self.assertGreaterEqual(forecast.sample_count, 1)
+        loaded = self.store.get_capacity_forecast("disk_a", "disk_used_percent")
+        self.assertIsNotNone(loaded)
+
+        # History recommendations require enough decided outcomes.
+        self.svc.record_remediation_outcome(
+            fingerprint="fp-recur",
+            strategy_id="strat_good",
+            outcome="success",
+            evidence_ids=("ev_s1",),
+            now=10_400.0,
+        )
+        self.svc.record_remediation_outcome(
+            fingerprint="fp-recur",
+            strategy_id="strat_good",
+            outcome="success",
+            evidence_ids=("ev_s2",),
+            now=10_500.0,
+        )
+        self.svc.record_remediation_outcome(
+            fingerprint="fp-recur",
+            strategy_id="strat_bad",
+            outcome="failure",
+            evidence_ids=("ev_f1",),
+            failure_kind="failed_verification",
+            now=10_600.0,
+        )
+        self.svc.record_remediation_outcome(
+            fingerprint="fp-recur",
+            strategy_id="strat_bad",
+            outcome="failure",
+            evidence_ids=("ev_f2",),
+            failure_kind="failed_verification",
+            now=10_700.0,
+        )
+        recs = self.svc.recommend_from_remediation_history("fp-recur", now=10_800.0)
+        self.assertGreaterEqual(len(recs), 1)
+        self.assertEqual(recs[0].rank, 1)
+        self.assertIsNotNone(recs[0].score)
+        self.assertGreaterEqual(recs[0].score or 0, 0.5)
 
     def test_anomaly_and_knowledge_retrieval(self):
         self.svc.capture_behavior_baseline(

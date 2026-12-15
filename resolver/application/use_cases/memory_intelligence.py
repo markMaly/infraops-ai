@@ -15,7 +15,10 @@ from resolver.application.ports.memory import MemoryStorePort
 from resolver.domain.contracts.events import InfrastructureEvent
 from resolver.domain.contracts.memory import (
     BehaviorBaseline,
+    CapacityForecastRecord,
+    ConfidenceUncertaintyReport,
     EvidenceRecommendation,
+    FingerprintRecurrenceObservation,
     HistoricalCorrelationFact,
     IncidentMemoryRecord,
     LearningFeedback,
@@ -25,6 +28,7 @@ from resolver.domain.contracts.memory import (
     new_incident_memory,
     twin_dependent_predictive_statuses,
 )
+from resolver.capacity_prediction import forecast_capacity
 from resolver.domain.contracts.memory_catalog_bridge import (
     incident_memory_event,
     incident_memory_to_catalog,
@@ -283,6 +287,168 @@ class MemoryIntelligenceService:
         """Honest DEPENDENCY_BLOCKED markers for twin-gated predictive surfaces (#31)."""
         return twin_dependent_predictive_statuses(now=now)
 
+    def fingerprint_recurrence(
+        self, fingerprint: str, *, now: float | None = None
+    ) -> FingerprintRecurrenceObservation:
+        """Observed fingerprint recurrence from incident memory — no invented probability."""
+        stamp = time.time() if now is None else float(now)
+        rows = sorted(
+            self._store.list_by_fingerprint(fingerprint, limit=100),
+            key=lambda r: r.opened_at,
+        )
+        evidence = tuple(r.id for r in rows)
+        if len(rows) < 2:
+            return FingerprintRecurrenceObservation(
+                fingerprint=fingerprint,
+                occurrence_count=len(rows),
+                evidence_ids=evidence,
+                status="insufficient",
+                observed_at=stamp,
+            )
+        intervals = [
+            float(rows[i].opened_at - rows[i - 1].opened_at) for i in range(1, len(rows))
+        ]
+        return FingerprintRecurrenceObservation(
+            fingerprint=fingerprint,
+            occurrence_count=len(rows),
+            evidence_ids=evidence,
+            interval_seconds=tuple(intervals),
+            median_interval_seconds=float(statistics.median(intervals)),
+            status="observed",
+            observed_at=stamp,
+        )
+
+    def confidence_uncertainty_for_rca(
+        self, incident_id: str, *, now: float | None = None
+    ) -> ConfidenceUncertaintyReport:
+        """Report RCA confidence only when an evidence-backed score exists."""
+        stamp = time.time() if now is None else float(now)
+        rows = list(self._store.list_rca(incident_id, limit=1))
+        if not rows:
+            subject = incident_id if incident_id else "rca_unavailable"
+            return ConfidenceUncertaintyReport(
+                subject_id=subject,
+                subject_kind="rca",
+                status="unavailable",
+                evidence_ids=(),
+                reason="rca_memory_unavailable",
+                observed_at=stamp,
+            )
+        entry = rows[0]
+        if entry.confidence is None or not entry.evidence_ids:
+            return ConfidenceUncertaintyReport(
+                subject_id=entry.id,
+                subject_kind="rca",
+                status="unavailable",
+                evidence_ids=entry.evidence_ids,
+                reason="confidence_or_evidence_missing",
+                observed_at=stamp,
+            )
+        return ConfidenceUncertaintyReport(
+            subject_id=entry.id,
+            subject_kind="rca",
+            status="available",
+            evidence_ids=entry.evidence_ids,
+            confidence=float(entry.confidence),
+            reason="evidence_backed_rca_confidence",
+            observed_at=stamp,
+        )
+
+    def forecast_capacity_from_samples(
+        self,
+        *,
+        asset_id: str,
+        metric: str,
+        samples: Sequence[Sequence[float]],
+        threshold: float,
+        evidence_ids: Sequence[str],
+        now: float | None = None,
+    ) -> CapacityForecastRecord:
+        """Persist sample-based capacity forecast — refuse empty/invented series."""
+        if not evidence_ids:
+            raise ValueError("capacity_evidence_required")
+        stamp = time.time() if now is None else float(now)
+        # Reuse fail-closed linear fit; does not call Prometheus.
+        result = forecast_capacity(list(samples), threshold, stamp)
+        record = CapacityForecastRecord(
+            id=_id("cap"),
+            asset_id=asset_id,
+            metric=metric,
+            threshold=float(threshold),
+            status=str(result.get("status") or "insufficient_evidence"),
+            sample_count=int(result.get("samples") or 0),
+            evidence_ids=tuple(evidence_ids),
+            current=result.get("current"),
+            slope_percent_per_hour=result.get("slope_percent_per_hour"),
+            eta_hours=result.get("eta_hours"),
+            fit_r2=result.get("fit_r2"),
+            observed_at=stamp,
+            invented_data=False,
+        )
+        return self._store.upsert_capacity_forecast(record)
+
+    def recommend_from_remediation_history(
+        self, fingerprint: str, *, now: float | None = None
+    ) -> tuple[EvidenceRecommendation, ...]:
+        """Rank strategies by observed success rate — score only with enough evidence."""
+        stamp = time.time() if now is None else float(now)
+        remediations = list(self._store.list_remediations(fingerprint, limit=100))
+        by_strategy: dict[str, list[RemediationOutcomeMemory]] = {}
+        for rem in remediations:
+            by_strategy.setdefault(rem.strategy_id, []).append(rem)
+        ranked: list[tuple[float, EvidenceRecommendation]] = []
+        for strategy_id, rows in by_strategy.items():
+            successes = [r for r in rows if r.outcome == "success"]
+            failures = [r for r in rows if r.outcome == "failure"]
+            decided = successes + failures
+            evidence: list[str] = []
+            for row in decided:
+                evidence.extend(row.evidence_ids)
+            # Deduplicate evidence while preserving order.
+            seen: set[str] = set()
+            uniq_evidence: list[str] = []
+            for eid in evidence:
+                if eid in seen:
+                    continue
+                seen.add(eid)
+                uniq_evidence.append(eid)
+            if len(decided) < 2 or not uniq_evidence:
+                # Fail closed: do not invent a score from sparse history.
+                continue
+            score = len(successes) / float(len(decided))
+            rec = EvidenceRecommendation(
+                id=_id("rec"),
+                fingerprint=fingerprint,
+                recommendation=f"Prefer strategy {strategy_id} based on verified history",
+                evidence_ids=tuple(uniq_evidence[:64]),
+                rank=1,
+                score=round(score, 4),
+                rationale=(
+                    f"successes={len(successes)}; failures={len(failures)}; "
+                    f"n={len(decided)}"
+                ),
+                observed_at=stamp,
+            )
+            self._store.upsert_recommendation(rec)
+            ranked.append((score, rec))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        out: list[EvidenceRecommendation] = []
+        for index, (_, rec) in enumerate(ranked, start=1):
+            # Re-store with stable rank ordering for consumers.
+            ordered = EvidenceRecommendation(
+                id=rec.id,
+                fingerprint=rec.fingerprint,
+                recommendation=rec.recommendation,
+                evidence_ids=rec.evidence_ids,
+                rank=index,
+                score=rec.score,
+                rationale=rec.rationale,
+                observed_at=rec.observed_at,
+            )
+            self._store.upsert_recommendation(ordered)
+            out.append(ordered)
+        return tuple(out)
+
     def observe_baseline_anomaly(
         self,
         *,
@@ -453,6 +619,10 @@ def memory_feature_honesty() -> Mapping[str, str]:
         "remediation_outcome_memory": "IMPLEMENTED BUT NOT VERIFIED",
         "behavior_baselines_capture": "IMPLEMENTED BUT NOT VERIFIED",
         "baseline_anomaly_observation": "IMPLEMENTED BUT NOT VERIFIED",
+        "fingerprint_recurrence_observation": "IMPLEMENTED BUT NOT VERIFIED",
+        "ai_confidence_uncertainty": "IMPLEMENTED BUT NOT VERIFIED",
+        "capacity_forecast_from_samples": "IMPLEMENTED BUT NOT VERIFIED",
+        "remediation_history_recommendations": "IMPLEMENTED BUT NOT VERIFIED",
         "evidence_based_recommendations": "IMPLEMENTED BUT NOT VERIFIED",
         "feedback_learning_hooks": "IMPLEMENTED BUT NOT VERIFIED",
         "knowledge_retrieval": "IMPLEMENTED BUT NOT VERIFIED",

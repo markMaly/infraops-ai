@@ -5,6 +5,7 @@ from typing import Protocol, Sequence
 
 from resolver.domain.contracts.memory import (
     BehaviorBaseline,
+    CapacityForecastRecord,
     EvidenceRecommendation,
     HistoricalCorrelationFact,
     IncidentMemoryRecord,
@@ -70,6 +71,16 @@ class LearningFeedbackPort(Protocol):
     ) -> Sequence[LearningFeedback]: ...
 
 
+class CapacityForecastPort(Protocol):
+    def upsert_capacity_forecast(
+        self, record: CapacityForecastRecord
+    ) -> CapacityForecastRecord: ...
+
+    def get_capacity_forecast(
+        self, asset_id: str, metric: str
+    ) -> CapacityForecastRecord | None: ...
+
+
 class MemoryStorePort(
     IncidentMemoryPort,
     CorrelationMemoryPort,
@@ -78,6 +89,7 @@ class MemoryStorePort(
     BehaviorBaselinePort,
     RecommendationPort,
     LearningFeedbackPort,
+    CapacityForecastPort,
     Protocol,
 ):
     """Aggregate port for hermetic Phase 4 memory persistence."""

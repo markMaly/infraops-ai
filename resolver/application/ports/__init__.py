@@ -93,6 +93,7 @@ _export_optional(
     "memory",
     (
         "BehaviorBaselinePort",
+        "CapacityForecastPort",
         "CorrelationMemoryPort",
         "IncidentMemoryPort",
         "LearningFeedbackPort",
