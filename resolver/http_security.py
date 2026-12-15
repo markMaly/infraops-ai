@@ -47,6 +47,11 @@ _PUBLIC_PATHS = frozenset(
         "/ui-icon.svg",
     }
 )
+# Phase 10 Premium UX honesty / acceptance — admin rate class; GO flip refused in handler.
+_PREMIUM_UX_PATH_PREFIXES = (
+    "/api/premium-ux",
+    "/premium-ux",
+)
 
 # Stable public error codes — never echo exception text to clients.
 PUBLIC_ERRORS = {
@@ -142,6 +147,8 @@ def api_rate_bucket_for_path(path: str, method: str = "GET") -> str:
         return "ai"
     if path0 in _PUBLIC_PATHS or path0 == "/":
         return "public"
+    if any(path0 == p or path0.startswith(p + "/") for p in _PREMIUM_UX_PATH_PREFIXES):
+        return "admin"
     # Authenticated application API (default-deny elsewhere).
     return "admin"
 

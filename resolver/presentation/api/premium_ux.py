@@ -1,0 +1,173 @@
+"""Premium UX REST API — presentation shaping only.
+
+Routes are advisory. physical_writes always false. production_go always false
+from this surface. Never declares Final Acceptance.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Mapping
+from urllib.parse import parse_qs, urlparse
+
+
+def _fail_closed(reason: str, status: int = 503) -> tuple[int, dict[str, Any]]:
+    return status, {
+        "ok": False,
+        "error": reason,
+        "authority": "none",
+        "physical_writes": False,
+        "production_go": False,
+        "final_acceptance": False,
+    }
+
+
+def _ok(payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    body = dict(payload)
+    body.setdefault("ok", True)
+    body["authority"] = "none"
+    body["physical_writes"] = False
+    body["production_go"] = False
+    body["final_acceptance"] = False
+    return 200, body
+
+
+def premium_ux_http_dispatch(
+    path: str,
+    *,
+    method: str = "GET",
+    query: Mapping[str, str] | None = None,
+    body: Mapping[str, Any] | None = None,
+    pack_factory: Callable[[], Mapping[str, Any]] | None = None,
+    authorized: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    """Dispatch /api/premium-ux/* and /premium-ux/* routes.
+
+    Read surfaces are available without admin auth (honesty defaults).
+    POST that attempts to flip GO/ACCEPTED is always refused.
+    """
+    method_u = method.upper()
+    if method_u not in ("GET", "POST"):
+        return _fail_closed("method_not_allowed", 405)
+
+    parsed = urlparse(path)
+    route = parsed.path.rstrip("/") or "/"
+    qs = {k: (v[0] if v else "") for k, v in parse_qs(parsed.query).items()}
+    if query:
+        qs.update({str(k): str(v) for k, v in query.items()})
+
+    aliases = {
+        "/premium-ux": "/api/premium-ux",
+        "/premium-ux/status": "/api/premium-ux/status",
+        "/premium-ux/acceptance": "/api/premium-ux/acceptance",
+        "/premium-ux/honesty-panels": "/api/premium-ux/honesty-panels",
+        "/premium-ux/feature-status": "/api/premium-ux/feature-status",
+        "/premium-ux/go-nogo": "/api/premium-ux/go-nogo",
+        "/premium-ux/catalog-authority": "/api/premium-ux/catalog-authority",
+    }
+    route = aliases.get(route, route)
+    if not route.startswith("/api/premium-ux"):
+        return _fail_closed("not_found", 404)
+
+    # Refuse any POST that tries to declare acceptance / flip GO.
+    if method_u == "POST":
+        payload = body or {}
+        if payload.get("final_acceptance") or payload.get("production_go") or payload.get("decision") == "GO":
+            return _fail_closed("final_acceptance_refused", 403)
+        if str(payload.get("slice_status") or "").upper() == "ACCEPTED":
+            return _fail_closed("false_accepted_refused", 403)
+        if not authorized:
+            return _fail_closed("administrator_authorization_required", 403)
+        return _fail_closed("premium_ux_mutations_not_supported", 405)
+
+    if pack_factory is None:
+        return _fail_closed("premium_ux_pack_unavailable")
+
+    try:
+        pack = dict(pack_factory())
+    except Exception as exc:  # noqa: BLE001
+        return _fail_closed(f"premium_ux_pack_failed:{type(exc).__name__}")
+
+    # Hard honesty overlays — never trust a factory that elevates GO/ACCEPTED.
+    pack["production_go"] = False
+    pack["final_acceptance"] = False
+    pack["final_acceptance_declared"] = False
+    pack["authority"] = "none"
+    pack["physical_writes"] = False
+    if isinstance(pack.get("go_nogo"), dict):
+        pack["go_nogo"] = {
+            **pack["go_nogo"],
+            "decision": "NO_GO",
+            "production_go": False,
+            "final_acceptance": False,
+            "operator_authorized": False,
+        }
+
+    if route in ("/api/premium-ux", "/api/premium-ux/status"):
+        return _ok(
+            {
+                "phase": pack.get("phase", 10),
+                "slice_status": pack.get("slice_status", "READY"),
+                "honesty_status": pack.get("honesty_status", "PARTIAL"),
+                "production_go": False,
+                "final_acceptance": False,
+                "criteria_passed": pack.get("criteria_passed") or [],
+                "criteria_failed": pack.get("criteria_failed") or [],
+                "go_nogo": pack.get("go_nogo"),
+            }
+        )
+
+    if route == "/api/premium-ux/acceptance":
+        return _ok(
+            {
+                "acceptance_checklist": pack.get("acceptance_checklist") or [],
+                "criteria_passed": pack.get("criteria_passed") or [],
+                "criteria_failed": pack.get("criteria_failed") or [],
+                "go_nogo": pack.get("go_nogo"),
+            }
+        )
+
+    if route == "/api/premium-ux/honesty-panels":
+        return _ok({"honesty_panels": pack.get("honesty_panels") or []})
+
+    if route == "/api/premium-ux/feature-status":
+        rows = pack.get("feature_status") or []
+        # Strip any dishonest ACCEPTED that slipped through.
+        cleaned = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            item = dict(row)
+            if item.get("slice_status") == "ACCEPTED" and not item.get("operator_go"):
+                item["slice_status"] = "DEPENDENCY_BLOCKED"
+                item["honesty_status"] = "BLOCKED"
+                item["detail"] = "false_accepted_stripped"
+            item["operator_go"] = False
+            cleaned.append(item)
+        return _ok({"feature_status": cleaned})
+
+    if route == "/api/premium-ux/go-nogo":
+        return _ok({"go_nogo": pack.get("go_nogo")})
+
+    if route == "/api/premium-ux/catalog-authority":
+        return _ok({"catalog_authority": pack.get("catalog_authority")})
+
+    return _fail_closed("not_found", 404)
+
+
+def default_pack_factory(repo_root: Path | None = None) -> Callable[[], Mapping[str, Any]]:
+    """Lazy factory so presentation does not import domain at module load."""
+
+    def _factory() -> Mapping[str, Any]:
+        from resolver.application.use_cases.premium_ux_acceptance import (
+            premium_ux_acceptance_pack,
+        )
+
+        return premium_ux_acceptance_pack(repo_root=repo_root)
+
+    return _factory
+
+
+def premium_ux_json_response(path: str, **kwargs: Any) -> tuple[int, str]:
+    status, payload = premium_ux_http_dispatch(path, **kwargs)
+    return status, json.dumps(payload, default=str)
