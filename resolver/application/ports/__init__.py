@@ -8,11 +8,31 @@ from .recovery import (
     ReservationPort,
     VerificationPort,
 )
+from .self_healing import (
+    CascadePrecheckPort,
+    FakeHealOutcomeMemoryPort,
+    FakeTwinScenarioPort,
+    HealAdapterRegistryPort,
+    HealBudgetPort,
+    HealEventOutboxPort,
+    HealOutcomeMemoryPort,
+    HealVerificationPort,
+    TwinScenarioPort,
+)
 
 __all__ = [
+    "CascadePrecheckPort",
     "EmergencyStopPort",
     "ExecutionPort",
+    "FakeHealOutcomeMemoryPort",
+    "FakeTwinScenarioPort",
     "FencePort",
+    "HealAdapterRegistryPort",
+    "HealBudgetPort",
+    "HealEventOutboxPort",
+    "HealOutcomeMemoryPort",
+    "HealVerificationPort",
     "ReservationPort",
+    "TwinScenarioPort",
     "VerificationPort",
 ]
