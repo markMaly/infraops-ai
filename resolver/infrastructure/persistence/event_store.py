@@ -456,15 +456,20 @@ class SqliteEventStore:
             (name, event_id),
         ).fetchone()
         if dup is not None:
-            return {
-                "ok": True,
-                "persisted": True,
-                "duplicate": True,
-                "name": name,
-                "last_sequence": int(existing[0]) if existing else seq,
-                "projection_version": int(existing[1]) if existing else 0,
-                "event_id": event_id,
-            }
+            from resolver.domain.contracts.persistence_outcome import (
+                seal_persistence_outcome,
+            )
+
+            return seal_persistence_outcome(
+                "idempotent_duplicate",
+                detail={
+                    "duplicate": True,
+                    "name": name,
+                    "last_sequence": int(existing[0]) if existing else seq,
+                    "projection_version": int(existing[1]) if existing else 0,
+                    "event_id": event_id,
+                },
+            )
         if should_store:
             db.execute(
                 """
@@ -532,16 +537,34 @@ class SqliteEventStore:
                     name,
                 ),
             )
-        return {
-            "ok": True,
-            "persisted": True,
-            "duplicate": False,
-            "name": name,
-            "last_sequence": last_seq,
-            "projection_version": version,
-            "event_id": event_id,
-            "count": count,
-        }
+        from resolver.domain.contracts.persistence_outcome import (
+            seal_persistence_outcome,
+        )
+
+        if should_store:
+            return seal_persistence_outcome(
+                "verified_write",
+                detail={
+                    "duplicate": False,
+                    "name": name,
+                    "last_sequence": last_seq,
+                    "projection_version": version,
+                    "event_id": event_id,
+                    "count": count,
+                },
+            )
+        return seal_persistence_outcome(
+            "noop",
+            detail={
+                "duplicate": False,
+                "name": name,
+                "last_sequence": last_seq,
+                "projection_version": version,
+                "event_id": event_id,
+                "count": count,
+                "reason": "projection_filter_noop",
+            },
+        )
 
     def apply_projection_event(
         self,

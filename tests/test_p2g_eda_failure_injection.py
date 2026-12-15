@@ -42,7 +42,11 @@ def trusted(**overrides) -> BusPolicyContext:
         fencing_ok=True,
         physical_writes_authorized=False,
         source="hermetic_test",
-        detail={"authorized_operators": ["tester", "fi_test"]},
+        detail={
+            "authorized_operators": ["tester", "fi_test"],
+            "authenticated_caller": "fi_test",
+            "revoked_operators": [],
+        },
     )
     base.update(overrides)
     return BusPolicyContext(**base)

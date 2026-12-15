@@ -4,6 +4,9 @@ Domain/application code must not open its own SQLite transactions for protected
 writes. Instead it receives a ``ProtectedWritePort`` inside ``run_protected``.
 Ownership + fences are validated in the same transaction as business changes
 and durable receipt/checkpoint. Post-commit cancel is not a rollback.
+
+ARCH-005: production port does not expose raw SQLite or test fault injection.
+EDA-028: outcomes must be sealed by the persistence port (not fabricated).
 """
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ class ProtectedWritePort(Protocol):
 
     @property
     def db(self) -> Any:
-        """Underlying DB connection (same txn as ownership checks)."""
+        """Raw SQLite is forbidden on the production port (ARCH-005)."""
 
     def apply_projection(
         self,
@@ -25,3 +28,9 @@ class ProtectedWritePort(Protocol):
         effect_overlay: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
         """Persist a projection item without committing (UoW owns COMMIT)."""
+
+    def noop_outcome(self, *, reason: str = "noop") -> Mapping[str, Any]:
+        """Sealed intentional no-op (EDA-028)."""
+
+    def fail_outcome(self, *, status: str = "business_failed") -> Mapping[str, Any]:
+        """Sealed business failure — must not finalize (EDA-028)."""

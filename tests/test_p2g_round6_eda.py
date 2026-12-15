@@ -38,7 +38,11 @@ def trusted() -> BusPolicyContext:
         fencing_ok=True,
         physical_writes_authorized=False,
         source="hermetic_test",
-        detail={"authorized_operators": ["tester", "round6_op"]},
+        detail={
+            "authorized_operators": ["tester", "round6_op"],
+            "authenticated_caller": "tester",
+            "revoked_operators": [],
+        },
     )
 
 

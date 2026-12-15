@@ -31,7 +31,11 @@ def trusted(**overrides) -> BusPolicyContext:
         fencing_ok=True,
         physical_writes_authorized=False,
         source="hermetic_test",
-        detail={"authorized_operators": ["tester", "round7_op"]},
+        detail={
+            "authorized_operators": ["tester", "round7_op"],
+            "authenticated_caller": "tester",
+            "revoked_operators": [],
+        },
     )
     base.update(overrides)
     return BusPolicyContext(**base)
@@ -377,12 +381,13 @@ class Arch005NoRawSqliteTests(unittest.TestCase):
                 auto_recover_on_start=False,
                 policy_context=trusted(),
             )
-            saw = {"err": None}
+            saw = {"err": None, "has_inject": None}
 
             def handler(event):
                 ctx = event["__delivery__"]
 
                 def effect(port):
+                    saw["has_inject"] = hasattr(port, "inject_test_fault")
                     try:
                         _ = port.db
                     except Exception as exc:
@@ -412,6 +417,8 @@ class Arch005NoRawSqliteTests(unittest.TestCase):
             bus.drain_outbox()
             self.assertIsNotNone(saw["err"])
             self.assertIn("raw_sqlite", str(saw["err"]).lower())
+            # Prod UoW (allow_test_faults=False) must not expose inject_test_fault.
+            self.assertFalse(saw["has_inject"])
 
 
 if __name__ == "__main__":
