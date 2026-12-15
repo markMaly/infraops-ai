@@ -19,7 +19,8 @@ OUTBOX_TRANSITIONS: Mapping[str, FrozenSet[str]] = {
     "pending": frozenset({"processing"}),
     "processing": frozenset({"done", "retry", "pending", "dlq"}),
     "retry": frozenset({"processing"}),
-    "dlq": frozenset({"dlq_resolved"}),
+    # EDA-023: retry requeues; compensated/approved_skip resolve.
+    "dlq": frozenset({"dlq_resolved", "pending"}),
     "dlq_resolved": frozenset(),
     "done": frozenset(),
 }

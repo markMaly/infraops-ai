@@ -335,7 +335,17 @@ class FailureInjectionDlqTests(unittest.TestCase):
             before = calls["n"]
             bus.drain_outbox()
             self.assertEqual(calls["n"], before)
-            resolved = bus.resolve_dlq(limit=10)
+            with sqlite3.connect(db) as conn:
+                eid = conn.execute(
+                    "SELECT event_id FROM bus_outbox WHERE status='dlq' LIMIT 1"
+                ).fetchone()[0]
+            resolved = bus.resolve_dlq(
+                event_id=eid,
+                resolution_type="approved_skip",
+                reason="failure-injection unlock",
+                authorized_by="fi_test",
+                auth_source="hermetic_test",
+            )
             self.assertGreaterEqual(resolved.get("resolved", 0), 1)
             bus.drain_outbox()
             self.assertGreater(calls["n"], before)

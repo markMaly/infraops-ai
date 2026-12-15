@@ -272,6 +272,18 @@ class SqliteEventBus:
                 );
                 CREATE INDEX IF NOT EXISTS idx_bus_consumer_claims_lease
                     ON bus_consumer_claims(status, lease_expires_at);
+                CREATE TABLE IF NOT EXISTS bus_dlq_resolutions (
+                    resolution_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    outbox_id INTEGER,
+                    event_id TEXT NOT NULL,
+                    resolution_type TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    authorized_by TEXT NOT NULL,
+                    auth_source TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_bus_dlq_resolutions_event
+                    ON bus_dlq_resolutions(event_id, created_at);
                 """
             )
             cols = {row[1] for row in db.execute("PRAGMA table_info(bus_outbox)").fetchall()}
@@ -290,6 +302,178 @@ class SqliteEventBus:
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.bus_path, timeout=30.0)
+
+    def _validate_ownership_on_conn(
+        self,
+        db: sqlite3.Connection,
+        ctx: ExecutionContext,
+    ) -> None:
+        """EDA-010/021: ownership checks inside the fenced UoW transaction."""
+        now = time.time()
+        row = db.execute(
+            """
+            SELECT worker_id, fencing_token, lease_expires_at, status
+            FROM bus_consumer_claims
+            WHERE consumer_id=? AND event_id=?
+            """,
+            (ctx.consumer_id, ctx.event_id),
+        ).fetchone()
+        if not row:
+            raise LeaseCancelledError("consumer_claim_missing")
+        wid, ftok, lease_exp, status = row
+        if status != "processing":
+            raise LeaseCancelledError("consumer_claim_not_processing")
+        if wid != self.worker_id or int(ftok or 0) != int(ctx.consumer_fence):
+            raise LeaseCancelledError("consumer_fence_mismatch")
+        if lease_exp is None or float(lease_exp) <= now:
+            raise LeaseCancelledError("consumer_lease_expired")
+        if ctx.require_outbox_ownership:
+            if ctx.outbox_id is None or ctx.outbox_fence is None:
+                raise LeaseCancelledError("incomplete_outbox_ownership")
+            orow = db.execute(
+                """
+                SELECT claimed_by, fencing_token, lease_expires_at, status
+                FROM bus_outbox WHERE outbox_id=?
+                """,
+                (int(ctx.outbox_id),),
+            ).fetchone()
+            if not orow:
+                raise LeaseCancelledError("outbox_claim_missing")
+            claimed_by, otok, olease, ostatus = orow
+            if ostatus != "processing":
+                raise LeaseCancelledError("outbox_not_processing")
+            if claimed_by != self.worker_id or int(otok or 0) != int(ctx.outbox_fence):
+                raise LeaseCancelledError("outbox_fence_mismatch")
+            if olease is None or float(olease) <= now:
+                raise LeaseCancelledError("outbox_lease_expired")
+
+    def _finalize_consumer_delivery_on_conn(
+        self,
+        db: sqlite3.Connection,
+        *,
+        consumer_id: str,
+        event_id: str,
+        fencing_token: int,
+        sequence: int,
+        group: str,
+        skip_receipt: bool = False,
+    ) -> dict[str, Any]:
+        """Finalize claim + receipt + checkpoint on an open UoW connection."""
+        now = time.time()
+        cur = db.execute(
+            """
+            UPDATE bus_consumer_claims
+            SET status='completed', completed_at=?
+            WHERE consumer_id=? AND event_id=?
+              AND worker_id=? AND fencing_token=?
+              AND status='processing'
+              AND lease_expires_at IS NOT NULL
+              AND lease_expires_at > ?
+            """,
+            (now, consumer_id, event_id, self.worker_id, int(fencing_token), now),
+        )
+        if int(cur.rowcount or 0) != 1:
+            raise LeaseCancelledError("claim_finalize_rejected")
+        if not skip_receipt:
+            self._record_receipt(db, consumer_id, event_id)
+        if sequence:
+            db.execute(
+                """
+                INSERT INTO bus_checkpoints(consumer_id, group_name, last_sequence, updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(consumer_id, group_name) DO UPDATE SET
+                    last_sequence=CASE
+                        WHEN excluded.last_sequence > bus_checkpoints.last_sequence
+                        THEN excluded.last_sequence
+                        ELSE bus_checkpoints.last_sequence
+                    END,
+                    updated_at=excluded.updated_at
+                """,
+                (consumer_id, group, int(sequence), now),
+            )
+        return {
+            "ok": True,
+            "status": "delivered_unacked" if skip_receipt else "delivered",
+            "consumer_id": consumer_id,
+            "event_id": event_id,
+        }
+
+    def _run_fenced_uow(
+        self,
+        ctx: ExecutionContext,
+        effect: Callable[[Any], Any],
+        *,
+        skip_receipt: bool = False,
+    ) -> dict[str, Any]:
+        """EDA-010: ownership + business + receipt/checkpoint in one SQLite txn."""
+        if self._split_db:
+            raise RuntimeError("fenced_uow_requires_shared_db")
+        if ctx.cancelled():
+            raise LeaseCancelledError(ctx.cancel_reason())
+
+        class _Port:
+            def __init__(port_self, store: SqliteEventStore, db: sqlite3.Connection):
+                port_self._store = store
+                port_self.db = db
+
+            def apply_projection(
+                port_self,
+                name: str,
+                event: Mapping[str, Any],
+                *,
+                effect_overlay: Mapping[str, Any] | None = None,
+            ) -> Mapping[str, Any]:
+                return port_self._store.apply_projection_event_on_connection(
+                    port_self.db, name, event, effect_overlay=effect_overlay
+                )
+
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self._validate_ownership_on_conn(db, ctx)
+                if ctx.cancelled():
+                    raise LeaseCancelledError(ctx.cancel_reason())
+                port = _Port(self.store, db)
+                applied = effect(port)
+                # Re-validate after effect — stale ownership must ROLLBACK writes.
+                self._validate_ownership_on_conn(db, ctx)
+                if ctx.cancelled():
+                    raise LeaseCancelledError(ctx.cancel_reason())
+                if skip_receipt:
+                    db.execute("COMMIT")
+                    return {
+                        "ok": True,
+                        "persisted": True,
+                        "uow_finalized": False,
+                        "uow_committed_unacked": True,
+                        "applied": applied if isinstance(applied, Mapping) else {"ok": True},
+                    }
+                self._finalize_consumer_delivery_on_conn(
+                    db,
+                    consumer_id=ctx.consumer_id,
+                    event_id=ctx.event_id,
+                    fencing_token=ctx.consumer_fence,
+                    sequence=int(ctx.sequence or 0),
+                    group=str(ctx.group or "default"),
+                    skip_receipt=False,
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        with self._lock:
+            self._metrics.consumer_claims_completed += 1
+            self._metrics.delivered += 1
+        applied_map = dict(applied) if isinstance(applied, Mapping) else {"ok": True}
+        return {
+            "ok": True,
+            "persisted": True,
+            "placeholder": False,
+            "uow_finalized": True,
+            "physical_writes": False,
+            **{k: v for k, v in applied_map.items() if k not in {"ok"}},
+            "applied": applied_map,
+        }
 
     def publish(
         self,
@@ -1466,6 +1650,14 @@ class SqliteEventBus:
                     pc, "physical_writes_authorized", False
                 ),
             }
+        def _uow(effect: Callable[[Any], Any]) -> Any:
+            return self._run_fenced_uow(
+                delivery_holder[0],
+                effect,
+                skip_receipt=skip_receipt,
+            )
+
+        delivery_holder: list[ExecutionContext] = []
         delivery = make_execution_context(
             event_id=event_id,
             consumer_id=cid,
@@ -1486,7 +1678,12 @@ class SqliteEventBus:
                 event_id=event_id,
                 fencing_token=claim_token,
             ),
+            run_protected=_uow,
+            group=consumer.group,
+            sequence=int(event.get("sequence") or 0),
+            require_outbox_ownership=outbox_id is not None,
         )
+        delivery_holder.append(delivery)
         renew_stop = threading.Event()
         interval = max(0.01, self.lease_seconds / 3.0)
 
@@ -1505,38 +1702,59 @@ class SqliteEventBus:
 
         def _renew_loop() -> None:
             while not renew_stop.wait(interval):
-                # Always renew consumer claim (EDA-016 replay + dispatch).
-                cr = self.renew_consumer_claim(
-                    consumer_id=cid,
-                    event_id=event_id,
-                    fencing_token=claim_token,
-                )
-                if not cr.get("renewed"):
-                    _signal_cancel(str(cr.get("reason") or "consumer_claim_renew_failed"))
-                    break
-                if cr.get("lease_expires_at") is not None:
-                    delivery.extend_deadline(float(cr["lease_expires_at"]))
-                if outbox_id is not None and outbox_fence is not None:
-                    orr = self.renew_lease(int(outbox_id), int(outbox_fence))
-                    if not orr.get("renewed"):
-                        _signal_cancel(str(orr.get("reason") or "outbox_renew_failed"))
+                try:
+                    # Always renew consumer claim (EDA-016 replay + dispatch).
+                    # EDA-022: DB exceptions → immediate cancel (no protected commits).
+                    cr = self.renew_consumer_claim(
+                        consumer_id=cid,
+                        event_id=event_id,
+                        fencing_token=claim_token,
+                    )
+                    if not cr.get("renewed"):
+                        _signal_cancel(
+                            str(cr.get("reason") or "consumer_claim_renew_failed")
+                        )
                         break
-                    if orr.get("lease_expires_at") is not None:
-                        delivery.extend_deadline(float(orr["lease_expires_at"]))
+                    if cr.get("lease_expires_at") is not None:
+                        delivery.extend_deadline(float(cr["lease_expires_at"]))
+                    if outbox_id is not None and outbox_fence is not None:
+                        orr = self.renew_lease(int(outbox_id), int(outbox_fence))
+                        if not orr.get("renewed"):
+                            _signal_cancel(
+                                str(orr.get("reason") or "outbox_renew_failed")
+                            )
+                            break
+                        if orr.get("lease_expires_at") is not None:
+                            delivery.extend_deadline(float(orr["lease_expires_at"]))
+                except Exception as exc:  # noqa: BLE001 — renew death must cancel
+                    _signal_cancel(f"renew_exception:{type(exc).__name__}:{exc}")
+                    break
 
         # Initial renew before effects.
-        first_claim = self.renew_consumer_claim(
-            consumer_id=cid,
-            event_id=event_id,
-            fencing_token=claim_token,
-        )
+        try:
+            first_claim = self.renew_consumer_claim(
+                consumer_id=cid,
+                event_id=event_id,
+                fencing_token=claim_token,
+            )
+        except Exception as exc:  # noqa: BLE001
+            first_claim = {
+                "renewed": False,
+                "reason": f"renew_exception:{type(exc).__name__}:{exc}",
+            }
         if not first_claim.get("renewed"):
             _signal_cancel(str(first_claim.get("reason") or "consumer_claim_renew_failed"))
         else:
             if first_claim.get("lease_expires_at") is not None:
                 delivery.extend_deadline(float(first_claim["lease_expires_at"]))
             if outbox_id is not None and outbox_fence is not None:
-                first_out = self.renew_lease(int(outbox_id), int(outbox_fence))
+                try:
+                    first_out = self.renew_lease(int(outbox_id), int(outbox_fence))
+                except Exception as exc:  # noqa: BLE001
+                    first_out = {
+                        "renewed": False,
+                        "reason": f"renew_exception:{type(exc).__name__}:{exc}",
+                    }
                 if not first_out.get("renewed"):
                     _signal_cancel(str(first_out.get("reason") or "outbox_renew_failed"))
                 elif first_out.get("lease_expires_at") is not None:
@@ -1563,8 +1781,11 @@ class SqliteEventBus:
             else:
                 delivery.ensure_active()
                 result = consumer.handler(fenced_event)  # type: ignore[arg-type]
-                # Post-handler fence: reject stale returns after cancel.
-                delivery.ensure_active()
+                # After fenced UoW, claim may already be completed — only cancel
+                # signal rejects a stale handler return (EDA-010).
+                if delivery.cancelled():
+                    handler_error = delivery.cancel_reason()
+                    result = None
         except LeaseCancelledError as exc:
             handler_error = str(exc) or "lease_renewal_failed_cancelled"
         except Exception as exc:
@@ -1575,8 +1796,9 @@ class SqliteEventBus:
             if renew_thread is not None and renew_thread.is_alive():
                 renew_thread.join(timeout=max(0.05, self.lease_seconds / 3.0))
 
-        if handler_error is not None or delivery.cancelled():
-            err = handler_error or delivery.cancel_reason()
+        if handler_error is not None:
+            err = handler_error
+            # UoW may have already completed or rolled back the claim.
             self._release_consumer_claim(
                 consumer_id=consumer.consumer_id,
                 event_id=event_id,
@@ -1610,7 +1832,29 @@ class SqliteEventBus:
                 "physical_writes": False,
             }
 
-        if skip_receipt:
+        # EDA-010: fenced UoW already completed claim+receipt in the same txn.
+        if result_map.get("uow_finalized"):
+            with self._lock:
+                self._trace(
+                    "delivered",
+                    consumer_id=consumer.consumer_id,
+                    event_id=event_id,
+                    outbox_id=outbox_id,
+                    replay=replay,
+                    fencing_token=fencing_token,
+                    uow=True,
+                )
+            return {
+                "status": "delivered",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "result": result_map,
+                "physical_writes": False,
+                "gate": gate,
+                "uow_finalized": True,
+            }
+
+        if skip_receipt or result_map.get("uow_committed_unacked"):
             # Crash-injection: effects ran but claim+receipt not finalized → redelivery.
             self._release_consumer_claim(
                 consumer_id=consumer.consumer_id,
@@ -1944,52 +2188,117 @@ class SqliteEventBus:
     def resolve_dlq(
         self,
         *,
+        event_id: str | None = None,
+        resolution_type: str | None = None,
+        reason: str | None = None,
+        authorized_by: str | None = None,
+        auth_source: str | None = None,
         limit: int = 100,
-        resolution: str = "dlq_resolved",
+        resolution: str | None = None,
     ) -> dict[str, Any]:
-        """EDA-019: resolve durable DLQ heads so later aggregate sequences may proceed.
+        """EDA-019/023: auditable DLQ resolve — no silent unblock.
 
-        Marks ``bus_outbox`` rows with ``status='dlq'`` as ``dlq_resolved`` (no longer
-        blocking). Does not delete DLQ evidence rows in ``bus_dlq``.
+        Requires ``event_id``, ``resolution_type`` in
+        ``{retry, compensated, approved_skip}``, non-empty ``reason``, and
+        trusted ``authorized_by`` + ``auth_source``. ``retry`` requeues
+        ``pending``; compensated/approved_skip → ``dlq_resolved``.
         """
-        lim = max(1, min(int(limit), 1000))
-        resolved_status = str(resolution or "dlq_resolved")
+        # Reject legacy silent / incomplete resolve (EDA-023).
+        if resolution is not None and resolution_type is None:
+            raise ValueError("dlq_resolve_requires_explicit_resolution_type")
+        if not event_id:
+            raise ValueError("dlq_resolve_requires_event_id")
+        rtype = str(resolution_type or "").strip()
+        if rtype not in {"retry", "compensated", "approved_skip"}:
+            raise ValueError(f"invalid_dlq_resolution_type:{rtype}")
+        why = str(reason or "").strip()
+        if not why:
+            raise ValueError("dlq_resolve_requires_reason")
+        who = str(authorized_by or "").strip()
+        src = str(auth_source or "").strip()
+        if not who or not src:
+            raise ValueError("dlq_resolve_requires_trusted_auth")
+        dest = "pending" if rtype == "retry" else "dlq_resolved"
         try:
-            assert_outbox_transition("dlq", resolved_status)
+            assert_outbox_transition("dlq", dest)
         except InvalidBusTransition as exc:
-            raise ValueError(f"invalid_dlq_resolution_status:{resolved_status}") from exc
+            raise ValueError(f"invalid_dlq_resolution_status:{dest}") from exc
+        lim = max(1, min(int(limit), 1000))
+        now = time.time()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 rows = db.execute(
                     """
-                    SELECT outbox_id FROM bus_outbox
-                    WHERE status='dlq'
+                    SELECT outbox_id, event_id FROM bus_outbox
+                    WHERE status='dlq' AND event_id=?
                     ORDER BY aggregate_id ASC, sequence ASC, outbox_id ASC
                     LIMIT ?
                     """,
-                    (lim,),
+                    (str(event_id), lim),
                 ).fetchall()
                 n = 0
-                for (oid,) in rows:
-                    cur = db.execute(
-                        """
-                        UPDATE bus_outbox
-                        SET status=?, claimed_by=NULL, lease_expires_at=NULL
-                        WHERE outbox_id=? AND status='dlq'
-                        """,
-                        (resolved_status, int(oid)),
-                    )
-                    n += int(cur.rowcount or 0)
+                for oid, eid in rows:
+                    if dest == "pending":
+                        cur = db.execute(
+                            """
+                            UPDATE bus_outbox
+                            SET status='pending', claimed_by=NULL, lease_expires_at=NULL,
+                                available_at=?, attempts=0, last_error=?
+                            WHERE outbox_id=? AND status='dlq'
+                            """,
+                            (now, f"dlq_resolved_retry:{why}", int(oid)),
+                        )
+                    else:
+                        cur = db.execute(
+                            """
+                            UPDATE bus_outbox
+                            SET status='dlq_resolved', claimed_by=NULL, lease_expires_at=NULL
+                            WHERE outbox_id=? AND status='dlq'
+                            """,
+                            (int(oid),),
+                        )
+                    changed = int(cur.rowcount or 0)
+                    if changed:
+                        db.execute(
+                            """
+                            INSERT INTO bus_dlq_resolutions(
+                                outbox_id, event_id, resolution_type, reason,
+                                authorized_by, auth_source, created_at
+                            ) VALUES(?,?,?,?,?,?,?)
+                            """,
+                            (
+                                int(oid),
+                                str(eid),
+                                rtype,
+                                why,
+                                who,
+                                src,
+                                now,
+                            ),
+                        )
+                        n += changed
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
                 raise
-        self._trace("dlq_resolved", resolved=n, resolution=resolved_status)
+        self._trace(
+            "dlq_resolved",
+            resolved=n,
+            resolution_type=rtype,
+            event_id=event_id,
+            authorized_by=who,
+            auth_source=src,
+        )
         return {
             "ok": True,
             "resolved": n,
-            "resolution": resolved_status,
+            "resolution_type": rtype,
+            "resolution": dest,
+            "event_id": str(event_id),
+            "reason": why,
+            "authorized_by": who,
+            "auth_source": src,
             "physical_writes": False,
         }
 
@@ -2003,6 +2312,19 @@ class SqliteEventBus:
         with self._lock:
             registered = dict(self._consumers)
             consumers = list(registered.values())
+        # EDA-024: reject replay with no required consumers — never ok when idle.
+        if not consumers and consumer_ids is None:
+            return {
+                "ok": False,
+                "status": "no_replay_consumers",
+                "events": 0,
+                "delivered": 0,
+                "errors": 1,
+                "physical_writes": False,
+                "execution_authorization": False,
+                "simulated_only": True,
+                "delivery_semantics": "at_least_once",
+            }
         # EDA-014: reject unknown replay consumer ids (fail closed).
         if consumer_ids is not None:
             allow = [str(c) for c in consumer_ids]

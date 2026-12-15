@@ -9,11 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
-from resolver.application.use_cases.event_bus_domain_consumers import (
-    make_policy_observe_consumer,
-)
 from resolver.domain.contracts.bus_policy import BusPolicyContext
 from resolver.domain.contracts.events import infrastructure_event
+from resolver.domain.contracts.projection_effects import policy_observe_effect
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import (
     DeliveryContext,
@@ -232,9 +230,7 @@ class Eda018PolicyRebuildOverlayTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_policy_rebuild_matches_incremental_effect_overlay(self):
-        apply = self.store.apply_projection_event
-        handler = make_policy_observe_consumer(apply)
-        events = []
+        # EDA-025: incremental path uses authorized store apply (not unfenced consumer).
         for i in range(5):
             ev = infrastructure_event(
                 type="policy.decision",
@@ -243,8 +239,9 @@ class Eda018PolicyRebuildOverlayTests(unittest.TestCase):
                 idempotency_key=f"r5-018-{i}",
             )
             row = self.store.append(ev)
-            events.append(row)
-            handler(row)
+            self.store.apply_projection_event(
+                "policy", row, effect_overlay=policy_observe_effect(row)
+            )
         snap_inc = self.store.projection_snapshot("policy")
         # Wipe items and rebuild from log — must reproduce effect overlays.
         with sqlite3.connect(self.db) as db:
@@ -315,8 +312,19 @@ class Eda019DlqBlocksAggregateTests(unittest.TestCase):
         d2 = self.bus.drain_outbox()
         self.assertEqual(calls["n"], before, msg="DLQ must block later aggregate sequences")
         self.assertEqual(d2.get("delivered", 0), 0)
-        # Resolution policy unlocks ordering.
-        resolved = self.bus.resolve_dlq(limit=10)
+        # Auditable resolution unlocks ordering (EDA-023).
+        # First event went to DLQ — resolve by its idempotency-linked event_id.
+        with sqlite3.connect(self.db) as db:
+            eid = db.execute(
+                "SELECT event_id FROM bus_outbox WHERE status='dlq' LIMIT 1"
+            ).fetchone()[0]
+        resolved = self.bus.resolve_dlq(
+            event_id=eid,
+            resolution_type="approved_skip",
+            reason="round5 unlock aggregate after DLQ head",
+            authorized_by="round5_test",
+            auth_source="hermetic_test",
+        )
         self.assertGreaterEqual(resolved.get("resolved", 0), 1)
         d3 = self.bus.drain_outbox()
         self.assertGreaterEqual(d3.get("delivered", 0) + d3.get("claimed", 0), 0)

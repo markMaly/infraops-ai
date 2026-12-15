@@ -424,18 +424,18 @@ class SqliteEventStore:
             "projection_version": row[3] if row else 0,
         }
 
-    def apply_projection_event(
+    def apply_projection_event_on_connection(
         self,
+        db: sqlite3.Connection,
         name: str,
         event: Mapping[str, Any],
         *,
         effect_overlay: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Incrementally persist one event into a named projection (EDA-007 / PERF-001).
+        """Apply projection writes on an open transaction (EDA-010 fenced UoW).
 
-        Uses ``infra_projection_items`` for O(1) idempotent inserts (scalable to 100k+).
-        Metadata row in ``infra_projections`` keeps last_sequence / version; snapshot
-        JSON is a compact summary (not the full item list).
+        Does **not** BEGIN/COMMIT — caller owns the transaction so ownership
+        checks + business writes + receipt share one SQLite txn.
         """
         if name not in _PROJECTIONS:
             raise ValueError(f"unknown_projection:{name}")
@@ -447,99 +447,91 @@ class SqliteEventStore:
         if effect_overlay:
             item["effect"] = dict(effect_overlay)
         should_store = self._event_matches_projection(name, item) or effect_overlay is not None
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                existing = db.execute(
-                    "SELECT last_sequence, projection_version FROM infra_projections WHERE name=?",
-                    (name,),
-                ).fetchone()
-                dup = db.execute(
-                    "SELECT 1 FROM infra_projection_items WHERE name=? AND event_id=?",
-                    (name, event_id),
-                ).fetchone()
-                if dup is not None:
-                    db.execute("COMMIT")
-                    return {
-                        "ok": True,
-                        "persisted": True,
-                        "duplicate": True,
-                        "name": name,
-                        "last_sequence": int(existing[0]) if existing else seq,
-                        "projection_version": int(existing[1]) if existing else 0,
-                        "event_id": event_id,
-                    }
-                if should_store:
-                    db.execute(
-                        """
-                        INSERT INTO infra_projection_items(name, event_id, sequence, body)
-                        VALUES(?,?,?,?)
-                        """,
-                        (
-                            name,
-                            event_id,
-                            seq,
-                            json.dumps(item, sort_keys=True, default=str),
-                        ),
+        existing = db.execute(
+            "SELECT last_sequence, projection_version FROM infra_projections WHERE name=?",
+            (name,),
+        ).fetchone()
+        dup = db.execute(
+            "SELECT 1 FROM infra_projection_items WHERE name=? AND event_id=?",
+            (name, event_id),
+        ).fetchone()
+        if dup is not None:
+            return {
+                "ok": True,
+                "persisted": True,
+                "duplicate": True,
+                "name": name,
+                "last_sequence": int(existing[0]) if existing else seq,
+                "projection_version": int(existing[1]) if existing else 0,
+                "event_id": event_id,
+            }
+        if should_store:
+            db.execute(
+                """
+                INSERT INTO infra_projection_items(name, event_id, sequence, body)
+                VALUES(?,?,?,?)
+                """,
+                (
+                    name,
+                    event_id,
+                    seq,
+                    json.dumps(item, sort_keys=True, default=str),
+                ),
+            )
+        # PERF-002: transactional incremental counter — no full-table recount per event.
+        prev_count = 0
+        if existing is not None:
+            snap_row = db.execute(
+                "SELECT snapshot FROM infra_projections WHERE name=?",
+                (name,),
+            ).fetchone()
+            if snap_row and snap_row[0]:
+                try:
+                    prev_count = int(
+                        (json.loads(snap_row[0]) or {}).get("item_count") or 0
                     )
-                # PERF-002: transactional incremental counter — no full-table recount per event.
-                prev_count = 0
-                if existing is not None:
-                    snap_row = db.execute(
-                        "SELECT snapshot FROM infra_projections WHERE name=?",
-                        (name,),
-                    ).fetchone()
-                    if snap_row and snap_row[0]:
-                        try:
-                            prev_count = int(
-                                (json.loads(snap_row[0]) or {}).get("item_count") or 0
-                            )
-                        except (TypeError, ValueError, json.JSONDecodeError):
-                            prev_count = 0
-                count = prev_count + (1 if should_store else 0)
-                last_seq = max(int(existing[0]) if existing else 0, seq)
-                version = int(existing[1]) + 1 if existing is not None else 1
-                summary = {
-                    "projection": name,
-                    "authority": "none",
-                    "schema_version": EVENT_SCHEMA_VERSION,
-                    "item_count": count,
-                    "storage": "infra_projection_items",
-                }
-                if existing is None:
-                    db.execute(
-                        """
-                        INSERT INTO infra_projections(
-                            name, rebuilt_at, last_sequence, projection_version, snapshot
-                        ) VALUES(?,?,?,?,?)
-                        """,
-                        (
-                            name,
-                            now,
-                            last_seq,
-                            version,
-                            json.dumps(summary, sort_keys=True, default=str),
-                        ),
-                    )
-                else:
-                    db.execute(
-                        """
-                        UPDATE infra_projections
-                        SET rebuilt_at=?, last_sequence=?, projection_version=?, snapshot=?
-                        WHERE name=?
-                        """,
-                        (
-                            now,
-                            last_seq,
-                            version,
-                            json.dumps(summary, sort_keys=True, default=str),
-                            name,
-                        ),
-                    )
-                db.execute("COMMIT")
-            except Exception:
-                db.execute("ROLLBACK")
-                raise
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    prev_count = 0
+        count = prev_count + (1 if should_store else 0)
+        last_seq = max(int(existing[0]) if existing else 0, seq)
+        version = int(existing[1]) + 1 if existing is not None else 1
+        summary = {
+            "projection": name,
+            "authority": "none",
+            "schema_version": EVENT_SCHEMA_VERSION,
+            "item_count": count,
+            "storage": "infra_projection_items",
+        }
+        if existing is None:
+            db.execute(
+                """
+                INSERT INTO infra_projections(
+                    name, rebuilt_at, last_sequence, projection_version, snapshot
+                ) VALUES(?,?,?,?,?)
+                """,
+                (
+                    name,
+                    now,
+                    last_seq,
+                    version,
+                    json.dumps(summary, sort_keys=True, default=str),
+                ),
+            )
+        else:
+            db.execute(
+                """
+                UPDATE infra_projections
+                SET rebuilt_at=?, last_sequence=?, projection_version=?, snapshot=?
+                WHERE name=?
+                """,
+                (
+                    now,
+                    last_seq,
+                    version,
+                    json.dumps(summary, sort_keys=True, default=str),
+                    name,
+                ),
+            )
         return {
             "ok": True,
             "persisted": True,
@@ -550,6 +542,30 @@ class SqliteEventStore:
             "event_id": event_id,
             "count": count,
         }
+
+    def apply_projection_event(
+        self,
+        name: str,
+        event: Mapping[str, Any],
+        *,
+        effect_overlay: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Incrementally persist one event into a named projection (EDA-007 / PERF-001).
+
+        Authorized maintenance/rebuild/incremental contract outside a live delivery
+        fence (EDA-025). Live consumer protected effects must use fenced UoW.
+        """
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                result = self.apply_projection_event_on_connection(
+                    db, name, event, effect_overlay=effect_overlay
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return result
 
     @staticmethod
     def _event_matches_projection(name: str, event: Mapping[str, Any]) -> bool:

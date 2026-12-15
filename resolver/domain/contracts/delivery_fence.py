@@ -18,7 +18,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, TypeVar
 
+from resolver.domain.contracts.protected_uow import ProtectedWritePort
+
 T = TypeVar("T")
+UowEffect = Callable[[ProtectedWritePort], T]
 
 
 class LeaseCancelledError(RuntimeError):
@@ -75,6 +78,11 @@ class ExecutionContext:
     cancel_token: CancelToken = field(default_factory=CancelToken)
     # Injected by the bus — verifies durable claim ownership + live lease.
     _claim_alive: Callable[[], bool] | None = field(default=None, repr=False)
+    # Injected by the bus — fenced Unit of Work (EDA-010/021).
+    _run_protected: Callable[[UowEffect], Any] | None = field(default=None, repr=False)
+    group: str = "default"
+    sequence: int = 0
+    require_outbox_ownership: bool = False
 
     # --- compatibility aliases (Round 5 / WIP surface) ---
     @property
@@ -126,17 +134,28 @@ class ExecutionContext:
             self.extend_deadline(time.time() + 0.05)
 
     def run_effect(self, fn: Callable[[], T]) -> T:
-        """Run a business effect under the fence (check → effect → check).
+        """Legacy ensure→effect→ensure — NOT transactional.
 
-        Callers that mutate projections / side state MUST use this (or
-        ``ensure_active`` around their own transaction) so cancel stops effects,
-        not merely acks. Discarding a handler return is not a rollback of work
-        already committed inside ``fn``.
+        Protected local DB effects MUST use ``run_protected`` (EDA-010). This
+        path remains only for non-durable side effects; discarding a handler
+        return is not a rollback of work already committed inside ``fn``.
         """
         self.ensure_active()
         result = fn()
         self.ensure_active()
         return result
+
+    def run_protected(self, effect: UowEffect) -> Any:
+        """Fenced Unit of Work: ownership + business + receipt in one txn.
+
+        Post-commit cancel does not roll back committed work — validate inside
+        the UoW before COMMIT so stale workers never land protected effects.
+        """
+        if self.cancel_token.is_set():
+            raise LeaseCancelledError(self.cancel_reason())
+        if self._run_protected is None:
+            raise RuntimeError("fenced_uow_required")
+        return self._run_protected(effect)
 
     def as_trace(self) -> dict[str, Any]:
         return {
@@ -182,6 +201,10 @@ def make_execution_context(
     lease_seconds: float = 30.0,
     claim_alive: Callable[[], bool] | None = None,
     cancel_token: CancelToken | None = None,
+    run_protected: Callable[[UowEffect], Any] | None = None,
+    group: str = "default",
+    sequence: int = 0,
+    require_outbox_ownership: bool = False,
 ) -> ExecutionContext:
     """Factory — builds a fenced context with a shared cancel token."""
     initial_deadline = (
@@ -202,4 +225,8 @@ def make_execution_context(
         deadline_box=DeadlineBox(at=initial_deadline),
         cancel_token=cancel_token or CancelToken(),
         _claim_alive=claim_alive,
+        _run_protected=run_protected,
+        group=str(group or "default"),
+        sequence=int(sequence or 0),
+        require_outbox_ownership=bool(require_outbox_ownership),
     )
