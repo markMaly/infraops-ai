@@ -69,6 +69,7 @@ def digital_twin_http_dispatch(
         "/digital-twin/fidelity": "/api/digital-twin/fidelity",
         "/digital-twin/defects": "/api/digital-twin/defects",
         "/digital-twin/policy-gate": "/api/digital-twin/policy-gate",
+        "/digital-twin/topology-changes": "/api/digital-twin/topology-changes",
     }
     route = aliases.get(route, route)
 
@@ -161,6 +162,10 @@ def digital_twin_http_dispatch(
             elif "physical_writes_requested" in qs:
                 requested = qs.get("physical_writes_requested", "1") not in ("0", "false", "False")
             return _ok(platform.policy_gate_probe(physical_writes_requested=requested))
+
+        if route == "/api/digital-twin/topology-changes":
+            limit = int(qs.get("limit") or 50)
+            return _ok(platform.topology_changes(limit=limit))
 
         return _fail_closed("not_found", 404)
     except ValueError as exc:
