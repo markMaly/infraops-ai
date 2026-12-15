@@ -3,7 +3,7 @@
 | Field | Value |
 |-------|-------|
 | **Status** | **PARTIAL** — hermetic slices **VERIFIED** (CI); not live/NUC ACCEPTED |
-| **Tip** | `ed7b9d9…` CI green (24/24); follow-on tip binds DEPENDENCY_BLOCKED adapters |
+| **Tip** | `23d145da…` (VERIFIED honesty + blocked adapters); prior CI green `ed7b9d9…` 24/24 |
 | **Base** | `main` |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
 | **When** | 2026-12-15 Europe/Bratislava |
