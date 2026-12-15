@@ -12,6 +12,11 @@ from resolver.architecture.production_freeze import (
     mutations_admitted,
 )
 from resolver.architecture.remediation_lifecycle import lifecycle_snapshot
+from resolver.bootstrap.phase2_wiring import (
+    bootstrap_production_event_bus,
+    production_runtime_event_bus_tick,
+    wire_phase2_runtime_ports,
+)
 from resolver.domain.policies import default_freeze_policy
 from resolver.infrastructure.persistence.recovery_gateway import SqliteReservationGateway
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
@@ -29,6 +34,8 @@ class ApplicationContainer:
     reservation_gateway: SqliteReservationGateway
     authorize_mutation: bool
     production_registries_empty: bool
+    runtime_ports: Any = None
+    event_bus_stack: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -38,6 +45,17 @@ class ApplicationContainer:
             and self.production_registries_empty
             and not self.authorize_mutation
         )
+
+    @property
+    def event_bus(self) -> Any | None:
+        stack = self.event_bus_stack if isinstance(self.event_bus_stack, dict) else None
+        if not stack or not stack.get("wired"):
+            return None
+        return stack.get("event_bus")
+
+    def event_bus_tick(self, **kwargs: Any) -> dict[str, Any]:
+        """Production-path EDA tick via bootstrap ``wire_event_bus_stack`` (not sandbox)."""
+        return production_runtime_event_bus_tick(self.event_bus_stack, **kwargs)
 
 
 def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> ApplicationContainer:
@@ -55,6 +73,8 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
     registries_empty = PRODUCTION_ROLLBACK_ADAPTERS == {} and PRODUCTION_MULTI_STEP_PLANS == {}
     if not registries_empty:
         raise RuntimeError("production_registries_must_stay_empty")
+    runtime_ports = wire_phase2_runtime_ports()
+    event_bus_stack = bootstrap_production_event_bus(environ=environ)
     return ApplicationContainer(
         config=config,
         freeze=freeze,
@@ -63,4 +83,6 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
         reservation_gateway=SqliteReservationGateway(),
         authorize_mutation=False,
         production_registries_empty=registries_empty,
+        runtime_ports=runtime_ports,
+        event_bus_stack=event_bus_stack,
     )

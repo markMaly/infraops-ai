@@ -1589,6 +1589,7 @@ def continuous_worker_mode1_schedule(
     technitium: dict | None = None,
     adapter_configs: dict | None = None,
     integrate_adapters: bool = False,
+    event_bus: object | None = None,
     now: float | None = None,
 ) -> dict:
     """Phase XXVIII/XXIX: continuous-worker Mode 1 ordering via topology effective priority.
@@ -1598,6 +1599,8 @@ def continuous_worker_mode1_schedule(
 
     When ``integrate_adapters`` is True (Phase XXIX), also runs worker-integrated
     capability discovery and WAN/Technitium fail-closed admission.
+    When ``event_bus`` is attached, the adapter tick projects via
+    ``project_infrastructure_events`` (production EDA producer path).
     """
     assert_production_registries_empty()
     from resolver.adapter_priority import schedule_by_topology_priority
@@ -1623,8 +1626,17 @@ def continuous_worker_mode1_schedule(
         "authorize_mutation": False,
         "mode1_required": True,
         "production_registries_empty": True,
+        "bus": bool(event_bus is not None),
+        "physical_writes": False,
+        "execution_authorization": False,
     }
-    if integrate_adapters or wan_paths is not None or technitium is not None or adapter_configs is not None:
+    if (
+        integrate_adapters
+        or wan_paths is not None
+        or technitium is not None
+        or adapter_configs is not None
+        or event_bus is not None
+    ):
         from resolver.application.workers.continuous_adapters import continuous_worker_adapter_tick
 
         tick = continuous_worker_adapter_tick(
@@ -1637,6 +1649,7 @@ def continuous_worker_mode1_schedule(
             wan_contract=wan_contract,
             technitium=technitium,
             adapter_configs=adapter_configs,
+            event_bus=event_bus,
             now=now,
         )
         # Avoid recursive schedule nesting: reuse our ordered result.
@@ -1646,6 +1659,7 @@ def continuous_worker_mode1_schedule(
         result["technitium_admission"] = tick.get("technitium_admission")
         result["mode1"] = tick.get("mode1")
         result["phase"] = tick.get("phase") or 31
+        result["event_projection"] = tick.get("event_projection")
     return result
 
 

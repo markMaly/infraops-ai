@@ -755,6 +755,8 @@ def _intelligent_infrastructure_modules() -> str:
         "operating_modes",
         "application/use_cases/jarvis_ai_bridge",
         "application/use_cases/infrastructure_events",
+        # JARVIS 3.0 P2-G: production EDA tick (flatten-safe; bus injected by bootstrap).
+        "application/orchestration/event_bus_runtime",
         "application/use_cases/event_driven_recovery_sandbox",
         "capacity_prediction",
         "application/use_cases/capacity_predictions",

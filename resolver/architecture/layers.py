@@ -96,6 +96,7 @@ DOMAIN_APPLICATION_MODULES = frozenset(
         "resolver.domain.policies.enforcement",
         "resolver.application.ports.recovery",
         "resolver.application.orchestration.composition",
+        "resolver.application.orchestration.event_bus_runtime",
         "resolver.application.orchestration.evidence",
         "resolver.incident_correlation",
         "resolver.root_cause",

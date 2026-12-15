@@ -349,12 +349,15 @@ def continuous_worker_adapter_tick(
     adapter_configs: dict | None = None,
     collector_contexts: dict | None = None,
     execution: dict | None = None,
+    event_bus: Any | None = None,
     now: float | None = None,
 ) -> dict:
     """Topology schedule + real collectors + admission; optional engine handoff.
 
     ``authorize_mutation`` remains False at the planning boundary. When
     ``execution`` is provided, hands off to ``execute_supported_software_adapter``.
+    When ``event_bus`` is attached, diagnostics are projected via
+    ``project_infrastructure_events`` (production EDA producer path).
     """
     from resolver.adapter_priority import schedule_by_topology_priority
 
@@ -585,6 +588,21 @@ def continuous_worker_adapter_tick(
         mutations=True,
     )
 
+    event_projection = None
+    if event_bus is not None:
+        from resolver.application.orchestration.event_bus_runtime import (
+            diagnostics_to_discovery_observations,
+            producer_project_with_bus,
+        )
+
+        event_projection = producer_project_with_bus(
+            event_bus=event_bus,
+            discovery_observations=diagnostics_to_discovery_observations(
+                diagnostics, observed_at=stamp
+            ),
+            now=stamp,
+        )
+
     return {
         "schedule": schedule,
         "capabilities": capabilities,
@@ -629,6 +647,10 @@ def continuous_worker_adapter_tick(
         "phase": 36,
         "observed": stamp,
         "physical_contracts": list(PHYSICAL_RECOVERY_CONTRACTS.keys()),
+        "event_projection": event_projection,
+        "bus": bool(event_bus is not None),
+        "physical_writes": False,
+        "execution_authorization": False,
     }
 
 

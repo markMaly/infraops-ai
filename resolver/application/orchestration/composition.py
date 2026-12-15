@@ -52,6 +52,8 @@ RUNTIME_SEAMS: dict[str, tuple[str, ...]] = {
     "orchestration": ("resolver_tick", "resolver_service_tick", "resolver_move"),
     "eda": (
         "project_infrastructure_events",
+        "run_event_bus_tick",
+        "producer_project_with_bus",
     ),
     "discovery": (
         "resolver_network_context",
