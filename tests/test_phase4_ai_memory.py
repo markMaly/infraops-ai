@@ -26,6 +26,59 @@ from resolver.domain.contracts.memory import (
 from resolver.infrastructure.persistence.memory_store import SqliteMemoryStore
 
 
+class Phase4P2CompatExportTests(unittest.TestCase):
+    def test_contracts_init_unions_phase2_and_memory(self):
+        import resolver.domain.contracts as contracts
+
+        # Phase 2 catalog / events must not be dropped by memory exports.
+        for name in (
+            "SCHEMA_VERSION",
+            "IncidentRecord",
+            "RCAResult",
+            "PredictionRecord",
+            "KnowledgeRecord",
+            "InfrastructureEvent",
+            "EVENT_SCHEMA_VERSION",
+            "CapabilityStamp",
+            "RecoveryPlan",
+        ):
+            self.assertTrue(hasattr(contracts, name), msg=f"missing P2 export: {name}")
+            self.assertIn(name, contracts.__all__)
+
+        for name in (
+            "MEMORY_SCHEMA_VERSION",
+            "IncidentMemoryRecord",
+            "HistoricalCorrelationFact",
+            "RCAKnowledgeEntry",
+            "RemediationOutcomeMemory",
+            "BehaviorBaseline",
+            "EvidenceRecommendation",
+            "LearningFeedback",
+            "incident_memory_to_catalog",
+        ):
+            self.assertTrue(hasattr(contracts, name), msg=f"missing memory export: {name}")
+            self.assertIn(name, contracts.__all__)
+
+    def test_ports_init_exports_memory_and_optional_twin(self):
+        import resolver.application.ports as ports
+
+        for name in ("MemoryStorePort", "IncidentMemoryPort", "EmergencyStopPort"):
+            self.assertTrue(hasattr(ports, name))
+            self.assertIn(name, ports.__all__)
+        # Twin ports only when Phase 3 module is present (#31).
+        twin_present = False
+        try:
+            import resolver.application.ports.twin as _twin  # noqa: F401
+
+            twin_present = True
+        except ImportError:
+            twin_present = False
+        if twin_present:
+            self.assertIn("TwinTopologyPort", ports.__all__)
+        else:
+            self.assertNotIn("TwinTopologyPort", ports.__all__)
+
+
 class Phase4AiMemoryContractTests(unittest.TestCase):
     def test_incident_memory_rejects_physical_authority(self):
         with self.assertRaises(ValueError):
