@@ -1,7 +1,10 @@
 name: Staging acceptance
 on:
   push:
-    branches: ["fix/**"]
+    # Post-merge honesty: landed main must run staging + prod-equivalent
+    # (docs/production-readiness/MAIN_POST_MERGE_HARDENING.md). fix/** alone
+    # left merges without a main-ref acceptance run.
+    branches: ["main", "fix/**"]
   pull_request:
     branches: ["main"]
 

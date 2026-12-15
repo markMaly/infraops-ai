@@ -1,6 +1,6 @@
 # BUILD-003 — External immutable release evidence (R13)
 
-**Status:** path implemented; BUILD-003 remains **NOT IMPLEMENTED** until remedia tip freeze produces a signed artifact for that HEAD. Remount bind **HOLD**.
+**Status (post #28 merge):** path implemented; remount signed artifact for tip `0e224e19` may exist **externally** (CI artifact / Project Store). BUILD-003 Final PASS remains **incomplete** until `attach-ci-matrix` records Extended + security + unique CI and `verify --require-complete-gates` passes. In-repo bind stays a **pointer** (`tip_sha: null`). See `docs/production-readiness/MAIN_POST_MERGE_HARDENING.md`.
 
 ## Problem
 
@@ -17,11 +17,11 @@ Authoritative tip_sha + image digest + hashes + workflow run id + gate verdicts 
 
 Assembler: `scripts/build003_release_evidence.py`  
 Schema: `build003_release_evidence_v1`  
-In-repo `docs/v2381/aud-r4-08-v2381-candidate-bind.json` is a **pointer** (`build_003=EXTERNAL_EVIDENCE`, `tip_sha=null`) — not the bind.
+In-repo `docs/v2381/aud-r4-08-v2381-candidate-bind.json` is a **pointer** (`build_003` / `EXTERNAL_CI_ARTIFACT`, `tip_sha=null`) — not the bind.
 
 ## Bind fields
 
-- `source_sha` (PR head)
+- `source_sha` (PR head / remount checkout; for #28 remount use `0e224e19…` even when `main` is merge `b7e39a5` with identical tree)
 - `image_id` (remount ≠ Exact)
 - `agent_sha256` / `executor_sha256` / `release_content_sha256`
 - `workflow.run_id` / job / artifact names
@@ -32,6 +32,7 @@ In-repo `docs/v2381/aud-r4-08-v2381-candidate-bind.json` is a **pointer** (`buil
 
 - Tip pushes whose only purpose is to record digests / tip_sha
 - Treating in-repo placeholder image Ids as acceptance evidence
+- Claiming Final PASS while Extended / security / unique gates are PENDING
 
 ## Verify
 
@@ -42,4 +43,11 @@ python3 -B scripts/build003_release_evidence.py verify \
   --expect-source-sha <frozen_head>
 ```
 
-Attach Extended / full CI later **externally** (store or re-signed artifact) via `attach-ci-matrix` — still no tip_sha chore.
+Attach Extended / full CI later **externally** (store or re-signed artifact) via `attach-ci-matrix` — still no tip_sha chore. Complete package:
+
+```bash
+python3 -B scripts/build003_release_evidence.py verify \
+  --evidence build-003-release-evidence.json \
+  --expect-source-sha <frozen_head> \
+  --require-complete-gates
+```

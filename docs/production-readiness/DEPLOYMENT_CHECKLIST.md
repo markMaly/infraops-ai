@@ -12,7 +12,9 @@
 - [ ] `/etc/infraops/agent.env` private EnvironmentFile
 - [ ] `/etc/infraops-allowed-signers` present
 - [ ] Release authorization written for **exact** candidate (`software_install_only`)
-- [ ] GitHub branch protection verified in UI (record outside app)
+- [ ] GitHub branch protection verified in UI (record outside app) — see `BRANCH_PROTECTION_REVIEW.md` (no silent bypass; API UNKNOWN ≠ PASS)
+- [ ] Main post-merge CI honesty understood (`MAIN_POST_MERGE_HARDENING.md`) — PR-green ≠ main-ref unless tree-bound BUILD-003 + required `push:main` suites
+- [ ] BUILD-003 signed external evidence verified (`--require-complete-gates`) when claiming release bind
 - [ ] Backup capacity confirmed / existing agent recoverable plan understood
 
 ## Install (one entrypoint)
