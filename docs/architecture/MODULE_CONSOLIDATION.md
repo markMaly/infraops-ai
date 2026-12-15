@@ -41,7 +41,7 @@ Historical `PHASE*_STATUS.md` documents were archived to `docs/archive/phase-sta
 
 ## Deferred splits (tech debt)
 
-- `resolver/runtime.py` (~3.5k LOC)
+- `resolver/runtime.py` (~3820 LOC at V2.38 `1def006`) — **V2.39 M1 design only**: slice map + thin stubs in `resolver/runtime_slices/`; bodies not moved. See `docs/architecture/v239-runtime-decomposition.md`.
 - `resolver/software_rollback_contracts.py` (~2.6k LOC)
 - Deeper vendor adapter package splits under `infrastructure/adapters/*`
 - Lazy-import remaining recovery hot-path cycles (`continuous_adapters` ↔ collectors)
