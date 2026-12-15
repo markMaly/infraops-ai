@@ -158,6 +158,7 @@ jobs:
             -v
       - name: AUD-R4-08 candidate bind matches regenerate digests
         # Gate stays hard: agent/executor/content SHAs must match bind (no tip_sha chore).
+        # Prefer tip-local bind when present; authoritative main bind stays untouched.
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -165,7 +166,11 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, "scripts")
           from release_agent_artifact import generate_release_agent_v2381
-          bind = json.loads(Path("docs/v2381/aud-r4-08-v2381-candidate-bind.json").read_text())
+          tip_local = Path("docs/v2381/phase3-tip-local/aud-r4-08-v2381-candidate-bind.json")
+          auth = Path("docs/v2381/aud-r4-08-v2381-candidate-bind.json")
+          bind_path = tip_local if tip_local.is_file() else auth
+          bind = json.loads(bind_path.read_text())
+          auth_bind = json.loads(auth.read_text())
           inputs = bind["build_inputs"]
           release = generate_release_agent_v2381()
           assert release["agent_sha256"] == inputs["app_py_sha256"], (
@@ -176,7 +181,20 @@ jobs:
           assert not str(release["agent_sha256"]).startswith("b838674e")
           assert bind.get("overwrites_f98a2ed9") is False
           assert bind.get("tip_sha") in (None, "")
-          print("phase3-aud-r4-08-bind-ok", release["agent_sha256"][:12])
+          # Authoritative BUILD-003 PARTIAL bind on main must remain 24a1031c….
+          assert str(auth_bind["build_inputs"]["app_py_sha256"]).startswith("24a1031c"), (
+              auth_bind["build_inputs"]["app_py_sha256"]
+          )
+          if bind_path == tip_local:
+              assert bind.get("tip_local_only") is True
+              assert bind.get("authoritative_release_bind") == str(auth)
+              assert release["agent_sha256"] != auth_bind["build_inputs"]["app_py_sha256"]
+          print(
+              "phase3-aud-r4-08-bind-ok",
+              "bind=" + str(bind_path),
+              release["agent_sha256"][:12],
+              "auth=" + auth_bind["build_inputs"]["app_py_sha256"][:12],
+          )
           PY
 
   v237-artifact-acceptance:

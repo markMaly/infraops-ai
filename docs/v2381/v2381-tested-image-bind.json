@@ -13,9 +13,9 @@
   "image_id": "see-external-build-003-release-evidence",
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
-  "agent_sha256": "c8c82aaff92318bfff3660e605aef5a15d7a25ec0f338a24e3ba190777b03faf",
+  "agent_sha256": "24a1031cb5a21c907ba6b6d0e4b3a99dc1dbbba43bbbb779079d78f8691576b8",
   "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-  "release_content_sha256": "6d353391945d02ef85d8efdd66b059fd927b999b1bd4240855a50a044463ff92",
+  "release_content_sha256": "aa8ef34e965d7660ed3280815a45cc48892eecc0714e5a40b1d718c70e0251b5",
   "sbom_trivy": {
     "path": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
     "ran": false,
