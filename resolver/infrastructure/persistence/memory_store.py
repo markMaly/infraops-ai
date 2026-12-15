@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 from resolver.domain.contracts.memory import (
     BehaviorBaseline,
+    CapacityForecastRecord,
     EvidenceRecommendation,
     HistoricalCorrelationFact,
     IncidentMemoryRecord,
@@ -103,6 +104,16 @@ CREATE TABLE IF NOT EXISTS jarvis_learning_feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_jarvis_feedback_subject
     ON jarvis_learning_feedback(subject_id, observed_at DESC);
+
+CREATE TABLE IF NOT EXISTS jarvis_capacity_forecasts (
+    id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    observed_at REAL NOT NULL,
+    schema_version TEXT NOT NULL,
+    UNIQUE(asset_id, metric)
+);
 """
 
 
@@ -548,3 +559,52 @@ class SqliteMemoryStore:
             if decoded is not None:
                 out.append(decoded)
         return out
+
+    # --- capacity forecasts ------------------------------------------------
+
+    def upsert_capacity_forecast(
+        self, record: CapacityForecastRecord
+    ) -> CapacityForecastRecord:
+        if record.invented_data or record.authority != "none" or record.authorizes_physical_execution:
+            raise ValueError("memory_physical_execution_forbidden")
+        self.ensure_schema()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """
+                INSERT INTO jarvis_capacity_forecasts
+                    (id, asset_id, metric, payload, observed_at, schema_version)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset_id, metric) DO UPDATE SET
+                    id=excluded.id,
+                    payload=excluded.payload,
+                    observed_at=excluded.observed_at,
+                    schema_version=excluded.schema_version
+                """,
+                (
+                    record.id,
+                    record.asset_id,
+                    record.metric,
+                    _encode(record),
+                    record.observed_at,
+                    record.schema_version,
+                ),
+            )
+            db.commit()
+        return record
+
+    def get_capacity_forecast(
+        self, asset_id: str, metric: str
+    ) -> CapacityForecastRecord | None:
+        self.ensure_schema()
+        with closing(self._connect()) as db:
+            row = db.execute(
+                """
+                SELECT payload FROM jarvis_capacity_forecasts
+                WHERE asset_id=? AND metric=?
+                """,
+                (asset_id, metric),
+            ).fetchone()
+        if row is None:
+            return None
+        return _decode(CapacityForecastRecord, row["payload"])

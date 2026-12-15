@@ -471,6 +471,156 @@ class PredictiveSurfaceStatus:
             raise ValueError("schema_version_mismatch")
 
 
+@dataclass(frozen=True)
+class CapacityForecastRecord:
+    """Sample-based capacity forecast memory — never invents series or twin impact."""
+
+    id: str
+    asset_id: str
+    metric: str
+    threshold: float
+    status: str
+    sample_count: int
+    evidence_ids: tuple[str, ...]
+    current: float | None = None
+    slope_percent_per_hour: float | None = None
+    eta_hours: float | None = None
+    fit_r2: float | None = None
+    lifecycle: Lifecycle = "observed"
+    observed_at: float = field(default_factory=time.time)
+    authority: Authority = "none"
+    schema_version: str = MEMORY_SCHEMA_VERSION
+    invented_data: bool = False
+    authorizes_physical_execution: bool = False
+    failure: MemoryFailure | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", _require_id("id", self.id))
+        object.__setattr__(self, "asset_id", _require_id("asset_id", self.asset_id))
+        object.__setattr__(self, "metric", _require_nonempty("metric", self.metric, max_len=128))
+        thr = float(self.threshold)
+        if thr != thr or not (50.0 <= thr <= 100.0):
+            raise ValueError("capacity_threshold_invalid")
+        object.__setattr__(self, "threshold", thr)
+        object.__setattr__(self, "status", _require_nonempty("status", self.status, max_len=64))
+        if type(self.sample_count) is not int or self.sample_count < 0:
+            raise ValueError("sample_count_invalid")
+        object.__setattr__(self, "evidence_ids", _tuple_ids(self.evidence_ids))
+        if not self.evidence_ids:
+            raise ValueError("capacity_evidence_required")
+        for field_name in ("current", "slope_percent_per_hour", "eta_hours", "fit_r2"):
+            value = getattr(self, field_name)
+            if value is not None:
+                num = float(value)
+                if num != num:
+                    raise ValueError(f"{field_name}_nan")
+                if field_name == "fit_r2" and not (0.0 <= num <= 1.0):
+                    raise ValueError("fit_r2_out_of_range")
+                object.__setattr__(self, field_name, num)
+        object.__setattr__(self, "lifecycle", _require_lifecycle(self.lifecycle))
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.invented_data:
+            raise ValueError("invented_capacity_forecasts_forbidden")
+        if self.authority != "none":
+            raise ValueError("memory_authority_must_be_none")
+        if self.authorizes_physical_execution:
+            raise ValueError("memory_physical_execution_forbidden")
+        if self.schema_version != MEMORY_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+@dataclass(frozen=True)
+class FingerprintRecurrenceObservation:
+    """Historical fingerprint recurrence from incident memory — not twin topology."""
+
+    fingerprint: str
+    occurrence_count: int
+    evidence_ids: tuple[str, ...]
+    interval_seconds: tuple[float, ...] = ()
+    median_interval_seconds: float | None = None
+    status: str = "observed"
+    observed_at: float = field(default_factory=time.time)
+    authority: Authority = "none"
+    invented_probability: bool = False
+    authorizes_physical_execution: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "fingerprint",
+            _require_nonempty("fingerprint", self.fingerprint, max_len=256),
+        )
+        if type(self.occurrence_count) is not int or self.occurrence_count < 0:
+            raise ValueError("occurrence_count_invalid")
+        object.__setattr__(self, "evidence_ids", _tuple_ids(self.evidence_ids))
+        intervals = tuple(float(x) for x in self.interval_seconds)
+        if any(x != x or x < 0 for x in intervals):
+            raise ValueError("interval_seconds_invalid")
+        object.__setattr__(self, "interval_seconds", intervals)
+        if self.median_interval_seconds is not None:
+            med = float(self.median_interval_seconds)
+            if med != med or med < 0:
+                raise ValueError("median_interval_invalid")
+            object.__setattr__(self, "median_interval_seconds", med)
+        object.__setattr__(self, "status", _require_nonempty("status", self.status, max_len=64))
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.invented_probability:
+            raise ValueError("invented_recurrence_probability_forbidden")
+        if self.authority != "none":
+            raise ValueError("memory_authority_must_be_none")
+        if self.authorizes_physical_execution:
+            raise ValueError("memory_physical_execution_forbidden")
+
+
+@dataclass(frozen=True)
+class ConfidenceUncertaintyReport:
+    """Evidence-gated confidence/uncertainty — unavailable when score cannot be justified."""
+
+    subject_id: str
+    subject_kind: str
+    status: str
+    evidence_ids: tuple[str, ...]
+    confidence: float | None = None
+    uncertainty: float | None = None
+    reason: str = ""
+    observed_at: float = field(default_factory=time.time)
+    authority: Authority = "none"
+    invented_data: bool = False
+    authorizes_physical_execution: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "subject_id", _require_id("subject_id", self.subject_id))
+        object.__setattr__(
+            self,
+            "subject_kind",
+            _require_nonempty("subject_kind", self.subject_kind, max_len=64),
+        )
+        if self.status not in ("available", "unavailable"):
+            raise ValueError("confidence_status_invalid")
+        object.__setattr__(self, "evidence_ids", _tuple_ids(self.evidence_ids))
+        object.__setattr__(self, "confidence", _optional_confidence(self.confidence))
+        if self.uncertainty is not None:
+            unc = float(self.uncertainty)
+            if unc != unc or not (0.0 <= unc <= 1.0):
+                raise ValueError("uncertainty_invalid")
+            object.__setattr__(self, "uncertainty", unc)
+        if self.status == "available":
+            if self.confidence is None or not self.evidence_ids:
+                raise ValueError("available_confidence_requires_evidence_and_score")
+            if self.uncertainty is None:
+                object.__setattr__(self, "uncertainty", round(1.0 - float(self.confidence), 6))
+        else:
+            if self.confidence is not None or self.uncertainty is not None:
+                raise ValueError("unavailable_must_omit_scores")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.invented_data:
+            raise ValueError("invented_confidence_forbidden")
+        if self.authority != "none":
+            raise ValueError("memory_authority_must_be_none")
+        if self.authorizes_physical_execution:
+            raise ValueError("memory_physical_execution_forbidden")
+
+
 def new_incident_memory(
     *,
     incident_id: str,

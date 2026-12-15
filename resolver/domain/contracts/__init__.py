@@ -40,7 +40,10 @@ from .events import (
 )
 from .memory import (
     BehaviorBaseline,
+    CapacityForecastRecord,
+    ConfidenceUncertaintyReport,
     EvidenceRecommendation,
+    FingerprintRecurrenceObservation,
     HistoricalCorrelationFact,
     IncidentMemoryRecord,
     LearningFeedback,
@@ -74,6 +77,8 @@ __all__ = [
     "Asset",
     "BehaviorBaseline",
     "CapabilityStamp",
+    "CapacityForecastRecord",
+    "ConfidenceUncertaintyReport",
     "DependencyEdge",
     "DomainFailure",
     "EVENT_SCHEMA_VERSION",
@@ -81,6 +86,7 @@ __all__ = [
     "ExecutionResult",
     "FenceToken",
     "FeatureRunRecord",
+    "FingerprintRecurrenceObservation",
     "HistoricalCorrelationFact",
     "IncidentMemoryRecord",
     "IncidentRecord",
