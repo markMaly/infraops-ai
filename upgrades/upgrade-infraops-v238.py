@@ -744,6 +744,8 @@ def _intelligent_infrastructure_modules() -> str:
         "domain/contracts/catalog",
         # JARVIS 3.0 P2-C: infrastructure event projections + durable identity fields.
         "domain/contracts/events",
+        # JARVIS 3.0 P2-H / P2-C: EventStorePort must survive flatten for generated runtime.
+        "domain/contracts/event_store",
         # JARVIS 3.0 P2-B: advisory + centralized evaluate/enforce.
         "domain/policies/freeze",
         "domain/policies/advisory",
