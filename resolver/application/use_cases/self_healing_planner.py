@@ -12,11 +12,13 @@ from resolver.application.ports.self_healing import (
     CascadePrecheckPort,
     FakeHealOutcomeMemoryPort,
     FakeTwinScenarioPort,
+    HealDeviceAdapterRouter,
     HealEventOutboxPort,
     HealOutcomeMemoryPort,
     HealVerificationPort,
     TwinScenarioPort,
 )
+from resolver.domain.contracts.self_healing import AdapterDryRunResult
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
 from resolver.application.use_cases.self_healing_policy import (
     SelfHealPolicyGate,
@@ -67,6 +69,8 @@ class SelfHealDryRunResult:
     twin: TwinScenarioStatus
     memory: Mapping[str, Any]
     events_emitted: tuple[str, ...]
+    adapter_dry_run: AdapterDryRunResult | None = None
+    adapter_execute: AdapterDryRunResult | None = None
     physical_writes: bool = False
     execution_authorization: bool = False
     authority: str = "none"
@@ -85,6 +89,12 @@ class SelfHealDryRunResult:
             "verified": None if self.verify is None else self.verify.verified,
             "twin_status": self.twin.status,
             "memory_status": self.memory.get("status"),
+            "adapter_dry_run_status": None
+            if self.adapter_dry_run is None
+            else self.adapter_dry_run.status,
+            "adapter_execute_status": None
+            if self.adapter_execute is None
+            else self.adapter_execute.status,
             "events_emitted": list(self.events_emitted),
             "physical_writes": False,
             "execution_authorization": False,
@@ -106,6 +116,7 @@ class SelfHealDryRunPlanner:
         twin: TwinScenarioPort | None = None,
         memory: HealOutcomeMemoryPort | None = None,
         detector: HealDetectionService | None = None,
+        adapters: HealDeviceAdapterRouter | None = None,
     ):
         self._cascade = cascade
         self._policy = policy
@@ -114,6 +125,7 @@ class SelfHealDryRunPlanner:
         self._twin = twin or FakeTwinScenarioPort()
         self._memory = memory or FakeHealOutcomeMemoryPort()
         self._detector = detector or HealDetectionService()
+        self._adapters = adapters or HealDeviceAdapterRouter()
 
     def _emit(self, event: Mapping[str, Any], emitted: list[str]) -> None:
         emitted.append(str(event.get("type") or "unknown"))
@@ -327,6 +339,10 @@ class SelfHealDryRunPlanner:
             )
 
         actions = _ACTION_BY_KIND.get(signal.kind, ("escalate_unknown_signal",))
+        # Provisional adapter dry-run for action kinds (plan_id bound after create).
+        provisional = self._adapters.dry_run(signal=signal, plan_id=None)
+        if provisional.action_kinds and provisional.status != "DEPENDENCY_BLOCKED":
+            actions = provisional.action_kinds
         plan = new_dry_run_plan(
             signal_id=signal.id,
             diagnosis_id=diagnosis.id,
@@ -338,6 +354,9 @@ class SelfHealDryRunPlanner:
             twin_status=twin.status,
             memory_status="DEPENDENCY_BLOCKED",
         )
+        # Bind plan id; execute path always DEPENDENCY_BLOCKED (no physical).
+        adapter_dry = self._adapters.dry_run(signal=signal, plan_id=plan.id)
+        adapter_exec = self._adapters.execute(signal=signal, plan_id=plan.id)
         self._emit(
             recovery_plan_proposed_event(
                 subject=signal.subject,
@@ -345,7 +364,13 @@ class SelfHealDryRunPlanner:
                 signal_id=signal.id,
                 objective=plan.objective,
                 cascade_completed=True,
-                payload={"action_kinds": list(actions), "twin_status": twin.status},
+                payload={
+                    "action_kinds": list(actions),
+                    "twin_status": twin.status,
+                    "adapter_id": signal.adapter_id,
+                    "adapter_dry_run_status": adapter_dry.status,
+                    "adapter_execute_status": adapter_exec.status,
+                },
             ),
             emitted,
         )
@@ -409,4 +434,6 @@ class SelfHealDryRunPlanner:
             twin=twin,
             memory=memory_status,
             events_emitted=tuple(emitted),
+            adapter_dry_run=adapter_dry,
+            adapter_execute=adapter_exec,
         )

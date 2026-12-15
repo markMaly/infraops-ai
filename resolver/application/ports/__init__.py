@@ -19,11 +19,14 @@ from .recovery import (
     VerificationPort,
 )
 from .self_healing import (
+    BlockedHealDeviceAdapter,
     CascadePrecheckPort,
     FakeHealOutcomeMemoryPort,
     FakeTwinScenarioPort,
     HealAdapterRegistryPort,
     HealBudgetPort,
+    HealDeviceAdapterPort,
+    HealDeviceAdapterRouter,
     HealEventOutboxPort,
     HealOutcomeMemoryPort,
     HealVerificationPort,
@@ -31,6 +34,7 @@ from .self_healing import (
 )
 
 __all__ = [
+    "BlockedHealDeviceAdapter",
     "CascadePrecheckPort",
     "EmergencyStopPort",
     "ExecutionPort",
@@ -39,6 +43,8 @@ __all__ = [
     "FencePort",
     "HealAdapterRegistryPort",
     "HealBudgetPort",
+    "HealDeviceAdapterPort",
+    "HealDeviceAdapterRouter",
     "HealEventOutboxPort",
     "HealOutcomeMemoryPort",
     "HealVerificationPort",
@@ -62,28 +68,15 @@ else:
     RecommendationPort = _memory.RecommendationPort
     RemediationMemoryPort = _memory.RemediationMemoryPort
     __all__ = [
+        *__all__,
         "BehaviorBaselinePort",
-        "CascadePrecheckPort",
         "CorrelationMemoryPort",
-        "EmergencyStopPort",
-        "ExecutionPort",
-        "FakeHealOutcomeMemoryPort",
-        "FakeTwinScenarioPort",
-        "FencePort",
-        "HealAdapterRegistryPort",
-        "HealBudgetPort",
-        "HealEventOutboxPort",
-        "HealOutcomeMemoryPort",
-        "HealVerificationPort",
         "IncidentMemoryPort",
         "LearningFeedbackPort",
         "MemoryStorePort",
         "RCAKnowledgePort",
         "RecommendationPort",
         "RemediationMemoryPort",
-        "ReservationPort",
-        "TwinScenarioPort",
-        "VerificationPort",
     ]
 
 # Optional Phase 3 twin ports — present on PR #31 tip, absent on main today.

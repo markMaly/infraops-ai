@@ -7,14 +7,17 @@ from __future__ import annotations
 import unittest
 
 from resolver.application.ports.self_healing import (
+    BlockedHealDeviceAdapter,
     FakeHealOutcomeMemoryPort,
     FakeTwinScenarioPort,
+    HealDeviceAdapterRouter,
     InMemoryHealBudgetPort,
     InMemoryHealEventOutbox,
     ProbeHealVerificationPort,
     StaticCascadePrecheckPort,
     StaticHealAdapterRegistry,
 )
+from resolver.domain.contracts.self_healing import AdapterDryRunResult
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
 from resolver.application.use_cases.self_healing_planner import SelfHealDryRunPlanner
 from resolver.application.use_cases.self_healing_policy import SelfHealPolicyGate
@@ -387,6 +390,61 @@ class Phase6PlannerTests(unittest.TestCase):
         self.assertFalse(payload["execution_authorization"])
         self.assertFalse(payload["admission_auto_granted"])
         self.assertEqual(payload["twin_status"], "DEPENDENCY_BLOCKED")
+        self.assertEqual(payload["adapter_dry_run_status"], "IMPLEMENTED")
+        self.assertEqual(payload["adapter_execute_status"], "DEPENDENCY_BLOCKED")
+
+
+class Phase6BlockedAdapterTests(unittest.TestCase):
+    def test_known_adapters_dry_run_only(self):
+        router = HealDeviceAdapterRouter()
+        self.assertTrue(router.production_maps_empty())
+        for aid in ("technitium", "mikrotik", "ubuntu_host", "watchdog", "continuous"):
+            signal = new_heal_signal(
+                kind="service_unhealthy",
+                subject=f"{aid}-1",
+                severity="high",
+                adapter_id=aid,
+            )
+            dry = router.dry_run(signal=signal, plan_id="hplan_x")
+            exe = router.execute(signal=signal, plan_id="hplan_x")
+            self.assertEqual(dry.status, "IMPLEMENTED")
+            self.assertFalse(dry.physical_writes)
+            self.assertEqual(exe.mode, "execute")
+            self.assertEqual(exe.status, "DEPENDENCY_BLOCKED")
+            self.assertFalse(exe.execution_authorization)
+
+    def test_execute_contract_rejects_non_blocked_status(self):
+        with self.assertRaises(ValueError):
+            AdapterDryRunResult(
+                adapter_id="technitium",
+                mode="execute",
+                status="IMPLEMENTED",
+                reason="must_fail",
+            )
+
+    def test_unsupported_adapter_escalates_on_dry_run(self):
+        router = HealDeviceAdapterRouter()
+        signal = new_heal_signal(
+            kind="service_unhealthy",
+            subject="x",
+            severity="high",
+            adapter_id="exotic",
+        )
+        dry = router.dry_run(signal=signal)
+        self.assertEqual(dry.status, "DEPENDENCY_BLOCKED")
+        self.assertIn("unsupported_adapter", dry.reason)
+
+    def test_blocked_adapter_never_authorizes(self):
+        adapter = BlockedHealDeviceAdapter("technitium")
+        signal = new_heal_signal(
+            kind="dns_path_loss",
+            subject="dns-1",
+            severity="high",
+            adapter_id="technitium",
+        )
+        exe = adapter.execute(signal=signal, plan_id="p1")
+        self.assertEqual(exe.status, "DEPENDENCY_BLOCKED")
+        self.assertTrue(exe.production_maps_empty)
 
 
 if __name__ == "__main__":
