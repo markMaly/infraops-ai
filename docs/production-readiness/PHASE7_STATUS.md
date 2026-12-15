@@ -3,7 +3,7 @@
 | Field | Value |
 |-------|-------|
 | **Status** | **PARTIAL** — hermetic slices **ACCEPTED**; twin/memory/heal still DEPENDENCY_BLOCKED |
-| **Tip** | `e54637e…` CI 24/24; follow-on tip binds hermetic ACCEPTED honesty |
+| **Tip** | `10f908f7…` hermetic ACCEPTED honesty; prior CI green `e54637e…` 24/24 |
 | **Base** | `main` (Phase 2 Final PASS / ACCEPTED @ `0e224e19…`) |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
 | **When** | 2026-12-16 Europe/Bratislava |
