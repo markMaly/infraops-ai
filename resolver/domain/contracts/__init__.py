@@ -42,8 +42,32 @@ from .events import (
     infrastructure_event,
     project_discovery_observation,
     project_grafana_pack,
+    project_incident_correlated,
+    project_incident_rca_assessed,
     project_many,
     project_recovery_outcome,
+    project_smarthome_battery,
+    project_smarthome_dependency,
+    project_smarthome_health,
+)
+from .incident_ops import (
+    CORRELATION_OWNER,
+    INCIDENT_OPS_SCHEMA_VERSION,
+    CausalRCARead,
+    CorrelationClusterView,
+    GrafanaIncidentHonesty,
+    IncidentOpsFailure,
+)
+from .smarthome import (
+    ACTUATION_BLOCKED_FAMILIES,
+    LIVE_OBSERVE_FAMILIES,
+    SCAFFOLD_FAMILIES,
+    SMARTHOME_SCHEMA_VERSION,
+    SmartHomeDependencySignal,
+    SmartHomeDeviceSnapshot,
+    SmartHomeFailure,
+    SmartHomeFamilyHonesty,
+    family_honesty_matrix,
 )
 from .recovery import (
     AdmissionDecision,
@@ -114,7 +138,27 @@ __all__ = [
     "project_grafana_pack",
     "project_many",
     "project_recovery_outcome",
-]
+
+    "ACTUATION_BLOCKED_FAMILIES",
+    "CORRELATION_OWNER",
+    "CausalRCARead",
+    "CorrelationClusterView",
+    "GrafanaIncidentHonesty",
+    "INCIDENT_OPS_SCHEMA_VERSION",
+    "IncidentOpsFailure",
+    "LIVE_OBSERVE_FAMILIES",
+    "SCAFFOLD_FAMILIES",
+    "SMARTHOME_SCHEMA_VERSION",
+    "SmartHomeDependencySignal",
+    "SmartHomeDeviceSnapshot",
+    "SmartHomeFailure",
+    "SmartHomeFamilyHonesty",
+    "family_honesty_matrix",
+    "project_incident_correlated",
+    "project_incident_rca_assessed",
+    "project_smarthome_battery",
+    "project_smarthome_dependency",
+    "project_smarthome_health",]
 
 # Optional Phase 4 memory contracts — present on PR #30 tip, absent on main today.
 try:

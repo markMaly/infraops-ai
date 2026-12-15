@@ -1,13 +1,19 @@
 """Application ports (dependency inversion boundaries).
 
-Integration-candidate additive union (Phases 2/3/4/6/8):
-- Always export recovery (P2) + security_center (P8) + self_healing (P6).
-- Memory (P4) and twin (P3) soft-loaded via importlib when modules exist.
+Integration-candidate additive union (Phases 2/3/4/6/8/9):
+- Hard: recovery (P2), security_center (P8), self_healing (P6), incidents+smarthome (P9).
+- Soft: memory (P4), twin (P3) via importlib when present.
 """
 from __future__ import annotations
 
 import importlib
 
+from .incidents import (
+    GrafanaProbePort,
+    IncidentEventPublishPort,
+    IncidentFeedPort,
+    IncidentIntelligencePort,
+)
 from .recovery import (
     EmergencyStopPort,
     ExecutionPort,
@@ -33,6 +39,12 @@ from .self_healing import (
     HealVerificationPort,
     TwinScenarioPort,
 )
+from .smarthome import (
+    NetworkObserveStubPort,
+    SmartHomeEventPublishPort,
+    SmartHomeObservePort,
+    SmartHomeObserveServicePort,
+)
 
 __all__ = [
     "AuthRegressionPort",
@@ -42,16 +54,24 @@ __all__ = [
     "FakeHealOutcomeMemoryPort",
     "FakeTwinScenarioPort",
     "FencePort",
+    "GrafanaProbePort",
     "HealAdapterRegistryPort",
     "HealBudgetPort",
     "HealEventOutboxPort",
     "HealOutcomeMemoryPort",
     "HealVerificationPort",
     "HybridPolicyPort",
+    "IncidentEventPublishPort",
+    "IncidentFeedPort",
+    "IncidentIntelligencePort",
+    "NetworkObserveStubPort",
     "PhaseDependencyPort",
     "PrivilegeIsolationPort",
     "ReservationPort",
     "SecurityAuditPort",
+    "SmartHomeEventPublishPort",
+    "SmartHomeObservePort",
+    "SmartHomeObserveServicePort",
     "TwinScenarioPort",
     "VerificationPort",
 ]
