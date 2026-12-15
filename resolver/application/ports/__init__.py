@@ -1,12 +1,8 @@
 """Application ports (dependency inversion boundaries).
 
-Union policy (P2-COMPAT / Phase 3 / Phase 4 / Phase 8):
-- Always export recovery (P2) + security_center (P8) ports.
-- Memory ports (Phase 4 PR #30) are exported only when ``ports.memory`` is present.
-- Twin ports (Phase 3 PR #31) are exported only when ``ports.twin`` is present.
-  Until those land on main they remain DEPENDENCY_BLOCKED — no fabricated APIs.
-  Optional modules load via importlib so static architecture scanning does not
-  require them on isolated draft tips.
+Integration-candidate additive union (Phases 2/3/4/6/8):
+- Always export recovery (P2) + security_center (P8) + self_healing (P6).
+- Memory (P4) and twin (P3) soft-loaded via importlib when modules exist.
 """
 from __future__ import annotations
 
@@ -26,23 +22,42 @@ from .security_center import (
     PrivilegeIsolationPort,
     SecurityAuditPort,
 )
+from .self_healing import (
+    CascadePrecheckPort,
+    FakeHealOutcomeMemoryPort,
+    FakeTwinScenarioPort,
+    HealAdapterRegistryPort,
+    HealBudgetPort,
+    HealEventOutboxPort,
+    HealOutcomeMemoryPort,
+    HealVerificationPort,
+    TwinScenarioPort,
+)
 
 __all__ = [
     "AuthRegressionPort",
+    "CascadePrecheckPort",
     "EmergencyStopPort",
     "ExecutionPort",
+    "FakeHealOutcomeMemoryPort",
+    "FakeTwinScenarioPort",
     "FencePort",
+    "HealAdapterRegistryPort",
+    "HealBudgetPort",
+    "HealEventOutboxPort",
+    "HealOutcomeMemoryPort",
+    "HealVerificationPort",
     "HybridPolicyPort",
     "PhaseDependencyPort",
     "PrivilegeIsolationPort",
     "ReservationPort",
     "SecurityAuditPort",
+    "TwinScenarioPort",
     "VerificationPort",
 ]
 
 
 def _export_optional(module_name: str, names: tuple[str, ...]) -> None:
-    """Add sibling-phase ports when their module exists on the integration tip."""
     global __all__
     try:
         mod = importlib.import_module(f"resolver.application.ports.{module_name}")
@@ -54,7 +69,6 @@ def _export_optional(module_name: str, names: tuple[str, ...]) -> None:
     __all__ = [*__all__, *names]
 
 
-# Optional Phase 4 memory ports — present on PR #30 tip, absent on main today.
 _export_optional(
     "memory",
     (
@@ -69,7 +83,6 @@ _export_optional(
     ),
 )
 
-# Optional Phase 3 twin ports — present on PR #31 tip, absent on main today.
 _export_optional(
     "twin",
     (
@@ -80,3 +93,5 @@ _export_optional(
         "TwinTopologyPort",
     ),
 )
+
+__all__ = sorted(set(__all__))
