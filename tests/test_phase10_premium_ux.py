@@ -279,6 +279,17 @@ class PresentationApiTests(unittest.TestCase):
     def test_rate_bucket(self):
         self.assertEqual(api_rate_bucket_for_path("/api/premium-ux/status"), "admin")
         self.assertEqual(api_rate_bucket_for_path("/premium-ux/acceptance"), "admin")
+        # STACK-CONFLICT with #31: twin prefixes must remain in the same admin arm.
+        self.assertEqual(api_rate_bucket_for_path("/api/digital-twin/graph"), "admin")
+        self.assertEqual(api_rate_bucket_for_path("/digital-twin/health"), "admin")
+        from resolver.http_security import (
+            _ADMIN_PATH_PREFIXES,
+            _PREMIUM_UX_PATH_PREFIXES,
+            _TWIN_PATH_PREFIXES,
+        )
+
+        for prefix in _TWIN_PATH_PREFIXES + _PREMIUM_UX_PATH_PREFIXES:
+            self.assertIn(prefix, _ADMIN_PATH_PREFIXES)
 
 
 class UiHonestySurfaceTests(unittest.TestCase):
