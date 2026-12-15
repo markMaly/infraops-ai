@@ -8,11 +8,23 @@ from .recovery import (
     ReservationPort,
     VerificationPort,
 )
+from .security_center import (
+    AuthRegressionPort,
+    HybridPolicyPort,
+    PhaseDependencyPort,
+    PrivilegeIsolationPort,
+    SecurityAuditPort,
+)
 
 __all__ = [
+    "AuthRegressionPort",
     "EmergencyStopPort",
     "ExecutionPort",
     "FencePort",
+    "HybridPolicyPort",
+    "PhaseDependencyPort",
+    "PrivilegeIsolationPort",
     "ReservationPort",
+    "SecurityAuditPort",
     "VerificationPort",
 ]
