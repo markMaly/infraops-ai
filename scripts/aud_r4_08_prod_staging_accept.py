@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
 V2381_BIND_PATH = ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+# Optional tip-local override (feature PRs). Authoritative release bind stays V2381_BIND_PATH.
+V2381_BIND_ENV = "INFRAOPS_V2381_CANDIDATE_BIND_PATH"
 EXACT_EVIDENCE_DIR = ROOT / "docs" / "evidence" / "exact-f98a2ed9"
 # Exact promote fallback (AUD-R3-04 / AUD-R4-02; software pin 377bf65 gallery honesty + UI flatten).
 # Authoritative source is BIND_PATH when present; this constant must match that bind.
@@ -526,15 +528,39 @@ def _load_bind() -> dict:
     return json.loads(BIND_PATH.read_text(encoding="utf-8"))
 
 
+def _resolve_v2381_bind_path() -> Path:
+    """Prefer tip-local override path when set; otherwise authoritative release bind.
+
+    Feature PRs (e.g. Phase 3) must not rewrite main release-bind digests that
+    BUILD-003 PARTIAL still cites. Override via INFRAOPS_V2381_CANDIDATE_BIND_PATH.
+    """
+    override = (os.environ.get(V2381_BIND_ENV) or "").strip()
+    if override:
+        path = Path(override)
+        if not path.is_absolute():
+            path = ROOT / path
+        return path
+    return V2381_BIND_PATH
+
+
 def _load_v2381_bind() -> dict:
-    if not V2381_BIND_PATH.is_file():
-        raise SystemExit(f"missing_v2381_candidate_bind:{V2381_BIND_PATH}")
-    data = json.loads(V2381_BIND_PATH.read_text(encoding="utf-8"))
+    path = _resolve_v2381_bind_path()
+    if not path.is_file():
+        raise SystemExit(f"missing_v2381_candidate_bind:{path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("overwrites_f98a2ed9") is True:
         raise SystemExit("v2381_bind_claims_exact_overwrite")
     frozen = str(data.get("exact_image_frozen") or "")
     if frozen != EXPECTED_IMAGE_ID:
         raise SystemExit(f"v2381_bind_exact_frozen_mismatch:{frozen}")
+    # Tip-local binds must declare themselves and never claim to be BUILD-003 authority.
+    if path.resolve() != V2381_BIND_PATH.resolve():
+        if data.get("tip_local_only") is not True:
+            raise SystemExit("v2381_override_bind_missing_tip_local_only")
+        if not str(data.get("authoritative_release_bind") or "").strip():
+            raise SystemExit("v2381_override_bind_missing_authoritative_release_bind")
+    data = dict(data)
+    data["_bind_path"] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
     return data
 
 
