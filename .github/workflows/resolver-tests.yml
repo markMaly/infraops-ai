@@ -51,7 +51,12 @@ jobs:
       - name: Install Net-SNMP for protocol interop
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+          # Drop broken third-party apt sources (e.g. packages.microsoft.com 403 on
+          # ubuntu-latest) so Net-SNMP install remains mandatory and non-silent.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft*.list || true
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
           command -v snmpd
           command -v snmpget
       # AUD-023: fail if generated Python bytecode is tracked.
@@ -175,7 +180,14 @@ jobs:
       - run: pip install -r requirements-integrations.txt
       # AUD-R2-03: Net-SNMP on mandatory generated-runtime jobs (no silent SNMP skips).
       - name: Install Net-SNMP for protocol interop
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft*.list || true
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+          command -v snmpd
+          command -v snmpget
       - name: Prepare mandatory generated-runtime fixtures
         run: |
           set -euo pipefail
@@ -228,7 +240,14 @@ jobs:
       - run: pip install -r requirements-integrations.txt
       # AUD-R2-03: Net-SNMP on mandatory generated-runtime jobs.
       - name: Install Net-SNMP for protocol interop
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft*.list || true
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+          command -v snmpd
+          command -v snmpget
       - name: Prepare mandatory webhook E2E fixtures
         run: |
           set -euo pipefail
@@ -278,7 +297,14 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-integrations.txt
       - name: Install Net-SNMP for protocol interop
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft*.list || true
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp snmpd
+          command -v snmpd
+          command -v snmpget
       - name: Prepare mandatory AUD-R2-03 fixtures
         run: |
           set -euo pipefail
