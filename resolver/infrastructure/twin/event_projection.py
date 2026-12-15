@@ -1,7 +1,9 @@
 """Event-store twin source — paged iter_since rebuild (P2-C/G invariants)."""
 from __future__ import annotations
 
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Sequence
+
+from resolver.domain.contracts.events import infrastructure_event
 
 
 class EventStoreTwinSource:
@@ -9,6 +11,46 @@ class EventStoreTwinSource:
 
     def __init__(self, store: Any) -> None:
         self._store = store
+
+    def append_advisory(self, event: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """Append an advisory twin event. Never upgrades authority above none."""
+        if not hasattr(self._store, "append"):
+            return None
+        payload = dict(event)
+        if str(payload.get("authority") or "none") != "none":
+            payload["authority"] = "none"
+        return self._store.append(payload)
+
+    def publish_topology_changes(
+        self, changes: Sequence[Mapping[str, Any]], *, now: float | None = None
+    ) -> int:
+        """Project topology change events onto the shared EDA bus (advisory only)."""
+        published = 0
+        for change in changes:
+            if not isinstance(change, Mapping):
+                continue
+            subject = str(change.get("asset_id") or change.get("subject") or "twin")
+            conf = str(change.get("confidence") or "unknown")
+            evidence = conf if conf in ("observed", "inferred", "stale", "unknown") else "unknown"
+            event = infrastructure_event(
+                type="twin.topology_change",
+                source="digital_twin",
+                subject=subject,
+                observed_at=float(change.get("observed_at") or now or 0.0) or None,
+                evidence_class=evidence,  # type: ignore[arg-type]
+                authority="none",
+                payload={
+                    "change_type": change.get("change_type"),
+                    "change_id": change.get("id"),
+                    "before": dict(change.get("before") or {}),
+                    "after": dict(change.get("after") or {}),
+                    "physical_writes": False,
+                    "authority": "none",
+                },
+            )
+            if self.append_advisory(event) is not None:
+                published += 1
+        return published
 
     def high_water(self) -> int:
         if hasattr(self._store, "high_water_mark"):

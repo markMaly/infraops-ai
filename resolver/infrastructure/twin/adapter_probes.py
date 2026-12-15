@@ -60,7 +60,17 @@ class FleetAdapterProbe:
                     "authority": "none",
                     "automatic_write": False,
                     "collector": "docker_recovery_observe",
+                    "honesty_class": "PARTIAL",
+                    "residual": "enrolled_observe_only_when_unconfigured",
                 }
+            # ubuntu_nuc uses host-observe alias until live NUC wiring exists
+            if adapter_id == "raspberry_pi":
+                result = dict(run_real_adapter_collection(adapter_id, ctx) or {})
+                result.setdefault("adapter_id", "ubuntu_nuc")
+                result["honesty_class"] = "PARTIAL"
+                result["residual"] = "live_nuc_observe_pending"
+                result.setdefault("status", "Unknown")
+                return result
             return run_real_adapter_collection(adapter_id, ctx)
 
         return _default
@@ -87,6 +97,7 @@ class FleetAdapterProbe:
                 "automatic_write": False,
                 "physical_writes": False,
                 "observed": stamp,
+                "honesty_class": "PARTIAL" if adapter_id in ("ubuntu_nuc", "docker") else "unknown",
             }
         result.setdefault("adapter_id", adapter_id)
         result["runtime_id"] = runtime_id
@@ -94,6 +105,12 @@ class FleetAdapterProbe:
         result["authority"] = "none"
         result["automatic_write"] = False
         result["physical_writes"] = False
+        if adapter_id == "ubuntu_nuc":
+            result.setdefault("honesty_class", "PARTIAL")
+            result.setdefault("residual", "live_nuc_observe_pending")
+        elif adapter_id == "docker":
+            result.setdefault("honesty_class", "PARTIAL")
+            result.setdefault("residual", "enrolled_observe_only_when_unconfigured")
         if "status" not in result:
             result["status"] = "Unknown"
         return result

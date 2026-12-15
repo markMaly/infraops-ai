@@ -323,6 +323,25 @@ class TwinPlatformTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("hypotheses", body)
 
+        for route in (
+            "/api/digital-twin/scenarios",
+            "/api/digital-twin/fidelity",
+            "/api/digital-twin/defects",
+            "/api/digital-twin/policy-gate",
+            "/api/digital-twin/topology-changes",
+            "/api/digital-twin/history",
+        ):
+            status, body = digital_twin_http_dispatch(
+                route,
+                method="POST" if route.endswith(("scenarios", "policy-gate")) else "GET",
+                body={"physical_writes_requested": True} if route.endswith("policy-gate") else None,
+                authorized=True,
+                platform_factory=lambda: platform,
+            )
+            self.assertEqual(status, 200, msg=route)
+            self.assertFalse(body.get("physical_writes"))
+            self.assertEqual(body.get("authority"), "none")
+
 
 class TwinWiringPersistenceTests(unittest.TestCase):
     def test_bootstrap_wiring_and_history(self):

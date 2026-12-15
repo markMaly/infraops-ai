@@ -15,6 +15,7 @@ from resolver.domain.contracts.capability import (
 from resolver.domain.contracts.twin import (
     ADAPTER_FLEET,
     FLEET_ADAPTER_MAP,
+    TopologyChangeEvent,
     TwinGraphSnapshot,
     TwinObservation,
     new_twin_observation,
@@ -64,6 +65,7 @@ class DigitalTwinPlatform:
         self.enrolled_dependencies = dict(enrolled_dependencies or {})
         self.critical_devices = list(critical_devices or [])
         self._last_hwm = 0
+        self._recent_changes: list[dict[str, Any]] = []
         self._seed_fleet()
 
     def _seed_fleet(self) -> None:
@@ -181,10 +183,12 @@ class DigitalTwinPlatform:
         report = reconcile_observations(
             self.registry, observations, now=stamp, high_water_sequence=self._last_hwm
         )
+        self._remember_changes(report.changes)
         payload = {
             "probed": report.applied_events,
             "assets_upserted": report.assets_upserted,
             "stale_marked": report.stale_marked,
+            "topology_changes": len(report.changes),
             "authority": "none",
             "physical_writes": False,
         }
@@ -268,6 +272,7 @@ class DigitalTwinPlatform:
         report = reconcile_observations(
             self.registry, (), links=links, now=stamp, high_water_sequence=self._last_hwm
         )
+        self._remember_changes(report.changes)
         payload = {
             "links": report.links_upserted,
             "changes": len(report.changes),
@@ -329,6 +334,7 @@ class DigitalTwinPlatform:
         report = reconcile_observations(
             self.registry, observations, now=stamp, high_water_sequence=hwm
         )
+        self._remember_changes(report.changes)
         payload = {
             "applied": applied,
             "assets_upserted": report.assets_upserted,
@@ -542,19 +548,76 @@ class DigitalTwinPlatform:
         apply_capability_stamp(payload, runs)
         return payload
 
+    def _serialize_change(self, change: TopologyChangeEvent) -> dict[str, Any]:
+        return {
+            "id": change.id,
+            "change_type": change.change_type,
+            "asset_id": change.asset_id,
+            "confidence": change.confidence,
+            "observed_at": change.observed_at,
+            "before": dict(change.before),
+            "after": dict(change.after),
+            "authority": change.authority,
+        }
+
+    def _remember_changes(self, changes: Sequence[TopologyChangeEvent]) -> None:
+        for change in changes:
+            self._recent_changes.append(self._serialize_change(change))
+        # Cap in-memory ring so long soaks do not unbounded-grow.
+        if len(self._recent_changes) > 500:
+            self._recent_changes = self._recent_changes[-500:]
+
+    def topology_changes(self, *, limit: int = 50) -> dict[str, Any]:
+        rows = list(self._recent_changes[-max(1, min(int(limit), 500)) :])
+        return {
+            "changes": rows,
+            "count": len(rows),
+            "authority": "none",
+            "physical_writes": False,
+        }
+
+    def _publish_topology_changes(self, *, now: float) -> dict[str, Any]:
+        """Publish recent changes to EDA after rebuild — advisory only, no authority upgrade."""
+        runs: list[FeatureRunRecord] = []
+        publisher = getattr(self.events, "publish_topology_changes", None) if self.events else None
+        if publisher is None:
+            runs.append(_run("twin_topology_change_publish", False, detail="event_sink_missing"))
+            payload = {"published": 0, "authority": "none", "physical_writes": False}
+            apply_capability_stamp(payload, runs)
+            return payload
+        try:
+            published = int(publisher(list(self._recent_changes), now=now) or 0)
+            runs.append(_run("twin_topology_change_publish", True))
+        except Exception as exc:  # noqa: BLE001
+            published = 0
+            runs.append(_run("twin_topology_change_publish", False, detail=str(exc)[:120]))
+        payload = {
+            "published": published,
+            "authority": "none",
+            "physical_writes": False,
+            "admission_auto_granted": False,
+        }
+        apply_capability_stamp(payload, runs)
+        return payload
+
     def reconcile(self, *, now: float | None = None) -> dict[str, Any]:
-        """Full twin refresh: discovery → topology → health → events."""
+        """Full twin refresh: discovery → topology → health → events → advisory publish."""
         stamp = time.time() if now is None else float(now)
+        self._recent_changes = []
         discovery = self.discover(now=stamp)
         topology = self.ingest_topology(now=stamp)
         health = self.collect_health(now=stamp)
+        # Rebuild before publish so this cycle does not re-read its own advisory emits.
         events = self.rebuild_from_events(now=stamp)
+        published = self._publish_topology_changes(now=stamp)
         snap = self.snapshot(now=stamp)
         payload = {
             "discovery": discovery,
             "topology": topology,
             "health": health,
             "events": events,
+            "topology_change_publish": published,
+            "topology_change_count": len(self._recent_changes),
             "asset_count": len(snap.assets),
             "link_count": len(snap.links),
             "fidelity_score": snap.fidelity_score,
@@ -563,7 +626,7 @@ class DigitalTwinPlatform:
         }
         # Honesty: only stamp features that actually ran in this reconcile.
         runs = []
-        for part in (discovery, topology, health, events):
+        for part in (discovery, topology, health, events, published):
             for row in part.get("feature_runs") or []:
                 if isinstance(row, Mapping):
                     runs.append(row)

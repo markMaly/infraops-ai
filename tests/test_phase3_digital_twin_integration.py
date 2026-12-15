@@ -244,6 +244,90 @@ class TwinScenarioIntegrationTests(unittest.TestCase):
         self.assertTrue(body["twin_blocked_physical"])
         self.assertFalse(body["allow_physical"])
 
+    def test_topology_change_publish_advisory_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "twin-chg.db"
+            store = SqliteEventStore(db)
+            # Seed prior health so fingerprint drift can emit a change.
+            store.append(
+                infrastructure_event(
+                    type="device.health",
+                    source="seed",
+                    subject="mikrotik_ccr2004",
+                    evidence_class="observed",
+                    payload={"status": "ok", "config_fingerprint": "fp-a"},
+                )
+            )
+            fingerprints = {"fp": "fp-a"}
+
+            def _collector(adapter_id: str, ctx: dict | None = None) -> Mapping[str, Any]:
+                # FleetAdapterProbe dispatches runtime ids (e.g. ccr2004), not catalog ids.
+                fp = fingerprints["fp"]
+                is_ccr = adapter_id in ("ccr2004", "mikrotik_ccr2004")
+                return {
+                    "adapter_id": adapter_id,
+                    "status": "ok" if is_ccr else "Not configured",
+                    "config_fingerprint": fp if is_ccr else None,
+                    "authority": "none",
+                    "automatic_write": False,
+                    "observed": time.time(),
+                    "honesty_class": "PARTIAL" if adapter_id in ("ubuntu_nuc", "docker", "raspberry_pi") else None,
+                }
+
+            platform = build_digital_twin_platform(
+                database=str(db),
+                event_store=store,
+                enrolled_dependencies={"mikrotik_crs328": ["mikrotik_ccr2004"]},
+                collector=_collector,
+            )
+            first = platform.reconcile()
+            self.assertFalse(first["physical_writes"])
+            fingerprints["fp"] = "fp-b"
+            second = platform.reconcile()
+            self.assertFalse(second["physical_writes"])
+            self.assertGreaterEqual(int(second.get("topology_change_count") or 0), 1)
+            pub = second.get("topology_change_publish") or {}
+            self.assertFalse(pub.get("physical_writes", True))
+            self.assertFalse(pub.get("admission_auto_granted", True))
+            # Advisory twin.topology_change rows must exist on the shared store.
+            twin_events = [
+                e
+                for e in EventStoreTwinSource(store).iter_since(0, batch_size=500)
+                if e.get("type") == "twin.topology_change"
+            ]
+            self.assertGreaterEqual(len(twin_events), 1)
+            self.assertTrue(all(e.get("authority") == "none" for e in twin_events))
+            changes = platform.topology_changes(limit=20)
+            self.assertGreaterEqual(changes["count"], 1)
+            self.assertFalse(changes["physical_writes"])
+
+            status, body = digital_twin_http_dispatch(
+                "/api/digital-twin/topology-changes",
+                authorized=True,
+                platform_factory=lambda: platform,
+            )
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(body["count"], 1)
+
+    def test_nuc_docker_probe_honesty_partial(self):
+        from resolver.infrastructure.twin.adapter_probes import FleetAdapterProbe
+
+        probe = FleetAdapterProbe(
+            collector=lambda adapter_id, ctx: {
+                "adapter_id": adapter_id,
+                "status": "Not configured",
+                "authority": "none",
+                "automatic_write": False,
+            }
+        )
+        nuc = probe.probe("ubuntu_nuc")
+        docker = probe.probe("docker")
+        self.assertEqual(nuc.get("honesty_class"), "PARTIAL")
+        self.assertIn("nuc", str(nuc.get("residual") or ""))
+        self.assertEqual(docker.get("honesty_class"), "PARTIAL")
+        self.assertFalse(nuc.get("physical_writes", True))
+        self.assertFalse(docker.get("physical_writes", True))
+
 
 if __name__ == "__main__":
     unittest.main()
