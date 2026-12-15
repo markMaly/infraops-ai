@@ -29,11 +29,11 @@ Exact `f98a2ed9` is never overwritten. Production remains **NO-GO**; no NUC appl
 
 ### Phase 3 tip-local bind divergence (draft #31)
 
-| Digest | Authoritative (main / BUILD-003 PARTIAL @ `0e224e19`) | Tip-local (`docs/v2381/phase3-tip-local/`) |
+| Digest | Authoritative (main / BUILD-003 Final PASS @ `0e224e19`) | Tip-local (`docs/v2381/phase3-tip-local/`, CPython 3.12.3) |
 |--------|------------------------------------------------------|-------------------------------------------|
-| `app_py_sha256` | `24a1031c…` | `c8c82aaf…` |
+| `app_py_sha256` | `24a1031c…` | `f039bbec…` |
 | `executor_sha256` | `9664cf65…` | `9664cf65…` |
-| `release_content_sha256` | `aa8ef34e…` | `6d353391…` |
+| `release_content_sha256` | `aa8ef34e…` | `f7ae5034…` |
 
 BUILD-003 evidence on main tip stays authoritative. Tip-local bind is draft-PR CI only; do not merge tip-local digests over release-bind artifacts.
 
