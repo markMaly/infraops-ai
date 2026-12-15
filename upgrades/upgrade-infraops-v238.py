@@ -746,6 +746,8 @@ def _intelligent_infrastructure_modules() -> str:
         "domain/contracts/events",
         # JARVIS 3.0 P2-H / P2-C: EventStorePort must survive flatten for generated runtime.
         "domain/contracts/event_store",
+        # JARVIS 3.0 P2-G: EventBusPort (no concrete brokers in flatten).
+        "domain/contracts/event_bus",
         # JARVIS 3.0 P2-B: advisory + centralized evaluate/enforce.
         "domain/policies/freeze",
         "domain/policies/advisory",
@@ -753,6 +755,7 @@ def _intelligent_infrastructure_modules() -> str:
         "operating_modes",
         "application/use_cases/jarvis_ai_bridge",
         "application/use_cases/infrastructure_events",
+        "application/use_cases/event_driven_recovery_sandbox",
         "capacity_prediction",
         "application/use_cases/capacity_predictions",
         "application/use_cases/digital_twin_brief",

@@ -1,7 +1,9 @@
-"""SQLite durable InfrastructureEvent store — P2-C.
+"""SQLite durable InfrastructureEvent store — P2-C / P2-G.
 
-Transactional append with idempotency. Projections rebuilt from the log.
-No external bus. Authority never upgraded by persistence.
+Transactional append with idempotency. Projections rebuilt from the full log
+via paged ``iter_since`` (no silent clamp loss). Concurrent-safe rebuild uses
+BEGIN IMMEDIATE high-water mark + last_sequence CAS.
+Authority never upgraded by persistence.
 """
 from __future__ import annotations
 
@@ -10,7 +12,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from resolver.domain.contracts.events import (
     EVENT_SCHEMA_VERSION,
@@ -20,6 +22,7 @@ from resolver.domain.contracts.events import (
 )
 
 _PROJECTIONS = ("infrastructure", "incident", "policy", "execution")
+_LIST_SINCE_MAX = 1000
 
 
 class SqliteEventStore:
@@ -53,10 +56,20 @@ class SqliteEventStore:
                     name TEXT PRIMARY KEY,
                     rebuilt_at REAL NOT NULL,
                     last_sequence INTEGER NOT NULL,
+                    projection_version INTEGER NOT NULL DEFAULT 0,
                     snapshot TEXT NOT NULL
                 )
                 """
             )
+            cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(infra_projections)").fetchall()
+            }
+            if "projection_version" not in cols:
+                db.execute(
+                    "ALTER TABLE infra_projections "
+                    "ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0"
+                )
             db.commit()
 
     def append(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -144,7 +157,7 @@ class SqliteEventStore:
         return body  # type: ignore[return-value]
 
     def list_since(self, *, sequence: int = 0, limit: int = 100) -> Sequence[InfrastructureEvent]:
-        limit = max(1, min(int(limit), 1000))
+        limit = max(1, min(int(limit), _LIST_SINCE_MAX))
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute(
                 """
@@ -162,6 +175,47 @@ class SqliteEventStore:
             out.append(body)  # type: ignore[arg-type]
         return out
 
+    def iter_since(
+        self,
+        *,
+        sequence: int = 0,
+        batch_size: int = 500,
+        up_to: int | None = None,
+    ) -> Iterator[InfrastructureEvent]:
+        """Page through the log until exhausted — no silent drop past list_since clamp."""
+        cursor = int(sequence)
+        page = max(1, min(int(batch_size), _LIST_SINCE_MAX))
+        while True:
+            batch = list(self.list_since(sequence=cursor, limit=page))
+            if not batch:
+                break
+            emitted = 0
+            for event in batch:
+                seq = int(event.get("sequence") or 0)
+                if up_to is not None and seq > int(up_to):
+                    return
+                yield event
+                cursor = seq
+                emitted += 1
+            if emitted == 0:
+                break
+            if len(batch) < page:
+                break
+
+    def high_water_mark(self) -> int:
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT COALESCE(MAX(sequence), 0) FROM infra_events"
+                ).fetchone()
+                hwm = int(row[0] if row else 0)
+                db.execute("COMMIT")
+                return hwm
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
     def detect_duplicate(self, idempotency_key: str) -> bool:
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute(
@@ -173,32 +227,76 @@ class SqliteEventStore:
     def rebuild_projection(self, name: str) -> dict[str, Any]:
         if name not in _PROJECTIONS:
             raise ValueError(f"unknown_projection:{name}")
-        events = list(self.list_since(sequence=0, limit=10000))
+        # Capture a consistent high-water mark under IMMEDIATE so concurrent
+        # appends after this point are excluded from this rebuild snapshot.
+        high_water = self.high_water_mark()
+        events = list(self.iter_since(sequence=0, batch_size=500, up_to=high_water))
         # Out-of-order tolerant: sort by observed_at then sequence.
         events.sort(key=lambda e: (float(e.get("observed_at") or 0), int(e.get("sequence") or 0)))
         snapshot = _project(name, events)
         last_seq = max((int(e.get("sequence") or 0) for e in events), default=0)
+        # Defensive: never claim past the locked high-water mark.
+        last_seq = min(last_seq, high_water)
         now = time.time()
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute(
-                """
-                INSERT INTO infra_projections(name, rebuilt_at, last_sequence, snapshot)
-                VALUES(?,?,?,?)
-                ON CONFLICT(name) DO UPDATE SET
-                    rebuilt_at=excluded.rebuilt_at,
-                    last_sequence=excluded.last_sequence,
-                    snapshot=excluded.snapshot
-                """,
-                (name, now, last_seq, json.dumps(snapshot, sort_keys=True, default=str)),
-            )
-            db.execute("COMMIT")
+            try:
+                existing = db.execute(
+                    "SELECT last_sequence, projection_version FROM infra_projections WHERE name=?",
+                    (name,),
+                ).fetchone()
+                if existing is not None and int(existing[0]) > last_seq:
+                    # Newer rebuild already committed — do not tear with a stale snapshot.
+                    db.execute("ROLLBACK")
+                    snap_row = db.execute(
+                        "SELECT rebuilt_at, last_sequence, snapshot, projection_version "
+                        "FROM infra_projections WHERE name=?",
+                        (name,),
+                    ).fetchone()
+                    return {
+                        "name": name,
+                        "rebuilt_at": snap_row[0],
+                        "last_sequence": snap_row[1],
+                        "count": len(json.loads(snap_row[2]).get("items") or []),
+                        "snapshot": json.loads(snap_row[2]),
+                        "projection_version": snap_row[3],
+                        "cas_skipped": True,
+                    }
+                next_version = int(existing[1]) + 1 if existing is not None else 1
+                db.execute(
+                    """
+                    INSERT INTO infra_projections(
+                        name, rebuilt_at, last_sequence, projection_version, snapshot
+                    )
+                    VALUES(?,?,?,?,?)
+                    ON CONFLICT(name) DO UPDATE SET
+                        rebuilt_at=excluded.rebuilt_at,
+                        last_sequence=excluded.last_sequence,
+                        projection_version=excluded.projection_version,
+                        snapshot=excluded.snapshot
+                    WHERE infra_projections.last_sequence <= excluded.last_sequence
+                    """,
+                    (
+                        name,
+                        now,
+                        last_seq,
+                        next_version,
+                        json.dumps(snapshot, sort_keys=True, default=str),
+                    ),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
         return {
             "name": name,
             "rebuilt_at": now,
             "last_sequence": last_seq,
             "count": len(snapshot.get("items") or []),
             "snapshot": snapshot,
+            "projection_version": next_version,
+            "cas_skipped": False,
+            "high_water_mark": high_water,
         }
 
     def projection_snapshot(self, name: str) -> dict[str, Any]:
@@ -206,7 +304,8 @@ class SqliteEventStore:
             raise ValueError(f"unknown_projection:{name}")
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute(
-                "SELECT rebuilt_at, last_sequence, snapshot FROM infra_projections WHERE name=?",
+                "SELECT rebuilt_at, last_sequence, snapshot, projection_version "
+                "FROM infra_projections WHERE name=?",
                 (name,),
             ).fetchone()
         if not row:
@@ -216,6 +315,7 @@ class SqliteEventStore:
             "rebuilt_at": row[0],
             "last_sequence": row[1],
             "snapshot": json.loads(row[2]),
+            "projection_version": row[3],
         }
 
 

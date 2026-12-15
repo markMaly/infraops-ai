@@ -1,7 +1,8 @@
-"""P2-C — durable event store: idempotency, projections, crash rebuild."""
+"""P2-C — durable event store: idempotency, projections, crash rebuild, full replay."""
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -122,6 +123,92 @@ class DurableEventStoreTests(unittest.TestCase):
             db.commit()
         rebuilt = self.store.projection_snapshot("infrastructure")
         self.assertEqual(rebuilt["snapshot"]["items"][0]["subject"], "dev")
+
+    def test_iter_since_pages_past_list_since_clamp(self):
+        """>1000 events must not silently drop on rebuild / iter_since."""
+        total = 1500
+        for i in range(total):
+            self.store.append(
+                infrastructure_event(
+                    type="discovery.observation",
+                    source="discovery",
+                    subject=f"dev-{i}",
+                    idempotency_key=f"page-{i}",
+                    observed_at=float(i),
+                )
+            )
+        clamped = self.store.list_since(sequence=0, limit=10000)
+        self.assertEqual(len(clamped), 1000)  # API clamp still present
+        streamed = list(self.store.iter_since(sequence=0, batch_size=500))
+        self.assertEqual(len(streamed), total)
+        rebuilt = self.store.rebuild_projection("infrastructure")
+        self.assertEqual(rebuilt["count"], total)
+        self.assertEqual(rebuilt["last_sequence"], total)
+        self.assertFalse(rebuilt.get("cas_skipped"))
+
+    def test_rebuild_projection_over_10k_no_silent_loss(self):
+        total = 10050
+        for i in range(total):
+            self.store.append(
+                infrastructure_event(
+                    type="discovery.observation",
+                    source="discovery",
+                    subject=f"big-{i}",
+                    idempotency_key=f"big-{i}",
+                    observed_at=float(i),
+                )
+            )
+        rebuilt = self.store.rebuild_projection("infrastructure")
+        self.assertEqual(rebuilt["count"], total)
+        self.assertEqual(rebuilt["last_sequence"], total)
+        self.assertEqual(rebuilt.get("high_water_mark"), total)
+        streamed = sum(1 for _ in self.store.iter_since(sequence=0, batch_size=750))
+        self.assertEqual(streamed, total)
+
+    def test_concurrent_append_and_rebuild_consistent(self):
+        errors: list[BaseException] = []
+        rebuild_results: list[dict] = []
+
+        def appender(start: int, n: int):
+            try:
+                for i in range(start, start + n):
+                    self.store.append(
+                        infrastructure_event(
+                            type="discovery.observation",
+                            source="conc",
+                            subject=f"c-{i}",
+                            idempotency_key=f"conc-{i}",
+                            observed_at=float(i),
+                        )
+                    )
+            except BaseException as exc:  # noqa: BLE001 — collect for assert
+                errors.append(exc)
+
+        def rebuilder():
+            try:
+                for _ in range(5):
+                    rebuild_results.append(self.store.rebuild_projection("infrastructure"))
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=appender, args=(0, 200)),
+            threading.Thread(target=appender, args=(200, 200)),
+            threading.Thread(target=rebuilder),
+            threading.Thread(target=rebuilder),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        final = self.store.rebuild_projection("infrastructure")
+        self.assertEqual(final["count"], 400)
+        self.assertEqual(final["last_sequence"], 400)
+        # Snapshots must never report more items than last_sequence / HWM.
+        for row in rebuild_results:
+            self.assertLessEqual(row["count"], row["last_sequence"])
+            self.assertLessEqual(row["last_sequence"], 400)
 
 
 if __name__ == "__main__":
