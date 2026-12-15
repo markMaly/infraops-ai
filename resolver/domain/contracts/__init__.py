@@ -1,5 +1,12 @@
-"""Domain contracts — pure data/protocols without infrastructure imports."""
+"""Domain contracts — pure data/protocols without infrastructure imports.
+
+Additive union (P2 catalog/events/recovery + Phase 4 memory + Phase 6 healing):
+- Always export P2 capability/catalog/events/recovery + Phase 6 self-healing.
+- Memory + memory_catalog_bridge (Phase 4 PR #30) soft-loaded when present.
+"""
 from __future__ import annotations
+
+import importlib
 
 from .capability import (
     CapabilityStamp,
@@ -108,3 +115,61 @@ __all__ = [
     "project_many",
     "project_recovery_outcome",
 ]
+
+# Optional Phase 4 memory contracts — present on PR #30 tip, absent on main today.
+try:
+    _memory = importlib.import_module("resolver.domain.contracts.memory")
+except ImportError:
+    _memory = None
+else:
+    BehaviorBaseline = _memory.BehaviorBaseline
+    EvidenceRecommendation = _memory.EvidenceRecommendation
+    HistoricalCorrelationFact = _memory.HistoricalCorrelationFact
+    IncidentMemoryRecord = _memory.IncidentMemoryRecord
+    LearningFeedback = _memory.LearningFeedback
+    MEMORY_SCHEMA_VERSION = _memory.MEMORY_SCHEMA_VERSION
+    MemoryFailure = _memory.MemoryFailure
+    PredictiveSurfaceStatus = _memory.PredictiveSurfaceStatus
+    RCAKnowledgeEntry = _memory.RCAKnowledgeEntry
+    RemediationOutcomeMemory = _memory.RemediationOutcomeMemory
+    new_incident_memory = _memory.new_incident_memory
+    twin_dependent_predictive_statuses = _memory.twin_dependent_predictive_statuses
+    __all__ = [
+        *__all__,
+        "BehaviorBaseline",
+        "EvidenceRecommendation",
+        "HistoricalCorrelationFact",
+        "IncidentMemoryRecord",
+        "LearningFeedback",
+        "MEMORY_SCHEMA_VERSION",
+        "MemoryFailure",
+        "PredictiveSurfaceStatus",
+        "RCAKnowledgeEntry",
+        "RemediationOutcomeMemory",
+        "new_incident_memory",
+        "twin_dependent_predictive_statuses",
+    ]
+
+try:
+    _bridge = importlib.import_module("resolver.domain.contracts.memory_catalog_bridge")
+except ImportError:
+    _bridge = None
+else:
+    incident_memory_event = _bridge.incident_memory_event
+    incident_memory_to_catalog = _bridge.incident_memory_to_catalog
+    project_memory_fact_event = _bridge.project_memory_fact_event
+    rca_memory_event = _bridge.rca_memory_event
+    rca_memory_to_catalog = _bridge.rca_memory_to_catalog
+    remediation_to_knowledge_record = _bridge.remediation_to_knowledge_record
+    __all__ = [
+        *__all__,
+        "incident_memory_event",
+        "incident_memory_to_catalog",
+        "project_memory_fact_event",
+        "rca_memory_event",
+        "rca_memory_to_catalog",
+        "remediation_to_knowledge_record",
+    ]
+
+# Stable alphabetical __all__ when optional modules resolve (stack-friendly).
+__all__ = sorted(set(__all__))
