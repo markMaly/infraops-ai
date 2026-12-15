@@ -2,7 +2,10 @@
 
 **Baseline:** `main` @ `b7e39a5d92d5fe273a3b01e0d7accfa922255f23`  
 **Landed tip tree:** `0e224e19bad1a21a1a5e14f600111b49942f835f` (identical tree)  
-**Production / NUC / further merge of this note into deploy:** **NO-GO** until operator + Final PASS.
+**Phase 2:** Auditor **Final PASS** on `0e224e19` — BUILD-003 **done**  
+**Hardening PR:** [#40](https://github.com/markMaly/infraops-ai/pull/40) @ `46c1139386c8f154f8c68675cf5337812e706940` — **24/24 CI SUCCESS** (ready for review)  
+**Merge:** **NO** without operator GO  
+**`production_go`:** **false** — Production / NUC deploy remains **NO-GO**
 
 ## Why this exists
 
@@ -51,11 +54,20 @@ Daily `continuous-security-scan` **does not** replace Release security audit on 
 | Authoritative bind | Signed CI artifact `build-003-release-evidence` / Project Store copy |
 | In-repo bind JSON | Pointer only (`tip_sha: null`, `EXTERNAL_CI_ARTIFACT`) |
 | `source_sha` for remount of #28 tip | `0e224e19…` (tree == main merge) |
-| Complete Final PASS | `verify --require-complete-gates` after `attach-ci-matrix` with Extended + security + unique CI **PASS** |
+| Complete Final PASS | **Auditor granted** on tip `0e224e19` after complete external gates |
 | Forbidden | Committing tip_sha/image Id into git solely to “catch up” HEAD |
 
 External capture path (operator/agent store, not git):  
 `docs/jarvis-3.0/evidence/0e224e19/build-003-release-evidence.json` (Project Store).
+
+## PR #40 CI status (hardening branch)
+
+| Item | Value |
+|------|-------|
+| Tip | `46c1139386c8f154f8c68675cf5337812e706940` |
+| Checks | **24/24 SUCCESS** |
+| Mergeable | yes — **hold** until operator GO |
+| After operator merge | Confirm Actions fire on `push` to `main` (honesty proof of this PR) |
 
 Assembler / verify: `scripts/build003_release_evidence.py`  
 Design: `docs/v2381/BUILD-003-EXTERNAL-EVIDENCE.md`
@@ -84,6 +96,7 @@ See `BRANCH_PROTECTION_REVIEW.md`. Automation cannot assert protection (API 403)
 ## Explicit non-goals
 
 - No production deploy / NUC / physical writes  
-- No auto-merge of this hardening PR  
+- No auto-merge / no worker merge of this hardening PR (operator GO only)  
 - No Exact image overwrite (`f98a2ed9…` frozen)  
 - No inventing green for skipped jobs  
+- No flipping `production_go` to true from this PR  

@@ -1,8 +1,9 @@
 # Branch protection review — main (no silent bypass)
 
 **Scope:** GitHub `main` on `markMaly/infraops-ai`  
-**When:** post Phase 2 foundations merge (`b7e39a5` / tip `0e224e19`)  
-**Production:** **NO-GO** — this document is review evidence only; it does not authorize deploy/NUC.
+**When:** post Phase 2 foundations merge (`b7e39a5` / tip `0e224e19`); Phase 2 auditor Final PASS recorded; hardening PR [#40](https://github.com/markMaly/infraops-ai/pull/40) CI green @ `46c1139`  
+**Production:** **NO-GO** (`production_go` false) — this document is review evidence only; it does not authorize deploy/NUC.  
+**Merge of #40:** **NO** without operator GO.
 
 ## Hard rules
 
