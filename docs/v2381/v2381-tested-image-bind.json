@@ -3,7 +3,7 @@
   "fix": "FIX-132",
   "phase2": "P2-H-candidate-bind",
   "generated_at_utc": "2026-12-15T18:19:36.399894+00:00",
-  "source_commit": "6fe30ab1803b279f0a3aea12ac9ccc3a56dc9c05",
+  "source_commit": "8a6916daf31dea27bb8cadbf95457ba3e9fe9d93",
   "ci_run_id": "49613036927",
   "ci_job_id": "152787297488",
   "image_tag": "infraops-ai:2.38.1-remount",

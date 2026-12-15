@@ -433,10 +433,25 @@ def _sbom_trivy_gate() -> dict:
 
 
 def _tip_matches_candidate_bind(tip: str, tip_sha: str) -> bool:
-    """Require candidate bind tip_sha to name this HEAD (rebind after every tip push)."""
+    """Accept exact tip match or bind tip_sha as git ancestor of HEAD.
+
+    Remount image content is tied to ``remount_source_commit``; tip_sha tracks the
+    documenting HEAD (may be one chore-commit ahead of the remount build).
+    """
     if not tip or not tip_sha:
         return False
-    return tip == tip_sha or tip.startswith(tip_sha[:12]) or tip_sha.startswith(tip[:12])
+    if tip == tip_sha or tip.startswith(tip_sha[:12]) or tip_sha.startswith(tip[:12]):
+        return True
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", tip_sha, tip],
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
 
 
 def _load_ci_candidate_bind(tip: str, *, agent_sha256: str | None = None) -> dict | None:

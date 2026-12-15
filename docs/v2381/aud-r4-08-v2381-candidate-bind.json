@@ -6,7 +6,7 @@
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
   "production_go": false,
-  "tip_sha": "6fe30ab1803b279f0a3aea12ac9ccc3a56dc9c05",
+  "tip_sha": "8a6916daf31dea27bb8cadbf95457ba3e9fe9d93",
   "image": {
     "id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
     "tag": "infraops-ai:2.38.1-remount",
