@@ -50,6 +50,9 @@ def build_runtime_ports(
 # do not add fresh globals()/importlib dual-fallback sites in resolver.runtime.
 RUNTIME_SEAMS: dict[str, tuple[str, ...]] = {
     "orchestration": ("resolver_tick", "resolver_service_tick", "resolver_move"),
+    "eda": (
+        "project_infrastructure_events",
+    ),
     "discovery": (
         "resolver_network_context",
         "resolver_docker_target",

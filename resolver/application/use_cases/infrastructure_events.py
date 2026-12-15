@@ -2,25 +2,18 @@
 
 Optional DI for durable store + event bus (P2-G). Authority stays none;
 execution_authorization stays false. Physical writes never authorized here.
+
+Uses direct domain imports (no globals()/importlib dual fallback).
 """
 from __future__ import annotations
 
 from typing import Any, Mapping
 
-
-def _call(module: str, name: str, *args, **kwargs):
-    fn = globals().get(name)
-    if not callable(fn):
-        try:
-            import importlib
-
-            fn = getattr(importlib.import_module(module), name)
-        except Exception:
-            return None
-    try:
-        return fn(*args, **kwargs)
-    except Exception:
-        return None
+from resolver.domain.contracts.events import (
+    project_discovery_observation,
+    project_grafana_pack,
+    project_recovery_outcome,
+)
 
 
 def project_infrastructure_events(
@@ -46,32 +39,17 @@ def project_infrastructure_events(
     elif isinstance(evidence_packs, list):
         packs = evidence_packs
     for pack in packs:
-        event = _call(
-            "resolver.domain.contracts.events",
-            "project_grafana_pack",
-            pack,
-            now=now,
-        )
+        event = project_grafana_pack(pack, now=now)
         if isinstance(event, dict):
             events.append(event)
 
     for outcome in recovery_outcomes or []:
-        event = _call(
-            "resolver.domain.contracts.events",
-            "project_recovery_outcome",
-            outcome,
-            now=now,
-        )
+        event = project_recovery_outcome(outcome, now=now)
         if isinstance(event, dict):
             events.append(event)
 
     for row in discovery_observations or []:
-        event = _call(
-            "resolver.domain.contracts.events",
-            "project_discovery_observation",
-            row,
-            now=now,
-        )
+        event = project_discovery_observation(row, now=now)
         if isinstance(event, dict):
             events.append(event)
 
@@ -98,7 +76,7 @@ def project_infrastructure_events(
         "execution_authorization": False,
         "invented_data": False,
         "physical_writes": False,
-        "bus": bool(bus_attached),
+        "bus": bus_attached,
         "parallel_db": False,
         "published": published,
         "persisted": persisted,

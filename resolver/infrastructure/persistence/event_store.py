@@ -72,8 +72,9 @@ class SqliteEventStore:
                 )
             db.commit()
 
-    def append(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """Append event transactionally. Idempotent on idempotency_key."""
+    @staticmethod
+    def normalize_event(event: Mapping[str, Any]) -> dict[str, Any]:
+        """Normalize + clamp authority; assign event_id when missing."""
         row = dict(event)
         clamp_event_authority(row)
         if not row.get("event_id"):
@@ -91,55 +92,76 @@ class SqliteEventStore:
                 payload=row.get("payload") if isinstance(row.get("payload"), Mapping) else None,
             )
             row = dict(built)
+        return row
+
+    def append_on_connection(self, db: sqlite3.Connection, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Append on an open connection already inside BEGIN IMMEDIATE.
+
+        Used by the event bus for atomic append+outbox. Does not COMMIT/ROLLBACK.
+        """
+        row = self.normalize_event(event)
         idem = row.get("idempotency_key")
+        if idem:
+            existing = db.execute(
+                "SELECT sequence, event_id, body FROM infra_events WHERE idempotency_key=?",
+                (str(idem),),
+            ).fetchone()
+            if existing is not None:
+                body = json.loads(existing[2]) if existing[2] else {}
+                clamp_event_authority(body)
+                return {
+                    "status": "duplicate",
+                    "sequence": existing[0],
+                    "event_id": existing[1],
+                    "appended": False,
+                    "row": body if isinstance(body, dict) else {"event_id": existing[1], "sequence": existing[0]},
+                }
+        cur = db.execute(
+            """
+            INSERT INTO infra_events(
+                event_id, idempotency_key, type, source, subject,
+                observed_at, causation_id, correlation_id, schema_version, body
+            ) VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(row["event_id"]),
+                str(idem) if idem else None,
+                str(row.get("type") or "unknown"),
+                str(row.get("source") or "unknown"),
+                str(row.get("subject") or "unknown"),
+                float(row.get("observed_at") or time.time()),
+                row.get("causation_id"),
+                row.get("correlation_id"),
+                str(row.get("schema_version") or EVENT_SCHEMA_VERSION),
+                json.dumps(row, sort_keys=True, default=str),
+            ),
+        )
+        seq = int(cur.lastrowid)
+        row["sequence"] = seq
+        db.execute(
+            "UPDATE infra_events SET body=? WHERE sequence=?",
+            (json.dumps(row, sort_keys=True, default=str), seq),
+        )
+        return {
+            "status": "appended",
+            "sequence": seq,
+            "event_id": row["event_id"],
+            "appended": True,
+            "row": row,
+        }
+
+    def append(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Append event transactionally. Idempotent on idempotency_key."""
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                if idem:
-                    existing = db.execute(
-                        "SELECT sequence, event_id FROM infra_events WHERE idempotency_key=?",
-                        (str(idem),),
-                    ).fetchone()
-                    if existing is not None:
-                        db.execute("ROLLBACK")
-                        return {
-                            "status": "duplicate",
-                            "sequence": existing[0],
-                            "event_id": existing[1],
-                            "appended": False,
-                        }
-                cur = db.execute(
-                    """
-                    INSERT INTO infra_events(
-                        event_id, idempotency_key, type, source, subject,
-                        observed_at, causation_id, correlation_id, schema_version, body
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        str(row["event_id"]),
-                        str(idem) if idem else None,
-                        str(row.get("type") or "unknown"),
-                        str(row.get("source") or "unknown"),
-                        str(row.get("subject") or "unknown"),
-                        float(row.get("observed_at") or time.time()),
-                        row.get("causation_id"),
-                        row.get("correlation_id"),
-                        str(row.get("schema_version") or EVENT_SCHEMA_VERSION),
-                        json.dumps(row, sort_keys=True, default=str),
-                    ),
-                )
-                seq = int(cur.lastrowid)
-                row["sequence"] = seq
-                db.execute(
-                    "UPDATE infra_events SET body=? WHERE sequence=?",
-                    (json.dumps(row, sort_keys=True, default=str), seq),
-                )
+                result = self.append_on_connection(db, event)
                 db.execute("COMMIT")
                 return {
-                    "status": "appended",
-                    "sequence": seq,
-                    "event_id": row["event_id"],
-                    "appended": True,
+                    "status": result["status"],
+                    "sequence": result["sequence"],
+                    "event_id": result["event_id"],
+                    "appended": result["appended"],
                 }
             except Exception:
                 db.execute("ROLLBACK")

@@ -1,11 +1,14 @@
 """P2-G in-process SQLite event bus — NUC-compatible, no Kafka/Rabbit/Redis.
 
-Transactional outbox, at-least-once drain, idempotent consumer receipts,
-checkpoints, retry/backoff, DLQ, bounded concurrency, per-aggregate ordering,
-crash recovery, graceful shutdown, retention.
+Atomic append+outbox (same DB file), durable leased claims with worker fencing,
+at-least-once drain, idempotent consumer receipts, checkpoints, retry/backoff,
+DLQ, bounded concurrency, per-aggregate ordering, crash recovery, graceful
+shutdown, retention.
 
 Replay never invokes physical write adapters. Mutating consumers must pass
 ``evaluate_and_enforce`` with ``physical_writes_requested=False``.
+Delivery semantics are **at-least-once** with durable receipts — never claimed
+as exactly-once without stronger evidence.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +57,8 @@ class _Metrics:
     retained: int = 0
     drain_batches: int = 0
     shutdown_stops: int = 0
+    recoveries: int = 0
+    fenced_rejects: int = 0
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -67,9 +73,12 @@ class _Metrics:
             "retained": self.retained,
             "drain_batches": self.drain_batches,
             "shutdown_stops": self.shutdown_stops,
+            "recoveries": self.recoveries,
+            "fenced_rejects": self.fenced_rejects,
             "trace": list(self.trace[-100:]),
             "physical_writes": False,
             "execution_authorization": False,
+            "delivery_semantics": "at_least_once",
         }
 
 
@@ -85,14 +94,27 @@ class SqliteEventBus:
         max_attempts: int = 5,
         base_backoff_seconds: float = 0.01,
         persist_on_publish: bool = True,
+        worker_id: str | None = None,
+        lease_seconds: float = 30.0,
+        auto_recover_on_start: bool = True,
+        single_process: bool = False,
     ):
         self.path = Path(database)
         self.store = event_store or SqliteEventStore(self.path)
-        self.bus_path = self.path if self.store.path == self.path else Path(str(self.path) + ".bus.db")
+        if self.store.path.resolve() != self.path.resolve():
+            # Split DB cannot participate in a single SQLite transaction.
+            self.bus_path = Path(str(self.path) + ".bus.db")
+            self._split_db = True
+        else:
+            self.bus_path = self.path
+            self._split_db = False
         self.max_in_flight = max(1, int(max_in_flight))
         self.max_attempts = max(1, int(max_attempts))
         self.base_backoff_seconds = float(base_backoff_seconds)
         self.persist_on_publish = bool(persist_on_publish)
+        self.worker_id = str(worker_id or f"worker-{uuid.uuid4().hex[:12]}")
+        self.lease_seconds = max(0.05, float(lease_seconds))
+        self.single_process = bool(single_process)
         self._consumers: dict[str, _Consumer] = {}
         self._reg_keys: set[str] = set()
         self._lock = threading.RLock()
@@ -100,9 +122,12 @@ class SqliteEventBus:
         self._shutdown = threading.Event()
         self._metrics = _Metrics()
         self.ensure_schema()
+        if auto_recover_on_start:
+            self.recover_inflight(only_expired=True)
 
     def ensure_schema(self) -> None:
         self.bus_path.parent.mkdir(parents=True, exist_ok=True)
+        self.store.ensure_schema()
         with closing(sqlite3.connect(self.bus_path)) as db:
             db.executescript(
                 """
@@ -117,7 +142,9 @@ class SqliteEventBus:
                     attempts INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'pending',
                     last_error TEXT,
-                    schema_version TEXT NOT NULL
+                    schema_version TEXT NOT NULL,
+                    claimed_by TEXT,
+                    lease_expires_at REAL
                 );
                 CREATE INDEX IF NOT EXISTS idx_bus_outbox_drain
                     ON bus_outbox(status, available_at, aggregate_id, sequence, outbox_id);
@@ -154,52 +181,65 @@ class SqliteEventBus:
                 );
                 """
             )
+            cols = {row[1] for row in db.execute("PRAGMA table_info(bus_outbox)").fetchall()}
+            if "claimed_by" not in cols:
+                db.execute("ALTER TABLE bus_outbox ADD COLUMN claimed_by TEXT")
+            if "lease_expires_at" not in cols:
+                db.execute("ALTER TABLE bus_outbox ADD COLUMN lease_expires_at REAL")
             db.commit()
 
     def _trace(self, kind: str, **fields: Any) -> None:
         self._metrics.trace.append({"kind": kind, "ts": time.time(), **fields})
 
-    def publish(self, event: Mapping[str, Any]) -> dict[str, Any]:
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.bus_path, timeout=30.0)
+
+    def publish(
+        self,
+        event: Mapping[str, Any],
+        *,
+        _fail_after_append: bool = False,
+    ) -> dict[str, Any]:
+        """Persist + enqueue atomically when store and bus share one SQLite file.
+
+        ``_fail_after_append`` is a test hook: when True, raises after append SQL
+        but before outbox insert inside the same transaction (must roll back both).
+        """
         if self._shutdown.is_set():
             return {"ok": False, "status": "shutting_down", "published": False}
-        row = dict(event)
-        clamp_event_authority(row)
-        if not row.get("event_id"):
-            built = infrastructure_event(
-                type=str(row.get("type") or "unknown"),
-                source=str(row.get("source") or "event_bus"),
-                subject=str(row.get("subject") or "unknown"),
-                observed_at=row.get("observed_at"),
-                evidence_class=row.get("evidence_class") or "unknown",  # type: ignore[arg-type]
-                authority=row.get("authority") or "none",  # type: ignore[arg-type]
-                correlation_id=row.get("correlation_id"),
-                causation_id=row.get("causation_id"),
-                idempotency_key=row.get("idempotency_key"),
-                provenance=row.get("provenance") if isinstance(row.get("provenance"), Mapping) else None,
-                payload=row.get("payload") if isinstance(row.get("payload"), Mapping) else None,
-            )
-            row = dict(built)
+        if self.persist_on_publish and self._split_db:
+            return {
+                "ok": False,
+                "status": "split_db_unsupported",
+                "published": False,
+                "detail": "append+outbox atomicity requires store.path == bus database",
+            }
 
-        appended: dict[str, Any] | None = None
-        if self.persist_on_publish:
-            appended = self.store.append(row)
-            if appended.get("appended"):
-                loaded = self.store.get(str(appended["event_id"]))
-                if loaded:
-                    row = dict(loaded)
-            else:
-                existing = self.store.get(str(appended.get("event_id") or row.get("event_id")))
-                if existing:
-                    row = dict(existing)
-
-        sequence = int(row.get("sequence") or (appended or {}).get("sequence") or 0)
-        aggregate_id = str(row.get("subject") or row.get("aggregate_id") or "unknown")
+        row = SqliteEventStore.normalize_event(event)
         now = time.time()
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        appended = False
+        sequence = int(row.get("sequence") or 0)
+        aggregate_id = str(row.get("subject") or row.get("aggregate_id") or "unknown")
+
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if self.persist_on_publish:
+                    store_result = self.store.append_on_connection(db, row)
+                    row = dict(store_result.get("row") or row)
+                    sequence = int(store_result["sequence"])
+                    appended = bool(store_result.get("appended"))
+                    row["sequence"] = sequence
+                if _fail_after_append:
+                    raise RuntimeError("injected_crash_after_append")
+
+                sequence = int(row.get("sequence") or sequence or 0)
+                aggregate_id = str(row.get("subject") or row.get("aggregate_id") or "unknown")
                 dup = db.execute(
-                    "SELECT outbox_id FROM bus_outbox WHERE event_id=? AND status IN ('pending','processing','retry')",
+                    """
+                    SELECT outbox_id FROM bus_outbox
+                    WHERE event_id=? AND status IN ('pending','processing','retry')
+                    """,
                     (str(row["event_id"]),),
                 ).fetchone()
                 if dup:
@@ -211,14 +251,16 @@ class SqliteEventBus:
                         "outbox_id": dup[0],
                         "event_id": row["event_id"],
                         "sequence": sequence,
-                        "appended": bool((appended or {}).get("appended")),
+                        "appended": appended,
+                        "atomic": True,
                     }
                 cur = db.execute(
                     """
                     INSERT INTO bus_outbox(
                         event_id, sequence, aggregate_id, body, created_at,
-                        available_at, attempts, status, schema_version
-                    ) VALUES (?,?,?,?,?,?,0,'pending',?)
+                        available_at, attempts, status, schema_version,
+                        claimed_by, lease_expires_at
+                    ) VALUES (?,?,?,?,?,?,0,'pending',?,NULL,NULL)
                     """,
                     (
                         str(row["event_id"]),
@@ -234,10 +276,20 @@ class SqliteEventBus:
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
+                if _fail_after_append:
+                    return {
+                        "ok": False,
+                        "status": "rolled_back",
+                        "published": False,
+                        "appended": False,
+                        "atomic": True,
+                        "error": "injected_crash_after_append",
+                    }
                 raise
+
         with self._lock:
             self._metrics.published += 1
-            self._trace("publish", event_id=row["event_id"], outbox_id=outbox_id, sequence=sequence)
+            self._trace("publish", event_id=row["event_id"], outbox_id=outbox_id, sequence=sequence, atomic=True)
         return {
             "ok": True,
             "status": "published",
@@ -245,9 +297,11 @@ class SqliteEventBus:
             "outbox_id": outbox_id,
             "event_id": row["event_id"],
             "sequence": sequence,
-            "appended": bool((appended or {}).get("appended", True)),
+            "appended": appended if self.persist_on_publish else False,
             "authority": row.get("authority") or "none",
             "physical_writes": False,
+            "atomic": True,
+            "worker_id": self.worker_id,
         }
 
     def subscribe(
@@ -302,7 +356,7 @@ class SqliteEventBus:
             )
             self._reg_keys.add(key)
         now = time.time()
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        with closing(self._connect()) as db:
             db.execute(
                 """
                 INSERT INTO bus_consumers(consumer_id, group_name, idempotency_key, event_types, mutates, registered_at)
@@ -332,6 +386,20 @@ class SqliteEventBus:
         self._trace("register_consumer", consumer_id=cid, group=grp, mutates=bool(mutates))
         return {"ok": True, "status": "registered", "consumer_id": cid, "group": grp, "mutates": bool(mutates)}
 
+    def reload_consumer_registrations(self) -> dict[str, Any]:
+        """Load durable consumer metadata after process restart (handlers still injected)."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT consumer_id, group_name, idempotency_key, event_types, mutates FROM bus_consumers"
+            ).fetchall()
+        return {
+            "ok": True,
+            "registered_ids": [r[0] for r in rows],
+            "count": len(rows),
+            "handlers_required": True,
+            "detail": "Handlers must be re-injected via register_consumer after restart",
+        }
+
     def set_consumer_available(self, consumer_id: str, available: bool) -> None:
         with self._lock:
             consumer = self._consumers.get(str(consumer_id))
@@ -340,13 +408,14 @@ class SqliteEventBus:
 
     def request_shutdown(self) -> None:
         self._shutdown.set()
+        requeued = self.recover_inflight(only_expired=False, worker_id=self.worker_id)
         with self._lock:
             self._metrics.shutdown_stops += 1
-            self._trace("shutdown")
+            self._trace("shutdown", requeued=requeued.get("requeued", 0))
 
     def checkpoint(self, *, consumer_id: str, group: str | None = None) -> dict[str, Any]:
         grp = str(group or "default")
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        with closing(self._connect()) as db:
             row = db.execute(
                 "SELECT last_sequence, updated_at FROM bus_checkpoints WHERE consumer_id=? AND group_name=?",
                 (str(consumer_id), grp),
@@ -369,15 +438,9 @@ class SqliteEventBus:
     ) -> dict[str, Any]:
         grp = str(group or "default")
         now = time.time()
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                existing = db.execute(
-                    "SELECT last_sequence FROM bus_checkpoints WHERE consumer_id=? AND group_name=?",
-                    (str(consumer_id), grp),
-                ).fetchone()
-                current = int(existing[0]) if existing else 0
-                nxt = max(current, int(sequence))
                 db.execute(
                     """
                     INSERT INTO bus_checkpoints(consumer_id, group_name, last_sequence, updated_at)
@@ -390,7 +453,7 @@ class SqliteEventBus:
                         END,
                         updated_at=excluded.updated_at
                     """,
-                    (str(consumer_id), grp, nxt, now),
+                    (str(consumer_id), grp, int(sequence), now),
                 )
                 db.execute("COMMIT")
             except Exception:
@@ -400,7 +463,7 @@ class SqliteEventBus:
 
     def dead_letters(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
         lim = max(1, min(int(limit), 1000))
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        with closing(self._connect()) as db:
             rows = db.execute(
                 """
                 SELECT dlq_id, outbox_id, consumer_id, event_id, body, error, attempts, created_at
@@ -430,6 +493,8 @@ class SqliteEventBus:
         base["shutdown"] = self._shutdown.is_set()
         base["consumers"] = sorted(self._consumers)
         base["max_in_flight"] = self.max_in_flight
+        base["worker_id"] = self.worker_id
+        base["lease_seconds"] = self.lease_seconds
         return base
 
     def _policy_gate(self, consumer: _Consumer, event: Mapping[str, Any], *, replay: bool) -> dict[str, Any]:
@@ -437,7 +502,6 @@ class SqliteEventBus:
             return {"allow": True, "halt_reason": "ok", "skipped": True}
         payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
         physical_requested = bool(payload.get("physical_writes_requested"))
-        # Normalize mode aliases used by tests/sandbox ("full") to Autonomous.
         raw_mode = str(payload.get("operating_mode") or "autonomous").strip()
         mode = "autonomous" if raw_mode.lower() in {"full", "full_auto", ""} else raw_mode
         decision = evaluate_and_enforce(
@@ -462,6 +526,7 @@ class SqliteEventBus:
                     "event_id": event.get("event_id"),
                     "replay": replay,
                     "simulated_only": True,
+                    "worker_id": self.worker_id,
                 },
             }
         )
@@ -498,6 +563,79 @@ class SqliteEventBus:
             (consumer_id, event_id, time.time()),
         )
 
+    def _complete_outbox(
+        self,
+        *,
+        outbox_id: int,
+        status: str,
+        attempts: int | None = None,
+        last_error: str | None = None,
+        available_at: float | None = None,
+        body: str | None = None,
+        event_id: str | None = None,
+        to_dlq: bool = False,
+    ) -> bool:
+        """Complete/retry/dlq only if this worker still owns the lease (fencing)."""
+        now = time.time()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT claimed_by, lease_expires_at FROM bus_outbox WHERE outbox_id=? AND status='processing'",
+                    (outbox_id,),
+                ).fetchone()
+                if not row:
+                    db.execute("ROLLBACK")
+                    return False
+                claimed_by, lease_expires = row
+                if claimed_by != self.worker_id and not (
+                    lease_expires is not None and float(lease_expires) <= now
+                ):
+                    db.execute("ROLLBACK")
+                    with self._lock:
+                        self._metrics.fenced_rejects += 1
+                    return False
+                if to_dlq:
+                    db.execute(
+                        """
+                        INSERT INTO bus_dlq(outbox_id, consumer_id, event_id, body, error, attempts, created_at)
+                        VALUES(?,?,?,?,?,?,?)
+                        """,
+                        (
+                            outbox_id,
+                            None,
+                            event_id,
+                            body or "{}",
+                            str(last_error or "max_attempts"),
+                            int(attempts or 0),
+                            now,
+                        ),
+                    )
+                sets = ["status=?", "claimed_by=NULL", "lease_expires_at=NULL"]
+                params: list[Any] = [status]
+                if attempts is not None:
+                    sets.append("attempts=?")
+                    params.append(int(attempts))
+                if last_error is not None:
+                    sets.append("last_error=?")
+                    params.append(str(last_error))
+                if available_at is not None:
+                    sets.append("available_at=?")
+                    params.append(float(available_at))
+                sql = (
+                    f"UPDATE bus_outbox SET {', '.join(sets)} "
+                    "WHERE outbox_id=? AND status='processing' AND ("
+                    "claimed_by=? OR lease_expires_at IS NULL OR lease_expires_at<=?"
+                    ")"
+                )
+                db.execute(sql, (*params, outbox_id, self.worker_id, now))
+                changed = db.execute("SELECT changes()").fetchone()[0]
+                db.execute("COMMIT")
+                return bool(changed)
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
     def _deliver_one(
         self,
         *,
@@ -505,6 +643,7 @@ class SqliteEventBus:
         event: dict[str, Any],
         outbox_id: int | None,
         replay: bool,
+        skip_receipt: bool = False,
     ) -> dict[str, Any]:
         event_id = str(event.get("event_id") or "")
         if consumer.event_types is not None and str(event.get("type") or "") not in consumer.event_types:
@@ -513,7 +652,7 @@ class SqliteEventBus:
         if not consumer.available:
             return {"status": "unavailable", "consumer_id": consumer.consumer_id}
 
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        with closing(self._connect()) as db:
             if self._already_delivered(db, consumer.consumer_id, event_id):
                 with self._lock:
                     self._metrics.duplicates_skipped += 1
@@ -530,9 +669,10 @@ class SqliteEventBus:
                     halt_reason=gate.get("halt_reason"),
                     replay=replay,
                 )
-            with closing(sqlite3.connect(self.bus_path)) as db:
-                self._record_receipt(db, consumer.consumer_id, event_id)
-                db.commit()
+            if not skip_receipt:
+                with closing(self._connect()) as db:
+                    self._record_receipt(db, consumer.consumer_id, event_id)
+                    db.commit()
             return {
                 "status": "policy_denied",
                 "consumer_id": consumer.consumer_id,
@@ -565,7 +705,17 @@ class SqliteEventBus:
         else:
             self._semaphore.release()
 
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        if skip_receipt:
+            # Test / crash-injection: handler succeeded but receipt not durable yet.
+            return {
+                "status": "delivered_unacked",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "physical_writes": False,
+                "gate": gate,
+            }
+
+        with closing(self._connect()) as db:
             self._record_receipt(db, consumer.consumer_id, event_id)
             db.commit()
         seq = int(event.get("sequence") or 0)
@@ -591,11 +741,19 @@ class SqliteEventBus:
 
     def drain_outbox(self, *, max_batch: int = 100) -> dict[str, Any]:
         if self._shutdown.is_set():
-            return {"ok": False, "status": "shutting_down", "delivered": 0, "retried": 0, "dlq": 0}
+            return {
+                "ok": False,
+                "status": "shutting_down",
+                "delivered": 0,
+                "retried": 0,
+                "dlq": 0,
+                "worker_id": self.worker_id,
+            }
 
         batch_limit = max(1, min(int(max_batch), 500))
         now = time.time()
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        lease_until = now + self.lease_seconds
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 rows = db.execute(
@@ -611,8 +769,12 @@ class SqliteEventBus:
                 claimed: list[tuple] = []
                 for row in rows:
                     db.execute(
-                        "UPDATE bus_outbox SET status='processing' WHERE outbox_id=? AND status IN ('pending','retry')",
-                        (row[0],),
+                        """
+                        UPDATE bus_outbox
+                        SET status='processing', claimed_by=?, lease_expires_at=?
+                        WHERE outbox_id=? AND status IN ('pending','retry')
+                        """,
+                        (self.worker_id, lease_until, row[0]),
                     )
                     if db.execute("SELECT changes()").fetchone()[0]:
                         claimed.append(row)
@@ -625,28 +787,50 @@ class SqliteEventBus:
         retried = 0
         dlq = 0
         unavailable = 0
+        deferred_no_consumer = 0
         results: list[dict[str, Any]] = []
+        blocked_aggregates: dict[str, float] = {}
 
         with self._lock:
             consumers = list(self._consumers.values())
 
         for outbox_id, event_id, sequence, aggregate_id, body, attempts in claimed:
             if self._shutdown.is_set():
-                with closing(sqlite3.connect(self.bus_path)) as db:
-                    db.execute(
-                        "UPDATE bus_outbox SET status='pending', available_at=? WHERE outbox_id=? AND status='processing'",
-                        (time.time(), outbox_id),
-                    )
-                    db.commit()
+                # Requeue all remaining claimed rows owned by this worker (not only current).
+                self.recover_inflight(only_expired=False, worker_id=self.worker_id)
                 break
+            agg = str(aggregate_id)
+            if agg in blocked_aggregates:
+                # Preserve per-aggregate order under retry: do not leapfrog.
+                self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="pending",
+                    last_error="aggregate_blocked_by_prior_retry",
+                    available_at=blocked_aggregates[agg],
+                )
+                results.append({"status": "aggregate_blocked", "outbox_id": outbox_id, "aggregate_id": agg})
+                continue
             event = json.loads(body)
             clamp_event_authority(event)
             if sequence and not event.get("sequence"):
                 event["sequence"] = sequence
 
+            if not consumers:
+                # Do not mark done when no handlers are registered — leave recoverable.
+                self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="pending",
+                    last_error="no_consumers_registered",
+                    available_at=time.time(),
+                )
+                deferred_no_consumer += 1
+                results.append({"status": "no_consumers", "outbox_id": outbox_id})
+                continue
+
             any_unavailable = False
             any_error = False
             last_error = None
+            matched = 0
             for consumer in consumers:
                 outcome = self._deliver_one(
                     consumer=consumer,
@@ -656,6 +840,9 @@ class SqliteEventBus:
                 )
                 results.append(outcome)
                 status = outcome.get("status")
+                if status == "filtered":
+                    continue
+                matched += 1
                 if status == "delivered":
                     delivered += 1
                 elif status == "unavailable":
@@ -668,57 +855,66 @@ class SqliteEventBus:
                     any_error = True
                     last_error = "backpressure"
 
-            with closing(sqlite3.connect(self.bus_path)) as db:
-                if any_unavailable:
-                    # Leave pending for when consumer returns (immediately retryable).
-                    db.execute(
-                        "UPDATE bus_outbox SET status='pending', available_at=?, last_error=? WHERE outbox_id=?",
-                        (time.time(), "consumer_unavailable", outbox_id),
+            if matched == 0:
+                # Typed filters excluded everyone — leave pending for future consumers.
+                self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="pending",
+                    last_error="no_matching_consumers",
+                    available_at=time.time(),
+                )
+                deferred_no_consumer += 1
+                continue
+
+            if any_unavailable:
+                resume_at = time.time()
+                blocked_aggregates[agg] = resume_at
+                self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="pending",
+                    last_error="consumer_unavailable",
+                    available_at=resume_at,
+                )
+            elif any_error:
+                nxt_attempts = int(attempts) + 1
+                if nxt_attempts >= self.max_attempts:
+                    # DLQ head still blocks later sequences until operator intervention;
+                    # mark aggregate blocked briefly so this batch does not leapfrog.
+                    blocked_aggregates[agg] = time.time() + 3600.0
+                    ok = self._complete_outbox(
+                        outbox_id=int(outbox_id),
+                        status="dlq",
+                        attempts=nxt_attempts,
+                        last_error=str(last_error or "max_attempts"),
+                        body=body,
+                        event_id=str(event_id),
+                        to_dlq=True,
                     )
-                elif any_error:
-                    nxt_attempts = int(attempts) + 1
-                    if nxt_attempts >= self.max_attempts:
-                        db.execute(
-                            """
-                            INSERT INTO bus_dlq(outbox_id, consumer_id, event_id, body, error, attempts, created_at)
-                            VALUES(?,?,?,?,?,?,?)
-                            """,
-                            (
-                                outbox_id,
-                                None,
-                                event_id,
-                                body,
-                                str(last_error or "max_attempts"),
-                                nxt_attempts,
-                                time.time(),
-                            ),
-                        )
-                        db.execute(
-                            "UPDATE bus_outbox SET status='dlq', attempts=?, last_error=? WHERE outbox_id=?",
-                            (nxt_attempts, str(last_error or "max_attempts"), outbox_id),
-                        )
+                    if ok:
                         dlq += 1
                         with self._lock:
                             self._metrics.dlq += 1
-                    else:
-                        backoff = self.base_backoff_seconds * (2 ** (nxt_attempts - 1))
-                        db.execute(
-                            """
-                            UPDATE bus_outbox
-                            SET status='retry', attempts=?, available_at=?, last_error=?
-                            WHERE outbox_id=?
-                            """,
-                            (nxt_attempts, time.time() + backoff, str(last_error), outbox_id),
-                        )
+                else:
+                    backoff = self.base_backoff_seconds * (2 ** (nxt_attempts - 1))
+                    resume_at = time.time() + backoff
+                    blocked_aggregates[agg] = resume_at
+                    ok = self._complete_outbox(
+                        outbox_id=int(outbox_id),
+                        status="retry",
+                        attempts=nxt_attempts,
+                        last_error=str(last_error),
+                        available_at=resume_at,
+                    )
+                    if ok:
                         retried += 1
                         with self._lock:
                             self._metrics.retries += 1
-                else:
-                    db.execute(
-                        "UPDATE bus_outbox SET status='done', attempts=? WHERE outbox_id=?",
-                        (int(attempts), outbox_id),
-                    )
-                db.commit()
+            else:
+                self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="done",
+                    attempts=int(attempts),
+                )
 
         with self._lock:
             self._metrics.drain_batches += 1
@@ -729,6 +925,8 @@ class SqliteEventBus:
                 retried=retried,
                 dlq=dlq,
                 unavailable=unavailable,
+                deferred_no_consumer=deferred_no_consumer,
+                worker_id=self.worker_id,
             )
 
         return {
@@ -739,9 +937,12 @@ class SqliteEventBus:
             "retried": retried,
             "dlq": dlq,
             "unavailable": unavailable,
+            "deferred_no_consumer": deferred_no_consumer,
             "results": results,
             "physical_writes": False,
             "execution_authorization": False,
+            "worker_id": self.worker_id,
+            "delivery_semantics": "at_least_once",
         }
 
     def replay(
@@ -760,7 +961,12 @@ class SqliteEventBus:
         delivered = 0
         denied = 0
         duplicates = 0
+        errors = 0
+        unavailable = 0
+        backpressure = 0
+        filtered = 0
         count = 0
+        last_error: str | None = None
         for event in self.store.iter_since(sequence=sequence, batch_size=500, up_to=up_to):
             count += 1
             row = dict(event)
@@ -779,6 +985,18 @@ class SqliteEventBus:
                     denied += 1
                 elif status == "duplicate_receipt":
                     duplicates += 1
+                elif status == "error":
+                    errors += 1
+                    last_error = str(outcome.get("error") or last_error)
+                elif status == "unavailable":
+                    unavailable += 1
+                elif status == "backpressure":
+                    backpressure += 1
+                elif status == "filtered":
+                    filtered += 1
+
+        ok = errors == 0 and unavailable == 0 and backpressure == 0
+        status = "replayed" if ok else "replay_incomplete"
         with self._lock:
             self._metrics.replayed += count
             self._trace(
@@ -787,24 +1005,35 @@ class SqliteEventBus:
                 delivered=delivered,
                 denied=denied,
                 duplicates=duplicates,
+                errors=errors,
+                unavailable=unavailable,
+                backpressure=backpressure,
                 physical_writes=False,
+                ok=ok,
             )
         return {
-            "ok": True,
-            "status": "replayed",
+            "ok": ok,
+            "status": status,
             "events": count,
             "delivered": delivered,
             "policy_denied": denied,
             "duplicates": duplicates,
+            "errors": errors,
+            "unavailable": unavailable,
+            "backpressure": backpressure,
+            "filtered": filtered,
+            "last_error": last_error,
+            "checkpoint_advanced": delivered > 0 and ok,
             "physical_writes": False,
             "physical_writes_requested": False,
             "execution_authorization": False,
             "simulated_only": True,
+            "delivery_semantics": "at_least_once",
         }
 
     def retain_below_checkpoint(self, *, floor_sequence: int = 0) -> dict[str, Any]:
         floor = max(0, int(floor_sequence))
-        with closing(sqlite3.connect(self.bus_path)) as db:
+        with closing(self._connect()) as db:
             row = db.execute(
                 "SELECT COALESCE(MIN(last_sequence), 0) FROM bus_checkpoints"
             ).fetchone()
@@ -838,18 +1067,115 @@ class SqliteEventBus:
             "min_checkpoint": min_cp,
         }
 
-    def recover_inflight(self) -> dict[str, Any]:
+    def recover_inflight(
+        self,
+        *,
+        only_expired: bool = True,
+        worker_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Requeue processing rows. Never steals active non-expired foreign leases."""
         now = time.time()
-        with closing(sqlite3.connect(self.bus_path)) as db:
-            cur = db.execute(
-                """
-                UPDATE bus_outbox
-                SET status='pending', available_at=?
-                WHERE status='processing'
-                """,
-                (now,),
-            )
-            n = int(cur.rowcount or 0)
-            db.commit()
-        self._trace("recover_inflight", requeued=n)
-        return {"ok": True, "requeued": n}
+        wid = worker_id
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if self.single_process and not only_expired and wid is None:
+                    cur = db.execute(
+                        """
+                        UPDATE bus_outbox
+                        SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
+                        WHERE status='processing'
+                        """,
+                        (now,),
+                    )
+                elif wid is not None and not only_expired:
+                    cur = db.execute(
+                        """
+                        UPDATE bus_outbox
+                        SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
+                        WHERE status='processing' AND claimed_by=?
+                        """,
+                        (now, wid),
+                    )
+                elif only_expired:
+                    # Expired leases OR null lease (legacy) — do not touch active foreign leases.
+                    cur = db.execute(
+                        """
+                        UPDATE bus_outbox
+                        SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
+                        WHERE status='processing'
+                          AND (
+                            lease_expires_at IS NULL
+                            OR lease_expires_at <= ?
+                            OR claimed_by = ?
+                          )
+                        """,
+                        (now, now, self.worker_id),
+                    )
+                else:
+                    cur = db.execute(
+                        """
+                        UPDATE bus_outbox
+                        SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
+                        WHERE status='processing' AND claimed_by=?
+                        """,
+                        (now, self.worker_id),
+                    )
+                n = int(cur.rowcount or 0)
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        with self._lock:
+            self._metrics.recoveries += n
+            self._trace("recover_inflight", requeued=n, only_expired=only_expired, worker_id=wid or self.worker_id)
+        return {"ok": True, "requeued": n, "only_expired": only_expired, "worker_id": wid or self.worker_id}
+
+    def outbox_status_counts(self) -> dict[str, int]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT status, COUNT(*) FROM bus_outbox GROUP BY status"
+            ).fetchall()
+        return {str(status): int(count) for status, count in rows}
+
+
+class EventBusDispatcher:
+    """Bounded lifecycle for drain loops — start / stop / restart-safe."""
+
+    def __init__(self, bus: SqliteEventBus, *, idle_sleep: float = 0.01):
+        self.bus = bus
+        self.idle_sleep = float(idle_sleep)
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._running = False
+
+    def start(self) -> dict[str, Any]:
+        if self._running:
+            return {"ok": True, "status": "already_running", "worker_id": self.bus.worker_id}
+        self._stop.clear()
+        self.bus._shutdown.clear()  # noqa: SLF001 — lifecycle owns bus shutdown flag
+        self._running = True
+
+        def _loop() -> None:
+            while not self._stop.is_set() and not self.bus._shutdown.is_set():  # noqa: SLF001
+                result = self.bus.drain_outbox(max_batch=50)
+                if result.get("claimed", 0) == 0:
+                    time.sleep(self.idle_sleep)
+
+        self._thread = threading.Thread(target=_loop, name=f"eda-dispatcher-{self.bus.worker_id}", daemon=True)
+        self._thread.start()
+        return {"ok": True, "status": "started", "worker_id": self.bus.worker_id}
+
+    def stop(self, *, timeout: float = 2.0) -> dict[str, Any]:
+        self._stop.set()
+        self.bus.request_shutdown()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._running = False
+        alive = bool(self._thread and self._thread.is_alive())
+        return {
+            "ok": not alive,
+            "status": "stopped" if not alive else "stop_timeout",
+            "worker_id": self.bus.worker_id,
+            "outbox": self.bus.outbox_status_counts(),
+        }

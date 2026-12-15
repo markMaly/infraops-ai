@@ -1,0 +1,431 @@
+"""P2-G / P2-I — EDA-001..005 durability regressions (independent audit NO-GO).
+
+Delivery is at-least-once with durable receipts — never claimed as exactly-once.
+"""
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from resolver.infrastructure.persistence.event_bus_lifecycle import (
+    build_dispatcher,
+    register_standard_consumers,
+)
+from resolver.bootstrap.phase2_wiring import wire_event_bus_stack
+from resolver.domain.contracts.events import infrastructure_event
+from resolver.infrastructure.persistence.event_store import SqliteEventStore
+from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
+
+
+class Eda001AtomicPublishTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.store = SqliteEventStore(self.db)
+        self.bus = SqliteEventBus(
+            self.db,
+            event_store=self.store,
+            worker_id="w-atomic",
+            auto_recover_on_start=False,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_crash_between_append_and_outbox_rolls_back_both(self):
+        event = infrastructure_event(
+            type="discovery.observation",
+            source="test",
+            subject="dev-1",
+            idempotency_key="atomic-1",
+        )
+        result = self.bus.publish(event, _fail_after_append=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertFalse(result.get("appended"))
+        self.assertIsNone(self.store.get(str(event["event_id"])))
+        with sqlite3.connect(self.db) as db:
+            n_events = db.execute("SELECT COUNT(*) FROM infra_events").fetchone()[0]
+            n_outbox = db.execute("SELECT COUNT(*) FROM bus_outbox").fetchone()[0]
+        self.assertEqual(n_events, 0)
+        self.assertEqual(n_outbox, 0)
+
+    def test_publish_atomic_success_has_both_rows(self):
+        event = infrastructure_event(
+            type="discovery.observation",
+            source="test",
+            subject="dev-1",
+            idempotency_key="atomic-2",
+        )
+        pub = self.bus.publish(event)
+        self.assertTrue(pub["ok"])
+        self.assertTrue(pub["atomic"])
+        self.assertIsNotNone(self.store.get(str(event["event_id"])))
+        counts = self.bus.outbox_status_counts()
+        self.assertEqual(counts.get("pending", 0), 1)
+
+    def test_split_db_fail_closed(self):
+        other = Path(self.tmp.name) / "other.db"
+        store = SqliteEventStore(other)
+        bus = SqliteEventBus(self.db, event_store=store, auto_recover_on_start=False)
+        pub = bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="x",
+                idempotency_key="split-1",
+            )
+        )
+        self.assertFalse(pub["ok"])
+        self.assertEqual(pub["status"], "split_db_unsupported")
+
+
+class Eda002ClaimsIdempotencyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(
+            self.db,
+            worker_id="w-claim",
+            auto_recover_on_start=False,
+            max_attempts=3,
+            base_backoff_seconds=0.001,
+        )
+        self.calls = {"n": 0}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_concurrent_drain_single_delivery_via_receipts(self):
+        def handler(event):
+            self.calls["n"] += 1
+            time.sleep(0.01)
+            return {"ok": True}
+
+        self.bus.register_consumer(consumer_id="c1", handler=handler, idempotency_key="reg-c1")
+        self.bus.publish(
+            infrastructure_event(
+                type="incident.evidence_pack",
+                source="test",
+                subject="i1",
+                idempotency_key="conc-1",
+            )
+        )
+        errors = []
+
+        def drain():
+            try:
+                self.bus.drain_outbox()
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=drain) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        # Claim fencing: only one drain wins the lease for the single outbox row.
+        self.assertEqual(self.calls["n"], 1)
+        # After successful delivery, replay must not re-invoke handler (receipt).
+        before = self.calls["n"]
+        replay = self.bus.replay()
+        self.assertGreaterEqual(replay.get("duplicates", 0), 1)
+        self.assertEqual(self.calls["n"], before)
+
+    def test_crash_after_handler_before_receipt_redelivers(self):
+        """At-least-once: handler ran but receipt missing → redelivery (not exactly-once)."""
+        calls = {"n": 0}
+
+        def handler(event):
+            calls["n"] += 1
+            return {"ok": True}
+
+        consumer = None
+
+        def wrapping(event):
+            nonlocal consumer
+            # Use internal skip_receipt path via monkeypatch on first call only.
+            return handler(event)
+
+        self.bus.register_consumer(consumer_id="ack", handler=wrapping, idempotency_key="reg-ack")
+        # Force first delivery without receipt by calling _deliver_one directly.
+        event = infrastructure_event(
+            type="incident.evidence_pack",
+            source="test",
+            subject="i2",
+            idempotency_key="ack-1",
+        )
+        pub = self.bus.publish(event)
+        self.assertTrue(pub["published"])
+        # Manually claim + deliver without receipt.
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
+                (self.bus.worker_id, time.time() + 30, pub["outbox_id"]),
+            )
+            db.commit()
+        consumer = self.bus._consumers["ack"]
+        outcome = self.bus._deliver_one(
+            consumer=consumer,
+            event=dict(event),
+            outbox_id=pub["outbox_id"],
+            replay=False,
+            skip_receipt=True,
+        )
+        self.assertEqual(outcome["status"], "delivered_unacked")
+        self.assertEqual(calls["n"], 1)
+        # Requeue and drain — must deliver again (at-least-once), then receipt sticks.
+        self.bus.recover_inflight(only_expired=False, worker_id=self.bus.worker_id)
+        drained = self.bus.drain_outbox()
+        self.assertGreaterEqual(drained["delivered"], 1)
+        self.assertEqual(calls["n"], 2)
+        self.bus.replay()
+        self.assertEqual(calls["n"], 2)
+
+    def test_no_consumers_leaves_pending(self):
+        self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="z",
+                idempotency_key="noc-1",
+            )
+        )
+        drained = self.bus.drain_outbox()
+        self.assertEqual(drained["deferred_no_consumer"], 1)
+        self.assertEqual(self.bus.outbox_status_counts().get("pending"), 1)
+        self.assertNotIn("done", self.bus.outbox_status_counts())
+
+
+class Eda003LeaseFencingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_recover_does_not_steal_active_foreign_lease(self):
+        a = SqliteEventBus(self.db, worker_id="worker-a", lease_seconds=60, auto_recover_on_start=False)
+        b = SqliteEventBus(self.db, worker_id="worker-b", lease_seconds=60, auto_recover_on_start=False)
+        a.register_consumer(consumer_id="c", handler=lambda e: {"ok": True}, idempotency_key="reg-c")
+        pub = a.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="dev",
+                idempotency_key="lease-1",
+            )
+        )
+        # Simulate A claimed with long lease.
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
+                ("worker-a", time.time() + 120, pub["outbox_id"]),
+            )
+            db.commit()
+        recovered = b.recover_inflight(only_expired=True)
+        self.assertEqual(recovered["requeued"], 0)
+        self.assertEqual(a.outbox_status_counts().get("processing"), 1)
+
+    def test_expired_lease_recoverable_by_other_worker(self):
+        a = SqliteEventBus(self.db, worker_id="worker-a", lease_seconds=0.05, auto_recover_on_start=False)
+        b = SqliteEventBus(self.db, worker_id="worker-b", lease_seconds=30, auto_recover_on_start=False)
+        pub = a.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="dev",
+                idempotency_key="lease-2",
+            )
+        )
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
+                ("worker-a", time.time() - 1, pub["outbox_id"]),
+            )
+            db.commit()
+        recovered = b.recover_inflight(only_expired=True)
+        self.assertEqual(recovered["requeued"], 1)
+        self.assertEqual(b.outbox_status_counts().get("pending"), 1)
+
+
+class Eda004ReplayOutcomesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(self.db, auto_recover_on_start=False)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_replay_ok_false_on_handler_error(self):
+        def boom(_event):
+            raise RuntimeError("replay-boom")
+
+        self.bus.register_consumer(consumer_id="boom", handler=boom, idempotency_key="reg-boom")
+        self.bus.publish(
+            infrastructure_event(
+                type="incident.evidence_pack",
+                source="test",
+                subject="x",
+                idempotency_key="re-1",
+            )
+        )
+        # Persist via publish; drain would DLQ — replay from store directly.
+        result = self.bus.replay()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "replay_incomplete")
+        self.assertGreaterEqual(result["errors"], 1)
+        self.assertFalse(result["physical_writes"])
+
+    def test_replay_ok_false_on_unavailable(self):
+        self.bus.register_consumer(
+            consumer_id="u1",
+            handler=lambda e: {"ok": True},
+            idempotency_key="reg-u1",
+        )
+        self.bus.set_consumer_available("u1", False)
+        self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="y",
+                idempotency_key="re-2",
+            )
+        )
+        result = self.bus.replay()
+        self.assertFalse(result["ok"])
+        self.assertGreaterEqual(result["unavailable"], 1)
+
+
+class Eda005ShutdownTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(
+            self.db,
+            worker_id="w-shut",
+            auto_recover_on_start=False,
+            lease_seconds=60,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_shutdown_requeues_owned_processing(self):
+        pub = self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="s",
+                idempotency_key="shut-1",
+            )
+        )
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
+                (self.bus.worker_id, time.time() + 60, pub["outbox_id"]),
+            )
+            db.commit()
+        self.bus.request_shutdown()
+        self.assertEqual(self.bus.outbox_status_counts().get("pending"), 1)
+        self.assertNotIn("processing", self.bus.outbox_status_counts())
+
+    def test_dispatcher_stop_restart_bounded(self):
+        register_standard_consumers(self.bus)
+        dispatcher = build_dispatcher(self.bus, idle_sleep=0.005)
+        started = dispatcher.start()
+        self.assertTrue(started["ok"])
+        self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="d",
+                idempotency_key="disp-1",
+            )
+        )
+        time.sleep(0.05)
+        stopped = dispatcher.stop(timeout=2.0)
+        self.assertTrue(stopped["ok"])
+        # Restart-safe: new bus recovers expired/own, re-register consumers.
+        stack = wire_event_bus_stack(self.db, worker_id="w-restart")
+        meta = stack["event_bus"].reload_consumer_registrations()
+        self.assertGreaterEqual(meta["count"], 1)
+        register_standard_consumers(stack["event_bus"])
+        drained = stack["event_bus"].drain_outbox()
+        self.assertIn(drained["status"], {"drained", "shutting_down"})
+
+
+class EdaOrderingAndProjectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(
+            self.db,
+            auto_recover_on_start=False,
+            max_attempts=3,
+            base_backoff_seconds=0.001,
+        )
+        self.order: list[int] = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_aggregate_order_preserved_under_retry(self):
+        fail_once = {"n": 0}
+
+        def handler(event):
+            seq = int(event.get("sequence") or 0)
+            if seq == 1 and fail_once["n"] == 0:
+                fail_once["n"] += 1
+                raise RuntimeError("transient")
+            self.order.append(seq)
+            return {"ok": True, "sequence": seq}
+
+        self.bus.register_consumer(consumer_id="ord", handler=handler, idempotency_key="reg-ord")
+        for i in range(3):
+            self.bus.publish(
+                infrastructure_event(
+                    type="discovery.observation",
+                    source="test",
+                    subject="same-agg",
+                    idempotency_key=f"ord-{i}",
+                )
+            )
+        # First drain: seq1 fails → retry; seq2/3 must not leapfrog (aggregate blocked).
+        first = self.bus.drain_outbox(max_batch=10)
+        self.assertGreaterEqual(first.get("retried", 0), 1)
+        self.assertEqual(self.order, [])
+        time.sleep(0.01)
+        # Subsequent drains complete remaining in order.
+        for _ in range(8):
+            self.bus.drain_outbox(max_batch=10)
+            if len(self.order) >= 3:
+                break
+        self.assertEqual(self.order, [1, 2, 3])
+
+    def test_producer_publish_sets_bus_true_and_no_physical(self):
+        from resolver.application.use_cases.infrastructure_events import project_infrastructure_events
+
+        register_standard_consumers(self.bus)
+        result = project_infrastructure_events(
+            discovery_observations=[{"device_id": "d1", "observed_at": time.time()}],
+            event_bus=self.bus,
+        )
+        self.assertTrue(result["bus"])
+        self.assertFalse(result["physical_writes"])
+        self.assertFalse(result["execution_authorization"])
+        drained = self.bus.drain_outbox()
+        self.assertFalse(drained["physical_writes"])
+        cp = self.bus.checkpoint(consumer_id="projection.default", group="standard")
+        self.assertGreaterEqual(cp["last_sequence"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
