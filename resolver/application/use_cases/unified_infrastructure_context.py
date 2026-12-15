@@ -273,13 +273,81 @@ def unified_infrastructure_context(
             ):
                 unknown_cap += 1
 
+    # P2-A: consume typed domain catalog contracts (Asset validation) when projecting devices.
+    domain_assets: list[dict[str, Any]] = []
+    _catalog = "resolver.domain.contracts.catalog"
+    for device in devices[:128]:
+        if not isinstance(device, dict):
+            continue
+        name = str(device.get("name") or device.get("id") or "").strip()
+        kind = str(device.get("kind") or device.get("type") or "device").strip() or "device"
+        if not name:
+            continue
+        asset = _call(
+            _catalog,
+            "new_asset",
+            kind=kind,
+            name=name,
+            site_id=device.get("site_id"),
+        )
+        if asset is not None and hasattr(asset, "id"):
+            domain_assets.append(
+                {
+                    "id": asset.id,
+                    "kind": asset.kind,
+                    "name": asset.name,
+                    "site_id": asset.site_id,
+                    "lifecycle": asset.lifecycle,
+                    "schema_version": asset.schema_version,
+                    "authority": "none",
+                }
+            )
+
     # JI-02/03/07/08 — extend this façade; never fork parallel memory/drift/anomaly stores.
     intelligence = _attach_intelligence_panels(database=database, now=now, claims=claims)
 
-    return {
+    # P2-A honesty: features_extended lists only panels that actually ran.
+    # Helpers live once in domain.contracts.capability (flatten-safe names).
+    _cap = "resolver.domain.contracts.capability"
+    runs = [
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-02",
+            ran=_call(_cap, "capability_panel_ran", intelligence.get("memory")) is True,
+            detail="operational_memory_advanced_snapshot",
+        ),
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-03",
+            ran=False,
+            detail="continuous_learning.feedback_* not invoked on this path",
+        ),
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-07",
+            ran=(
+                _call(_cap, "capability_panel_ran", intelligence.get("config_drift")) is True
+                and str((intelligence.get("config_drift") or {}).get("status") or "")
+                != "unavailable"
+            ),
+            detail="config_drift_history",
+        ),
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-08",
+            ran=_call(_cap, "capability_panel_ran", intelligence.get("anomalies")) is True,
+            detail="hidden_problem_snapshot",
+        ),
+    ]
+    runs = [r for r in runs if isinstance(r, dict)]
+
+    payload = {
         "ok": True,
         "feature": "JI-01",
-        "features_extended": ["JI-02", "JI-03", "JI-07", "JI-08"],
         "sites": site_rows,
         "required_sites": list(required),
         "missing_sites": missing_sites,
@@ -287,6 +355,7 @@ def unified_infrastructure_context(
         "device_count": len(devices),
         "stale_device_count": stale_count,
         "discovery_assets": assets[:256],
+        "domain_assets": domain_assets,
         "catalog": catalog,
         "malachov": malachov,
         "evidence_packs": evidence_packs if isinstance(evidence_packs, dict) else None,
@@ -302,6 +371,8 @@ def unified_infrastructure_context(
         "ji_contract": JI_CONTRACT,
         "observed_at": now,
     }
+    stamped = _call(_cap, "capability_apply_stamp", payload, runs)
+    return stamped if isinstance(stamped, dict) else payload
 
 
 def _attach_intelligence_panels(
@@ -396,19 +467,26 @@ def _attach_intelligence_panels(
             "authority": "none",
         }
 
+    # JI-03 honesty: static policy flags ≠ a learning loop run.
     learning = {
         "feature": "JI-03",
+        "status": "unavailable",
+        "ran": False,
+        "unavailable": True,
         "automatic_retraining": False,
         "expands_permissions": False,
         "authorizes_physical_execution": False,
         "secrets_in_memory": False,
-        "note": "Learning records outcomes only; never expands enrollment/fencing/stop gates.",
+        "note": (
+            "Learning policy flags only; continuous_learning.feedback_* is not invoked "
+            "on this path. Never expands enrollment/fencing/stop gates."
+        ),
         "authority": "none",
     }
     claims.append(
         {
-            "kind": "confirmed",
-            "text": "Learning policy: never expands permissions; no secrets in AI memory.",
+            "kind": "hypothesis",
+            "text": "Learning policy advertised; outcome recording not run on this façade.",
             "source": "continuous_learning",
         }
     )

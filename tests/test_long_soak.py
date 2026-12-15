@@ -61,10 +61,20 @@ class LongSoakTests(unittest.TestCase):
                 tracemalloc.stop()
 
     def test_short_soak_smoke(self):
-        self.exercise(int(os.environ.get("INFRAOPS_SOAK_SMOKE_SECONDS", "1")),0.01)
+        interval=float(os.environ.get("INFRAOPS_SOAK_INTERVAL", "0.01"))
+        self.exercise(int(os.environ.get("INFRAOPS_SOAK_SMOKE_SECONDS", "1")),interval)
 
     @unittest.skipUnless(os.environ.get("INFRAOPS_SOAK_SECONDS"),"Explicit long soak opt-in")
     def test_long_soak(self):
+        """Hour-scale isolated soak: continuous ingest under network denial.
+
+        Duration comes from INFRAOPS_SOAK_SECONDS (CI extended = 3600).
+        Interval defaults to 0.01s — a historical hardcoded 5s sleep idled
+        ~99.9% of wall time and did not exercise SQLite/memory. Assertions
+        (memory ceiling, integrity_check, no network, cycles>0) are unchanged.
+        """
         seconds=int(os.environ["INFRAOPS_SOAK_SECONDS"])
         self.assertTrue(60<=seconds<=259200)
-        self.exercise(seconds,5)
+        interval=float(os.environ.get("INFRAOPS_SOAK_INTERVAL", "0.01"))
+        self.assertTrue(0<=interval<=60)
+        self.exercise(seconds,interval)

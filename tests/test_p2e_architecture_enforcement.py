@@ -1,0 +1,120 @@
+"""P2-E — architecture enforcement: layers, cycles, policy bypass, domain purity."""
+from __future__ import annotations
+
+import ast
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RESOLVER = ROOT / "resolver"
+
+
+class ArchitectureEnforcementTests(unittest.TestCase):
+    def test_architecture_boundaries_script_clean(self):
+        import subprocess
+        import sys
+
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "architecture_boundaries.py")],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("ARCHITECTURE_BOUNDARY_OK", proc.stdout)
+
+    def test_domain_catalog_has_no_infra_imports(self):
+        forbidden = {"sqlite3", "flask", "requests", "httpx", "paramiko", "docker"}
+        for rel in (
+            "domain/contracts/catalog.py",
+            "domain/contracts/events.py",
+            "domain/contracts/capability.py",
+            "domain/policies/enforcement.py",
+            "domain/policies/advisory.py",
+        ):
+            tree = ast.parse((RESOLVER / rel).read_text(encoding="utf-8"))
+            imported = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        imported.add(alias.name.split(".", 1)[0])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    imported.add(node.module.split(".", 1)[0])
+            self.assertFalse(imported & forbidden, f"{rel} imports {imported & forbidden}")
+
+    def test_domain_does_not_import_infrastructure_package(self):
+        for path in (RESOLVER / "domain").rglob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "resolver.infrastructure",
+                text,
+                f"{path} must not import infrastructure",
+            )
+
+    def test_enforcement_blocks_bypass_paths(self):
+        from resolver.domain.policies.enforcement import evaluate_and_enforce
+
+        for path in ("legacy", "worker", "adapter", "retry", "recovery"):
+            d = evaluate_and_enforce(
+                {
+                    "intent": "mutate",
+                    "path_kind": path,
+                    "emergency_stop": False,
+                    "unified_stop_active": False,
+                    "freeze_intact": True,
+                    "evidence_age_seconds": 0,
+                    "budget_remaining": 1,
+                    "in_maintenance_window": True,
+                    "device_authorized": True,
+                    "action_authorized": True,
+                    "blast_radius_ok": True,
+                    "enrollment_ok": True,
+                    "fencing_ok": True,
+                }
+            )
+            self.assertFalse(d.allow)
+            self.assertEqual(d.halt_reason, "bypass_blocked")
+
+    def test_no_second_claim_execution_duplicate_in_domain(self):
+        """Admission remains sole CAS mutation claim — domain must not redefine it."""
+        hits = []
+        for path in (RESOLVER / "domain").rglob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            if "def claim_execution" in text:
+                hits.append(str(path))
+        self.assertEqual(hits, [])
+
+    def test_composition_root_forbids_physical_writes(self):
+        from resolver.application.orchestration.composition import build_runtime_ports
+
+        with self.assertRaises(RuntimeError):
+            build_runtime_ports(allow_physical_writes=True)
+        ports = build_runtime_ports()
+        self.assertFalse(ports.allow_physical_writes)
+        self.assertIn("discovery", __import__(
+            "resolver.application.orchestration.composition", fromlist=["RUNTIME_SEAMS"]
+        ).RUNTIME_SEAMS)
+
+    def test_runtime_seams_cover_major_symbols(self):
+        from resolver.application.orchestration.composition import RUNTIME_SEAMS, load_seam
+
+        self.assertGreaterEqual(len(RUNTIME_SEAMS), 8)
+        # Persistence seam should resolve at least resolver_settings when runtime loads.
+        # Importing resolver.runtime is heavy; just verify seam map keys.
+        for key in (
+            "orchestration",
+            "discovery",
+            "incident",
+            "policy",
+            "events",
+            "recovery",
+            "evidence",
+            "persistence",
+            "integrations",
+        ):
+            self.assertIn(key, RUNTIME_SEAMS)
+            self.assertTrue(RUNTIME_SEAMS[key])
+
+
+if __name__ == "__main__":
+    unittest.main()

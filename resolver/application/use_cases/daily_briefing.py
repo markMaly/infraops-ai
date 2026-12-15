@@ -461,9 +461,36 @@ def _extend_briefing_panels(
         security_posture_path=security_posture_path,
     )
 
-    brief["features_extended"] = ["JI-04", "JI-05", "JI-06", "JI-09", "JI-10", "AUD-R3-08"]
+    wan_panel = structured.get("wan") if isinstance(structured.get("wan"), dict) else None
+    # JI-04 ran only when at least one RCA slim row was produced from packs.
+    rca = structured.get("rca") if isinstance(structured.get("rca"), dict) else {}
+    pack_rows = (packs.get("packs") if isinstance(packs, dict) else None) or []
+    _cap = "resolver.domain.contracts.capability"
+    ji04_ran = int(rca.get("count") or 0) > 0 and len(pack_rows) > 0
+    ji05_ran = _call_panel(_cap, "capability_panel_ran", structured.get("predictive")) is True
+    ji06_ran = isinstance(wan_panel, dict) and wan_panel.get("feature") == "JI-06"
+    ji09_ran = _call_panel(_cap, "capability_panel_ran", structured.get("recommendations")) is True
+    ji10_ran = _call_panel(_cap, "capability_panel_ran", structured.get("twin")) is True
+    sec = structured.get("security_posture") if isinstance(structured.get("security_posture"), dict) else {}
+    aud_ran = (
+        _call_panel(_cap, "capability_panel_ran", sec) is True
+        and str(sec.get("status") or "") == "present"
+    )
+
     brief["parallel_authorities"] = False
-    return brief
+    runs = [
+        _call_panel(_cap, "capability_feature_run", "JI-04", ran=ji04_ran, detail="evidence_pack_for_rca_context"),
+        _call_panel(_cap, "capability_feature_run", "JI-05", ran=ji05_ran, detail="capacity_predictions_report"),
+        _call_panel(_cap, "capability_feature_run", "JI-06", ran=ji06_ran, detail="wan_policy_brief"),
+        _call_panel(
+            _cap, "capability_feature_run", "JI-09", ran=ji09_ran, detail="personalized_awareness_snapshot"
+        ),
+        _call_panel(_cap, "capability_feature_run", "JI-10", ran=ji10_ran, detail="twin_brief"),
+        _call_panel(_cap, "capability_feature_run", "AUD-R3-08", ran=aud_ran, detail="continuous_security_feed"),
+    ]
+    runs = [r for r in runs if isinstance(r, dict)]
+    stamped = _call_panel(_cap, "capability_apply_stamp", brief, runs)
+    return stamped if isinstance(stamped, dict) else brief
 
 
 def homepage_daily_brief(

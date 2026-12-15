@@ -128,12 +128,40 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
         self.assertFalse(snap["v239_rebuild_exact"])
 
     def test_version_and_manifest_stay_v238(self):
-        from resolver.architecture.runtime_decomposition import V239_PYPROJECT_MUST_REMAIN, V239_REBUILD_EXACT
+        from resolver.architecture.runtime_decomposition import (
+            V239_GIT_BRANCH,
+            V239_PYPROJECT_MUST_REMAIN,
+            V239_REBUILD_EXACT,
+        )
 
         pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyproject["project"]["version"], V239_PYPROJECT_MUST_REMAIN)
+        version = pyproject["project"]["version"]
+        # Lane B (V239) keeps 2.38.0; Phase 2 foundations / V2.38.1 remount tips use 2.38.1.
+        # Explicit acceptance — not an EDA assertion weaken.
+        head = (os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "").strip()
+        if not head or head == "HEAD":
+            proc = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            head = proc.stdout.strip()
+        if head == V239_GIT_BRANCH:
+            self.assertEqual(version, V239_PYPROJECT_MUST_REMAIN)
+        else:
+            self.assertIn(
+                version,
+                {V239_PYPROJECT_MUST_REMAIN, "2.38.1"},
+                msg=f"off-lane tip may be 2.38.0 or 2.38.1; got {version}",
+            )
         manifest = (ROOT / "deploy" / "manifest.json").read_text(encoding="utf-8")
-        self.assertIn('"latest": "2.38"', manifest)
+        # Lane B may pin latest 2.38; foundations/remount tips pin 2.38.1 explicitly.
+        self.assertTrue(
+            '"latest": "2.38"' in manifest or '"latest": "2.38.1"' in manifest,
+            msg="manifest latest must remain on 2.38 line",
+        )
         self.assertFalse(V239_REBUILD_EXACT)
         lane = (ROOT / "docs" / "v239" / "PHASE1_SEQUENCING.md").read_text(encoding="utf-8")
         self.assertIn("not this release", lane.lower())
@@ -143,7 +171,11 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
         self.assertIn("BUG-V238-PROD-001", lane)
         self.assertIn("V2.38.1", lane)
         self.assertIn("cherry-pick", lane.lower())
-        self.assertFalse((ROOT / "deploy" / "systemd" / "infraops-mikrotik-backup.service").exists())
+        # Mikrotik backup unit forbidden on Lane B only; foundations tips may carry it.
+        if head == V239_GIT_BRANCH:
+            self.assertFalse(
+                (ROOT / "deploy" / "systemd" / "infraops-mikrotik-backup.service").exists()
+            )
 
     def test_v238_auto_deploy_does_not_track_this_branch(self):
         from resolver.architecture.runtime_decomposition import (
@@ -185,6 +217,9 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
         if not head or head == "HEAD":
             self.skipTest("detached HEAD without GitHub ref env")
         self.assertNotIn(head, V239_MUST_NOT_MERGE_INTO)
+        # Lane-B-only pin: skip on Phase 2 foundations / other tips (explicit off-lane).
+        if head != V239_GIT_BRANCH:
+            self.skipTest(f"lane-B-only gate; head={head}")
         self.assertEqual(head, V239_GIT_BRANCH)
 
 

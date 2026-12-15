@@ -1,0 +1,33 @@
+{
+  "kind": "v2381_tested_image_bind",
+  "fix": "FIX-132",
+  "phase2": "P2-H-candidate-bind",
+  "generated_at_utc": "2026-12-15T20:28:00+00:00",
+  "source_commit": null,
+  "build_003": "NOT IMPLEMENTED",
+  "build_003_path": "EXTERNAL_CI_ARTIFACT",
+  "note": "In-repo placeholder only. Authoritative bind is CI artifact build-003-release-evidence.json after remedia tip freeze (R13). Do not tip_sha-chore this file.",
+  "ci_run_id": null,
+  "ci_job_id": null,
+  "image_tag": "infraops-ai:2.38.1-remount",
+  "image_id": "see-external-build-003-release-evidence",
+  "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+  "overwrites_f98a2ed9": false,
+  "agent_sha256": "24a1031cb5a21c907ba6b6d0e4b3a99dc1dbbba43bbbb779079d78f8691576b8",
+  "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
+  "release_content_sha256": "aa8ef34e965d7660ed3280815a45cc48892eecc0714e5a40b1d718c70e0251b5",
+  "sbom_trivy": {
+    "path": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
+    "ran": false,
+    "note": "Trivy Crit/High for acceptance come from tip remount CI artifact, not this placeholder."
+  },
+  "production_go": false,
+  "operator_signoff_required": true,
+  "remount_source_commit": null,
+  "rejected_stale_image_ids": [
+    "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
+    "sha256:6b934510a7dbd8430726d7eb5cd0cf51c8332ca3743c754b3a0f0246ecfaa734",
+    "sha256:ab1afc7d"
+  ],
+  "stale_until_tip_remount": true
+}

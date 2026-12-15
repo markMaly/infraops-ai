@@ -11,6 +11,8 @@ OPERATING_MODE_ALIASES = {
     "mode_1": "Autonomous",
     "1": "Autonomous",
     "autonomous": "Autonomous",
+    "full": "Autonomous",
+    "full_auto": "Autonomous",
     "automatic_resolving_with_rollback": "Autonomous",
     "with_rollback": "Autonomous",
     "mode2": "Automatic",
@@ -62,7 +64,11 @@ def operating_mode_name(mode: str | int | None) -> str | None:
 
 
 def resolve_operating_mode(*, mode: str | int | None = None, rollback_on_failure: bool | None = None, mutations: bool | None = None) -> dict:
-    """Map legacy Mode 1/2/3 or new names to canonical operating mode."""
+    """Map legacy Mode 1/2/3 or new names to canonical operating mode.
+
+    Unknown / None mode fails closed to Monitoring Only — never invent Autonomous.
+    Explicit mutations/rollback flags still select Automatic/Autonomous.
+    """
     named = operating_mode_name(mode)
     if named == "Autonomous" or (mutations is True and rollback_on_failure is True):
         row = CANONICAL_OPERATING_MODES[0]
@@ -71,7 +77,8 @@ def resolve_operating_mode(*, mode: str | int | None = None, rollback_on_failure
     elif named == "Monitoring Only" or mutations is False:
         row = CANONICAL_OPERATING_MODES[2]
     else:
-        row = CANONICAL_OPERATING_MODES[0]
+        # Fail closed: unset/unknown mode must not silently become Autonomous.
+        row = CANONICAL_OPERATING_MODES[2]
     return {
         **row,
         "legacy_mode": {"Autonomous": "Mode 1", "Automatic": "Mode 2", "Monitoring Only": "Mode 3"}[row["name"]],

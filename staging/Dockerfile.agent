@@ -4,9 +4,25 @@
 # Production-equivalent acceptance is mandatory against the Chainguard/Wolfi
 # MANAGED candidate (scripts/aud_r4_08_prod_staging_accept.py) — do not replace
 # this Debian base with Chainguard here.
+# JARVIS 3.0 P2-H: multi-stage lean prod-candidate (Debian stays for compose).
+# NUC Ubuntu-compatible; no privileged defaults; USER 10001; loopback bind.
+
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+COPY requirements-integrations.txt /app/requirements-integrations.txt
+COPY requirements-integrations.lock.txt /app/requirements-integrations.lock.txt
+RUN pip install --no-cache-dir -r /app/requirements-integrations.lock.txt \
+    && pip check \
+    && python -c "import pathlib,shutil;[shutil.rmtree(p) for p in pathlib.Path('/usr/local/lib/python3.12/site-packages').rglob('__pycache__') if p.is_dir()]"
+
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# Drop build caches; no secrets in layers.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -21,12 +37,8 @@ RUN apt-get update \
     && chown -R infraops:infraops /var/lib/infraops /var/lib/infraops-executor /var/lib/infraops-recovery-target /run/infraops-executor /home/infraops
 
 WORKDIR /app
-COPY requirements-integrations.txt /app/requirements-integrations.txt
-COPY requirements-integrations.lock.txt /app/requirements-integrations.lock.txt
-RUN pip install --no-cache-dir -r /app/requirements-integrations.lock.txt \
-    && pip check \
-    && chown -R infraops:infraops /app
-
+COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --from=builder /usr/local/bin /usr/local/bin
 COPY resolver /app/resolver
 COPY scripts /app/scripts
 COPY staging /app/staging

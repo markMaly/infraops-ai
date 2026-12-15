@@ -5,10 +5,12 @@ Consumes ux19_ji_shared_v1 packs — never forks a second incident DB.
 from __future__ import annotations
 
 import importlib.util
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from resolver.application.use_cases.cascade_protection import cascade_protection_precheck
 from resolver.application.use_cases.daily_briefing import (
@@ -192,14 +194,17 @@ class JiFacadesTests(unittest.TestCase):
         self.assertFalse(out["grafana_unavailable_means_healthy"])
 
     def test_ji15_limited_radius_can_clear_when_verified(self):
-        out = cascade_protection_precheck(
-            target="app",
-            dependencies={"app": ["dns1"]},
-            critical=[],
-            management=[],
-            management_verified=True,
-            operation_scope="service",
-        )
+        # Advisory resolves unset INFRAOPS_OPERATING_MODE → Monitoring Only (blocks
+        # recommendations). Pin Automatic so limited-radius clear is exercisable.
+        with patch.dict(os.environ, {"INFRAOPS_OPERATING_MODE": "automatic"}, clear=False):
+            out = cascade_protection_precheck(
+                target="app",
+                dependencies={"app": ["dns1"]},
+                critical=[],
+                management=[],
+                management_verified=True,
+                operation_scope="service",
+            )
         # Single downstream of dns1→app when targeting app: affected={app}, limited.
         self.assertTrue(out["allowed"])
         self.assertEqual(out["recovery_recommendation"], "proceed_with_independent_verification")

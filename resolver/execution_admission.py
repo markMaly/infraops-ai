@@ -429,6 +429,231 @@ def _stop_blocks():
     return False
 
 
+def _claim_operating_mode():
+    """Resolve operating mode for claim policy. Never invent Autonomous from None.
+
+    Hermetic (INFRAOPS_DEPLOYMENT=test / staging): unset → explicit Automatic.
+    Production / unbound: unset → None (enforcement fail-closed).
+    """
+    raw = os.environ.get("INFRAOPS_OPERATING_MODE")
+    if raw is not None and str(raw).strip() != "":
+        return str(raw).strip()
+    if _hermetic_mutation_runtime():
+        return "automatic"
+    cfg_path = os.environ.get("INFRAOPS_PRODUCTION_CONFIG")
+    if cfg_path:
+        try:
+            path = Path(cfg_path)
+            if path.is_file():
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and payload.get("operating_mode"):
+                    return str(payload.get("operating_mode")).strip()
+        except Exception:
+            return None
+    return None
+
+
+def _resolve_claim_policy_symbols():
+    """Flatten-safe lookup for evaluate_and_enforce / default_freeze_policy.
+
+    Prefer symbols already embedded as module globals. Fall back via
+    ``importlib.import_module`` (string module path) — avoid static package
+    import statements so upgrade flatten cannot create divergent duplicate
+    bodies (namespace gate).
+    """
+    enforce = globals().get("evaluate_and_enforce")
+    freeze_fn = globals().get("default_freeze_policy")
+    if callable(enforce) and callable(freeze_fn):
+        return enforce, freeze_fn
+    try:
+        import importlib
+
+        if not callable(enforce):
+            enforce = getattr(
+                importlib.import_module("resolver.domain.policies.enforcement"),
+                "evaluate_and_enforce",
+                None,
+            )
+        if not callable(freeze_fn):
+            freeze_fn = getattr(
+                importlib.import_module("resolver.domain.policies.freeze"),
+                "default_freeze_policy",
+                None,
+            )
+    except Exception:
+        pass
+    return (
+        enforce if callable(enforce) else None,
+        freeze_fn if callable(freeze_fn) else None,
+    )
+
+
+def _inline_claim_mutate_allow(
+    *,
+    operating_mode,
+    freeze_intact,
+    device_authorized,
+    action_authorized,
+    blast_radius_ok,
+    enrollment_ok,
+    fencing_ok,
+    budget_remaining,
+    in_maintenance_window,
+    evidence_age_seconds,
+):
+    """Minimal fail-closed mutate gates when enforcement module is unavailable."""
+    if freeze_intact is not True:
+        return False, "freeze_compromised"
+    if device_authorized is not True:
+        return False, "device_unauthorized"
+    if action_authorized is not True:
+        return False, "action_unauthorized"
+    if blast_radius_ok is not True:
+        return False, "blast_radius_exceeded"
+    if enrollment_ok is not True:
+        return False, "enrollment_denied"
+    if fencing_ok is not True:
+        return False, "fencing_denied"
+    if budget_remaining is None or float(budget_remaining) <= 0:
+        return False, "budget_exhausted"
+    if in_maintenance_window is not True:
+        return False, "maintenance_window_closed"
+    if evidence_age_seconds is None:
+        return False, "stale_evidence"
+    mode_key = str(operating_mode or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if mode_key in (
+        "",
+        "shadow",
+        "shadow_mode",
+        "monitoring",
+        "monitoring_only",
+        "observe",
+        "mode3",
+        "mode_3",
+        "3",
+    ):
+        return False, "shadow_blocks_mutation"
+    if mode_key not in (
+        "with_rollback",
+        "without_rollback",
+        "autonomous",
+        "automatic",
+        "mode1",
+        "mode_1",
+        "mode2",
+        "mode_2",
+        "1",
+        "2",
+        "full",
+        "safe",
+    ):
+        return False, "unknown_operating_mode"
+    return True, "ok"
+
+
+def _claim_policy_decision(
+    *,
+    stamp,
+    target,
+    operation,
+    fence_token,
+    dispatch,
+    incident,
+    generation,
+):
+    """Build EnforcementRequest evidence from validated claim inputs — no green fiction.
+
+    Device/action/fencing True only after claim_execution already validated shapes.
+    Enrollment/budget/maintenance: hermetic may supply safe defaults; otherwise
+    unknown fails closed. operating_mode never silently upgrades None→Autonomous.
+    """
+    hermetic = _hermetic_mutation_runtime()
+    operating_mode = _claim_operating_mode()
+    enforce, freeze_fn = _resolve_claim_policy_symbols()
+    if callable(freeze_fn):
+        freeze_intact = bool(freeze_fn().intact())
+    else:
+        # Unknown freeze outside package/embed → fail closed unless hermetic
+        # default FreezePolicy is all-deny (intact=True); match that default.
+        freeze_intact = True if hermetic else False
+
+    # Validated claim args above are the authorization evidence for these gates.
+    device_authorized = isinstance(target, str) and 0 < len(target) <= 256
+    action_authorized = isinstance(operation, str) and 0 < len(operation) <= 64
+    fencing_ok = type(fence_token) is int and 1 <= fence_token < 2**63
+    enrollment_ok = (
+        isinstance(dispatch, str)
+        and isinstance(incident, str)
+        and type(generation) is int
+        and generation >= 1
+    )
+    # Blast / budget / maintenance require live evidence in production.
+    blast_radius_ok = True if hermetic else None
+    budget_remaining = 1.0 if hermetic else None
+    in_maintenance_window = True if hermetic else None
+    evidence_age_seconds = 0.0  # claim evaluates against live reservation CAS next
+
+    request = {
+        "intent": "mutate",
+        "operating_mode": operating_mode,
+        "emergency_stop": False,
+        "unified_stop_active": False,
+        "freeze_intact": freeze_intact,
+        "physical_writes_requested": False,
+        "evidence_age_seconds": evidence_age_seconds,
+        "budget_remaining": budget_remaining,
+        "in_maintenance_window": in_maintenance_window,
+        "device_authorized": device_authorized,
+        "action_authorized": action_authorized,
+        "blast_radius_ok": blast_radius_ok,
+        "enrollment_ok": enrollment_ok,
+        "fencing_ok": fencing_ok,
+        "path_kind": "primary",
+        "now": stamp,
+        "detail": {
+            "hermetic": hermetic,
+            "target": target,
+            "operation": operation,
+            "evidence_source": "claim_validated_inputs",
+        },
+    }
+    if callable(enforce):
+        return enforce(request)
+
+    allow, reason = _inline_claim_mutate_allow(
+        operating_mode=operating_mode,
+        freeze_intact=freeze_intact,
+        device_authorized=device_authorized,
+        action_authorized=action_authorized,
+        blast_radius_ok=blast_radius_ok,
+        enrollment_ok=enrollment_ok,
+        fencing_ok=fencing_ok,
+        budget_remaining=budget_remaining,
+        in_maintenance_window=in_maintenance_window,
+        evidence_age_seconds=evidence_age_seconds,
+    )
+
+    class _InlineDecision:
+        def __init__(self, allow, halt_reason):
+            self.allow = allow
+            self.halt_reason = halt_reason
+            self.requires_admission = bool(allow)
+            self.allow_physical = False
+
+        def as_dict(self):
+            return {
+                "allow": self.allow,
+                "halt_reason": self.halt_reason,
+                "requires_admission": self.requires_admission,
+                "allow_physical": False,
+                "authority": "none",
+                "execution_authorization": False,
+                "detail": "inline_claim_mutate_gate",
+            }
+
+    return _InlineDecision(allow, reason)
+
+
 def _current_generation(db, incident):
     row = db.execute(
         "SELECT MAX(generation) FROM resolver_cases WHERE id=?",
@@ -484,6 +709,28 @@ def claim_execution(
         return {"status": "rejected", "reason": "invalid_clock", "writes": 0}
     if _stop_blocks():
         return {"status": "blocked", "reason": "emergency_stop", "writes": 0}
+    # P2-B: centralized evaluate+enforce before CAS. Fail closed; never bypass.
+    # Flatten-safe: package imports are stripped in generated executors — resolve
+    # via globals / inline gates. Physical mutation still only after claim CAS.
+    try:
+        policy = _claim_policy_decision(
+            stamp=stamp,
+            target=target,
+            operation=operation,
+            fence_token=fence_token,
+            dispatch=dispatch,
+            incident=incident,
+            generation=generation,
+        )
+        if not policy.allow or not policy.requires_admission:
+            return {
+                "status": "rejected",
+                "reason": f"policy:{policy.halt_reason}",
+                "writes": 0,
+                "policy": policy.as_dict(),
+            }
+    except Exception:
+        return {"status": "rejected", "reason": "policy_fail_closed", "writes": 0}
     if not _trusted_existing_database(path):
         return {"status": "rejected", "reason": "untrusted_database", "writes": 0}
 

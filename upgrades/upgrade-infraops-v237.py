@@ -62,9 +62,16 @@ def _load(name):
 
 def _safety_modules():
     # Order matters: authority/ledger first, then contracts/enrollment, then adapters.
+    # P2-B policy modules precede execution_admission so flattened claim_execution
+    # can resolve evaluate_and_enforce / default_freeze_policy via globals()
+    # after package imports are stripped.
     return "\n".join(
         (
             _load("recovery_authority"),
+            _load("domain/policies/freeze"),
+            _load("operating_modes"),
+            _load("domain/policies/advisory"),
+            _load("domain/policies/enforcement"),
             _load("execution_admission"),
             _load("software_recovery_ledger"),
             _load("software_rollback_planning"),

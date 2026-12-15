@@ -739,7 +739,25 @@ def _intelligent_infrastructure_modules() -> str:
         # capacity_prediction (snapshot/collect) must precede capacity_predictions use-case
         # so package-free generated agents can serve real telemetry without importlib.
         "domain/contracts/jarvis_api",
+        # JARVIS 3.0 P2-A: capability honesty stamps (features_extended ran-only).
+        "domain/contracts/capability",
+        "domain/contracts/catalog",
+        # JARVIS 3.0 P2-C: infrastructure event projections + durable identity fields.
+        "domain/contracts/events",
+        # JARVIS 3.0 P2-H / P2-C: EventStorePort must survive flatten for generated runtime.
+        "domain/contracts/event_store",
+        # JARVIS 3.0 P2-G: EventBusPort (no concrete brokers in flatten).
+        "domain/contracts/event_bus",
+        # JARVIS 3.0 P2-B: advisory + centralized evaluate/enforce.
+        "domain/policies/freeze",
+        "domain/policies/advisory",
+        "domain/policies/enforcement",
+        "operating_modes",
         "application/use_cases/jarvis_ai_bridge",
+        "application/use_cases/infrastructure_events",
+        # JARVIS 3.0 P2-G: production EDA tick (flatten-safe; bus injected by bootstrap).
+        "application/orchestration/event_bus_runtime",
+        "application/use_cases/event_driven_recovery_sandbox",
         "capacity_prediction",
         "application/use_cases/capacity_predictions",
         "application/use_cases/digital_twin_brief",

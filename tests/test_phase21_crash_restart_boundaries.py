@@ -14,10 +14,13 @@ import resolver.execution_admission as admission
 import resolver.software_recovery_ledger as ledger
 from resolver.software_rollback_contracts import SystemdStartTransport, TypedMutationResult
 from resolver import software_rollback_contracts as contracts
+from tests.helpers.phase21_hermetic import hermetic_claim_env, install_hermetic_claim_env
 
 
 class Phase21CrashRestartBoundaryTests(unittest.TestCase):
     def setUp(self):
+        # Survive ambient INFRAOPS_DEPLOYMENT pollution from earlier discover modules.
+        install_hermetic_claim_env(self)
         self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p21-crash-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
@@ -85,9 +88,9 @@ class Phase21CrashRestartBoundaryTests(unittest.TestCase):
         self.ledger = str((self.base / "ledger.sqlite").resolve())
 
     def _claim(self):
-        with patch.object(admission, "unified_executor_stop_active", return_value=False), patch.object(
-            admission, "trusted_agent_database", return_value=True
-        ):
+        with hermetic_claim_env(), patch.object(
+            admission, "unified_executor_stop_active", return_value=False
+        ), patch.object(admission, "trusted_agent_database", return_value=True):
             return admission.claim_execution(
                 self.db,
                 dispatch=self.dispatch,

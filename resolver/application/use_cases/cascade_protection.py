@@ -56,7 +56,48 @@ def cascade_protection_precheck(
     claims: list[dict[str, Any]] = []
     impact = None
 
-    if emergency_stop or unified_stop_active:
+    # P2-B: domain advisory policy (Mode/Stop/freeze) — never bypasses execution_admission.
+    # operating_mode: prefer caller/env; never pass bare None (resolves to Monitoring Only).
+    import os as _os
+
+    _mode = _os.environ.get("INFRAOPS_OPERATING_MODE")
+    if _mode is not None and str(_mode).strip() == "":
+        _mode = None
+    policy_raw = _call(
+        "resolver.domain.policies.advisory",
+        "evaluate_advisory",
+        {
+            "emergency_stop": bool(emergency_stop),
+            "unified_stop_active": bool(unified_stop_active),
+            "recommend_recovery": True,
+            "physical_writes_requested": False,
+            "operating_mode": _mode,
+        },
+    )
+    if hasattr(policy_raw, "as_dict") and callable(policy_raw.as_dict):
+        policy = policy_raw.as_dict()
+    elif isinstance(policy_raw, dict):
+        policy = policy_raw
+    else:
+        policy = None
+    if isinstance(policy, dict) and policy.get("allow_recommendation") is False:
+        reason = str(policy.get("halt_reason") or "policy_halt")
+        blocks.append(
+            {
+                "code": reason if reason != "ok" else "policy_halt",
+                "detail": policy.get("detail")
+                or "Advisory policy refused recovery recommendation.",
+            }
+        )
+        claims.append(
+            {
+                "kind": "confirmed",
+                "text": policy.get("detail")
+                or "Domain advisory policy halted cascade recovery recommendation.",
+                "source": "domain_policies_advisory",
+            }
+        )
+    elif emergency_stop or unified_stop_active:
         blocks.append(
             {
                 "code": "emergency_stop",
@@ -324,10 +365,34 @@ def cascade_protection_precheck(
                 }
 
     allowed = not blocks
-    return {
+    ji11_ran = isinstance(diagnostic, dict)
+    ji13_ran = isinstance(verification, dict)
+    # P2-A: typed RecoveryPlan contract when a plan_id is in scope (authority stays none).
+    domain_plan = None
+    if plan_id:
+        domain_plan = _call(
+            "resolver.domain.contracts.catalog",
+            "RecoveryPlan",
+            id=str(plan_id),
+            incident_id=str((diagnostic_incident or {}).get("id") or plan_id),
+            objective="cascade_protection_precheck",
+            lifecycle="draft",
+            authority="none",
+        )
+        if domain_plan is not None and hasattr(domain_plan, "id"):
+            domain_plan = {
+                "id": domain_plan.id,
+                "incident_id": domain_plan.incident_id,
+                "objective": domain_plan.objective,
+                "lifecycle": domain_plan.lifecycle,
+                "authority": domain_plan.authority,
+                "schema_version": domain_plan.schema_version,
+            }
+        else:
+            domain_plan = None
+    payload = {
         "ok": True,
         "feature": "JI-15",
-        "features_extended": ["JI-11", "JI-13"],
         "allowed": allowed,
         "blocked": not allowed,
         "blocks": blocks,
@@ -335,6 +400,8 @@ def cascade_protection_precheck(
         "impact": impact,
         "verification": verification,
         "diagnostic": diagnostic,
+        "domain_plan": domain_plan,
+        "policy": policy if isinstance(policy, dict) else None,
         "recovery_recommendation": (
             "proceed_with_independent_verification" if allowed else "halt_cascade_sensitive_actions"
         ),
@@ -349,3 +416,23 @@ def cascade_protection_precheck(
         "ji_contract": "ux19_ji_shared_v1",
         "observed_at": now,
     }
+    _cap = "resolver.domain.contracts.capability"
+    runs = [
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-11",
+            ran=ji11_ran,
+            detail="diagnostic_workflow_selection" if ji11_ran else "diagnostic enrollment+incident not supplied",
+        ),
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-13",
+            ran=ji13_ran,
+            detail="verify_recovery_outcome" if ji13_ran else "verification probes not supplied",
+        ),
+    ]
+    runs = [r for r in runs if isinstance(r, dict)]
+    stamped = _call(_cap, "capability_apply_stamp", payload, runs)
+    return stamped if isinstance(stamped, dict) else payload
