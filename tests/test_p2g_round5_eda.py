@@ -68,6 +68,7 @@ class Eda010CancelPropagatedToHandlerTests(unittest.TestCase):
             idempotency_key="reg-fx",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.publish(
             infrastructure_event(

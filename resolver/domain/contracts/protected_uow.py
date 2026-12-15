@@ -30,7 +30,8 @@ class ProtectedWritePort(Protocol):
     ) -> Mapping[str, Any]:
         """Persist a projection item without committing (UoW owns COMMIT).
 
-        EDA-030: ``event.event_id`` must match the delivery UoW event; evidence
+        EDA-030: ``event`` must match authoritative delivery content (not just
+        event_id); projection name must be on the consumer allowlist; evidence
         binds projection name + consumer + event.
         """
 

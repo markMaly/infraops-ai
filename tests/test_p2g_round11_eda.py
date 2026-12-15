@@ -56,6 +56,7 @@ class Eda030EventConsumerProjectionBindingTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -100,6 +101,7 @@ class Eda030EventConsumerProjectionBindingTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             pub = bus.publish(
                 infrastructure_event(
@@ -143,6 +145,7 @@ class Eda031NoopCannotReplaceMandatoryOpsTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
                 # no allow_noop — mandatory projection path
             )
             bus.publish(
@@ -181,6 +184,7 @@ class Eda031NoopCannotReplaceMandatoryOpsTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
                 allow_noop=True,
             )
             bus.publish(
@@ -216,6 +220,7 @@ class Eda031NoopCannotReplaceMandatoryOpsTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
                 require_durable_ack=True,
                 allow_noop=True,  # opt-in cannot override durable-ack mandate
             )
@@ -402,6 +407,7 @@ class Qa002ProdModeNotHermeticTests(unittest.TestCase):
                 idempotency_key="reg-mut",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             hermetic.publish(
                 infrastructure_event(
@@ -427,6 +433,7 @@ class Qa002ProdModeNotHermeticTests(unittest.TestCase):
                 idempotency_key="reg-mut",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             prod.publish(
                 infrastructure_event(
@@ -481,6 +488,7 @@ class Qa002ProdModeNotHermeticTests(unittest.TestCase):
                         idempotency_key="reg-mut",
                         mutates=True,
                         kind="simulation",
+                        allowed_projections=("policy",),
                     )
                     bus.publish(
                         infrastructure_event(
@@ -528,6 +536,7 @@ class Qa002ProdModeNotHermeticTests(unittest.TestCase):
                 idempotency_key="reg-mut",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(

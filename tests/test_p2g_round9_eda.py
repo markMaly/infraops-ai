@@ -47,6 +47,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -90,6 +91,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 idempotency_key="reg-a",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -117,6 +119,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 idempotency_key="reg-b",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -155,6 +158,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
                 allow_noop=True,  # EDA-031: intentional filter noop must opt in
             )
             bus.publish(
@@ -195,6 +199,7 @@ class Eda029DurableCompletionTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             pub = bus.publish(
                 infrastructure_event(
@@ -242,6 +247,7 @@ class Eda029DurableCompletionTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             pub = bus.publish(
                 infrastructure_event(
@@ -283,7 +289,7 @@ class Sec002VerifierBoundCompensationTests(unittest.TestCase):
             base_backoff_seconds=0.001,
             policy_context=trusted(),
         )
-        self.verifier = HermeticCompensationVerifier(max_age_seconds=60.0)
+        self.verifier = HermeticCompensationVerifier(max_age_seconds=60.0, accept_as_actual_proof=True)
         self.bus.set_compensation_verifier(self.verifier)
 
     def tearDown(self):
@@ -358,7 +364,7 @@ class Sec002VerifierBoundCompensationTests(unittest.TestCase):
             )
         self.assertIn("unrelated", str(ctx.exception))
         # Stale
-        stale_v = HermeticCompensationVerifier(max_age_seconds=0.01)
+        stale_v = HermeticCompensationVerifier(max_age_seconds=0.01, accept_as_actual_proof=True)
         self.bus.set_compensation_verifier(stale_v)
         evidence = stale_v.issue(
             event_id=eid, operator="tester", outcome="compensated", ticket="INC-3"

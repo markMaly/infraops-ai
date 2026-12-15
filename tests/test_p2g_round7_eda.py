@@ -190,6 +190,7 @@ class Eda028TypedEffectOutcomeTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             pub = bus.publish(
                 infrastructure_event(
@@ -242,6 +243,7 @@ class Eda028TypedEffectOutcomeTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -271,7 +273,7 @@ class Sec002TrustedDlqResolveTests(unittest.TestCase):
             base_backoff_seconds=0.001,
             policy_context=trusted(),
         )
-        self.verifier = HermeticCompensationVerifier()
+        self.verifier = HermeticCompensationVerifier(accept_as_actual_proof=True)
         self.bus.set_compensation_verifier(self.verifier)
 
     def tearDown(self):
@@ -397,6 +399,7 @@ class Arch005NoRawSqliteTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(

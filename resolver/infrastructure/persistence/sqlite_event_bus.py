@@ -16,6 +16,7 @@ as exactly-once without stronger evidence.
 """
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 import threading
@@ -45,7 +46,10 @@ from resolver.domain.contracts.delivery_fence import (
     make_execution_context,
 )
 from resolver.domain.contracts.bus_policy import AuthIdentity
-from resolver.domain.contracts.compensation_evidence import CompensationVerifier
+from resolver.domain.contracts.compensation_evidence import (
+    CompensationVerifier,
+    HermeticCompensationVerifier,
+)
 from resolver.domain.contracts.persistence_outcome import (
     UowEvidenceLedger,
     effect_outcome_allows_finalize,
@@ -85,6 +89,61 @@ def is_placeholder_ack(result: Mapping[str, Any] | None) -> bool:
     return result.get("ok") is True and not keys
 
 
+_EVENT_CONTENT_BIND_KEYS = (
+    "event_id",
+    "type",
+    "source",
+    "subject",
+    "sequence",
+    "idempotency_key",
+    "causation_id",
+    "correlation_id",
+    "payload",
+    "authority",
+    "schema_version",
+    "observed_at",
+    "aggregate_id",
+)
+
+
+def _authoritative_event_snapshot(event: Mapping[str, Any]) -> dict[str, Any]:
+    """Frozen delivery event for EDA-030 content binding (no fence private keys)."""
+    out: dict[str, Any] = {}
+    for key, value in dict(event).items():
+        if str(key).startswith("__"):
+            continue
+        out[str(key)] = copy.deepcopy(value)
+    return out
+
+
+def _event_content_bound(
+    candidate: Mapping[str, Any], authoritative: Mapping[str, Any]
+) -> bool:
+    """True when candidate matches authoritative delivery content (EDA-030)."""
+    for key in _EVENT_CONTENT_BIND_KEYS:
+        left = candidate.get(key, _MISSING)
+        right = authoritative.get(key, _MISSING)
+        if left is _MISSING and right is _MISSING:
+            continue
+        if key == "payload":
+            try:
+                left_s = json.dumps(left if left is not _MISSING else None, sort_keys=True, default=str)
+                right_s = json.dumps(
+                    right if right is not _MISSING else None, sort_keys=True, default=str
+                )
+            except (TypeError, ValueError):
+                return False
+            if left_s != right_s:
+                return False
+            continue
+        if left != right:
+            return False
+    return True
+
+
+_MISSING = object()
+
+
 @dataclass
 class _Consumer:
     consumer_id: str
@@ -99,6 +158,8 @@ class _Consumer:
     # EDA-031: mutates/simulation cannot replace mandatory ops with bare noop
     # unless explicitly opted in (and never when require_durable_ack).
     allow_noop: bool = False
+    # EDA-030: permitted projection names for this consumer (empty → none).
+    allowed_projections: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass
@@ -197,7 +258,7 @@ class SqliteEventBus:
         self.allow_test_faults = bool(allow_test_faults)
         # SEC-002: trusted compensation verifier (None → deny compensated resolve).
         self.compensation_verifier: CompensationVerifier | None = None
-        # ARCH-006: consumed request-scoped auth identities (no cross-request reuse).
+        # ARCH-006: process cache of consumed request ids (durable table is source of truth).
         self._consumed_auth_request_ids: set[str] = set()
         self._policy_generation: int = int(getattr(self.policy_context, "policy_generation", 0) or 0)
         self._consumers: dict[str, _Consumer] = {}
@@ -207,6 +268,8 @@ class SqliteEventBus:
         self._shutdown = threading.Event()
         # EDA-009: outbox_id → fencing_token for claims with an in-flight handler.
         self._active_handler_claims: dict[int, int] = {}
+        # ARCH-006 test hook: runs inside DLQ write txn after BEGIN, before persist.
+        self._dlq_resolve_pre_write_hook: Callable[[], None] | None = None
         self._metrics = _Metrics()
         self.ensure_schema()
         if auto_recover_on_start:
@@ -329,6 +392,13 @@ class SqliteEventBus:
                 );
                 CREATE INDEX IF NOT EXISTS idx_bus_dlq_resolutions_event
                     ON bus_dlq_resolutions(event_id, created_at);
+                CREATE TABLE IF NOT EXISTS bus_auth_consumed_requests (
+                    request_id TEXT PRIMARY KEY,
+                    caller TEXT NOT NULL,
+                    policy_generation INTEGER NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    consumed_at REAL NOT NULL
+                );
                 """
             )
             cols = {row[1] for row in db.execute("PRAGMA table_info(bus_outbox)").fetchall()}
@@ -466,6 +536,8 @@ class SqliteEventBus:
         allow_noop: bool = False,
         require_durable_ack: bool = False,
         mutates: bool = False,
+        authoritative_event: Mapping[str, Any] | None = None,
+        allowed_projections: frozenset[str] | None = None,
     ) -> dict[str, Any]:
         """EDA-010: ownership + business + receipt/checkpoint in one SQLite txn."""
         if self._split_db:
@@ -478,6 +550,12 @@ class SqliteEventBus:
         uow_allow_noop = bool(allow_noop)
         uow_require_durable_ack = bool(require_durable_ack)
         uow_mutates = bool(mutates)
+        auth_event = dict(authoritative_event or {})
+        allowed_proj = (
+            frozenset(allowed_projections)
+            if allowed_projections is not None
+            else frozenset()
+        )
 
         class _Port:
             """ARCH-005: authorized write port only — no raw SQLite / no test faults."""
@@ -504,10 +582,14 @@ class SqliteEventBus:
                 *,
                 effect_overlay: Mapping[str, Any] | None = None,
             ) -> Mapping[str, Any]:
-                # EDA-030: bind projection write to this UoW's event + consumer.
+                # EDA-030: bind projection write to this UoW's event + consumer + content.
                 proj = str(name or "").strip()
                 if not proj:
                     raise LeaseCancelledError("effect_outcome_rejected:projection_unbound")
+                if proj not in allowed_proj:
+                    raise LeaseCancelledError(
+                        "effect_outcome_rejected:projection_not_permitted"
+                    )
                 bound_event_id = str(port_self._ctx.event_id)
                 bound_consumer = str(port_self._ctx.consumer_id)
                 incoming_id = str(event.get("event_id") or "")
@@ -515,8 +597,16 @@ class SqliteEventBus:
                     raise LeaseCancelledError(
                         "effect_outcome_rejected:event_projection_binding_mismatch"
                     )
+                if not auth_event or not _event_content_bound(event, auth_event):
+                    raise LeaseCancelledError(
+                        "effect_outcome_rejected:event_content_binding_mismatch"
+                    )
+                # Persist authoritative delivery content only (reject mutated body).
                 raw = port_self._store.apply_projection_event_on_connection(
-                    port_self._db, proj, event, effect_overlay=effect_overlay
+                    port_self._db,
+                    proj,
+                    auth_event,
+                    effect_overlay=effect_overlay,
                 )
                 raw_event_id = str(raw.get("event_id") or "")
                 if raw_event_id != bound_event_id:
@@ -797,12 +887,19 @@ class SqliteEventBus:
         require_durable_ack: bool = False,
         kind: str | None = None,
         allow_noop: bool = False,
+        allowed_projections: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         cid = str(consumer_id)
         grp = str(group or "default")
         key = str(idempotency_key or f"consumer:{cid}:{grp}")
         types = frozenset(str(t) for t in event_types) if event_types else None
         consumer_kind = resolve_consumer_kind(mutates=bool(mutates), kind=kind)
+        # EDA-030: empty allowlist denies all projection writes (opt-in per consumer).
+        allowed = (
+            frozenset(str(p) for p in allowed_projections)
+            if allowed_projections is not None
+            else frozenset()
+        )
         with self._lock:
             if key in self._reg_keys and cid in self._consumers:
                 return {
@@ -822,6 +919,7 @@ class SqliteEventBus:
                 require_durable_ack=bool(require_durable_ack),
                 kind=consumer_kind,
                 allow_noop=bool(allow_noop),
+                allowed_projections=allowed,
             )
             self._reg_keys.add(key)
         now = time.time()
@@ -1833,6 +1931,8 @@ class SqliteEventBus:
                     pc, "physical_writes_authorized", False
                 ),
             }
+        authoritative_event = _authoritative_event_snapshot(event)
+
         def _uow(effect: Callable[[Any], Any]) -> Any:
             return self._run_fenced_uow(
                 delivery_holder[0],
@@ -1841,6 +1941,8 @@ class SqliteEventBus:
                 allow_noop=bool(consumer.allow_noop),
                 require_durable_ack=bool(consumer.require_durable_ack),
                 mutates=bool(consumer.mutates),
+                authoritative_event=authoritative_event,
+                allowed_projections=consumer.allowed_projections,
             )
 
         delivery_holder: list[ExecutionContext] = []
@@ -2491,13 +2593,79 @@ class SqliteEventBus:
         with self._lock:
             if ident.request_id in self._consumed_auth_request_ids:
                 raise ValueError("dlq_resolve_auth_identity_reused")
+        # Durable reuse check (cross-worker / process restart).
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT 1 FROM bus_auth_consumed_requests WHERE request_id=?",
+                (str(ident.request_id),),
+            ).fetchone()
+            if row is not None:
+                raise ValueError("dlq_resolve_auth_identity_reused")
         return ident
 
-    def _mark_auth_identity_consumed(self, ident: AuthIdentity) -> None:
-        with self._lock:
-            if ident.request_id in self._consumed_auth_request_ids:
-                raise ValueError("dlq_resolve_auth_identity_reused")
-            self._consumed_auth_request_ids.add(str(ident.request_id))
+    def _assert_dlq_policy_still_allows(
+        self,
+        *,
+        who: str,
+        src: str,
+        expected_generation: int,
+        pending_identity: AuthIdentity,
+    ) -> None:
+        """ARCH-006: re-validate E-Stop / revoke / policy-gen inside write txn."""
+        policy = self.policy_context
+        if not isinstance(policy, BusPolicyContext):
+            raise ValueError("dlq_resolve_policy_unavailable")
+        unknown = policy.unknown_safety_fields()
+        if unknown:
+            raise ValueError(f"dlq_resolve_fail_closed:{','.join(unknown)}")
+        if policy.emergency_stop or policy.unified_stop_active:
+            raise ValueError("dlq_resolve_denied_stop_active")
+        if policy.action_authorized is not True or policy.fencing_ok is not True:
+            raise ValueError("dlq_resolve_denied_policy")
+        if src != str(policy.source or ""):
+            raise ValueError("dlq_resolve_fabricated_auth_source")
+        if int(self._policy_generation) != int(expected_generation):
+            raise ValueError("dlq_resolve_policy_changed")
+        if int(policy.policy_generation or 0) != int(expected_generation):
+            raise ValueError("dlq_resolve_policy_changed")
+        if int(pending_identity.policy_generation) != int(expected_generation):
+            raise ValueError("dlq_resolve_stale_auth_identity")
+        detail = dict(policy.detail or {})
+        allowed_ops = detail.get("authorized_operators")
+        if not isinstance(allowed_ops, (list, tuple, set, frozenset)):
+            raise ValueError("dlq_resolve_requires_authorized_operators")
+        if who not in {str(x) for x in allowed_ops}:
+            raise ValueError("dlq_resolve_fabricated_authorized_by")
+        revoked_raw = detail.get("revoked_operators") or ()
+        revoked_set = (
+            {str(x) for x in revoked_raw}
+            if isinstance(revoked_raw, (list, tuple, set, frozenset))
+            else set()
+        )
+        if who in revoked_set:
+            raise ValueError("dlq_resolve_operator_revoked")
+
+    def _consume_auth_identity_on_conn(
+        self, db: sqlite3.Connection, ident: AuthIdentity
+    ) -> None:
+        """ARCH-006: durable single-use request_id inside the write txn."""
+        try:
+            db.execute(
+                """
+                INSERT INTO bus_auth_consumed_requests(
+                    request_id, caller, policy_generation, worker_id, consumed_at
+                ) VALUES(?,?,?,?,?)
+                """,
+                (
+                    str(ident.request_id),
+                    str(ident.caller),
+                    int(ident.policy_generation),
+                    self.worker_id,
+                    time.time(),
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("dlq_resolve_auth_identity_reused") from exc
 
     def resolve_dlq(
         self,
@@ -2515,7 +2683,9 @@ class SqliteEventBus:
 
         Requires ``event_id``, typed resolution, reason, and request-scoped
         ``AuthIdentity`` bound to the authenticated caller + operator allowlist.
-        Compensated requires verifier-attested evidence bound to event+op+outcome.
+        Compensated requires production-grade verifier attestation (hermetic mint
+        alone is not actual-compensation proof). Auth is revalidated and request_id
+        consumed durably inside the write transaction.
         """
         # Reject legacy silent / incomplete resolve (EDA-023).
         if resolution is not None and resolution_type is None:
@@ -2559,13 +2729,19 @@ class SqliteEventBus:
             revoked_set = set()
         if who in revoked_set:
             raise ValueError("dlq_resolve_operator_revoked")
-        # ARCH-006: validate identity (consume only after checks + evidence succeed).
+        # ARCH-006: validate identity; durable consume happens inside write txn.
         pending_identity = self._validate_auth_identity(policy, authorized_by=who)
+        expected_generation = int(self._policy_generation)
         evidence_json: str | None = None
         if rtype == "compensated":
             verifier = self.compensation_verifier
             if verifier is None:
                 raise ValueError("compensation_verifier_unavailable")
+            # SEC-002: hermetic issue() is not actual compensation proof.
+            if isinstance(verifier, HermeticCompensationVerifier) and not bool(
+                getattr(verifier, "accept_as_actual_proof", False)
+            ):
+                raise ValueError("compensation_hermetic_not_actual_proof")
             attested = verifier.verify(
                 compensation_evidence,
                 event_id=str(event_id),
@@ -2578,12 +2754,26 @@ class SqliteEventBus:
             assert_outbox_transition("dlq", dest)
         except InvalidBusTransition as exc:
             raise ValueError(f"invalid_dlq_resolution_status:{dest}") from exc
-        # Consume after validation — successful auth attempt cannot be replayed.
-        self._mark_auth_identity_consumed(pending_identity)
         lim = max(1, min(int(limit), 1000))
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                # ARCH-006: re-check revoke / E-Stop / policy-gen under write lock.
+                self._assert_dlq_policy_still_allows(
+                    who=who,
+                    src=src,
+                    expected_generation=expected_generation,
+                    pending_identity=pending_identity,
+                )
+                if self.allow_test_faults and callable(self._dlq_resolve_pre_write_hook):
+                    self._dlq_resolve_pre_write_hook()
+                    self._assert_dlq_policy_still_allows(
+                        who=who,
+                        src=src,
+                        expected_generation=expected_generation,
+                        pending_identity=pending_identity,
+                    )
+                self._consume_auth_identity_on_conn(db, pending_identity)
                 now = time.time()
                 rows = db.execute(
                     """
@@ -2640,6 +2830,8 @@ class SqliteEventBus:
             except Exception:
                 db.execute("ROLLBACK")
                 raise
+        with self._lock:
+            self._consumed_auth_request_ids.add(str(pending_identity.request_id))
         self._trace(
             "dlq_resolved",
             resolved=n,

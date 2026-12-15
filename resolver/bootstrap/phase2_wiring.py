@@ -69,10 +69,13 @@ def register_standard_consumers(
         # Simulation / authorized_execution kinds require explicit registration + trusted context.
         if cid.startswith("policy."):
             handler = make_policy_observe_consumer(apply)
+            allowed = ("policy",)
         elif cid.startswith("execution."):
             handler = make_execution_projection_consumer(apply)
+            allowed = ("execution",)
         else:
             handler = make_infrastructure_projection_consumer(apply)
+            allowed = ("infrastructure", "incident")
         result = bus.register_consumer(
             consumer_id=cid,
             handler=handler,
@@ -82,6 +85,7 @@ def register_standard_consumers(
             event_types=None,
             require_durable_ack=True,
             kind="observational",
+            allowed_projections=allowed,
         )
         registered.append(result)
     meta = bus.reload_consumer_registrations()

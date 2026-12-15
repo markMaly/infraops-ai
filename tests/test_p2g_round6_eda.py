@@ -69,6 +69,7 @@ class Eda010FencedUnitOfWorkTests(unittest.TestCase):
             idempotency_key="reg-pol",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         pub = self.bus.publish(
             infrastructure_event(
@@ -129,6 +130,7 @@ class Eda021OwnershipParityTests(unittest.TestCase):
             idempotency_key="reg-pol",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         pub = self.bus.publish(
             infrastructure_event(
@@ -206,6 +208,7 @@ class Eda021OwnershipParityTests(unittest.TestCase):
             idempotency_key="reg-pol",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.store.append(
             infrastructure_event(
@@ -278,6 +281,7 @@ class Eda022RenewExceptionCancelTests(unittest.TestCase):
             idempotency_key="reg-pol",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.publish(
             infrastructure_event(

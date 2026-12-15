@@ -58,16 +58,24 @@ class CompensationVerifier(Protocol):
 
 
 class HermeticCompensationVerifier:
-    """In-process verifier for hermetic tests / single-node bootstrap."""
+    """In-process verifier for hermetic tests / single-node bootstrap.
+
+    SEC-002: ``issue()`` alone is not proof of actual compensation. Production
+    / default installs reject hermetic unless ``accept_as_actual_proof=True``
+    (test-only opt-in). Prefer fail-closed over speculative production verifiers.
+    """
 
     def __init__(
         self,
         *,
         verifier_id: str = "hermetic",
         max_age_seconds: float = 300.0,
+        accept_as_actual_proof: bool = False,
     ) -> None:
         self.verifier_id = str(verifier_id)
         self.max_age_seconds = float(max_age_seconds)
+        # Default False: mint ≠ actual compensation attestation (SEC-002).
+        self.accept_as_actual_proof = bool(accept_as_actual_proof)
         self._tokens: dict[str, CompensationAttestation] = {}
 
     def issue(

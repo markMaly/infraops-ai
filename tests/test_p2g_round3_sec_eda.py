@@ -62,6 +62,7 @@ class Sec001PolicyGateTests(unittest.TestCase):
             idempotency_key="reg-sim",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.publish(
             infrastructure_event(
@@ -107,6 +108,7 @@ class Sec001PolicyGateTests(unittest.TestCase):
             idempotency_key="reg-sim2",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.publish(
             infrastructure_event(
@@ -127,6 +129,7 @@ class Sec001PolicyGateTests(unittest.TestCase):
             idempotency_key="reg-sim3",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.publish(
             infrastructure_event(
@@ -169,6 +172,7 @@ class Sec001PolicyGateTests(unittest.TestCase):
             idempotency_key="reg-sim4",
             mutates=True,
             kind="simulation",
+            allowed_projections=("policy",),
         )
         self.bus.publish(
             infrastructure_event(

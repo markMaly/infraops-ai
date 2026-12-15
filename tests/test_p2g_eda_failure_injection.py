@@ -108,6 +108,7 @@ class FailureInjectionLeaseExpiryTests(unittest.TestCase):
                 idempotency_key="reg-h",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -360,6 +361,7 @@ class FailureInjectionPolicyEstopTests(unittest.TestCase):
                 idempotency_key="reg-mut",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             estop.publish(
                 infrastructure_event(

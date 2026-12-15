@@ -101,6 +101,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
                 idempotency_key="reg-c",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             pub = bus.publish(
                 infrastructure_event(
@@ -290,6 +291,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -339,6 +341,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -375,6 +378,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 idempotency_key="reg-fail",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -407,6 +411,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 idempotency_key="reg-noop",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
                 allow_noop=True,  # EDA-031: intentional filter noop must opt in
             )
             bus2.publish(
@@ -436,7 +441,7 @@ class Sec002CallerBoundDlqTests(unittest.TestCase):
             base_backoff_seconds=0.001,
             policy_context=trusted(),
         )
-        self.verifier = HermeticCompensationVerifier()
+        self.verifier = HermeticCompensationVerifier(accept_as_actual_proof=True)
         self.bus.set_compensation_verifier(self.verifier)
 
     def tearDown(self):
@@ -582,6 +587,7 @@ class Arch005FaultInjectionOutsideProdPortTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allowed_projections=("policy",),
             )
             bus.publish(
                 infrastructure_event(
@@ -666,6 +672,7 @@ class Qa001FailFirstCoverageTests(unittest.TestCase):
                     idempotency_key=f"reg-{cid}",
                     mutates=True,
                     kind="simulation",
+                    allowed_projections=("policy",),
                 )
             bus.publish(
                 infrastructure_event(
