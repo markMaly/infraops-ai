@@ -214,7 +214,14 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
             management_verified=True,
         )
         self.assertTrue(switch["blocked"])
-        self.assertIn("JI-13", switch.get("features_extended") or [])
+        # P2-A: no verification probes → JI-13 not claimed as ran.
+        self.assertNotIn("JI-13", switch.get("features_extended") or [])
+        ji13 = next(
+            (r for r in (switch.get("feature_runs") or []) if r.get("id") == "JI-13"),
+            None,
+        )
+        self.assertIsNotNone(ji13)
+        self.assertIs(ji13["ran"], False)
 
     def test_05_http200_and_emergency_stop_fail_closed_on_flatten(self):
         http = self.ns["cascade_protection_precheck"](
@@ -267,18 +274,37 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
     def test_07_context_and_briefing_panels_on_flatten(self):
         ctx = self.ns["unified_infrastructure_context"](now=time.time())
         self.assertEqual(ctx["feature"], "JI-01")
+        # P2-A: no database → panels unavailable; IDs must not appear as ran.
         for feature in ("JI-02", "JI-03", "JI-07", "JI-08"):
-            self.assertIn(feature, ctx["features_extended"])
+            self.assertNotIn(feature, ctx.get("features_extended") or [])
+        runs = {r["id"]: r for r in (ctx.get("feature_runs") or [])}
+        for feature in ("JI-02", "JI-03", "JI-07", "JI-08"):
+            self.assertIn(feature, runs)
+            self.assertIs(runs[feature]["ran"], False)
+            self.assertIs(runs[feature]["unavailable"], True)
         self.assertIs(ctx["intelligence"]["parallel_authorities"], False)
         self.assertIs(ctx["grafana_unavailable_means_healthy"], False)
 
         brief = self.ns["homepage_daily_brief"](incidents=[], now=time.time())
+        brief_runs = {r["id"]: r for r in (brief.get("feature_runs") or [])}
         for feature in ("JI-04", "JI-05", "JI-06", "JI-09", "JI-10"):
-            self.assertIn(feature, brief["features_extended"])
+            self.assertIn(feature, brief_runs)
+        # Without packs/capacity/twin DB, only JI-06 (wan brief) is expected to have ran.
+        self.assertIn("JI-06", brief.get("features_extended") or [])
+        self.assertNotIn("JI-04", brief.get("features_extended") or [])
         self.assertEqual(brief["ji_contract"], "ux19_ji_shared_v1")
 
         packs = self.ns["build_incident_evidence_packs"]([], now=time.time())
         self.assertEqual(packs["contract"], "ux19_ji_shared_v1")
+
+    def test_07b_verification_run_stamps_ji13_on_flatten(self):
+        cascade = self.ns["cascade_protection_precheck"](
+            plan_id="p1",
+            expected_probes=["x"],
+            observed_probes={"x": "ok"},
+        )
+        self.assertIn("JI-13", cascade.get("features_extended") or [])
+        self.assertNotIn("JI-11", cascade.get("features_extended") or [])
 
 
 if __name__ == "__main__":

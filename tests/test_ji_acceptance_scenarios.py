@@ -142,7 +142,15 @@ class JiAcceptanceScenarios(unittest.TestCase):
             management_verified=True,
         )
         self.assertTrue(switch["blocked"])
-        self.assertIn("JI-13", switch.get("features_extended") or ["JI-13"])
+        # P2-A: JI-13 only in features_extended when verification actually ran.
+        self.assertNotIn("JI-13", switch.get("features_extended") or [])
+        ji13 = next(
+            (r for r in (switch.get("feature_runs") or []) if r.get("id") == "JI-13"),
+            None,
+        )
+        self.assertIsNotNone(ji13)
+        self.assertIs(ji13["ran"], False)
+        self.assertIs(ji13["unavailable"], True)
 
     def test_recurrence_after_recovery_uses_shared_packs(self):
         now = time.time()
@@ -250,27 +258,41 @@ class JiAcceptanceScenarios(unittest.TestCase):
         self.assertIs(out["parallel_db"], False)
 
     def test_façade_extensions_cover_ji_02_through_13(self):
+        """P2-A: demote label DoD — feature_runs honesty, not unconditional features_extended."""
         now = time.time()
         db = _sites_db(now)
         ctx = unified_infrastructure_context(database=db, now=now)
+        runs = {r["id"]: r for r in (ctx.get("feature_runs") or [])}
         for feature in ("JI-02", "JI-03", "JI-07", "JI-08"):
-            self.assertIn(feature, ctx["features_extended"])
+            self.assertIn(feature, runs)
+        # JI-03 static policy is not a run.
+        self.assertIs(runs["JI-03"]["ran"], False)
+        self.assertNotIn("JI-03", ctx.get("features_extended") or [])
         brief = homepage_daily_brief(
             incidents=[_incident(now, alertname="BriefExt")],
             database=db,
             now=now,
         )
+        brief_runs = {r["id"]: r for r in (brief.get("feature_runs") or [])}
         for feature in ("JI-04", "JI-05", "JI-06", "JI-09", "JI-10"):
-            self.assertIn(feature, brief["features_extended"])
+            self.assertIn(feature, brief_runs)
+        # JI-06 wan_policy_brief always attached on briefing path → may be ran.
+        self.assertIn("JI-06", brief.get("features_extended") or [])
         hybrid = hybrid_ai_optimization(cloud_configured=False, local_configured=False)
-        self.assertIn("JI-03", hybrid["features_extended"])
+        self.assertNotIn("JI-03", hybrid.get("features_extended") or [])
+        hybrid_runs = {r["id"]: r for r in (hybrid.get("feature_runs") or [])}
+        self.assertIs(hybrid_runs["JI-03"]["ran"], False)
         cascade = cascade_protection_precheck(
             plan_id="p1",
             expected_probes=["x"],
             observed_probes={"x": "ok"},
         )
-        for feature in ("JI-11", "JI-13"):
-            self.assertIn(feature, cascade["features_extended"])
+        # Verification ran → JI-13; diagnostic not supplied → JI-11 absent from extended.
+        self.assertIn("JI-13", cascade.get("features_extended") or [])
+        self.assertNotIn("JI-11", cascade.get("features_extended") or [])
+        cascade_runs = {r["id"]: r for r in (cascade.get("feature_runs") or [])}
+        self.assertIs(cascade_runs["JI-11"]["ran"], False)
+        self.assertIs(cascade_runs["JI-13"]["ran"], True)
 
 
 if __name__ == "__main__":

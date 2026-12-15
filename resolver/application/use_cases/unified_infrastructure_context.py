@@ -28,6 +28,53 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
+def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
+    row = _call(
+        "resolver.domain.contracts.capability",
+        "feature_run_record",
+        feature_id,
+        ran=ran,
+        unavailable=not ran,
+        authority="none",
+        evidence_class="observed" if ran else "unavailable",
+        detail=detail,
+    )
+    if isinstance(row, dict):
+        return row
+    return {
+        "id": feature_id,
+        "ran": bool(ran),
+        "unavailable": not bool(ran),
+        "authority": "none",
+        "evidence_class": "observed" if ran else "unavailable",
+        **({"detail": detail} if detail else {}),
+    }
+
+
+def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
+    stamped = _call(
+        "resolver.domain.contracts.capability",
+        "apply_capability_stamp",
+        payload,
+        runs,
+    )
+    if isinstance(stamped, dict):
+        return stamped
+    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
+    payload["feature_runs"] = runs
+    return payload
+
+
+def _panel_ran(panel: Any) -> bool:
+    result = _call("resolver.domain.contracts.capability", "panel_ran", panel)
+    if isinstance(result, bool):
+        return result
+    if not isinstance(panel, dict):
+        return False
+    status = str(panel.get("status") or "").strip().lower()
+    return status not in {"unavailable", "missing", "not_run", "skipped"} and panel.get("unavailable") is not True
+
+
 def _freshness(observed_at: float | None, *, now: float) -> dict[str, Any]:
     if type(observed_at) not in (int, float):
         return {"freshness": "unknown", "freshness_seconds": None, "stale": None}
@@ -276,10 +323,34 @@ def unified_infrastructure_context(
     # JI-02/03/07/08 — extend this façade; never fork parallel memory/drift/anomaly stores.
     intelligence = _attach_intelligence_panels(database=database, now=now, claims=claims)
 
-    return {
+    # P2-A honesty: features_extended lists only panels that actually ran.
+    runs = [
+        _feature_run(
+            "JI-02",
+            ran=_panel_ran(intelligence.get("memory")),
+            detail="operational_memory_advanced_snapshot",
+        ),
+        _feature_run(
+            "JI-03",
+            ran=False,
+            detail="continuous_learning.feedback_* not invoked on this path",
+        ),
+        _feature_run(
+            "JI-07",
+            ran=_panel_ran(intelligence.get("config_drift"))
+            and str((intelligence.get("config_drift") or {}).get("status") or "") != "unavailable",
+            detail="config_drift_history",
+        ),
+        _feature_run(
+            "JI-08",
+            ran=_panel_ran(intelligence.get("anomalies")),
+            detail="hidden_problem_snapshot",
+        ),
+    ]
+
+    payload = {
         "ok": True,
         "feature": "JI-01",
-        "features_extended": ["JI-02", "JI-03", "JI-07", "JI-08"],
         "sites": site_rows,
         "required_sites": list(required),
         "missing_sites": missing_sites,
@@ -302,6 +373,7 @@ def unified_infrastructure_context(
         "ji_contract": JI_CONTRACT,
         "observed_at": now,
     }
+    return _apply_stamp(payload, runs)
 
 
 def _attach_intelligence_panels(
@@ -396,19 +468,26 @@ def _attach_intelligence_panels(
             "authority": "none",
         }
 
+    # JI-03 honesty: static policy flags ≠ a learning loop run.
     learning = {
         "feature": "JI-03",
+        "status": "unavailable",
+        "ran": False,
+        "unavailable": True,
         "automatic_retraining": False,
         "expands_permissions": False,
         "authorizes_physical_execution": False,
         "secrets_in_memory": False,
-        "note": "Learning records outcomes only; never expands enrollment/fencing/stop gates.",
+        "note": (
+            "Learning policy flags only; continuous_learning.feedback_* is not invoked "
+            "on this path. Never expands enrollment/fencing/stop gates."
+        ),
         "authority": "none",
     }
     claims.append(
         {
-            "kind": "confirmed",
-            "text": "Learning policy: never expands permissions; no secrets in AI memory.",
+            "kind": "hypothesis",
+            "text": "Learning policy advertised; outcome recording not run on this façade.",
             "source": "continuous_learning",
         }
     )
