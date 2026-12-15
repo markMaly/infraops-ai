@@ -739,7 +739,16 @@ def _intelligent_infrastructure_modules() -> str:
         # capacity_prediction (snapshot/collect) must precede capacity_predictions use-case
         # so package-free generated agents can serve real telemetry without importlib.
         "domain/contracts/jarvis_api",
+        # JARVIS 3.0 P2-A: capability honesty stamps (features_extended ran-only).
+        "domain/contracts/capability",
+        # JARVIS 3.0 P2-C: infrastructure event projections.
+        "domain/contracts/events",
+        # JARVIS 3.0 P2-B: advisory policy façade (Mode/Stop/freeze).
+        "domain/policies/freeze",
+        "domain/policies/advisory",
+        "operating_modes",
         "application/use_cases/jarvis_ai_bridge",
+        "application/use_cases/infrastructure_events",
         "capacity_prediction",
         "application/use_cases/capacity_predictions",
         "application/use_cases/digital_twin_brief",

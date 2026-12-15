@@ -25,6 +25,43 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
+def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
+    row = _call(
+        "resolver.domain.contracts.capability",
+        "feature_run_record",
+        feature_id,
+        ran=ran,
+        unavailable=not ran,
+        authority="none",
+        evidence_class="observed" if ran else "unavailable",
+        detail=detail,
+    )
+    if isinstance(row, dict):
+        return row
+    return {
+        "id": feature_id,
+        "ran": bool(ran),
+        "unavailable": not bool(ran),
+        "authority": "none",
+        "evidence_class": "observed" if ran else "unavailable",
+        **({"detail": detail} if detail else {}),
+    }
+
+
+def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
+    stamped = _call(
+        "resolver.domain.contracts.capability",
+        "apply_capability_stamp",
+        payload,
+        runs,
+    )
+    if isinstance(stamped, dict):
+        return stamped
+    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
+    payload["feature_runs"] = runs
+    return payload
+
+
 def cascade_protection_precheck(
     *,
     target: str | None = None,
@@ -56,7 +93,42 @@ def cascade_protection_precheck(
     claims: list[dict[str, Any]] = []
     impact = None
 
-    if emergency_stop or unified_stop_active:
+    # P2-B: domain advisory policy (Mode/Stop/freeze) — never bypasses execution_admission.
+    policy_raw = _call(
+        "resolver.domain.policies.advisory",
+        "evaluate_advisory",
+        {
+            "emergency_stop": bool(emergency_stop),
+            "unified_stop_active": bool(unified_stop_active),
+            "recommend_recovery": True,
+            "physical_writes_requested": False,
+            "operating_mode": None,
+        },
+    )
+    if hasattr(policy_raw, "as_dict") and callable(policy_raw.as_dict):
+        policy = policy_raw.as_dict()
+    elif isinstance(policy_raw, dict):
+        policy = policy_raw
+    else:
+        policy = None
+    if isinstance(policy, dict) and policy.get("allow_recommendation") is False:
+        reason = str(policy.get("halt_reason") or "policy_halt")
+        blocks.append(
+            {
+                "code": reason if reason != "ok" else "policy_halt",
+                "detail": policy.get("detail")
+                or "Advisory policy refused recovery recommendation.",
+            }
+        )
+        claims.append(
+            {
+                "kind": "confirmed",
+                "text": policy.get("detail")
+                or "Domain advisory policy halted cascade recovery recommendation.",
+                "source": "domain_policies_advisory",
+            }
+        )
+    elif emergency_stop or unified_stop_active:
         blocks.append(
             {
                 "code": "emergency_stop",
@@ -324,10 +396,11 @@ def cascade_protection_precheck(
                 }
 
     allowed = not blocks
-    return {
+    ji11_ran = isinstance(diagnostic, dict)
+    ji13_ran = isinstance(verification, dict)
+    payload = {
         "ok": True,
         "feature": "JI-15",
-        "features_extended": ["JI-11", "JI-13"],
         "allowed": allowed,
         "blocked": not allowed,
         "blocks": blocks,
@@ -335,6 +408,7 @@ def cascade_protection_precheck(
         "impact": impact,
         "verification": verification,
         "diagnostic": diagnostic,
+        "policy": policy if isinstance(policy, dict) else None,
         "recovery_recommendation": (
             "proceed_with_independent_verification" if allowed else "halt_cascade_sensitive_actions"
         ),
@@ -349,3 +423,18 @@ def cascade_protection_precheck(
         "ji_contract": "ux19_ji_shared_v1",
         "observed_at": now,
     }
+    return _apply_stamp(
+        payload,
+        [
+            _feature_run(
+                "JI-11",
+                ran=ji11_ran,
+                detail="diagnostic_workflow_selection" if ji11_ran else "diagnostic enrollment+incident not supplied",
+            ),
+            _feature_run(
+                "JI-13",
+                ran=ji13_ran,
+                detail="verify_recovery_outcome" if ji13_ran else "verification probes not supplied",
+            ),
+        ],
+    )

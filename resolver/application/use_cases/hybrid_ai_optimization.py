@@ -24,6 +24,43 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
+def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
+    row = _call(
+        "resolver.domain.contracts.capability",
+        "feature_run_record",
+        feature_id,
+        ran=ran,
+        unavailable=not ran,
+        authority="none",
+        evidence_class="observed" if ran else "unavailable",
+        detail=detail,
+    )
+    if isinstance(row, dict):
+        return row
+    return {
+        "id": feature_id,
+        "ran": bool(ran),
+        "unavailable": not bool(ran),
+        "authority": "none",
+        "evidence_class": "observed" if ran else "unavailable",
+        **({"detail": detail} if detail else {}),
+    }
+
+
+def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
+    stamped = _call(
+        "resolver.domain.contracts.capability",
+        "apply_capability_stamp",
+        payload,
+        runs,
+    )
+    if isinstance(stamped, dict):
+        return stamped
+    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
+    payload["feature_runs"] = runs
+    return payload
+
+
 def _provider_down(health: dict[str, Any] | None, backend: str) -> bool:
     """True only on explicit down/unavailable — unknown is not fabricated healthy or down."""
     if not isinstance(health, dict):
@@ -62,7 +99,26 @@ def hybrid_ai_optimization(
     now = time.time() if now is None else float(now)
     claims: list[dict[str, Any]] = []
 
-    if emergency_stop:
+    # P2-B: domain advisory policy — Stop / freeze halt; never grants physical writes.
+    policy_raw = _call(
+        "resolver.domain.policies.advisory",
+        "evaluate_advisory",
+        {
+            "emergency_stop": bool(emergency_stop),
+            "operating_mode": mode,
+            "recommend_recovery": False,
+            "physical_writes_requested": False,
+        },
+    )
+    if hasattr(policy_raw, "as_dict") and callable(policy_raw.as_dict):
+        policy = policy_raw.as_dict()
+    elif isinstance(policy_raw, dict):
+        policy = policy_raw
+    else:
+        policy = None
+    if emergency_stop or (
+        isinstance(policy, dict) and policy.get("halt_reason") == "emergency_stop"
+    ):
         return {
             "ok": False,
             "feature": "JI-12",
@@ -75,6 +131,7 @@ def hybrid_ai_optimization(
             "physical_writes": False,
             "budget_authority": "hybrid_ai_token_usage",
             "dual_budget_fork": False,
+            "policy": policy if isinstance(policy, dict) else None,
             "observed_at": now,
         }
 
@@ -187,26 +244,29 @@ def hybrid_ai_optimization(
             "authority": "none",
         }
 
-    # JI-03 learning policy rides the hybrid façade — never expands permissions.
+    # JI-03 honesty: static policy flags on JI-12 ≠ learning loop execution.
     learning_policy = {
         "feature": "JI-03",
+        "status": "unavailable",
+        "ran": False,
+        "unavailable": True,
         "automatic_retraining": False,
         "expands_permissions": False,
         "secrets_in_memory": False,
+        "note": "Policy flags only; continuous_learning.feedback_* not invoked here.",
         "authority": "none",
     }
     claims.append(
         {
-            "kind": "confirmed",
-            "text": "Learning never expands permissions; hybrid optimization cannot grant writes.",
+            "kind": "hypothesis",
+            "text": "Learning never expands permissions; outcome recording not run on JI-12.",
             "source": "continuous_learning",
         }
     )
 
-    return {
+    payload = {
         "ok": True,
         "feature": "JI-12",
-        "features_extended": ["JI-03"],
         "engine_available": True,
         "snapshot": {
             "selection": selection,
@@ -235,3 +295,13 @@ def hybrid_ai_optimization(
         "parallel_authorities": False,
         "observed_at": now,
     }
+    return _apply_stamp(
+        payload,
+        [
+            _feature_run(
+                "JI-03",
+                ran=False,
+                detail="continuous_learning.feedback_* not invoked on JI-12",
+            )
+        ],
+    )
