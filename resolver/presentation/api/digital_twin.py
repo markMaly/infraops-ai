@@ -65,6 +65,10 @@ def digital_twin_http_dispatch(
         "/digital-twin/history": "/api/digital-twin/history",
         "/digital-twin/topology": "/api/digital-twin/topology",
         "/digital-twin/drift": "/api/digital-twin/drift",
+        "/digital-twin/scenarios": "/api/digital-twin/scenarios",
+        "/digital-twin/fidelity": "/api/digital-twin/fidelity",
+        "/digital-twin/defects": "/api/digital-twin/defects",
+        "/digital-twin/policy-gate": "/api/digital-twin/policy-gate",
     }
     route = aliases.get(route, route)
 
@@ -139,6 +143,24 @@ def digital_twin_http_dispatch(
             graph = platform.api_graph()
             drifted = [n for n in (graph.get("nodes") or []) if n.get("drift_detected")]
             return _ok({"drifted": drifted, "count": len(drifted)})
+
+        if route == "/api/digital-twin/scenarios":
+            kind = ((body or {}).get("kind") if body else None) or qs.get("kind")
+            return _ok(platform.run_scenarios(kind=str(kind) if kind else None))
+
+        if route == "/api/digital-twin/fidelity":
+            return _ok(platform.fidelity())
+
+        if route == "/api/digital-twin/defects":
+            return _ok(platform.defects())
+
+        if route == "/api/digital-twin/policy-gate":
+            requested = True
+            if body and "physical_writes_requested" in body:
+                requested = bool(body.get("physical_writes_requested"))
+            elif "physical_writes_requested" in qs:
+                requested = qs.get("physical_writes_requested", "1") not in ("0", "false", "False")
+            return _ok(platform.policy_gate_probe(physical_writes_requested=requested))
 
         return _fail_closed("not_found", 404)
     except ValueError as exc:

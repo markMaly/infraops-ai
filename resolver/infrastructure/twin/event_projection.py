@@ -27,7 +27,11 @@ class EventStoreTwinSource:
         batch = max(1, min(int(batch_size), 1000))
         cursor = int(sequence)
         while True:
-            page = list(self._store.iter_since(cursor, batch_size=batch))
+            # SqliteEventStore.iter_since is keyword-only for sequence.
+            try:
+                page = list(self._store.iter_since(sequence=cursor, batch_size=batch))
+            except TypeError:
+                page = list(self._store.iter_since(cursor, batch_size=batch))
             if not page:
                 break
             for event in page:

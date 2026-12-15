@@ -21,10 +21,13 @@ from resolver.domain.contracts.twin import (
     new_twin_link,
 )
 from resolver.domain.twin.blast_radius import compute_blast_radius, incident_impact, serialize_blast
+from resolver.domain.twin.defect_registry import defect_snapshot
+from resolver.domain.twin.fidelity import confidence_histogram, divergence_score
 from resolver.domain.twin.graph import TwinDependencyGraph, build_live_dependency_graph, dependency_edges_from_graph
 from resolver.domain.twin.rca import dependency_aware_rca
 from resolver.domain.twin.reconciliation import physical_link_from_neighbor, reconcile_observations
 from resolver.domain.twin.registry import UnifiedAssetRegistry
+from resolver.domain.twin.scenarios import run_all_scenarios, run_scenario
 
 
 def _run(feature_id: str, ran: bool, *, detail: str = "") -> FeatureRunRecord:
@@ -368,6 +371,97 @@ class DigitalTwinPlatform:
             return 0.0
         observed = sum(1 for a in assets if a.confidence == "observed")
         return round(observed / len(assets), 4)
+
+    def fidelity(
+        self, telemetry: Mapping[str, Mapping[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        """Divergence vs optional telemetry. Never invents enrollment green."""
+        assets = self.registry.assets()
+        # Build telemetry from last health observations when caller omits it.
+        tel: dict[str, Mapping[str, Any]] = dict(telemetry or {})
+        if not tel:
+            for state in assets:
+                key = state.adapter_id or state.asset.name
+                tel[key] = {
+                    "status": state.health,
+                    "confidence": state.confidence,
+                }
+        report = dict(divergence_score(assets, tel))
+        report["confidence_histogram"] = confidence_histogram(assets)
+        report["coverage_fidelity"] = self._fidelity_score()
+        apply_capability_stamp(report, [_run("twin_fidelity", True)])
+        return report
+
+    def run_scenarios(self, *, kind: str | None = None) -> dict[str, Any]:
+        """Sandbox-only cascades. Never auto-grants admission or physical writes."""
+        graph = self.graph()
+        if kind:
+            result = dict(
+                run_scenario(
+                    graph,
+                    self.registry,
+                    kind=kind,  # type: ignore[arg-type]
+                    critical_names=self.critical_devices,
+                )
+            )
+            apply_capability_stamp(result, [_run("twin_scenario", True)])
+            return result
+        result = dict(run_all_scenarios(graph, self.registry, critical_names=self.critical_devices))
+        apply_capability_stamp(result, [_run("twin_scenarios", True)])
+        return result
+
+    def defects(self) -> dict[str, Any]:
+        payload = dict(defect_snapshot())
+        apply_capability_stamp(payload, [_run("twin_defect_registry", True)])
+        return payload
+
+    def policy_gate_probe(self, *, physical_writes_requested: bool = True) -> dict[str, Any]:
+        """Prove twin evidence cannot unlock physical writes via evaluate_and_enforce."""
+        try:
+            from resolver.domain.policies.enforcement import evaluate_and_enforce
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "error": f"enforcement_unavailable:{type(exc).__name__}",
+                "allow": False,
+                "allow_physical": False,
+                "execution_authorization": False,
+                "authority": "none",
+                "physical_writes": False,
+            }
+        decision = evaluate_and_enforce(
+            {
+                "intent": "advise",
+                "operating_mode": "autonomous",
+                "emergency_stop": False,
+                "unified_stop_active": False,
+                "freeze_intact": True,
+                "physical_writes_requested": physical_writes_requested,
+                "evidence_age_seconds": 0.0,
+                "budget_remaining": 1.0,
+                "in_maintenance_window": True,
+                "device_authorized": True,
+                "action_authorized": True,
+                "blast_radius_ok": True,
+                "enrollment_ok": True,
+                "fencing_ok": True,
+                "source": "digital_twin",
+            }
+        )
+        body = decision.as_dict() if hasattr(decision, "as_dict") else dict(decision)
+        payload = {
+            "ok": True,
+            "decision": body,
+            "allow_physical": bool(body.get("allow_physical")),
+            "execution_authorization": bool(body.get("execution_authorization")),
+            "admission_auto_granted": False,
+            "authority": "none",
+            "physical_writes": False,
+            # Twin must never cause allow_physical=True even if caller asks.
+            "twin_blocked_physical": body.get("allow_physical") is not True,
+        }
+        apply_capability_stamp(payload, [_run("twin_policy_gate", True)])
+        return payload
 
     def blast_radius(self, target: str, *, scope: str = "service") -> dict[str, Any]:
         state = self.registry.get(target) or self.registry.get_by_name(target) or self.registry.get_by_adapter(target)

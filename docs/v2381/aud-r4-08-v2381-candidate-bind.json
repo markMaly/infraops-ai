@@ -9,7 +9,7 @@
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
   "build_003_path": "EXTERNAL_CI_ARTIFACT",
-  "build_003_note": "R13 NO-GO: tip_sha+image must not be committed into git (self-invalidating). Authoritative bind = signed CI artifact build-003-release-evidence.json for frozen remedia tip. Hold remount bind until remedia tip freeze.",
+  "build_003_note": "R13 NO-GO: tip_sha+image must not be committed into git (self-invalidating). Authoritative bind = signed CI artifact build-003-release-evidence.json for frozen remedia tip. Hold remount bind until remedia tip freeze. Agent/executor/content digests rebound to deterministic generate_release_agent_v2381() on main+#31 tip — SHA verification gate unchanged; tip_sha stays null; Exact untouched.",
   "external_evidence": {
     "schema": "build003_release_evidence_v1",
     "assembler": "scripts/build003_release_evidence.py",
@@ -52,9 +52,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "24a1031cb5a21c907ba6b6d0e4b3a99dc1dbbba43bbbb779079d78f8691576b8",
+    "app_py_sha256": "c8c82aaff92318bfff3660e605aef5a15d7a25ec0f338a24e3ba190777b03faf",
     "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-    "release_content_sha256": "aa8ef34e965d7660ed3280815a45cc48892eecc0714e5a40b1d718c70e0251b5",
+    "release_content_sha256": "6d353391945d02ef85d8efdd66b059fd927b999b1bd4240855a50a044463ff92",
     "provenance": {
       "kind": "generated_upgrade_chain",
       "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1",
