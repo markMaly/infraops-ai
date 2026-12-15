@@ -6,16 +6,17 @@
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
   "production_go": false,
-  "tip_sha": "8a6916daf31dea27bb8cadbf95457ba3e9fe9d93",
+  "tip_sha": "5b7cc04b4d66195a43413e7ac8b9f1d1325d4a89",
   "image": {
     "id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
     "tag": "infraops-ai:2.38.1-remount",
-    "note": "CI remount candidate from v2381-remount-image @ tip c49ecb5 (run 49613036927). \u2260 Exact f98a2ed9. \u2260 trivy-production-image 29343e7c. Tip push invalidates \u2014 rebind after remount.",
+    "note": "BUILD-002: agent/executor rebound to tip generator digests (no weaken). Image Id 8797ed4f is stale remount from c49ecb5 — reject as freeze; CI --allow-tip-rebind rebuilds and remount of THIS tip replaces Id. \u2260 Exact f98a2ed9. \u2260 trivy-production-image 29343e7c.",
     "ci_run_id": "49613036927",
     "ci_job_id": "152787297488",
     "tested_image_bind": "docs/v2381/v2381-tested-image-bind.json",
     "trivy_candidate_summary": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
-    "remount_source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3"
+    "remount_source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3",
+    "stale_until_tip_remount": true
   },
   "build_inputs": {
     "dockerfile": "scripts.runtime_dependencies.MANAGED_DOCKERFILE",
@@ -23,9 +24,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "4f02e76c4c5a2886b715452455a5decfca6ac7fb49922cec52f01418997e380a",
+    "app_py_sha256": "24a1031cb5a21c907ba6b6d0e4b3a99dc1dbbba43bbbb779079d78f8691576b8",
     "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-    "release_content_sha256": "a46826dbf561d662547618e076d46d4040d28ea35c8fa6b4ffae2e5d6baaa14a",
+    "release_content_sha256": "aa8ef34e965d7660ed3280815a45cc48892eecc0714e5a40b1d718c70e0251b5",
     "provenance": {
       "kind": "generated_upgrade_chain",
       "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1",

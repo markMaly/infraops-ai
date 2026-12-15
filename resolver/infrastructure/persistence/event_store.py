@@ -264,6 +264,12 @@ class SqliteEventStore:
         return row is not None
 
     def rebuild_projection(self, name: str) -> dict[str, Any]:
+        """EDA-015: atomic rebuild into ``infra_projection_items`` (≡ incremental path).
+
+        Clears and rewrites durable items under one IMMEDIATE transaction so
+        rebuild and ``apply_projection_event`` share the same storage model.
+        Legacy JSON-only snapshots are migrated by this path.
+        """
         if name not in _PROJECTIONS:
             raise ValueError(f"unknown_projection:{name}")
         # Capture a consistent high-water mark under IMMEDIATE so concurrent
@@ -272,7 +278,7 @@ class SqliteEventStore:
         events = list(self.iter_since(sequence=0, batch_size=500, up_to=high_water))
         # Out-of-order tolerant: sort by observed_at then sequence.
         events.sort(key=lambda e: (float(e.get("observed_at") or 0), int(e.get("sequence") or 0)))
-        snapshot = _project(name, events)
+        items = _project(name, events).get("items") or []
         last_seq = max((int(e.get("sequence") or 0) for e in events), default=0)
         # Defensive: never claim past the locked high-water mark.
         last_seq = min(last_seq, high_water)
@@ -287,21 +293,42 @@ class SqliteEventStore:
                 if existing is not None and int(existing[0]) > last_seq:
                     # Newer rebuild already committed — do not tear with a stale snapshot.
                     db.execute("ROLLBACK")
-                    snap_row = db.execute(
-                        "SELECT rebuilt_at, last_sequence, snapshot, projection_version "
-                        "FROM infra_projections WHERE name=?",
-                        (name,),
-                    ).fetchone()
-                    return {
-                        "name": name,
-                        "rebuilt_at": snap_row[0],
-                        "last_sequence": snap_row[1],
-                        "count": len(json.loads(snap_row[2]).get("items") or []),
-                        "snapshot": json.loads(snap_row[2]),
-                        "projection_version": snap_row[3],
-                        "cas_skipped": True,
-                    }
+                    snap = self.projection_snapshot(name)
+                    snap["cas_skipped"] = True
+                    snap["count"] = int(
+                        (snap.get("snapshot") or {}).get("item_count")
+                        or len((snap.get("snapshot") or {}).get("items") or [])
+                    )
+                    return snap
                 next_version = int(existing[1]) + 1 if existing is not None else 1
+                # Atomic replace of durable items (rebuild ≡ incremental storage).
+                db.execute("DELETE FROM infra_projection_items WHERE name=?", (name,))
+                for item in items:
+                    event_id = str(item.get("event_id") or "")
+                    seq = int(item.get("sequence") or 0)
+                    if not event_id:
+                        continue
+                    db.execute(
+                        """
+                        INSERT INTO infra_projection_items(name, event_id, sequence, body)
+                        VALUES(?,?,?,?)
+                        """,
+                        (
+                            name,
+                            event_id,
+                            seq,
+                            json.dumps(item, sort_keys=True, default=str),
+                        ),
+                    )
+                count = len(items)
+                summary = {
+                    "projection": name,
+                    "authority": "none",
+                    "schema_version": EVENT_SCHEMA_VERSION,
+                    "item_count": count,
+                    "storage": "infra_projection_items",
+                    "rebuilt": True,
+                }
                 db.execute(
                     """
                     INSERT INTO infra_projections(
@@ -320,22 +347,32 @@ class SqliteEventStore:
                         now,
                         last_seq,
                         next_version,
-                        json.dumps(snapshot, sort_keys=True, default=str),
+                        json.dumps(summary, sort_keys=True, default=str),
                     ),
                 )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
                 raise
+        snapshot = {
+            "projection": name,
+            "items": items,
+            "authority": "none",
+            "schema_version": EVENT_SCHEMA_VERSION,
+            "item_count": len(items),
+            "storage": "infra_projection_items",
+            "rebuilt": True,
+        }
         return {
             "name": name,
             "rebuilt_at": now,
             "last_sequence": last_seq,
-            "count": len(snapshot.get("items") or []),
+            "count": len(items),
             "snapshot": snapshot,
             "projection_version": next_version,
             "cas_skipped": False,
             "high_water_mark": high_water,
+            "storage": "infra_projection_items",
         }
 
     def projection_snapshot(self, name: str, *, item_limit: int = 1000) -> dict[str, Any]:

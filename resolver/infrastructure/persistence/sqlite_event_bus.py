@@ -1,10 +1,13 @@
 """P2-G in-process SQLite event bus — NUC-compatible, no Kafka/Rabbit/Redis.
 
 Atomic append+outbox (same DB file), durable leased claims with strict fencing
-tokens + lease renewal (EDA-006), at-least-once drain, idempotent consumer
-receipts, checkpoints, retry/backoff, DLQ, bounded concurrency, persistent
-per-aggregate ordering across workers (EDA-008), crash recovery, graceful
-shutdown that retains active handler claims (EDA-009), retention.
+tokens + lease renewal (EDA-006), **persistent consumer claims** keyed by
+``(consumer_id, event_id)`` (EDA-002 — not receipt/outbox-only), at-least-once
+drain, idempotent consumer receipts, checkpoints, retry/backoff, DLQ, bounded
+concurrency, persistent per-aggregate ordering across workers (EDA-008), crash
+recovery, graceful shutdown that retains active handler claims (EDA-009),
+cooperative cancel on lease-renewal failure (EDA-010), ``lease_expires_at``
+enforcement on renew/process/ack/complete (EDA-011), retention.
 
 Replay never invokes physical write adapters. Mutating consumers must pass
 ``evaluate_and_enforce`` with ``physical_writes_requested=False``.
@@ -80,7 +83,13 @@ class _Metrics:
     recoveries: int = 0
     fenced_rejects: int = 0
     lease_renewals: int = 0
+    lease_renewal_failures: int = 0
+    lease_cancellations: int = 0
     placeholder_acks_rejected: int = 0
+    consumer_claims_acquired: int = 0
+    consumer_claims_completed: int = 0
+    consumer_claims_conflicts: int = 0
+    consumer_claims_released: int = 0
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -98,12 +107,19 @@ class _Metrics:
             "recoveries": self.recoveries,
             "fenced_rejects": self.fenced_rejects,
             "lease_renewals": self.lease_renewals,
+            "lease_renewal_failures": self.lease_renewal_failures,
+            "lease_cancellations": self.lease_cancellations,
             "placeholder_acks_rejected": self.placeholder_acks_rejected,
+            "consumer_claims_acquired": self.consumer_claims_acquired,
+            "consumer_claims_completed": self.consumer_claims_completed,
+            "consumer_claims_conflicts": self.consumer_claims_conflicts,
+            "consumer_claims_released": self.consumer_claims_released,
             "trace": list(self.trace[-100:]),
             "physical_writes": False,
             "execution_authorization": False,
             "delivery_semantics": "at_least_once",
             "fencing": "strict_token",
+            "consumer_claims": "persistent_consumer_id_event_id",
         }
 
 
@@ -219,6 +235,20 @@ class SqliteEventBus:
                     mutates INTEGER NOT NULL DEFAULT 0,
                     registered_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS bus_consumer_claims (
+                    consumer_id TEXT NOT NULL,
+                    event_id TEXT NOT NULL,
+                    outbox_id INTEGER,
+                    worker_id TEXT NOT NULL,
+                    fencing_token INTEGER NOT NULL DEFAULT 0,
+                    lease_expires_at REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    claimed_at REAL NOT NULL,
+                    completed_at REAL,
+                    PRIMARY KEY (consumer_id, event_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_bus_consumer_claims_lease
+                    ON bus_consumer_claims(status, lease_expires_at);
                 """
             )
             cols = {row[1] for row in db.execute("PRAGMA table_info(bus_outbox)").fetchall()}
@@ -488,22 +518,76 @@ class SqliteEventBus:
             )
 
     def renew_lease(self, outbox_id: int, fencing_token: int) -> dict[str, Any]:
-        """EDA-006: extend lease only when worker + fencing token still own the claim."""
+        """EDA-006/011: extend lease only when worker+fence+claim own a *non-expired* lease.
+
+        Expired leases must not renew (EDA-011). Failure is signalled to callers so
+        handlers can cooperative-cancel (EDA-010).
+        """
         now = time.time()
         lease_until = now + self.lease_seconds
+        reason = "fencing_token_mismatch_or_lost_claim"
+        changed = 0
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                cur = db.execute(
+                row = db.execute(
                     """
-                    UPDATE bus_outbox
-                    SET lease_expires_at=?
-                    WHERE outbox_id=? AND status='processing'
-                      AND claimed_by=? AND fencing_token=?
+                    SELECT claimed_by, fencing_token, lease_expires_at, status
+                    FROM bus_outbox WHERE outbox_id=?
                     """,
-                    (lease_until, int(outbox_id), self.worker_id, int(fencing_token)),
-                )
-                changed = int(cur.rowcount or 0)
+                    (int(outbox_id),),
+                ).fetchone()
+                if not row:
+                    reason = "claim_missing"
+                    changed = 0
+                else:
+                    claimed_by, current_token, lease_exp, status = row
+                    if status != "processing":
+                        reason = "not_processing"
+                        changed = 0
+                    elif claimed_by != self.worker_id or int(current_token or 0) != int(fencing_token):
+                        reason = "fencing_token_mismatch_or_lost_claim"
+                        changed = 0
+                    elif lease_exp is None or float(lease_exp) <= now:
+                        # EDA-011: never renew an already-expired lease.
+                        reason = "lease_expired"
+                        changed = 0
+                    else:
+                        cur = db.execute(
+                            """
+                            UPDATE bus_outbox
+                            SET lease_expires_at=?
+                            WHERE outbox_id=? AND status='processing'
+                              AND claimed_by=? AND fencing_token=?
+                              AND lease_expires_at IS NOT NULL
+                              AND lease_expires_at > ?
+                            """,
+                            (
+                                lease_until,
+                                int(outbox_id),
+                                self.worker_id,
+                                int(fencing_token),
+                                now,
+                            ),
+                        )
+                        changed = int(cur.rowcount or 0)
+                        reason = "ok" if changed else "lease_race_lost"
+                        if changed:
+                            # Keep persistent consumer claims in sync with outbox lease.
+                            db.execute(
+                                """
+                                UPDATE bus_consumer_claims
+                                SET lease_expires_at=?
+                                WHERE outbox_id=? AND worker_id=? AND fencing_token=?
+                                  AND status='processing'
+                                """,
+                                (
+                                    lease_until,
+                                    int(outbox_id),
+                                    self.worker_id,
+                                    int(fencing_token),
+                                ),
+                            )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -527,12 +611,13 @@ class SqliteEventBus:
             }
         with self._lock:
             self._metrics.fenced_rejects += 1
+            self._metrics.lease_renewal_failures += 1
         return {
             "ok": False,
             "renewed": False,
             "outbox_id": int(outbox_id),
             "fencing_token": int(fencing_token),
-            "reason": "fencing_token_mismatch_or_lost_claim",
+            "reason": reason,
             "worker_id": self.worker_id,
         }
 
@@ -754,6 +839,255 @@ class SqliteEventBus:
             (consumer_id, event_id, time.time()),
         )
 
+    def _acquire_consumer_claim(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        outbox_id: int | None,
+        fencing_token: int | None,
+    ) -> dict[str, Any]:
+        """EDA-002: durable (consumer_id, event_id) claim — not receipt/outbox-only."""
+        now = time.time()
+        lease_until = now + self.lease_seconds
+        token = int(fencing_token) if fencing_token is not None else 1
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if self._already_delivered(db, consumer_id, event_id):
+                    db.execute("COMMIT")
+                    with self._lock:
+                        self._metrics.duplicates_skipped += 1
+                    return {
+                        "ok": False,
+                        "status": "duplicate_receipt",
+                        "consumer_id": consumer_id,
+                        "event_id": event_id,
+                    }
+                row = db.execute(
+                    """
+                    SELECT worker_id, fencing_token, lease_expires_at, status
+                    FROM bus_consumer_claims
+                    WHERE consumer_id=? AND event_id=?
+                    """,
+                    (consumer_id, event_id),
+                ).fetchone()
+                if row is not None:
+                    wid, ftok, lease_exp, status = row
+                    if status == "completed":
+                        db.execute("COMMIT")
+                        with self._lock:
+                            self._metrics.duplicates_skipped += 1
+                            self._metrics.consumer_claims_conflicts += 1
+                        return {
+                            "ok": False,
+                            "status": "duplicate_claim",
+                            "consumer_id": consumer_id,
+                            "event_id": event_id,
+                            "fencing_token": int(ftok or 0),
+                        }
+                    active = (
+                        status == "processing"
+                        and lease_exp is not None
+                        and float(lease_exp) > now
+                    )
+                    if active:
+                        # EDA-002: in-flight claim blocks concurrent dispatch/replay
+                        # even for the same worker (no reaffirm→double-handler).
+                        db.execute("COMMIT")
+                        with self._lock:
+                            self._metrics.consumer_claims_conflicts += 1
+                        return {
+                            "ok": False,
+                            "status": "claim_held",
+                            "consumer_id": consumer_id,
+                            "event_id": event_id,
+                            "held_by": wid,
+                        }
+                    # Expired / released — reclaim with explicit fence.
+                    next_token = token if fencing_token is not None else int(ftok or 0) + 1
+                    db.execute(
+                        """
+                        UPDATE bus_consumer_claims
+                        SET outbox_id=?, worker_id=?, fencing_token=?, lease_expires_at=?,
+                            status='processing', claimed_at=?, completed_at=NULL
+                        WHERE consumer_id=? AND event_id=?
+                        """,
+                        (
+                            outbox_id,
+                            self.worker_id,
+                            next_token,
+                            lease_until,
+                            now,
+                            consumer_id,
+                            event_id,
+                        ),
+                    )
+                    db.execute("COMMIT")
+                    with self._lock:
+                        self._metrics.consumer_claims_acquired += 1
+                    return {
+                        "ok": True,
+                        "status": "reclaimed",
+                        "consumer_id": consumer_id,
+                        "event_id": event_id,
+                        "fencing_token": next_token,
+                        "lease_expires_at": lease_until,
+                    }
+                db.execute(
+                    """
+                    INSERT INTO bus_consumer_claims(
+                        consumer_id, event_id, outbox_id, worker_id, fencing_token,
+                        lease_expires_at, status, claimed_at, completed_at
+                    ) VALUES(?,?,?,?,?,?, 'processing', ?, NULL)
+                    """,
+                    (
+                        consumer_id,
+                        event_id,
+                        outbox_id,
+                        self.worker_id,
+                        token,
+                        lease_until,
+                        now,
+                    ),
+                )
+                db.execute("COMMIT")
+            except sqlite3.IntegrityError:
+                db.execute("ROLLBACK")
+                with self._lock:
+                    self._metrics.consumer_claims_conflicts += 1
+                return {
+                    "ok": False,
+                    "status": "claim_conflict",
+                    "consumer_id": consumer_id,
+                    "event_id": event_id,
+                }
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        with self._lock:
+            self._metrics.consumer_claims_acquired += 1
+            self._trace(
+                "consumer_claim_acquired",
+                consumer_id=consumer_id,
+                event_id=event_id,
+                outbox_id=outbox_id,
+                fencing_token=token,
+            )
+        return {
+            "ok": True,
+            "status": "acquired",
+            "consumer_id": consumer_id,
+            "event_id": event_id,
+            "fencing_token": token,
+            "lease_expires_at": lease_until,
+        }
+
+    def _finalize_consumer_delivery(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        fencing_token: int,
+        sequence: int,
+        group: str,
+        skip_receipt: bool = False,
+    ) -> dict[str, Any]:
+        """Transactionally complete consumer claim + receipt (EDA-002 idempotent effects)."""
+        now = time.time()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = db.execute(
+                    """
+                    UPDATE bus_consumer_claims
+                    SET status='completed', completed_at=?
+                    WHERE consumer_id=? AND event_id=?
+                      AND worker_id=? AND fencing_token=?
+                      AND status='processing'
+                      AND lease_expires_at IS NOT NULL
+                      AND lease_expires_at > ?
+                    """,
+                    (now, consumer_id, event_id, self.worker_id, int(fencing_token), now),
+                )
+                if int(cur.rowcount or 0) != 1:
+                    db.execute("ROLLBACK")
+                    with self._lock:
+                        self._metrics.fenced_rejects += 1
+                    return {
+                        "ok": False,
+                        "status": "claim_finalize_rejected",
+                        "consumer_id": consumer_id,
+                        "event_id": event_id,
+                    }
+                if not skip_receipt:
+                    self._record_receipt(db, consumer_id, event_id)
+                if sequence:
+                    db.execute(
+                        """
+                        INSERT INTO bus_checkpoints(consumer_id, group_name, last_sequence, updated_at)
+                        VALUES(?,?,?,?)
+                        ON CONFLICT(consumer_id, group_name) DO UPDATE SET
+                            last_sequence=CASE
+                                WHEN excluded.last_sequence > bus_checkpoints.last_sequence
+                                THEN excluded.last_sequence
+                                ELSE bus_checkpoints.last_sequence
+                            END,
+                            updated_at=excluded.updated_at
+                        """,
+                        (consumer_id, group, int(sequence), now),
+                    )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        with self._lock:
+            self._metrics.consumer_claims_completed += 1
+            if not skip_receipt:
+                self._metrics.delivered += 1
+        return {
+            "ok": True,
+            "status": "delivered_unacked" if skip_receipt else "delivered",
+            "consumer_id": consumer_id,
+            "event_id": event_id,
+        }
+
+    def _release_consumer_claim(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        fencing_token: int,
+        reason: str,
+    ) -> None:
+        now = time.time()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    """
+                    UPDATE bus_consumer_claims
+                    SET status='released', completed_at=?
+                    WHERE consumer_id=? AND event_id=?
+                      AND worker_id=? AND fencing_token=?
+                      AND status='processing'
+                    """,
+                    (now, consumer_id, event_id, self.worker_id, int(fencing_token)),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        with self._lock:
+            self._metrics.consumer_claims_released += 1
+            self._trace(
+                "consumer_claim_released",
+                consumer_id=consumer_id,
+                event_id=event_id,
+                reason=reason,
+                fencing_token=fencing_token,
+            )
+
     def _complete_outbox(
         self,
         *,
@@ -767,9 +1101,10 @@ class SqliteEventBus:
         to_dlq: bool = False,
         fencing_token: int | None = None,
     ) -> bool:
-        """Complete/retry/dlq only with explicit worker + fencing token (EDA-006/011).
+        """Complete/retry/dlq only with explicit worker + fencing + non-expired lease (EDA-006/011).
 
         EDA-011: fencing_token is required — never inferred from DB or active-claim map.
+        Match worker + fence + claim and enforce ``lease_expires_at > now``.
         """
         now = time.time()
         if fencing_token is None:
@@ -791,13 +1126,28 @@ class SqliteEventBus:
                 if not row:
                     db.execute("ROLLBACK")
                     return False
-                claimed_by, _lease_expires, current_token = row
+                claimed_by, lease_expires, current_token = row
                 current_token = int(current_token or 0)
-                # Strict fencing: owner + explicit token must match. No inference.
+                # Strict fencing: owner + explicit token must match (EDA-011).
                 if claimed_by != self.worker_id or token != current_token:
                     db.execute("ROLLBACK")
                     with self._lock:
                         self._metrics.fenced_rejects += 1
+                    return False
+                lease_valid = lease_expires is not None and float(lease_expires) > now
+                # Ack / DLQ require a live lease. Requeue (retry/pending) may release an
+                # expired owned claim so recover/drain can continue (still fenced).
+                ack_like = to_dlq or status in {"done", "dlq"}
+                if ack_like and not lease_valid:
+                    db.execute("ROLLBACK")
+                    with self._lock:
+                        self._metrics.fenced_rejects += 1
+                    self._trace(
+                        "fenced_reject",
+                        outbox_id=outbox_id,
+                        reason="lease_expired",
+                        fencing_token=token,
+                    )
                     return False
                 if to_dlq:
                     db.execute(
@@ -826,12 +1176,21 @@ class SqliteEventBus:
                 if available_at is not None:
                     sets.append("available_at=?")
                     params.append(float(available_at))
-                sql = (
-                    f"UPDATE bus_outbox SET {', '.join(sets)} "
-                    "WHERE outbox_id=? AND status='processing' "
-                    "AND claimed_by=? AND fencing_token=?"
-                )
-                db.execute(sql, (*params, outbox_id, self.worker_id, int(token)))
+                if ack_like:
+                    sql = (
+                        f"UPDATE bus_outbox SET {', '.join(sets)} "
+                        "WHERE outbox_id=? AND status='processing' "
+                        "AND claimed_by=? AND fencing_token=? "
+                        "AND lease_expires_at IS NOT NULL AND lease_expires_at > ?"
+                    )
+                    db.execute(sql, (*params, outbox_id, self.worker_id, int(token), now))
+                else:
+                    sql = (
+                        f"UPDATE bus_outbox SET {', '.join(sets)} "
+                        "WHERE outbox_id=? AND status='processing' "
+                        "AND claimed_by=? AND fencing_token=?"
+                    )
+                    db.execute(sql, (*params, outbox_id, self.worker_id, int(token)))
                 changed = db.execute("SELECT changes()").fetchone()[0]
                 db.execute("COMMIT")
                 return bool(changed)
@@ -909,57 +1268,147 @@ class SqliteEventBus:
             payload["replay"] = bool(replay)
             event["payload"] = payload
 
-        acquired = self._semaphore.acquire(blocking=False)
-        if not acquired:
-            return {"status": "backpressure", "consumer_id": consumer.consumer_id}
-        fencing_token: int | None = None
-        renew_stop: threading.Event | None = None
-        renew_thread: threading.Thread | None = None
+        # EDA-002/011: persistent consumer claim before effects; outbox fence when present.
+        outbox_fence: int | None = None
         if outbox_id is not None:
             with self._lock:
-                fencing_token = self._active_handler_claims.get(int(outbox_id))
-            if fencing_token is not None:
-                # EDA-010: continuous lease renewal during long handlers.
-                renew_stop = threading.Event()
-                oid = int(outbox_id)
-                tok = int(fencing_token)
-                interval = max(0.01, self.lease_seconds / 3.0)
+                outbox_fence = self._active_handler_claims.get(int(outbox_id))
+            if outbox_fence is None:
+                # Process path requires matching worker+fence+claim (EDA-011).
+                return {
+                    "status": "error",
+                    "consumer_id": consumer.consumer_id,
+                    "event_id": event_id,
+                    "error": "outbox_claim_fence_required",
+                    "physical_writes": False,
+                }
 
-                def _renew_loop() -> None:
-                    while not renew_stop.wait(interval):  # type: ignore[union-attr]
-                        result = self.renew_lease(oid, tok)
-                        if not result.get("renewed"):
-                            break
+        claim = self._acquire_consumer_claim(
+            consumer_id=consumer.consumer_id,
+            event_id=event_id,
+            outbox_id=int(outbox_id) if outbox_id is not None else None,
+            fencing_token=outbox_fence,
+        )
+        if not claim.get("ok"):
+            status = str(claim.get("status") or "claim_conflict")
+            if status in {"duplicate_receipt", "duplicate_claim"}:
+                return {
+                    "status": "duplicate_receipt",
+                    "consumer_id": consumer.consumer_id,
+                    "event_id": event_id,
+                }
+            if status == "claim_held":
+                return {
+                    "status": "backpressure",
+                    "consumer_id": consumer.consumer_id,
+                    "event_id": event_id,
+                    "error": "consumer_claim_held",
+                    "held_by": claim.get("held_by"),
+                }
+            return {
+                "status": "error",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "error": status,
+            }
+        claim_token = int(claim["fencing_token"])
 
-                self.renew_lease(oid, tok)
+        acquired = self._semaphore.acquire(blocking=False)
+        if not acquired:
+            self._release_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+                reason="backpressure",
+            )
+            return {"status": "backpressure", "consumer_id": consumer.consumer_id}
+
+        renew_stop: threading.Event | None = None
+        renew_thread: threading.Thread | None = None
+        cancel = threading.Event()
+        fencing_token = claim_token
+        if outbox_id is not None and outbox_fence is not None:
+            # EDA-010: continuous lease renewal; failure → cooperative cancel (no ack).
+            renew_stop = threading.Event()
+            oid = int(outbox_id)
+            tok = int(outbox_fence)
+            interval = max(0.01, self.lease_seconds / 3.0)
+
+            def _renew_loop() -> None:
+                while not renew_stop.wait(interval):  # type: ignore[union-attr]
+                    result = self.renew_lease(oid, tok)
+                    if not result.get("renewed"):
+                        cancel.set()
+                        with self._lock:
+                            self._metrics.lease_cancellations += 1
+                            self._trace(
+                                "lease_renew_cancel",
+                                outbox_id=oid,
+                                fencing_token=tok,
+                                reason=result.get("reason"),
+                            )
+                        break
+
+            first = self.renew_lease(oid, tok)
+            if not first.get("renewed"):
+                cancel.set()
+                with self._lock:
+                    self._metrics.lease_cancellations += 1
+            else:
                 renew_thread = threading.Thread(
                     target=_renew_loop,
                     name=f"eda-lease-renew-{oid}",
                     daemon=True,
                 )
                 renew_thread.start()
+
+        handler_error: str | None = None
+        result: Mapping[str, Any] | None = None
         try:
-            result = consumer.handler(event)  # type: ignore[arg-type]
+            # EDA-010: refuse to start effects when already cancelled.
+            if cancel.is_set():
+                handler_error = "lease_renewal_failed_cancelled"
+            else:
+                result = consumer.handler(event)  # type: ignore[arg-type]
+                if cancel.is_set():
+                    # Cooperative cancel: discard effects/acks even if handler returned.
+                    handler_error = "lease_renewal_failed_cancelled"
+                    result = None
         except Exception as exc:
-            self._semaphore.release()
-            return {
-                "status": "error",
-                "consumer_id": consumer.consumer_id,
-                "event_id": event_id,
-                "error": f"{type(exc).__name__}:{exc}",
-            }
-        else:
-            self._semaphore.release()
+            handler_error = f"{type(exc).__name__}:{exc}"
         finally:
+            self._semaphore.release()
             if renew_stop is not None:
                 renew_stop.set()
             if renew_thread is not None and renew_thread.is_alive():
                 renew_thread.join(timeout=max(0.05, self.lease_seconds / 3.0))
 
+        if handler_error is not None:
+            self._release_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+                reason=handler_error,
+            )
+            return {
+                "status": "error",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "error": handler_error,
+                "physical_writes": False,
+                "cancelled": cancel.is_set(),
+            }
+
         result_map = dict(result) if isinstance(result, Mapping) else {"ok": True}
         if consumer.require_durable_ack and is_placeholder_ack(result_map):
             with self._lock:
                 self._metrics.placeholder_acks_rejected += 1
+            self._release_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+                reason="placeholder_ack_forbidden",
+            )
             return {
                 "status": "error",
                 "consumer_id": consumer.consumer_id,
@@ -969,7 +1418,13 @@ class SqliteEventBus:
             }
 
         if skip_receipt:
-            # Test / crash-injection: handler succeeded but receipt not durable yet.
+            # Crash-injection: effects ran but claim+receipt not finalized → redelivery.
+            self._release_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+                reason="delivered_unacked_crash_inject",
+            )
             return {
                 "status": "delivered_unacked",
                 "consumer_id": consumer.consumer_id,
@@ -978,14 +1433,24 @@ class SqliteEventBus:
                 "gate": gate,
             }
 
-        with closing(self._connect()) as db:
-            self._record_receipt(db, consumer.consumer_id, event_id)
-            db.commit()
-        seq = int(event.get("sequence") or 0)
-        if seq:
-            self.set_checkpoint(consumer_id=consumer.consumer_id, sequence=seq, group=consumer.group)
+        finalized = self._finalize_consumer_delivery(
+            consumer_id=consumer.consumer_id,
+            event_id=event_id,
+            fencing_token=claim_token,
+            sequence=int(event.get("sequence") or 0),
+            group=consumer.group,
+            skip_receipt=False,
+        )
+        if not finalized.get("ok"):
+            return {
+                "status": "error",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "error": str(finalized.get("status") or "claim_finalize_rejected"),
+                "physical_writes": False,
+            }
+
         with self._lock:
-            self._metrics.delivered += 1
             self._trace(
                 "delivered",
                 consumer_id=consumer.consumer_id,
@@ -995,7 +1460,7 @@ class SqliteEventBus:
                 fencing_token=fencing_token,
             )
         return {
-            "status": "delivered",
+            "status": str(finalized.get("status") or "delivered"),
             "consumer_id": consumer.consumer_id,
             "event_id": event_id,
             "result": result_map,
@@ -1484,7 +1949,12 @@ class SqliteEventBus:
 
 
 class EventBusDispatcher:
-    """Bounded lifecycle for drain loops — start / stop / restart-safe (EDA-013)."""
+    """Bounded lifecycle for drain loops — start / stop / restart-safe (EDA-013).
+
+    ARCH-004 lifecycle states: configured → healthy → processing → degraded → stopped.
+    """
+
+    LIFECYCLE_STATES = ("configured", "healthy", "processing", "degraded", "stopped")
 
     def __init__(
         self,
@@ -1499,46 +1969,67 @@ class EventBusDispatcher:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._running = False
+        self._ever_started = False
         self._lock = threading.RLock()
         self._consecutive_errors = 0
         self._last_drain_at: float | None = None
         self._last_error: str | None = None
         self._last_ok_at: float | None = None
         self._drains = 0
+        self._last_claimed: int = 0
+        self._processing = False
+        self._lifecycle_state = "configured"
 
     def start(self) -> dict[str, Any]:
         with self._lock:
             # EDA-013: no duplicate threads — alive thread wins over stale _running flag.
             if self._thread is not None and self._thread.is_alive():
                 self._running = True
+                self._lifecycle_state = self._derive_state_unlocked()
                 return {
                     "ok": True,
                     "status": "already_running",
                     "worker_id": self.bus.worker_id,
                     "duplicate_prevented": True,
+                    "lifecycle_state": self._lifecycle_state,
                 }
             self._stop.clear()
             self.bus._shutdown.clear()  # noqa: SLF001 — lifecycle owns bus shutdown flag
             self._running = True
+            self._ever_started = True
             self._consecutive_errors = 0
+            self._lifecycle_state = "healthy"
 
             def _loop() -> None:
                 backoff = self.idle_sleep
                 while not self._stop.is_set() and not self.bus._shutdown.is_set():  # noqa: SLF001
                     try:
+                        with self._lock:
+                            self._processing = True
+                            self._lifecycle_state = "processing"
                         result = self.bus.drain_outbox(max_batch=50)
-                        self._last_drain_at = time.time()
-                        self._drains += 1
-                        self._consecutive_errors = 0
-                        self._last_error = None
-                        self._last_ok_at = self._last_drain_at
+                        claimed = int(result.get("claimed", 0) or 0)
+                        with self._lock:
+                            self._last_drain_at = time.time()
+                            self._drains += 1
+                            self._consecutive_errors = 0
+                            self._last_error = None
+                            self._last_ok_at = self._last_drain_at
+                            self._last_claimed = claimed
+                            self._processing = claimed > 0
+                            self._lifecycle_state = (
+                                "processing" if claimed > 0 else "healthy"
+                            )
                         backoff = self.idle_sleep
-                        if result.get("claimed", 0) == 0:
+                        if claimed == 0:
                             time.sleep(self.idle_sleep)
                     except Exception as exc:  # noqa: BLE001 — dispatcher must stay alive
-                        self._consecutive_errors += 1
-                        self._last_error = f"{type(exc).__name__}:{exc}"
-                        self._last_drain_at = time.time()
+                        with self._lock:
+                            self._consecutive_errors += 1
+                            self._last_error = f"{type(exc).__name__}:{exc}"
+                            self._last_drain_at = time.time()
+                            self._processing = False
+                            self._lifecycle_state = "degraded"
                         time.sleep(backoff)
                         backoff = min(self.max_backoff_seconds, max(self.idle_sleep, backoff * 2))
 
@@ -1548,7 +2039,12 @@ class EventBusDispatcher:
                 daemon=True,
             )
             self._thread.start()
-            return {"ok": True, "status": "started", "worker_id": self.bus.worker_id}
+            return {
+                "ok": True,
+                "status": "started",
+                "worker_id": self.bus.worker_id,
+                "lifecycle_state": self._lifecycle_state,
+            }
 
     def stop(self, *, timeout: float = 2.0) -> dict[str, Any]:
         with self._lock:
@@ -1562,24 +2058,49 @@ class EventBusDispatcher:
             if not alive:
                 self._running = False
                 self._thread = None
+                self._processing = False
+                self._lifecycle_state = "stopped"
         return {
             "ok": not alive,
             "status": "stopped" if not alive else "stop_timeout",
             "worker_id": self.bus.worker_id,
             "outbox": self.bus.outbox_status_counts(),
+            "lifecycle_state": self._lifecycle_state,
             "health": self.health(),
         }
 
+    def _derive_state_unlocked(self) -> str:
+        alive = bool(self._thread and self._thread.is_alive())
+        if self._stop.is_set() or (self._ever_started and not self._running and not alive):
+            return "stopped"
+        if not self._ever_started:
+            return "configured"
+        if self._consecutive_errors > 0:
+            return "degraded"
+        if self._processing or self._last_claimed > 0 and alive:
+            if self._processing:
+                return "processing"
+        if alive and self._running:
+            return "healthy"
+        if self._ever_started:
+            return "stopped"
+        return "configured"
+
     def health(self) -> dict[str, Any]:
-        """EDA-013 liveness / health snapshot."""
+        """EDA-013 liveness + ARCH-004 lifecycle snapshot."""
         with self._lock:
             alive = bool(self._thread and self._thread.is_alive())
+            state = self._derive_state_unlocked()
+            self._lifecycle_state = state
             return {
                 "ok": alive and self._consecutive_errors == 0,
                 "alive": alive,
                 "running": self._running,
+                "lifecycle_state": state,
+                "lifecycle_states": list(self.LIFECYCLE_STATES),
                 "worker_id": self.bus.worker_id,
                 "drains": self._drains,
+                "last_claimed": self._last_claimed,
                 "consecutive_errors": self._consecutive_errors,
                 "last_drain_at": self._last_drain_at,
                 "last_ok_at": self._last_ok_at,

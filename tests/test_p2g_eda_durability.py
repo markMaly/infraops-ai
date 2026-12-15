@@ -168,13 +168,15 @@ class Eda002ClaimsIdempotencyTests(unittest.TestCase):
         )
         pub = self.bus.publish(event)
         self.assertTrue(pub["published"])
-        # Manually claim + deliver without receipt.
+        # Manually claim + deliver without receipt (must supply fence via active map).
+        fence = 1
         with sqlite3.connect(self.db) as db:
             db.execute(
-                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
-                (self.bus.worker_id, time.time() + 30, pub["outbox_id"]),
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
+                (self.bus.worker_id, time.time() + 30, fence, pub["outbox_id"]),
             )
             db.commit()
+        self.bus._active_handler_claims[int(pub["outbox_id"])] = fence
         consumer = self.bus._consumers["ack"]
         outcome = self.bus._deliver_one(
             consumer=consumer,
