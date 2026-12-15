@@ -163,6 +163,7 @@ class SqliteEventBus:
         auto_recover_on_start: bool = True,
         single_process: bool = False,
         policy_context: BusPolicyContext | None = None,
+        allow_test_faults: bool = False,
     ):
         self.path = Path(database)
         self.store = event_store or SqliteEventStore(self.path)
@@ -182,6 +183,8 @@ class SqliteEventBus:
         self.single_process = bool(single_process)
         # SEC-001: trusted runtime context only — fail-closed default when unset.
         self.policy_context = policy_context or BusPolicyContext.fail_closed_default()
+        # ARCH-005: test-only fault injection on protected port (never production default).
+        self.allow_test_faults = bool(allow_test_faults)
         self._consumers: dict[str, _Consumer] = {}
         self._reg_keys: set[str] = set()
         self._lock = threading.RLock()
@@ -280,6 +283,7 @@ class SqliteEventBus:
                     reason TEXT NOT NULL,
                     authorized_by TEXT NOT NULL,
                     auth_source TEXT NOT NULL,
+                    compensation_evidence TEXT,
                     created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_bus_dlq_resolutions_event
@@ -294,6 +298,14 @@ class SqliteEventBus:
             if "fencing_token" not in cols:
                 db.execute(
                     "ALTER TABLE bus_outbox ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0"
+                )
+            res_cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(bus_dlq_resolutions)").fetchall()
+            }
+            if res_cols and "compensation_evidence" not in res_cols:
+                db.execute(
+                    "ALTER TABLE bus_dlq_resolutions ADD COLUMN compensation_evidence TEXT"
                 )
             db.commit()
 
@@ -398,6 +410,27 @@ class SqliteEventBus:
             "event_id": event_id,
         }
 
+    @staticmethod
+    def _effect_outcome_ok(applied: Any) -> bool:
+        """EDA-028: only successful typed outcomes may proceed to UoW finalize."""
+        if not isinstance(applied, Mapping):
+            return False
+        if not applied:
+            return False
+        if applied.get("ok") is False:
+            return False
+        status = str(applied.get("status") or "")
+        if status in {"error", "failed", "business_failed", "incomplete", "rejected"}:
+            return False
+        if applied.get("persisted") is False:
+            return False
+        # Require explicit success evidence for protected effects.
+        if applied.get("persisted") is True:
+            return True
+        if applied.get("ok") is True and applied.get("duplicate") is True:
+            return True
+        return False
+
     def _run_fenced_uow(
         self,
         ctx: ExecutionContext,
@@ -411,10 +444,44 @@ class SqliteEventBus:
         if ctx.cancelled():
             raise LeaseCancelledError(ctx.cancel_reason())
 
+        allow_faults = self.allow_test_faults
+
         class _Port:
+            """ARCH-005: authorized write port only — no raw SQLite to handlers."""
+
             def __init__(port_self, store: SqliteEventStore, db: sqlite3.Connection):
                 port_self._store = store
-                port_self.db = db
+                port_self._db = db
+                port_self._ctx = ctx
+
+            @property
+            def db(self) -> Any:  # noqa: ANN401 — intentional hard reject
+                raise RuntimeError("raw_sqlite_forbidden")
+
+            def inject_test_fault(port_self, kind: str) -> None:
+                if not allow_faults:
+                    raise RuntimeError("test_faults_disabled")
+                now = time.time()
+                if kind == "expire_ownership":
+                    port_self._db.execute(
+                        "UPDATE bus_outbox SET lease_expires_at=?, claimed_by=? "
+                        "WHERE status='processing'",
+                        (now - 10.0, "stolen"),
+                    )
+                    port_self._db.execute(
+                        "UPDATE bus_consumer_claims SET lease_expires_at=? "
+                        "WHERE status='processing'",
+                        (now - 10.0,),
+                    )
+                elif kind == "drop_outbox_ownership":
+                    if port_self._ctx.outbox_id is not None:
+                        port_self._db.execute(
+                            "UPDATE bus_outbox SET claimed_by=NULL, fencing_token=0 "
+                            "WHERE outbox_id=?",
+                            (int(port_self._ctx.outbox_id),),
+                        )
+                else:
+                    raise ValueError(f"unknown_test_fault:{kind}")
 
             def apply_projection(
                 port_self,
@@ -424,7 +491,7 @@ class SqliteEventBus:
                 effect_overlay: Mapping[str, Any] | None = None,
             ) -> Mapping[str, Any]:
                 return port_self._store.apply_projection_event_on_connection(
-                    port_self.db, name, event, effect_overlay=effect_overlay
+                    port_self._db, name, event, effect_overlay=effect_overlay
                 )
 
         with closing(self._connect()) as db:
@@ -435,6 +502,14 @@ class SqliteEventBus:
                     raise LeaseCancelledError(ctx.cancel_reason())
                 port = _Port(self.store, db)
                 applied = effect(port)
+                # EDA-028: reject failed/empty/incomplete before finalize.
+                if not self._effect_outcome_ok(applied):
+                    detail = (
+                        str((applied or {}).get("status") or "empty_or_failed")
+                        if isinstance(applied, Mapping)
+                        else type(applied).__name__
+                    )
+                    raise LeaseCancelledError(f"effect_outcome_rejected:{detail}")
                 # Re-validate after effect — stale ownership must ROLLBACK writes.
                 self._validate_ownership_on_conn(db, ctx)
                 if ctx.cancelled():
@@ -725,18 +800,20 @@ class SqliteEventBus:
             )
 
     def renew_lease(self, outbox_id: int, fencing_token: int) -> dict[str, Any]:
-        """EDA-006/011: extend lease only when worker+fence+claim own a *non-expired* lease.
+        """EDA-006/011/026: extend lease only with fresh time after write lock.
 
-        Expired leases must not renew (EDA-011). Failure is signalled to callers so
-        handlers can cooperative-cancel (EDA-010).
+        Expired leases must not renew (EDA-011). EDA-027: never rewrite consumer
+        claims using the outbox fencing token — consumer fences are independent.
         """
-        now = time.time()
-        lease_until = now + self.lease_seconds
         reason = "fencing_token_mismatch_or_lost_claim"
         changed = 0
+        lease_until = 0.0
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                # EDA-026: sample time only after the write lock is held.
+                now = time.time()
+                lease_until = now + self.lease_seconds
                 row = db.execute(
                     """
                     SELECT claimed_by, fencing_token, lease_expires_at, status
@@ -779,22 +856,8 @@ class SqliteEventBus:
                         )
                         changed = int(cur.rowcount or 0)
                         reason = "ok" if changed else "lease_race_lost"
-                        if changed:
-                            # Keep persistent consumer claims in sync with outbox lease.
-                            db.execute(
-                                """
-                                UPDATE bus_consumer_claims
-                                SET lease_expires_at=?
-                                WHERE outbox_id=? AND worker_id=? AND fencing_token=?
-                                  AND status='processing'
-                                """,
-                                (
-                                    lease_until,
-                                    int(outbox_id),
-                                    self.worker_id,
-                                    int(fencing_token),
-                                ),
-                            )
+                        # EDA-027: do NOT update bus_consumer_claims here — outbox
+                        # fence ≠ consumer fence; renew_consumer_claim owns that path.
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -1305,20 +1368,26 @@ class SqliteEventBus:
         event_id: str,
         fencing_token: int,
     ) -> bool:
-        """True when this worker still owns a non-expired processing claim (EDA-010/016)."""
-        now = time.time()
+        """True when this worker still owns a non-expired processing claim (EDA-010/016/026)."""
         with closing(self._connect()) as db:
-            row = db.execute(
-                """
-                SELECT 1 FROM bus_consumer_claims
-                WHERE consumer_id=? AND event_id=?
-                  AND worker_id=? AND fencing_token=?
-                  AND status='processing'
-                  AND lease_expires_at IS NOT NULL
-                  AND lease_expires_at > ?
-                """,
-                (consumer_id, event_id, self.worker_id, int(fencing_token), now),
-            ).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                now = time.time()
+                row = db.execute(
+                    """
+                    SELECT 1 FROM bus_consumer_claims
+                    WHERE consumer_id=? AND event_id=?
+                      AND worker_id=? AND fencing_token=?
+                      AND status='processing'
+                      AND lease_expires_at IS NOT NULL
+                      AND lease_expires_at > ?
+                    """,
+                    (consumer_id, event_id, self.worker_id, int(fencing_token), now),
+                ).fetchone()
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
         return row is not None
 
     def renew_consumer_claim(
@@ -1328,12 +1397,13 @@ class SqliteEventBus:
         event_id: str,
         fencing_token: int,
     ) -> dict[str, Any]:
-        """EDA-016: extend consumer-claim lease (replay + dispatch); no renew if expired."""
-        now = time.time()
-        lease_until = now + self.lease_seconds
+        """EDA-016/026: extend consumer-claim lease; time sampled after write lock."""
+        lease_until = 0.0
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                now = time.time()
+                lease_until = now + self.lease_seconds
                 cur = db.execute(
                     """
                     UPDATE bus_consumer_claims
@@ -1404,9 +1474,9 @@ class SqliteEventBus:
         """Complete/retry/dlq only with explicit worker + fencing + non-expired lease (EDA-006/011).
 
         EDA-011: fencing_token is required — never inferred from DB or active-claim map.
-        Match worker + fence + claim and enforce ``lease_expires_at > now``.
+        Match worker + fence + claim and enforce ``lease_expires_at > now`` with
+        fresh time after the write lock (EDA-026).
         """
-        now = time.time()
         if fencing_token is None:
             with self._lock:
                 self._metrics.fenced_rejects += 1
@@ -1416,6 +1486,7 @@ class SqliteEventBus:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                now = time.time()
                 row = db.execute(
                     """
                     SELECT claimed_by, lease_expires_at, fencing_token
@@ -2193,15 +2264,15 @@ class SqliteEventBus:
         reason: str | None = None,
         authorized_by: str | None = None,
         auth_source: str | None = None,
+        compensation_evidence: Mapping[str, Any] | str | None = None,
         limit: int = 100,
         resolution: str | None = None,
     ) -> dict[str, Any]:
-        """EDA-019/023: auditable DLQ resolve — no silent unblock.
+        """EDA-019/023/SEC-002: auditable DLQ resolve via trusted policy boundary.
 
-        Requires ``event_id``, ``resolution_type`` in
-        ``{retry, compensated, approved_skip}``, non-empty ``reason``, and
-        trusted ``authorized_by`` + ``auth_source``. ``retry`` requeues
-        ``pending``; compensated/approved_skip → ``dlq_resolved``.
+        Requires ``event_id``, typed resolution, reason, and auth that matches the
+        runtime ``BusPolicyContext`` (reject fabricated IDs). Compensated requires
+        durable compensation evidence.
         """
         # Reject legacy silent / incomplete resolve (EDA-023).
         if resolution is not None and resolution_type is None:
@@ -2218,16 +2289,49 @@ class SqliteEventBus:
         src = str(auth_source or "").strip()
         if not who or not src:
             raise ValueError("dlq_resolve_requires_trusted_auth")
+        # SEC-002: policy boundary — reject fabricated auth / fail-closed contexts.
+        policy = self.policy_context
+        if not isinstance(policy, BusPolicyContext):
+            raise ValueError("dlq_resolve_policy_unavailable")
+        unknown = policy.unknown_safety_fields()
+        if unknown:
+            raise ValueError(f"dlq_resolve_fail_closed:{','.join(unknown)}")
+        if policy.emergency_stop or policy.unified_stop_active:
+            raise ValueError("dlq_resolve_denied_stop_active")
+        if policy.action_authorized is not True or policy.fencing_ok is not True:
+            raise ValueError("dlq_resolve_denied_policy")
+        if src != str(policy.source or ""):
+            raise ValueError("dlq_resolve_fabricated_auth_source")
+        allowed_ops = policy.detail.get("authorized_operators") if policy.detail else None
+        if isinstance(allowed_ops, (list, tuple, set, frozenset)):
+            if who not in {str(x) for x in allowed_ops}:
+                raise ValueError("dlq_resolve_fabricated_authorized_by")
+        else:
+            # Without an operator allowlist, still require action_authorized above
+            # and a non-empty trusted source match — do not accept arbitrary IDs.
+            raise ValueError("dlq_resolve_requires_authorized_operators")
+        evidence_json: str | None = None
+        if rtype == "compensated":
+            if compensation_evidence is None or compensation_evidence == "" or compensation_evidence == {}:
+                raise ValueError("compensated_requires_evidence")
+            if isinstance(compensation_evidence, Mapping):
+                evidence_json = json.dumps(
+                    dict(compensation_evidence), sort_keys=True, default=str
+                )
+            else:
+                evidence_json = str(compensation_evidence).strip()
+                if not evidence_json:
+                    raise ValueError("compensated_requires_evidence")
         dest = "pending" if rtype == "retry" else "dlq_resolved"
         try:
             assert_outbox_transition("dlq", dest)
         except InvalidBusTransition as exc:
             raise ValueError(f"invalid_dlq_resolution_status:{dest}") from exc
         lim = max(1, min(int(limit), 1000))
-        now = time.time()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                now = time.time()
                 rows = db.execute(
                     """
                     SELECT outbox_id, event_id FROM bus_outbox
@@ -2264,8 +2368,8 @@ class SqliteEventBus:
                             """
                             INSERT INTO bus_dlq_resolutions(
                                 outbox_id, event_id, resolution_type, reason,
-                                authorized_by, auth_source, created_at
-                            ) VALUES(?,?,?,?,?,?,?)
+                                authorized_by, auth_source, compensation_evidence, created_at
+                            ) VALUES(?,?,?,?,?,?,?,?)
                             """,
                             (
                                 int(oid),
@@ -2274,6 +2378,7 @@ class SqliteEventBus:
                                 why,
                                 who,
                                 src,
+                                evidence_json,
                                 now,
                             ),
                         )
@@ -2299,6 +2404,7 @@ class SqliteEventBus:
             "reason": why,
             "authorized_by": who,
             "auth_source": src,
+            "compensation_evidence": evidence_json,
             "physical_writes": False,
         }
 
@@ -2312,7 +2418,19 @@ class SqliteEventBus:
         with self._lock:
             registered = dict(self._consumers)
             consumers = list(registered.values())
-        # EDA-024: reject replay with no required consumers — never ok when idle.
+        # EDA-024: reject replay with no required consumers — including [].
+        if consumer_ids is not None and len(list(consumer_ids)) == 0:
+            return {
+                "ok": False,
+                "status": "no_replay_consumers",
+                "events": 0,
+                "delivered": 0,
+                "errors": 1,
+                "physical_writes": False,
+                "execution_authorization": False,
+                "simulated_only": True,
+                "delivery_semantics": "at_least_once",
+            }
         if not consumers and consumer_ids is None:
             return {
                 "ok": False,
@@ -2344,6 +2462,18 @@ class SqliteEventBus:
                 }
             allow_set = set(allow)
             consumers = [c for c in consumers if c.consumer_id in allow_set]
+            if not consumers:
+                return {
+                    "ok": False,
+                    "status": "no_replay_consumers",
+                    "events": 0,
+                    "delivered": 0,
+                    "errors": 1,
+                    "physical_writes": False,
+                    "execution_authorization": False,
+                    "simulated_only": True,
+                    "delivery_semantics": "at_least_once",
+                }
 
         delivered = 0
         denied = 0

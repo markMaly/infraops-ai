@@ -38,6 +38,7 @@ def trusted() -> BusPolicyContext:
         fencing_ok=True,
         physical_writes_authorized=False,
         source="hermetic_test",
+        detail={"authorized_operators": ["tester", "round6_op"]},
     )
 
 
@@ -53,6 +54,7 @@ class Eda010FencedUnitOfWorkTests(unittest.TestCase):
             auto_recover_on_start=False,
             lease_seconds=30.0,
             policy_context=trusted(),
+            allow_test_faults=True,
         )
         self.store = self.bus.store
 
@@ -68,18 +70,8 @@ class Eda010FencedUnitOfWorkTests(unittest.TestCase):
 
             def effect(port):
                 applied["entered"] = True
-                # Same-txn ownership loss (concurrent writers block under IMMEDIATE).
-                # UoW must re-validate before COMMIT and ROLLBACK protected writes.
-                port.db.execute(
-                    "UPDATE bus_outbox SET lease_expires_at=?, claimed_by=? "
-                    "WHERE status='processing'",
-                    (time.time() - 10.0, "stolen"),
-                )
-                port.db.execute(
-                    "UPDATE bus_consumer_claims SET lease_expires_at=? "
-                    "WHERE status='processing'",
-                    (time.time() - 10.0,),
-                )
+                # ARCH-005: fault injection via authorized test fixture (no raw SQLite).
+                port.inject_test_fault("expire_ownership")
                 return port.apply_projection(
                     "policy", event, effect_overlay=policy_observe_effect(event)
                 )
@@ -131,6 +123,7 @@ class Eda021OwnershipParityTests(unittest.TestCase):
             worker_id="w-own",
             auto_recover_on_start=False,
             policy_context=trusted(),
+            allow_test_faults=True,
         )
 
     def tearDown(self):
@@ -178,12 +171,8 @@ class Eda021OwnershipParityTests(unittest.TestCase):
             saw["validated"] = True
 
             def effect(port):
-                # Drop outbox ownership inside the fenced UoW transaction.
-                port.db.execute(
-                    "UPDATE bus_outbox SET claimed_by=NULL, fencing_token=0 "
-                    "WHERE outbox_id=?",
-                    (pub["outbox_id"],),
-                )
+                # ARCH-005: authorized test fault — drop outbox ownership in-UoW.
+                port.inject_test_fault("drop_outbox_ownership")
                 return port.apply_projection(
                     "policy", event, effect_overlay=policy_observe_effect(event)
                 )
@@ -336,6 +325,7 @@ class Eda023AuditableDlqResolveTests(unittest.TestCase):
             auto_recover_on_start=False,
             max_attempts=1,
             base_backoff_seconds=0.001,
+            policy_context=trusted(),
         )
 
     def tearDown(self):

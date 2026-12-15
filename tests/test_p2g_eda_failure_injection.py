@@ -42,6 +42,7 @@ def trusted(**overrides) -> BusPolicyContext:
         fencing_ok=True,
         physical_writes_authorized=False,
         source="hermetic_test",
+        detail={"authorized_operators": ["tester", "fi_test"]},
     )
     base.update(overrides)
     return BusPolicyContext(**base)
@@ -302,6 +303,7 @@ class FailureInjectionDlqTests(unittest.TestCase):
                 auto_recover_on_start=False,
                 max_attempts=1,
                 base_backoff_seconds=0.001,
+                policy_context=trusted(),
             )
             calls = {"n": 0}
 
