@@ -74,9 +74,32 @@ def main(argv: list[str] | None = None) -> int:
         # Prove production wiring surface exists (may be unwired without DB).
         stack = getattr(container, "event_bus_stack", None)
         if isinstance(stack, dict) and stack.get("wired"):
-            print("agent_import_safe_ok event_bus_wired", flush=True)
+            lifecycle = stack.get("lifecycle") or {}
+            if lifecycle.get("ok"):
+                print("agent_import_safe_ok event_bus_wired lifecycle_ok", flush=True)
+            else:
+                print("agent_import_safe_ok event_bus_wired", flush=True)
         else:
             print("agent_import_safe_ok", flush=True)
+        return 0
+    if argv and argv[0] == "--verify-eda-lifecycle":
+        # ARCH-002: production entrypoint lifecycle verification (no HTTP listen).
+        _refuse_physical_writes()
+        container = build_container()
+        stack = getattr(container, "event_bus_stack", None)
+        from resolver.infrastructure.persistence.event_bus_lifecycle import verify_eda_lifecycle
+
+        result = verify_eda_lifecycle(stack if isinstance(stack, dict) else None)
+        if not result.get("ok"):
+            print(f"eda_lifecycle_fail {result}", flush=True)
+            return 2
+        # One observational tick when wired.
+        if getattr(container, "event_bus", None) is not None:
+            tick = container.event_bus_tick(drain=True, publish=True)
+            if tick.get("physical_writes"):
+                print("eda_lifecycle_fail physical_writes", flush=True)
+                return 2
+        print("eda_lifecycle_ok", flush=True)
         return 0
     run_http()
     return 0

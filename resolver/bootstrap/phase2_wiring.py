@@ -15,6 +15,7 @@ from resolver.application.orchestration.event_bus_runtime import run_event_bus_t
 from resolver.infrastructure.persistence.event_bus_lifecycle import (
     build_dispatcher,
     register_standard_consumers,
+    verify_eda_lifecycle,
 )
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
@@ -136,7 +137,7 @@ def bootstrap_production_event_bus(
     dispatcher_started = None
     if auto:
         dispatcher_started = stack["dispatcher"].start()
-    return {
+    wired = {
         **stack,
         "ok": True,
         "wired": True,
@@ -147,6 +148,9 @@ def bootstrap_production_event_bus(
         "authorize_mutation": False,
         "runtime_ports": wire_phase2_runtime_ports(),
     }
+    # ARCH-002: attach lifecycle verification on the production bootstrap path.
+    wired["lifecycle"] = verify_eda_lifecycle(wired)
+    return wired
 
 
 def production_runtime_event_bus_tick(

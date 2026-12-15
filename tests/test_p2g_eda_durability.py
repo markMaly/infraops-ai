@@ -1,6 +1,8 @@
-"""P2-G / P2-I — EDA-001..005 durability regressions (independent audit NO-GO).
+"""P2-G / P2-I — EDA-001..009 durability regressions (independent audit NO-GO).
 
 Delivery is at-least-once with durable receipts — never claimed as exactly-once.
+EDA-006 fencing tokens + lease renewal; EDA-007 durable domain consumers;
+EDA-008 persistent aggregate ordering across workers; EDA-009 safe shutdown.
 """
 from __future__ import annotations
 
@@ -14,8 +16,9 @@ from pathlib import Path
 from resolver.infrastructure.persistence.event_bus_lifecycle import (
     build_dispatcher,
     register_standard_consumers,
+    verify_eda_lifecycle,
 )
-from resolver.bootstrap.phase2_wiring import wire_event_bus_stack
+from resolver.bootstrap.phase2_wiring import bootstrap_production_event_bus, wire_event_bus_stack
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
@@ -318,7 +321,8 @@ class Eda005ShutdownTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_shutdown_requeues_owned_processing(self):
+    def test_shutdown_requeues_idle_owned_processing(self):
+        """Idle (non-handler) owned claims are requeued on shutdown."""
         pub = self.bus.publish(
             infrastructure_event(
                 type="discovery.observation",
@@ -329,8 +333,8 @@ class Eda005ShutdownTests(unittest.TestCase):
         )
         with sqlite3.connect(self.db) as db:
             db.execute(
-                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
-                (self.bus.worker_id, time.time() + 60, pub["outbox_id"]),
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
+                (self.bus.worker_id, time.time() + 60, 1, pub["outbox_id"]),
             )
             db.commit()
         self.bus.request_shutdown()
@@ -425,6 +429,285 @@ class EdaOrderingAndProjectionTests(unittest.TestCase):
         self.assertFalse(drained["physical_writes"])
         cp = self.bus.checkpoint(consumer_id="projection.default", group="standard")
         self.assertGreaterEqual(cp["last_sequence"], 0)
+        # EDA-007: durable projection persisted (not placeholder ack).
+        snap = self.bus.store.projection_snapshot("infrastructure")
+        self.assertGreaterEqual(len(snap.get("snapshot", {}).get("items") or []), 1)
+
+
+class Eda006FencingTokenTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_stale_worker_cannot_complete_after_token_reclaim(self):
+        a = SqliteEventBus(self.db, worker_id="wa", lease_seconds=0.05, auto_recover_on_start=False)
+        b = SqliteEventBus(self.db, worker_id="wb", lease_seconds=30, auto_recover_on_start=False)
+        hold = threading.Event()
+
+        def slow(_event):
+            hold.wait(timeout=2.0)
+            return {"ok": True, "persisted": True}
+
+        b.register_consumer(consumer_id="c2", handler=slow, idempotency_key="reg-c2")
+        pub = a.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="dev",
+                idempotency_key="ft-1",
+            )
+        )
+        # A claims with token 1, then lease expires.
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
+                ("wa", time.time() - 1, 1, pub["outbox_id"]),
+            )
+            db.commit()
+        # B recovers expired lease (pending) then drains — new fencing token.
+        self.assertEqual(b.recover_inflight(only_expired=True)["requeued"], 1)
+        t = threading.Thread(target=lambda: b.drain_outbox())
+        t.start()
+        time.sleep(0.05)
+        with sqlite3.connect(self.db) as db:
+            token = db.execute(
+                "SELECT fencing_token, claimed_by FROM bus_outbox WHERE outbox_id=?",
+                (pub["outbox_id"],),
+            ).fetchone()
+        self.assertEqual(token[1], "wb")
+        self.assertGreaterEqual(int(token[0]), 2)
+        # Stale A completion with old token must be fenced out while B still holds claim.
+        ok = a._complete_outbox(
+            outbox_id=int(pub["outbox_id"]),
+            status="done",
+            fencing_token=1,
+        )
+        self.assertFalse(ok)
+        self.assertGreaterEqual(a.metrics()["fenced_rejects"], 1)
+        hold.set()
+        t.join(timeout=5)
+
+    def test_lease_renewal_requires_matching_token(self):
+        bus = SqliteEventBus(self.db, worker_id="w-renew", lease_seconds=30, auto_recover_on_start=False)
+        pub = bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="dev",
+                idempotency_key="ren-1",
+            )
+        )
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
+                (bus.worker_id, time.time() + 5, 7, pub["outbox_id"]),
+            )
+            db.commit()
+        bad = bus.renew_lease(int(pub["outbox_id"]), 6)
+        self.assertFalse(bad["renewed"])
+        good = bus.renew_lease(int(pub["outbox_id"]), 7)
+        self.assertTrue(good["renewed"])
+        self.assertGreaterEqual(bus.metrics()["lease_renewals"], 1)
+
+
+class Eda007DurableDomainConsumerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(self.db, auto_recover_on_start=False)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_standard_consumers_persist_projection(self):
+        reg = register_standard_consumers(self.bus)
+        self.assertTrue(reg["placeholder_acks_forbidden"])
+        self.assertTrue(reg["domain_consumers"])
+        self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="nuc-1",
+                idempotency_key="dom-1",
+            )
+        )
+        drained = self.bus.drain_outbox()
+        self.assertGreaterEqual(drained["delivered"], 1)
+        snap = self.bus.store.projection_snapshot("infrastructure")
+        items = snap.get("snapshot", {}).get("items") or []
+        self.assertGreaterEqual(len(items), 1)
+        policy = self.bus.store.projection_snapshot("policy")
+        self.assertGreaterEqual(len(policy.get("snapshot", {}).get("items") or []), 1)
+
+    def test_placeholder_ack_rejected_for_durable_consumer(self):
+        self.bus.register_consumer(
+            consumer_id="ph",
+            handler=lambda e: {"ok": True},
+            idempotency_key="reg-ph",
+            require_durable_ack=True,
+        )
+        self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="x",
+                idempotency_key="ph-1",
+            )
+        )
+        drained = self.bus.drain_outbox()
+        self.assertGreaterEqual(drained["retried"], 1)
+        self.assertGreaterEqual(self.bus.metrics()["placeholder_acks_rejected"], 1)
+
+
+class Eda008CrossWorkerAggregateOrderTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_second_worker_cannot_claim_non_head(self):
+        a = SqliteEventBus(self.db, worker_id="wa", lease_seconds=60, auto_recover_on_start=False)
+        b = SqliteEventBus(self.db, worker_id="wb", lease_seconds=60, auto_recover_on_start=False)
+        gate = threading.Event()
+        order: list[int] = []
+
+        def slow(event):
+            seq = int(event.get("sequence") or 0)
+            if seq == 1:
+                gate.wait(timeout=2.0)
+            order.append(seq)
+            return {"ok": True, "persisted": True}
+
+        a.register_consumer(consumer_id="ord", handler=slow, idempotency_key="reg-ord")
+        b.register_consumer(consumer_id="ord", handler=slow, idempotency_key="reg-ord-b")
+        for i in range(3):
+            a.publish(
+                infrastructure_event(
+                    type="discovery.observation",
+                    source="test",
+                    subject="same-agg",
+                    idempotency_key=f"xw-{i}",
+                )
+            )
+
+        def drain_a():
+            a.drain_outbox(max_batch=10)
+
+        t = threading.Thread(target=drain_a)
+        t.start()
+        time.sleep(0.05)
+        # While seq1 is processing on A, B must not claim seq2/3.
+        claimed_b = b.drain_outbox(max_batch=10)
+        self.assertEqual(claimed_b.get("claimed", 0), 0)
+        gate.set()
+        t.join(timeout=5)
+        for _ in range(8):
+            a.drain_outbox(max_batch=10)
+            b.drain_outbox(max_batch=10)
+            if len(order) >= 3:
+                break
+        self.assertEqual(order, [1, 2, 3])
+
+
+class Eda009SafeShutdownActiveClaimTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(
+            self.db,
+            worker_id="w-active",
+            auto_recover_on_start=False,
+            lease_seconds=60,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_shutdown_retains_active_handler_claim(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def handler(event):
+            started.set()
+            release.wait(timeout=3.0)
+            return {"ok": True, "persisted": True}
+
+        self.bus.register_consumer(consumer_id="h", handler=handler, idempotency_key="reg-h")
+        self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject="act",
+                idempotency_key="act-1",
+            )
+        )
+
+        errors: list[BaseException] = []
+
+        def drain():
+            try:
+                self.bus.drain_outbox()
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        t = threading.Thread(target=drain)
+        t.start()
+        self.assertTrue(started.wait(timeout=2.0))
+        self.bus.request_shutdown()
+        # Active handler claim must remain processing (not released).
+        self.assertEqual(self.bus.outbox_status_counts().get("processing"), 1)
+        release.set()
+        t.join(timeout=5)
+        self.assertEqual(errors, [])
+        # After handler finishes, row completes to done.
+        self.assertEqual(self.bus.outbox_status_counts().get("done"), 1)
+
+
+class Arch002ProductionEntrypointTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.tmp.name) / "prod.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_bootstrap_lifecycle_verification(self):
+        stack = bootstrap_production_event_bus(
+            database=self.db,
+            environ={"INFRAOPS_DEPLOYMENT": "test"},
+        )
+        self.assertTrue(stack["wired"])
+        life = stack.get("lifecycle") or verify_eda_lifecycle(stack)
+        self.assertTrue(life["ok"], life)
+        self.assertTrue(life["fencing_enabled"])
+        self.assertTrue(life["dispatcher_attached"])
+        self.assertFalse(life["sandbox"])
+
+    def test_agent_main_verify_eda_lifecycle_cli(self):
+        import os
+        from resolver.bootstrap import agent_main
+
+        prev = {
+            k: os.environ.get(k)
+            for k in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_EVENT_BUS_DB", "INFRAOPS_ALLOW_PHYSICAL_WRITES")
+        }
+        try:
+            os.environ["INFRAOPS_DEPLOYMENT"] = "test"
+            os.environ["INFRAOPS_EVENT_BUS_DB"] = self.db
+            os.environ.pop("INFRAOPS_ALLOW_PHYSICAL_WRITES", None)
+            rc = agent_main.main(["--verify-eda-lifecycle"])
+        finally:
+            for key, value in prev.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

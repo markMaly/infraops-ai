@@ -340,6 +340,130 @@ class SqliteEventStore:
             "projection_version": row[3],
         }
 
+    def apply_projection_event(
+        self,
+        name: str,
+        event: Mapping[str, Any],
+        *,
+        effect_overlay: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Incrementally persist one event into a named projection (EDA-007).
+
+        Durable write required — never a no-op ack. Idempotent on event_id within
+        the projection snapshot items list.
+        """
+        if name not in _PROJECTIONS:
+            raise ValueError(f"unknown_projection:{name}")
+        row = self.normalize_event(event)
+        event_id = str(row.get("event_id") or "")
+        seq = int(row.get("sequence") or 0)
+        now = time.time()
+        item = dict(row)
+        if effect_overlay:
+            item["effect"] = dict(effect_overlay)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                existing = db.execute(
+                    "SELECT last_sequence, projection_version, snapshot FROM infra_projections WHERE name=?",
+                    (name,),
+                ).fetchone()
+                if existing is None:
+                    snapshot = _project(name, [item] if self._event_matches_projection(name, item) else [])
+                    # Always record the effect item for policy overlays even when type filter misses.
+                    if effect_overlay is not None:
+                        items = list(snapshot.get("items") or [])
+                        if not any(str(i.get("event_id")) == event_id for i in items):
+                            items.append(item)
+                        snapshot = {
+                            "projection": name,
+                            "items": items,
+                            "authority": "none",
+                            "schema_version": EVENT_SCHEMA_VERSION,
+                        }
+                    version = 1
+                    last_seq = seq
+                    db.execute(
+                        """
+                        INSERT INTO infra_projections(
+                            name, rebuilt_at, last_sequence, projection_version, snapshot
+                        ) VALUES(?,?,?,?,?)
+                        """,
+                        (
+                            name,
+                            now,
+                            last_seq,
+                            version,
+                            json.dumps(snapshot, sort_keys=True, default=str),
+                        ),
+                    )
+                else:
+                    last_seq = int(existing[0])
+                    version = int(existing[1]) + 1
+                    snapshot = json.loads(existing[2] or "{}")
+                    items = list(snapshot.get("items") or [])
+                    if any(str(i.get("event_id")) == event_id for i in items):
+                        db.execute("COMMIT")
+                        return {
+                            "ok": True,
+                            "persisted": True,
+                            "duplicate": True,
+                            "name": name,
+                            "last_sequence": last_seq,
+                            "projection_version": int(existing[1]),
+                            "event_id": event_id,
+                        }
+                    if self._event_matches_projection(name, item) or effect_overlay is not None:
+                        items.append(item)
+                    snapshot = {
+                        "projection": name,
+                        "items": items,
+                        "authority": "none",
+                        "schema_version": EVENT_SCHEMA_VERSION,
+                    }
+                    last_seq = max(last_seq, seq)
+                    db.execute(
+                        """
+                        UPDATE infra_projections
+                        SET rebuilt_at=?, last_sequence=?, projection_version=?, snapshot=?
+                        WHERE name=?
+                        """,
+                        (
+                            now,
+                            last_seq,
+                            version,
+                            json.dumps(snapshot, sort_keys=True, default=str),
+                            name,
+                        ),
+                    )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return {
+            "ok": True,
+            "persisted": True,
+            "duplicate": False,
+            "name": name,
+            "last_sequence": last_seq,
+            "projection_version": version,
+            "event_id": event_id,
+            "count": len(snapshot.get("items") or []),
+        }
+
+    @staticmethod
+    def _event_matches_projection(name: str, event: Mapping[str, Any]) -> bool:
+        etype = str(event.get("type") or "")
+        if name == "infrastructure":
+            return etype.startswith("discovery.")
+        if name == "incident":
+            return etype.startswith("incident.")
+        if name == "policy":
+            return etype.startswith("policy.") or event.get("source") == "policy_enforcement"
+        if name == "execution":
+            return etype.startswith("recovery.") or etype.startswith("execution.")
+        return False
+
 
 def _project(name: str, events: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     items: list[dict[str, Any]] = []

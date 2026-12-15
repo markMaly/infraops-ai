@@ -1,9 +1,10 @@
 """P2-G in-process SQLite event bus — NUC-compatible, no Kafka/Rabbit/Redis.
 
-Atomic append+outbox (same DB file), durable leased claims with worker fencing,
-at-least-once drain, idempotent consumer receipts, checkpoints, retry/backoff,
-DLQ, bounded concurrency, per-aggregate ordering, crash recovery, graceful
-shutdown, retention.
+Atomic append+outbox (same DB file), durable leased claims with strict fencing
+tokens + lease renewal (EDA-006), at-least-once drain, idempotent consumer
+receipts, checkpoints, retry/backoff, DLQ, bounded concurrency, persistent
+per-aggregate ordering across workers (EDA-008), crash recovery, graceful
+shutdown that retains active handler claims (EDA-009), retention.
 
 Replay never invokes physical write adapters. Mutating consumers must pass
 ``evaluate_and_enforce`` with ``physical_writes_requested=False``.
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from resolver.application.use_cases.event_bus_domain_consumers import is_placeholder_ack
 from resolver.domain.contracts.events import (
     EVENT_SCHEMA_VERSION,
     InfrastructureEvent,
@@ -43,6 +45,7 @@ class _Consumer:
     idempotency_key: str
     mutates: bool = False
     available: bool = True
+    require_durable_ack: bool = False
 
 
 @dataclass
@@ -59,6 +62,8 @@ class _Metrics:
     shutdown_stops: int = 0
     recoveries: int = 0
     fenced_rejects: int = 0
+    lease_renewals: int = 0
+    placeholder_acks_rejected: int = 0
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -75,10 +80,13 @@ class _Metrics:
             "shutdown_stops": self.shutdown_stops,
             "recoveries": self.recoveries,
             "fenced_rejects": self.fenced_rejects,
+            "lease_renewals": self.lease_renewals,
+            "placeholder_acks_rejected": self.placeholder_acks_rejected,
             "trace": list(self.trace[-100:]),
             "physical_writes": False,
             "execution_authorization": False,
             "delivery_semantics": "at_least_once",
+            "fencing": "strict_token",
         }
 
 
@@ -120,6 +128,8 @@ class SqliteEventBus:
         self._lock = threading.RLock()
         self._semaphore = threading.Semaphore(self.max_in_flight)
         self._shutdown = threading.Event()
+        # EDA-009: outbox_id → fencing_token for claims with an in-flight handler.
+        self._active_handler_claims: dict[int, int] = {}
         self._metrics = _Metrics()
         self.ensure_schema()
         if auto_recover_on_start:
@@ -144,10 +154,13 @@ class SqliteEventBus:
                     last_error TEXT,
                     schema_version TEXT NOT NULL,
                     claimed_by TEXT,
-                    lease_expires_at REAL
+                    lease_expires_at REAL,
+                    fencing_token INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_bus_outbox_drain
                     ON bus_outbox(status, available_at, aggregate_id, sequence, outbox_id);
+                CREATE INDEX IF NOT EXISTS idx_bus_outbox_aggregate
+                    ON bus_outbox(aggregate_id, sequence, outbox_id);
                 CREATE TABLE IF NOT EXISTS bus_receipts (
                     consumer_id TEXT NOT NULL,
                     event_id TEXT NOT NULL,
@@ -186,6 +199,10 @@ class SqliteEventBus:
                 db.execute("ALTER TABLE bus_outbox ADD COLUMN claimed_by TEXT")
             if "lease_expires_at" not in cols:
                 db.execute("ALTER TABLE bus_outbox ADD COLUMN lease_expires_at REAL")
+            if "fencing_token" not in cols:
+                db.execute(
+                    "ALTER TABLE bus_outbox ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0"
+                )
             db.commit()
 
     def _trace(self, kind: str, **fields: Any) -> None:
@@ -259,8 +276,8 @@ class SqliteEventBus:
                     INSERT INTO bus_outbox(
                         event_id, sequence, aggregate_id, body, created_at,
                         available_at, attempts, status, schema_version,
-                        claimed_by, lease_expires_at
-                    ) VALUES (?,?,?,?,?,?,0,'pending',?,NULL,NULL)
+                        claimed_by, lease_expires_at, fencing_token
+                    ) VALUES (?,?,?,?,?,?,0,'pending',?,NULL,NULL,0)
                     """,
                     (
                         str(row["event_id"]),
@@ -332,6 +349,7 @@ class SqliteEventBus:
         group: str | None = None,
         idempotency_key: str | None = None,
         mutates: bool = False,
+        require_durable_ack: bool = False,
     ) -> dict[str, Any]:
         cid = str(consumer_id)
         grp = str(group or "default")
@@ -353,6 +371,7 @@ class SqliteEventBus:
                 idempotency_key=key,
                 mutates=bool(mutates),
                 available=True,
+                require_durable_ack=bool(require_durable_ack),
             )
             self._reg_keys.add(key)
         now = time.time()
@@ -407,11 +426,72 @@ class SqliteEventBus:
                 consumer.available = bool(available)
 
     def request_shutdown(self) -> None:
+        """EDA-009: stop new claims; requeue idle owned work; keep active handler claims."""
         self._shutdown.set()
-        requeued = self.recover_inflight(only_expired=False, worker_id=self.worker_id)
+        with self._lock:
+            active = set(self._active_handler_claims)
+        requeued = self.recover_inflight(
+            only_expired=False,
+            worker_id=self.worker_id,
+            exclude_outbox_ids=active,
+        )
         with self._lock:
             self._metrics.shutdown_stops += 1
-            self._trace("shutdown", requeued=requeued.get("requeued", 0))
+            self._trace(
+                "shutdown",
+                requeued=requeued.get("requeued", 0),
+                active_handler_claims=len(active),
+                retained_active=len(active),
+            )
+
+    def renew_lease(self, outbox_id: int, fencing_token: int) -> dict[str, Any]:
+        """EDA-006: extend lease only when worker + fencing token still own the claim."""
+        now = time.time()
+        lease_until = now + self.lease_seconds
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = db.execute(
+                    """
+                    UPDATE bus_outbox
+                    SET lease_expires_at=?
+                    WHERE outbox_id=? AND status='processing'
+                      AND claimed_by=? AND fencing_token=?
+                    """,
+                    (lease_until, int(outbox_id), self.worker_id, int(fencing_token)),
+                )
+                changed = int(cur.rowcount or 0)
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        if changed:
+            with self._lock:
+                self._metrics.lease_renewals += 1
+                self._trace(
+                    "lease_renew",
+                    outbox_id=outbox_id,
+                    fencing_token=fencing_token,
+                    lease_expires_at=lease_until,
+                )
+            return {
+                "ok": True,
+                "renewed": True,
+                "outbox_id": int(outbox_id),
+                "fencing_token": int(fencing_token),
+                "lease_expires_at": lease_until,
+                "worker_id": self.worker_id,
+            }
+        with self._lock:
+            self._metrics.fenced_rejects += 1
+        return {
+            "ok": False,
+            "renewed": False,
+            "outbox_id": int(outbox_id),
+            "fencing_token": int(fencing_token),
+            "reason": "fencing_token_mismatch_or_lost_claim",
+            "worker_id": self.worker_id,
+        }
 
     def checkpoint(self, *, consumer_id: str, group: str | None = None) -> dict[str, Any]:
         grp = str(group or "default")
@@ -495,6 +575,8 @@ class SqliteEventBus:
         base["max_in_flight"] = self.max_in_flight
         base["worker_id"] = self.worker_id
         base["lease_seconds"] = self.lease_seconds
+        base["active_handler_claims"] = len(self._active_handler_claims)
+        base["strict_fencing_tokens"] = True
         return base
 
     def _policy_gate(self, consumer: _Consumer, event: Mapping[str, Any], *, replay: bool) -> dict[str, Any]:
@@ -574,23 +656,34 @@ class SqliteEventBus:
         body: str | None = None,
         event_id: str | None = None,
         to_dlq: bool = False,
+        fencing_token: int | None = None,
     ) -> bool:
-        """Complete/retry/dlq only if this worker still owns the lease (fencing)."""
+        """Complete/retry/dlq only with matching worker + fencing token (EDA-006)."""
         now = time.time()
+        token = fencing_token
+        if token is None:
+            with self._lock:
+                token = self._active_handler_claims.get(int(outbox_id))
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute(
-                    "SELECT claimed_by, lease_expires_at FROM bus_outbox WHERE outbox_id=? AND status='processing'",
+                    """
+                    SELECT claimed_by, lease_expires_at, fencing_token
+                    FROM bus_outbox WHERE outbox_id=? AND status='processing'
+                    """,
                     (outbox_id,),
                 ).fetchone()
                 if not row:
                     db.execute("ROLLBACK")
                     return False
-                claimed_by, lease_expires = row
-                if claimed_by != self.worker_id and not (
-                    lease_expires is not None and float(lease_expires) <= now
-                ):
+                claimed_by, _lease_expires, current_token = row
+                current_token = int(current_token or 0)
+                if token is None:
+                    token = current_token
+                # Strict fencing: owner + token must match. Expired lease alone is not enough
+                # for a stale worker to complete after a reclaimed claim.
+                if claimed_by != self.worker_id or int(token) != current_token:
                     db.execute("ROLLBACK")
                     with self._lock:
                         self._metrics.fenced_rejects += 1
@@ -624,17 +717,19 @@ class SqliteEventBus:
                     params.append(float(available_at))
                 sql = (
                     f"UPDATE bus_outbox SET {', '.join(sets)} "
-                    "WHERE outbox_id=? AND status='processing' AND ("
-                    "claimed_by=? OR lease_expires_at IS NULL OR lease_expires_at<=?"
-                    ")"
+                    "WHERE outbox_id=? AND status='processing' "
+                    "AND claimed_by=? AND fencing_token=?"
                 )
-                db.execute(sql, (*params, outbox_id, self.worker_id, now))
+                db.execute(sql, (*params, outbox_id, self.worker_id, int(token)))
                 changed = db.execute("SELECT changes()").fetchone()[0]
                 db.execute("COMMIT")
                 return bool(changed)
             except Exception:
                 db.execute("ROLLBACK")
                 raise
+            finally:
+                with self._lock:
+                    self._active_handler_claims.pop(int(outbox_id), None)
 
     def _deliver_one(
         self,
@@ -692,6 +787,13 @@ class SqliteEventBus:
         acquired = self._semaphore.acquire(blocking=False)
         if not acquired:
             return {"status": "backpressure", "consumer_id": consumer.consumer_id}
+        fencing_token: int | None = None
+        if outbox_id is not None:
+            with self._lock:
+                fencing_token = self._active_handler_claims.get(int(outbox_id))
+            if fencing_token is not None:
+                # EDA-006: renew lease while handler runs under this fencing token.
+                self.renew_lease(int(outbox_id), int(fencing_token))
         try:
             result = consumer.handler(event)  # type: ignore[arg-type]
         except Exception as exc:
@@ -704,6 +806,18 @@ class SqliteEventBus:
             }
         else:
             self._semaphore.release()
+
+        result_map = dict(result) if isinstance(result, Mapping) else {"ok": True}
+        if consumer.require_durable_ack and is_placeholder_ack(result_map):
+            with self._lock:
+                self._metrics.placeholder_acks_rejected += 1
+            return {
+                "status": "error",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "error": "placeholder_ack_forbidden",
+                "physical_writes": False,
+            }
 
         if skip_receipt:
             # Test / crash-injection: handler succeeded but receipt not durable yet.
@@ -729,12 +843,13 @@ class SqliteEventBus:
                 event_id=event_id,
                 outbox_id=outbox_id,
                 replay=replay,
+                fencing_token=fencing_token,
             )
         return {
             "status": "delivered",
             "consumer_id": consumer.consumer_id,
             "event_id": event_id,
-            "result": dict(result) if isinstance(result, Mapping) else {"ok": True},
+            "result": result_map,
             "physical_writes": False,
             "gate": gate,
         }
@@ -753,31 +868,48 @@ class SqliteEventBus:
         batch_limit = max(1, min(int(max_batch), 500))
         now = time.time()
         lease_until = now + self.lease_seconds
+        # claimed rows: (outbox_id, event_id, sequence, aggregate_id, body, attempts, fencing_token)
+        claimed: list[tuple] = []
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                # EDA-008: only claim aggregate heads — no earlier unfinished sibling.
                 rows = db.execute(
                     """
-                    SELECT outbox_id, event_id, sequence, aggregate_id, body, attempts
-                    FROM bus_outbox
+                    SELECT outbox_id, event_id, sequence, aggregate_id, body, attempts, fencing_token
+                    FROM bus_outbox AS o
                     WHERE status IN ('pending', 'retry') AND available_at <= ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM bus_outbox AS earlier
+                        WHERE earlier.aggregate_id = o.aggregate_id
+                          AND earlier.status IN ('pending', 'processing', 'retry')
+                          AND (
+                            COALESCE(earlier.sequence, 0) < COALESCE(o.sequence, 0)
+                            OR (
+                              COALESCE(earlier.sequence, 0) = COALESCE(o.sequence, 0)
+                              AND earlier.outbox_id < o.outbox_id
+                            )
+                          )
+                      )
                     ORDER BY aggregate_id ASC, sequence ASC, outbox_id ASC
                     LIMIT ?
                     """,
                     (now, batch_limit),
                 ).fetchall()
-                claimed: list[tuple] = []
                 for row in rows:
+                    next_token = int(row[6] or 0) + 1
                     db.execute(
                         """
                         UPDATE bus_outbox
-                        SET status='processing', claimed_by=?, lease_expires_at=?
+                        SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=?
                         WHERE outbox_id=? AND status IN ('pending','retry')
                         """,
-                        (self.worker_id, lease_until, row[0]),
+                        (self.worker_id, lease_until, next_token, row[0]),
                     )
                     if db.execute("SELECT changes()").fetchone()[0]:
-                        claimed.append(row)
+                        claimed.append(
+                            (row[0], row[1], row[2], row[3], row[4], row[5], next_token)
+                        )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -794,12 +926,19 @@ class SqliteEventBus:
         with self._lock:
             consumers = list(self._consumers.values())
 
-        for outbox_id, event_id, sequence, aggregate_id, body, attempts in claimed:
+        for outbox_id, event_id, sequence, aggregate_id, body, attempts, fencing_token in claimed:
             if self._shutdown.is_set():
-                # Requeue all remaining claimed rows owned by this worker (not only current).
-                self.recover_inflight(only_expired=False, worker_id=self.worker_id)
+                # EDA-009: requeue idle remaining claims; keep any active handler claims.
+                with self._lock:
+                    active = set(self._active_handler_claims)
+                self.recover_inflight(
+                    only_expired=False,
+                    worker_id=self.worker_id,
+                    exclude_outbox_ids=active,
+                )
                 break
             agg = str(aggregate_id)
+            token = int(fencing_token)
             if agg in blocked_aggregates:
                 # Preserve per-aggregate order under retry: do not leapfrog.
                 self._complete_outbox(
@@ -807,6 +946,7 @@ class SqliteEventBus:
                     status="pending",
                     last_error="aggregate_blocked_by_prior_retry",
                     available_at=blocked_aggregates[agg],
+                    fencing_token=token,
                 )
                 results.append({"status": "aggregate_blocked", "outbox_id": outbox_id, "aggregate_id": agg})
                 continue
@@ -822,99 +962,113 @@ class SqliteEventBus:
                     status="pending",
                     last_error="no_consumers_registered",
                     available_at=time.time(),
+                    fencing_token=token,
                 )
                 deferred_no_consumer += 1
                 results.append({"status": "no_consumers", "outbox_id": outbox_id})
                 continue
 
+            # Mark claim active before handlers run (EDA-009 retention under shutdown).
+            with self._lock:
+                self._active_handler_claims[int(outbox_id)] = token
+
             any_unavailable = False
             any_error = False
             last_error = None
             matched = 0
-            for consumer in consumers:
-                outcome = self._deliver_one(
-                    consumer=consumer,
-                    event=event,
-                    outbox_id=int(outbox_id),
-                    replay=False,
-                )
-                results.append(outcome)
-                status = outcome.get("status")
-                if status == "filtered":
+            try:
+                for consumer in consumers:
+                    outcome = self._deliver_one(
+                        consumer=consumer,
+                        event=event,
+                        outbox_id=int(outbox_id),
+                        replay=False,
+                    )
+                    results.append(outcome)
+                    status = outcome.get("status")
+                    if status == "filtered":
+                        continue
+                    matched += 1
+                    if status == "delivered":
+                        delivered += 1
+                    elif status == "unavailable":
+                        any_unavailable = True
+                        unavailable += 1
+                    elif status == "error":
+                        any_error = True
+                        last_error = outcome.get("error")
+                    elif status == "backpressure":
+                        any_error = True
+                        last_error = "backpressure"
+
+                if matched == 0:
+                    # Typed filters excluded everyone — leave pending for future consumers.
+                    self._complete_outbox(
+                        outbox_id=int(outbox_id),
+                        status="pending",
+                        last_error="no_matching_consumers",
+                        available_at=time.time(),
+                        fencing_token=token,
+                    )
+                    deferred_no_consumer += 1
                     continue
-                matched += 1
-                if status == "delivered":
-                    delivered += 1
-                elif status == "unavailable":
-                    any_unavailable = True
-                    unavailable += 1
-                elif status == "error":
-                    any_error = True
-                    last_error = outcome.get("error")
-                elif status == "backpressure":
-                    any_error = True
-                    last_error = "backpressure"
 
-            if matched == 0:
-                # Typed filters excluded everyone — leave pending for future consumers.
-                self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="pending",
-                    last_error="no_matching_consumers",
-                    available_at=time.time(),
-                )
-                deferred_no_consumer += 1
-                continue
-
-            if any_unavailable:
-                resume_at = time.time()
-                blocked_aggregates[agg] = resume_at
-                self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="pending",
-                    last_error="consumer_unavailable",
-                    available_at=resume_at,
-                )
-            elif any_error:
-                nxt_attempts = int(attempts) + 1
-                if nxt_attempts >= self.max_attempts:
-                    # DLQ head still blocks later sequences until operator intervention;
-                    # mark aggregate blocked briefly so this batch does not leapfrog.
-                    blocked_aggregates[agg] = time.time() + 3600.0
-                    ok = self._complete_outbox(
-                        outbox_id=int(outbox_id),
-                        status="dlq",
-                        attempts=nxt_attempts,
-                        last_error=str(last_error or "max_attempts"),
-                        body=body,
-                        event_id=str(event_id),
-                        to_dlq=True,
-                    )
-                    if ok:
-                        dlq += 1
-                        with self._lock:
-                            self._metrics.dlq += 1
-                else:
-                    backoff = self.base_backoff_seconds * (2 ** (nxt_attempts - 1))
-                    resume_at = time.time() + backoff
+                if any_unavailable:
+                    resume_at = time.time()
                     blocked_aggregates[agg] = resume_at
-                    ok = self._complete_outbox(
+                    self._complete_outbox(
                         outbox_id=int(outbox_id),
-                        status="retry",
-                        attempts=nxt_attempts,
-                        last_error=str(last_error),
+                        status="pending",
+                        last_error="consumer_unavailable",
                         available_at=resume_at,
+                        fencing_token=token,
                     )
-                    if ok:
-                        retried += 1
-                        with self._lock:
-                            self._metrics.retries += 1
-            else:
-                self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="done",
-                    attempts=int(attempts),
-                )
+                elif any_error:
+                    nxt_attempts = int(attempts) + 1
+                    if nxt_attempts >= self.max_attempts:
+                        # DLQ head still blocks later sequences until operator intervention;
+                        # mark aggregate blocked briefly so this batch does not leapfrog.
+                        blocked_aggregates[agg] = time.time() + 3600.0
+                        ok = self._complete_outbox(
+                            outbox_id=int(outbox_id),
+                            status="dlq",
+                            attempts=nxt_attempts,
+                            last_error=str(last_error or "max_attempts"),
+                            body=body,
+                            event_id=str(event_id),
+                            to_dlq=True,
+                            fencing_token=token,
+                        )
+                        if ok:
+                            dlq += 1
+                            with self._lock:
+                                self._metrics.dlq += 1
+                    else:
+                        backoff = self.base_backoff_seconds * (2 ** (nxt_attempts - 1))
+                        resume_at = time.time() + backoff
+                        blocked_aggregates[agg] = resume_at
+                        ok = self._complete_outbox(
+                            outbox_id=int(outbox_id),
+                            status="retry",
+                            attempts=nxt_attempts,
+                            last_error=str(last_error),
+                            available_at=resume_at,
+                            fencing_token=token,
+                        )
+                        if ok:
+                            retried += 1
+                            with self._lock:
+                                self._metrics.retries += 1
+                else:
+                    self._complete_outbox(
+                        outbox_id=int(outbox_id),
+                        status="done",
+                        attempts=int(attempts),
+                        fencing_token=token,
+                    )
+            finally:
+                with self._lock:
+                    self._active_handler_claims.pop(int(outbox_id), None)
 
         with self._lock:
             self._metrics.drain_batches += 1
@@ -1072,35 +1226,47 @@ class SqliteEventBus:
         *,
         only_expired: bool = True,
         worker_id: str | None = None,
+        exclude_outbox_ids: set[int] | Sequence[int] | None = None,
     ) -> dict[str, Any]:
-        """Requeue processing rows. Never steals active non-expired foreign leases."""
+        """Requeue processing rows. Never steals active non-expired foreign leases.
+
+        ``exclude_outbox_ids`` (EDA-009) keeps active handler claims leased.
+        """
         now = time.time()
         wid = worker_id
+        excluded = {int(x) for x in (exclude_outbox_ids or ())}
+        exclude_sql = ""
+        exclude_params: list[Any] = []
+        if excluded:
+            placeholders = ",".join("?" for _ in excluded)
+            exclude_sql = f" AND outbox_id NOT IN ({placeholders})"
+            exclude_params = list(excluded)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 if self.single_process and not only_expired and wid is None:
                     cur = db.execute(
-                        """
+                        f"""
                         UPDATE bus_outbox
                         SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
-                        WHERE status='processing'
+                        WHERE status='processing'{exclude_sql}
                         """,
-                        (now,),
+                        (now, *exclude_params),
                     )
                 elif wid is not None and not only_expired:
                     cur = db.execute(
-                        """
+                        f"""
                         UPDATE bus_outbox
                         SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
-                        WHERE status='processing' AND claimed_by=?
+                        WHERE status='processing' AND claimed_by=?{exclude_sql}
                         """,
-                        (now, wid),
+                        (now, wid, *exclude_params),
                     )
                 elif only_expired:
                     # Expired leases OR null lease (legacy) — do not touch active foreign leases.
+                    # Do not reclaim this worker's non-expired active handler claims when excluded.
                     cur = db.execute(
-                        """
+                        f"""
                         UPDATE bus_outbox
                         SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
                         WHERE status='processing'
@@ -1108,18 +1274,18 @@ class SqliteEventBus:
                             lease_expires_at IS NULL
                             OR lease_expires_at <= ?
                             OR claimed_by = ?
-                          )
+                          ){exclude_sql}
                         """,
-                        (now, now, self.worker_id),
+                        (now, now, self.worker_id, *exclude_params),
                     )
                 else:
                     cur = db.execute(
-                        """
+                        f"""
                         UPDATE bus_outbox
                         SET status='pending', available_at=?, claimed_by=NULL, lease_expires_at=NULL
-                        WHERE status='processing' AND claimed_by=?
+                        WHERE status='processing' AND claimed_by=?{exclude_sql}
                         """,
-                        (now, self.worker_id),
+                        (now, self.worker_id, *exclude_params),
                     )
                 n = int(cur.rowcount or 0)
                 db.execute("COMMIT")
@@ -1128,8 +1294,20 @@ class SqliteEventBus:
                 raise
         with self._lock:
             self._metrics.recoveries += n
-            self._trace("recover_inflight", requeued=n, only_expired=only_expired, worker_id=wid or self.worker_id)
-        return {"ok": True, "requeued": n, "only_expired": only_expired, "worker_id": wid or self.worker_id}
+            self._trace(
+                "recover_inflight",
+                requeued=n,
+                only_expired=only_expired,
+                worker_id=wid or self.worker_id,
+                excluded=len(excluded),
+            )
+        return {
+            "ok": True,
+            "requeued": n,
+            "only_expired": only_expired,
+            "worker_id": wid or self.worker_id,
+            "excluded": len(excluded),
+        }
 
     def outbox_status_counts(self) -> dict[str, int]:
         with closing(self._connect()) as db:
