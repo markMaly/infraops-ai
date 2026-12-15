@@ -13,7 +13,7 @@
 
 ## Why tip-local exists
 
-AUD-R4-08 `v2381-hotfix` verifies generated agent/executor/content SHAs against the candidate bind. On this Phase 3 tip, regenerate regenerate yields `c8c82aaf…`, which diverges from the signed BUILD-003 PARTIAL bind `24a1031c…` for `0e224e19`.
+AUD-R4-08 `v2381-hotfix` verifies generated agent/executor/content SHAs against the candidate bind. On this Phase 3 tip, Dockerfile regenerate under CPython 3.12.3 yields `f039bbec…`, which diverges from the signed BUILD-003 Final PASS bind `24a1031c…` for `0e224e19`.
 
 Auditor guidance: **do not change Phase 2 release-bind artifacts on the feature PR**. Prefer a tip-local bind for AUD-R4-08 on this branch only, and document the divergence so BUILD-003 evidence on main stays authoritative.
 
