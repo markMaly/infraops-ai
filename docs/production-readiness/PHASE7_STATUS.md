@@ -2,22 +2,24 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **PARTIAL** — hermetic slices **VERIFIED** (CI); not live/NUC ACCEPTED |
-| **Tip** | `23d145da…` (VERIFIED honesty + blocked adapters); prior CI green `ed7b9d9…` 24/24 |
-| **Base** | `main` |
+| **Status** | **PARTIAL** — hermetic slices **ACCEPTED**; twin/memory/heal still DEPENDENCY_BLOCKED |
+| **Tip** | `e54637e…` CI 24/24; follow-on tip binds hermetic ACCEPTED honesty |
+| **Base** | `main` (Phase 2 Final PASS / ACCEPTED @ `0e224e19…`) |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
-| **When** | 2026-12-15 Europe/Bratislava |
+| **When** | 2026-12-16 Europe/Bratislava |
 
-## Hermetic VERIFIED (CI)
+## Hermetic ACCEPTED (CI + Phase 2 Final PASS)
 
 | Slice | Status |
 |-------|--------|
-| Backup / restore contracts | **VERIFIED** (hermetic/CI) |
-| Failover planner (planning only) | **VERIFIED** (hermetic/CI) |
-| HA health projection | **VERIFIED** (hermetic/CI) |
-| Runbook-as-code tip SHA + artifact digest bind | **VERIFIED** (hermetic/CI) |
-| Site-agent observe posture | **VERIFIED** (hermetic/CI) |
-| EDA event envelopes | **VERIFIED** (hermetic/CI) |
+| Backup / restore contracts | **ACCEPTED** (hermetic) |
+| Failover planner (planning only) | **ACCEPTED** (hermetic) |
+| HA health projection | **ACCEPTED** (hermetic) |
+| Runbook-as-code tip SHA + artifact digest bind | **ACCEPTED** (hermetic) |
+| Site-agent observe posture | **ACCEPTED** (hermetic) |
+| EDA event envelopes | **ACCEPTED** (hermetic) |
+
+Hermetic ACCEPTED ≠ live/NUC/production acceptance. Draft PR stays draft; no merge/deploy.
 
 ## DEPENDENCY_BLOCKED (typed refuse adapters only)
 

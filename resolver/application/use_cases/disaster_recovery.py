@@ -505,15 +505,18 @@ class DisasterRecoveryService:
 
 
 def disaster_recovery_feature_honesty() -> Mapping[str, str]:
-    """VERIFIED (hermetic/CI) vs DEPENDENCY_BLOCKED vs BLOCKED honesty map."""
+    """Hermetic ACCEPTED vs DEPENDENCY_BLOCKED vs BLOCKED honesty map.
+
+    Phase 2 Final PASS + CI 24/24 on tip ``e54637e`` warrant hermetic slice
+    ACCEPTED. That is **not** live/NUC/production acceptance (still NO-GO).
+    """
     return {
-        # Hermetic CI green on tip ed7b9d9 — not live/NUC ACCEPTED.
-        "backup_restore_contracts": "VERIFIED",
-        "failover_planner_planning_only": "VERIFIED",
-        "ha_health_projection": "VERIFIED",
-        "runbook_as_code_bind": "VERIFIED",
-        "site_agent_observe_posture": "VERIFIED",
-        "eda_event_envelopes_backup_restore_site": "VERIFIED",
+        "backup_restore_contracts": "ACCEPTED",
+        "failover_planner_planning_only": "ACCEPTED",
+        "ha_health_projection": "ACCEPTED",
+        "runbook_as_code_bind": "ACCEPTED",
+        "site_agent_observe_posture": "ACCEPTED",
+        "eda_event_envelopes_backup_restore_site": "ACCEPTED",
         "twin_site_loss_sim_library": "DEPENDENCY_BLOCKED",
         "rehearsal_outcome_memory_retrieve": "DEPENDENCY_BLOCKED",
         "post_restore_heal_verify_hooks": "DEPENDENCY_BLOCKED",
@@ -522,5 +525,6 @@ def disaster_recovery_feature_honesty() -> Mapping[str, str]:
         "site_agent_write_authority": "BLOCKED",
         "live_nuc_dr_readiness_claim": "BLOCKED",
         "phase7_overall": "PARTIAL",
+        "phase7_hermetic_acceptance": "ACCEPTED",
         "production_acceptance": "NO-GO",
     }
