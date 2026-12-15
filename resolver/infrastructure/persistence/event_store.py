@@ -456,20 +456,17 @@ class SqliteEventStore:
             (name, event_id),
         ).fetchone()
         if dup is not None:
-            from resolver.domain.contracts.persistence_outcome import (
-                seal_persistence_outcome,
-            )
-
-            return seal_persistence_outcome(
-                "idempotent_duplicate",
-                detail={
-                    "duplicate": True,
-                    "name": name,
-                    "last_sequence": int(existing[0]) if existing else seq,
-                    "projection_version": int(existing[1]) if existing else 0,
-                    "event_id": event_id,
-                },
-            )
+            # Raw kind only — UoW port binds ledger evidence (EDA-028).
+            return {
+                "ok": True,
+                "persisted": True,
+                "duplicate": True,
+                "outcome_kind": "idempotent_duplicate",
+                "name": name,
+                "last_sequence": int(existing[0]) if existing else seq,
+                "projection_version": int(existing[1]) if existing else 0,
+                "event_id": event_id,
+            }
         if should_store:
             db.execute(
                 """
@@ -537,34 +534,31 @@ class SqliteEventStore:
                     name,
                 ),
             )
-        from resolver.domain.contracts.persistence_outcome import (
-            seal_persistence_outcome,
-        )
-
         if should_store:
-            return seal_persistence_outcome(
-                "verified_write",
-                detail={
-                    "duplicate": False,
-                    "name": name,
-                    "last_sequence": last_seq,
-                    "projection_version": version,
-                    "event_id": event_id,
-                    "count": count,
-                },
-            )
-        return seal_persistence_outcome(
-            "noop",
-            detail={
+            return {
+                "ok": True,
+                "persisted": True,
                 "duplicate": False,
+                "outcome_kind": "verified_write",
                 "name": name,
                 "last_sequence": last_seq,
                 "projection_version": version,
                 "event_id": event_id,
                 "count": count,
-                "reason": "projection_filter_noop",
-            },
-        )
+            }
+        # Filter miss — not an authorized UoW no-op; port must not finalize on this alone.
+        return {
+            "ok": True,
+            "persisted": False,
+            "duplicate": False,
+            "outcome_kind": "filter_miss",
+            "name": name,
+            "last_sequence": last_seq,
+            "projection_version": version,
+            "event_id": event_id,
+            "count": count,
+            "reason": "projection_filter_miss",
+        }
 
     def apply_projection_event(
         self,

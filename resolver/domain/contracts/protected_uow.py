@@ -6,7 +6,8 @@ Ownership + fences are validated in the same transaction as business changes
 and durable receipt/checkpoint. Post-commit cancel is not a rollback.
 
 ARCH-005: production port does not expose raw SQLite or test fault injection.
-EDA-028: outcomes must be sealed by the persistence port (not fabricated).
+EDA-028: outcomes are UoW-ledger evidence bound to consumer/event/txn/op —
+not public seal minting / private-attr security.
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ class ProtectedWritePort(Protocol):
         """Persist a projection item without committing (UoW owns COMMIT)."""
 
     def noop_outcome(self, *, reason: str = "noop") -> Mapping[str, Any]:
-        """Sealed intentional no-op (EDA-028)."""
+        """Explicit authorized no-op evidence (EDA-028)."""
 
     def fail_outcome(self, *, status: str = "business_failed") -> Mapping[str, Any]:
-        """Sealed business failure — must not finalize (EDA-028)."""
+        """Business failure evidence — must not finalize (EDA-028)."""

@@ -3,13 +3,44 @@
 SEC-001: stop / auth / fencing / budget / maintenance / evidence / mode must come
 from the runtime (bootstrap / operator config), not from InfrastructureEvent bodies.
 Unknown safety → deny for mutating / simulation consumers. Physical writes held.
+
+ARCH-006: request-scoped ``AuthIdentity`` — one resolve per request_id; no sticky
+cross-request reuse of caller identity from a prior policy snapshot.
 """
 from __future__ import annotations
 
+import time
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Mapping
 
 ConsumerKind = Literal["observational", "simulation", "authorized_execution"]
+
+
+@dataclass(frozen=True)
+class AuthIdentity:
+    """Request-scoped authenticated caller (ARCH-006)."""
+
+    caller: str
+    request_id: str
+    issued_at: float
+    policy_generation: int = 0
+
+    @classmethod
+    def issue(
+        cls,
+        caller: str,
+        *,
+        policy_generation: int = 0,
+        request_id: str | None = None,
+        issued_at: float | None = None,
+    ) -> "AuthIdentity":
+        return cls(
+            caller=str(caller),
+            request_id=str(request_id or uuid.uuid4().hex),
+            issued_at=float(issued_at if issued_at is not None else time.time()),
+            policy_generation=int(policy_generation),
+        )
 
 
 @dataclass(frozen=True)
@@ -34,8 +65,14 @@ class BusPolicyContext:
     path_kind: str = "primary"
     source: str = "runtime"
     detail: Mapping[str, Any] = field(default_factory=dict)
+    # ARCH-006: request-scoped identity (preferred over sticky detail caller alone).
+    auth_identity: AuthIdentity | None = None
+    policy_generation: int = 0
 
     def with_updates(self, **kwargs: Any) -> "BusPolicyContext":
+        # Policy mutations bump generation so stale request identities cannot reuse.
+        if "policy_generation" not in kwargs:
+            kwargs = {**kwargs, "policy_generation": int(self.policy_generation) + 1}
         return replace(self, **kwargs)
 
     def as_dict(self) -> dict[str, Any]:
@@ -57,6 +94,17 @@ class BusPolicyContext:
             "path_kind": self.path_kind,
             "source": self.source,
             "detail": dict(self.detail),
+            "auth_identity": (
+                {
+                    "caller": self.auth_identity.caller,
+                    "request_id": self.auth_identity.request_id,
+                    "issued_at": self.auth_identity.issued_at,
+                    "policy_generation": self.auth_identity.policy_generation,
+                }
+                if self.auth_identity is not None
+                else None
+            ),
+            "policy_generation": self.policy_generation,
         }
 
     def unknown_safety_fields(self) -> list[str]:

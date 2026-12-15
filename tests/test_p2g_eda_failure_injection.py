@@ -24,32 +24,13 @@ from resolver.infrastructure.persistence.sqlite_event_bus import (
     LeaseCancelledError,
     SqliteEventBus,
 )
+from tests.helpers.bus_policy_fixtures import trusted_policy
 
 
 def trusted(**overrides) -> BusPolicyContext:
-    base = dict(
-        operating_mode="autonomous",
-        emergency_stop=False,
-        unified_stop_active=False,
-        freeze_intact=True,
-        evidence_age_seconds=0.0,
-        budget_remaining=1.0,
-        in_maintenance_window=True,
-        device_authorized=True,
-        action_authorized=True,
-        blast_radius_ok=True,
-        enrollment_ok=True,
-        fencing_ok=True,
-        physical_writes_authorized=False,
-        source="hermetic_test",
-        detail={
-            "authorized_operators": ["tester", "fi_test"],
-            "authenticated_caller": "fi_test",
-            "revoked_operators": [],
-        },
+    return trusted_policy(
+        caller="fi_test", operators=["tester", "fi_test"], **overrides
     )
-    base.update(overrides)
-    return BusPolicyContext(**base)
 
 
 class FailureInjectionConcurrencyTests(unittest.TestCase):

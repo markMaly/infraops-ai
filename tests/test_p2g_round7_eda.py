@@ -9,36 +9,20 @@ import unittest
 from pathlib import Path
 
 from resolver.domain.contracts.bus_policy import BusPolicyContext
+from resolver.domain.contracts.compensation_evidence import HermeticCompensationVerifier
 from resolver.domain.contracts.delivery_fence import LeaseCancelledError
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.domain.contracts.projection_effects import policy_observe_effect
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
+from tests.helpers.bus_policy_fixtures import trusted_policy
 
 
 def trusted(**overrides) -> BusPolicyContext:
-    base = dict(
-        operating_mode="autonomous",
-        emergency_stop=False,
-        unified_stop_active=False,
-        freeze_intact=True,
-        evidence_age_seconds=0.0,
-        budget_remaining=1.0,
-        in_maintenance_window=True,
-        device_authorized=True,
-        action_authorized=True,
-        blast_radius_ok=True,
-        enrollment_ok=True,
-        fencing_ok=True,
-        physical_writes_authorized=False,
-        source="hermetic_test",
-        detail={
-            "authorized_operators": ["tester", "round7_op"],
-            "authenticated_caller": "tester",
-            "revoked_operators": [],
-        },
+    return trusted_policy(
+        caller="tester",
+        operators=["tester", "round7_op"],
+        **overrides,
     )
-    base.update(overrides)
-    return BusPolicyContext(**base)
 
 
 class Eda026FreshTimeAfterLockTests(unittest.TestCase):
@@ -287,6 +271,8 @@ class Sec002TrustedDlqResolveTests(unittest.TestCase):
             base_backoff_seconds=0.001,
             policy_context=trusted(),
         )
+        self.verifier = HermeticCompensationVerifier()
+        self.bus.set_compensation_verifier(self.verifier)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -329,13 +315,19 @@ class Sec002TrustedDlqResolveTests(unittest.TestCase):
                 authorized_by="tester",
                 auth_source="hermetic_test",
             )
+        evidence = self.verifier.issue(
+            event_id=eid,
+            operator="tester",
+            outcome="compensated",
+            ticket="INC-1",
+        )
         out = self.bus.resolve_dlq(
             event_id=eid,
             resolution_type="compensated",
             reason="fixed elsewhere",
             authorized_by="tester",
             auth_source="hermetic_test",
-            compensation_evidence={"ticket": "INC-1", "verified": True},
+            compensation_evidence=evidence,
         )
         self.assertTrue(out.get("ok"))
         with sqlite3.connect(self.db) as conn:

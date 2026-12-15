@@ -44,9 +44,11 @@ from resolver.domain.contracts.delivery_fence import (
     LeaseCancelledError,
     make_execution_context,
 )
+from resolver.domain.contracts.bus_policy import AuthIdentity
+from resolver.domain.contracts.compensation_evidence import CompensationVerifier
 from resolver.domain.contracts.persistence_outcome import (
+    UowEvidenceLedger,
     effect_outcome_allows_finalize,
-    seal_persistence_outcome,
     strip_seal_for_public,
 )
 from resolver.domain.contracts.events import (
@@ -190,6 +192,11 @@ class SqliteEventBus:
         self.policy_context = policy_context or BusPolicyContext.fail_closed_default()
         # ARCH-005: test-only fault injection on protected port (never production default).
         self.allow_test_faults = bool(allow_test_faults)
+        # SEC-002: trusted compensation verifier (None → deny compensated resolve).
+        self.compensation_verifier: CompensationVerifier | None = None
+        # ARCH-006: consumed request-scoped auth identities (no cross-request reuse).
+        self._consumed_auth_request_ids: set[str] = set()
+        self._policy_generation: int = int(getattr(self.policy_context, "policy_generation", 0) or 0)
         self._consumers: dict[str, _Consumer] = {}
         self._reg_keys: set[str] = set()
         self._lock = threading.RLock()
@@ -206,8 +213,34 @@ class SqliteEventBus:
         """Replace trusted runtime policy context (never from event payloads)."""
         if not isinstance(context, BusPolicyContext):
             raise TypeError("policy_context_must_be_BusPolicyContext")
-        self.policy_context = context
-        self._trace("policy_context_set", source=context.source)
+        # ARCH-006: policy change bumps generation and clears consumed request ids.
+        from dataclasses import replace as _dc_replace
+
+        new_gen = self._policy_generation + 1
+        caller = ""
+        if isinstance(context.auth_identity, AuthIdentity):
+            caller = str(context.auth_identity.caller)
+        if not caller:
+            caller = str((context.detail or {}).get("authenticated_caller") or "").strip()
+        ident = (
+            AuthIdentity.issue(caller, policy_generation=new_gen) if caller else None
+        )
+        updated = _dc_replace(
+            context, policy_generation=new_gen, auth_identity=ident
+        )
+        self._policy_generation = new_gen
+        self._consumed_auth_request_ids.clear()
+        self.policy_context = updated
+        self._trace("policy_context_set", source=context.source, policy_generation=new_gen)
+
+    def set_compensation_verifier(self, verifier: CompensationVerifier | None) -> None:
+        """SEC-002: install/remove trusted compensation evidence verifier."""
+        self.compensation_verifier = verifier
+        self._trace(
+            "compensation_verifier_set",
+            present=verifier is not None,
+            verifier_id=getattr(verifier, "verifier_id", None),
+        )
 
     def ensure_schema(self) -> None:
         self.bus_path.parent.mkdir(parents=True, exist_ok=True)
@@ -415,10 +448,11 @@ class SqliteEventBus:
             "event_id": event_id,
         }
 
-    @staticmethod
-    def _effect_outcome_ok(applied: Any) -> bool:
-        """EDA-028: only sealed port outcomes may proceed to UoW finalize."""
-        return effect_outcome_allows_finalize(applied)
+    def _effect_outcome_ok(
+        self, applied: Any, ledger: UowEvidenceLedger | None
+    ) -> bool:
+        """EDA-028: only this UoW's ledger-bound evidence may finalize."""
+        return effect_outcome_allows_finalize(applied, ledger)
 
     def _run_fenced_uow(
         self,
@@ -434,14 +468,21 @@ class SqliteEventBus:
             raise LeaseCancelledError(ctx.cancel_reason())
 
         allow_faults = self.allow_test_faults
+        txn_nonce = uuid.uuid4().hex
 
         class _Port:
             """ARCH-005: authorized write port only — no raw SQLite / no test faults."""
 
-            def __init__(port_self, store: SqliteEventStore, db: sqlite3.Connection):
+            def __init__(
+                port_self,
+                store: SqliteEventStore,
+                db: sqlite3.Connection,
+                ledger: UowEvidenceLedger,
+            ):
                 port_self._store = store
                 port_self._db = db
                 port_self._ctx = ctx
+                port_self._ledger = ledger
 
             @property
             def db(self) -> Any:  # noqa: ANN401 — intentional hard reject
@@ -454,19 +495,40 @@ class SqliteEventBus:
                 *,
                 effect_overlay: Mapping[str, Any] | None = None,
             ) -> Mapping[str, Any]:
-                # Store path seals verified_write / idempotent_duplicate / noop.
-                return port_self._store.apply_projection_event_on_connection(
+                raw = port_self._store.apply_projection_event_on_connection(
                     port_self._db, name, event, effect_overlay=effect_overlay
                 )
+                kind = str(raw.get("outcome_kind") or "")
+                if kind == "idempotent_duplicate":
+                    return port_self._ledger.issue(
+                        "idempotent_duplicate",
+                        operation=f"apply_projection:{name}",
+                        detail=raw,
+                    )
+                if kind == "verified_write":
+                    return port_self._ledger.issue(
+                        "verified_write",
+                        operation=f"apply_projection:{name}",
+                        detail=raw,
+                    )
+                # filter_miss is not an authorized no-op — require explicit noop_outcome.
+                raise LeaseCancelledError(f"effect_outcome_rejected:{kind or 'unbound'}")
 
             def noop_outcome(port_self, *, reason: str = "noop") -> Mapping[str, Any]:
-                return seal_persistence_outcome("noop", detail={"reason": reason})
+                why = str(reason or "noop").strip() or "noop"
+                return port_self._ledger.issue(
+                    "noop",
+                    operation=f"noop:{why}",
+                    detail={"reason": why},
+                )
 
             def fail_outcome(
                 port_self, *, status: str = "business_failed"
             ) -> Mapping[str, Any]:
-                return seal_persistence_outcome(
-                    "fail", detail={"status": status, "business_status": status}
+                return port_self._ledger.issue(
+                    "fail",
+                    operation=f"fail:{status}",
+                    detail={"status": status, "business_status": status},
                 )
 
         with closing(self._connect()) as db:
@@ -475,7 +537,14 @@ class SqliteEventBus:
                 self._validate_ownership_on_conn(db, ctx)
                 if ctx.cancelled():
                     raise LeaseCancelledError(ctx.cancel_reason())
-                port: Any = _Port(self.store, db)
+                ledger = UowEvidenceLedger(
+                    consumer_id=ctx.consumer_id,
+                    event_id=ctx.event_id,
+                    consumer_fence=int(ctx.consumer_fence),
+                    worker_id=self.worker_id,
+                    txn_nonce=txn_nonce,
+                )
+                port: Any = _Port(self.store, db, ledger)
                 # ARCH-005: fault injection lives in test adapter, not prod UoW port.
                 if allow_faults:
                     from resolver.infrastructure.persistence.bus_test_faults import (
@@ -484,27 +553,25 @@ class SqliteEventBus:
 
                     port = FaultInjectingPort(port, enabled=True)
                 applied = effect(port)
-                # EDA-028: reject fabricated/failed/empty before finalize.
-                if not self._effect_outcome_ok(applied):
+                # EDA-028: reject fabricated/reused/unrelated/failed before finalize.
+                if not self._effect_outcome_ok(applied, ledger):
                     detail = (
                         str(
                             (applied or {}).get("outcome_kind")
                             or (applied or {}).get("status")
-                            or "unsealed_or_failed"
+                            or "unbound_or_failed"
                         )
                         if isinstance(applied, Mapping)
                         else type(applied).__name__
                     )
                     raise LeaseCancelledError(f"effect_outcome_rejected:{detail}")
+                assert isinstance(applied, Mapping)
+                ledger.mark_finalized(applied)
                 # Re-validate after effect — stale ownership must ROLLBACK writes.
                 self._validate_ownership_on_conn(db, ctx)
                 if ctx.cancelled():
                     raise LeaseCancelledError(ctx.cancel_reason())
-                public_applied = (
-                    strip_seal_for_public(applied)
-                    if isinstance(applied, Mapping)
-                    else {"ok": True}
-                )
+                public_applied = strip_seal_for_public(applied)
                 if skip_receipt:
                     db.execute("COMMIT")
                     return {
@@ -530,17 +597,19 @@ class SqliteEventBus:
         with self._lock:
             self._metrics.consumer_claims_completed += 1
             self._metrics.delivered += 1
-        applied_map = (
-            strip_seal_for_public(applied)
-            if isinstance(applied, Mapping)
-            else {"ok": True}
-        )
+        applied_map = strip_seal_for_public(applied) if isinstance(applied, Mapping) else {"ok": True}
         return {
             "ok": True,
             "persisted": True,
             "placeholder": False,
             "uow_finalized": True,
             "physical_writes": False,
+            "durable_attempt": {
+                "consumer_id": ctx.consumer_id,
+                "event_id": ctx.event_id,
+                "consumer_fence": int(ctx.consumer_fence),
+                "worker_id": self.worker_id,
+            },
             **{k: v for k, v in applied_map.items() if k not in {"ok"}},
             "applied": applied_map,
         }
@@ -1902,8 +1971,17 @@ class SqliteEventBus:
                 "physical_writes": False,
             }
 
-        # EDA-010: fenced UoW already completed claim+receipt in the same txn.
-        if result_map.get("uow_finalized"):
+        seq = int(event.get("sequence") or 0)
+        # EDA-029: never trust result_map uow_finalized — verify durable DB completion.
+        durable = self._verify_durable_completion(
+            consumer_id=consumer.consumer_id,
+            event_id=event_id,
+            fencing_token=claim_token,
+            sequence=seq,
+            group=consumer.group,
+            require_receipt=not skip_receipt,
+        )
+        if durable.get("ok"):
             with self._lock:
                 self._trace(
                     "delivered",
@@ -1913,6 +1991,7 @@ class SqliteEventBus:
                     replay=replay,
                     fencing_token=fencing_token,
                     uow=True,
+                    durable_verified=True,
                 )
             return {
                 "status": "delivered",
@@ -1922,9 +2001,29 @@ class SqliteEventBus:
                 "physical_writes": False,
                 "gate": gate,
                 "uow_finalized": True,
+                "durable_verified": True,
             }
 
-        if skip_receipt or result_map.get("uow_committed_unacked"):
+        claimed_uow = bool(
+            result_map.get("uow_finalized") or result_map.get("uow_committed_unacked")
+        )
+        if claimed_uow and not durable.get("ok"):
+            # Fabricated / unrelated txn success flag without durable evidence.
+            self._release_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+                reason="fabricated_uow_finalized",
+            )
+            return {
+                "status": "error",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "error": f"fabricated_uow_finalized:{durable.get('reason')}",
+                "physical_writes": False,
+            }
+
+        if skip_receipt:
             # Crash-injection: effects ran but claim+receipt not finalized → redelivery.
             self._release_consumer_claim(
                 consumer_id=consumer.consumer_id,
@@ -1944,7 +2043,7 @@ class SqliteEventBus:
             consumer_id=consumer.consumer_id,
             event_id=event_id,
             fencing_token=claim_token,
-            sequence=int(event.get("sequence") or 0),
+            sequence=seq,
             group=consumer.group,
             skip_receipt=False,
         )
@@ -2256,30 +2355,102 @@ class SqliteEventBus:
             "delivery_semantics": "at_least_once",
         }
 
-    @staticmethod
-    def _validate_compensation_evidence(
-        compensation_evidence: Mapping[str, Any] | str | None,
-    ) -> str:
-        """SEC-002: compensated requires structured, verified evidence."""
-        if compensation_evidence is None or compensation_evidence == "" or compensation_evidence == {}:
-            raise ValueError("compensated_requires_evidence")
-        payload: Any = compensation_evidence
-        if isinstance(compensation_evidence, str):
-            raw = compensation_evidence.strip()
-            if not raw:
-                raise ValueError("compensated_requires_evidence")
+    def _verify_durable_completion(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        fencing_token: int,
+        sequence: int,
+        group: str,
+        require_receipt: bool = True,
+    ) -> dict[str, Any]:
+        """EDA-029: verify durable claim(+receipt)+checkpoint for this attempt."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
             try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                raise ValueError("compensation_evidence_invalid") from exc
-        if not isinstance(payload, Mapping):
-            raise ValueError("compensation_evidence_invalid")
-        ticket = str(payload.get("ticket") or "").strip()
-        if not ticket:
-            raise ValueError("compensation_evidence_requires_ticket")
-        if payload.get("verified") is not True:
-            raise ValueError("compensation_evidence_requires_verified")
-        return json.dumps(dict(payload), sort_keys=True, default=str)
+                row = db.execute(
+                    """
+                    SELECT worker_id, fencing_token, status
+                    FROM bus_consumer_claims
+                    WHERE consumer_id=? AND event_id=?
+                    """,
+                    (consumer_id, event_id),
+                ).fetchone()
+                if row is None:
+                    db.execute("COMMIT")
+                    return {"ok": False, "reason": "claim_missing"}
+                wid, ftok, status = row
+                if status != "completed":
+                    db.execute("COMMIT")
+                    return {"ok": False, "reason": "claim_not_completed"}
+                if wid != self.worker_id or int(ftok or 0) != int(fencing_token):
+                    db.execute("COMMIT")
+                    return {"ok": False, "reason": "claim_attempt_mismatch"}
+                if require_receipt:
+                    receipt = db.execute(
+                        "SELECT 1 FROM bus_receipts WHERE consumer_id=? AND event_id=?",
+                        (consumer_id, event_id),
+                    ).fetchone()
+                    if receipt is None:
+                        db.execute("COMMIT")
+                        return {"ok": False, "reason": "receipt_missing"}
+                if sequence:
+                    cp = db.execute(
+                        """
+                        SELECT last_sequence FROM bus_checkpoints
+                        WHERE consumer_id=? AND group_name=?
+                        """,
+                        (consumer_id, group),
+                    ).fetchone()
+                    if cp is None or int(cp[0] or 0) < int(sequence):
+                        db.execute("COMMIT")
+                        return {"ok": False, "reason": "checkpoint_missing"}
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return {
+            "ok": True,
+            "consumer_id": consumer_id,
+            "event_id": event_id,
+            "fencing_token": int(fencing_token),
+        }
+
+    def _validate_auth_identity(
+        self, policy: BusPolicyContext, *, authorized_by: str
+    ) -> AuthIdentity:
+        """ARCH-006: request-scoped identity; reject reuse / stale generation."""
+        ident = policy.auth_identity
+        if not isinstance(ident, AuthIdentity):
+            # Migrate detail.authenticated_caller only when a fresh request_id is present.
+            detail = dict(policy.detail or {})
+            caller = str(detail.get("authenticated_caller") or "").strip()
+            req = str(detail.get("auth_request_id") or "").strip()
+            if not caller or not req:
+                raise ValueError("dlq_resolve_requires_auth_identity")
+            ident = AuthIdentity(
+                caller=caller,
+                request_id=req,
+                issued_at=float(detail.get("auth_issued_at") or time.time()),
+                policy_generation=int(policy.policy_generation or 0),
+            )
+        if str(ident.caller) != str(authorized_by):
+            raise ValueError("dlq_resolve_impersonation_rejected")
+        if int(ident.policy_generation) != int(policy.policy_generation or 0):
+            raise ValueError("dlq_resolve_stale_auth_identity")
+        if int(ident.policy_generation) != int(self._policy_generation):
+            raise ValueError("dlq_resolve_policy_changed")
+        with self._lock:
+            if ident.request_id in self._consumed_auth_request_ids:
+                raise ValueError("dlq_resolve_auth_identity_reused")
+        return ident
+
+    def _mark_auth_identity_consumed(self, ident: AuthIdentity) -> None:
+        with self._lock:
+            if ident.request_id in self._consumed_auth_request_ids:
+                raise ValueError("dlq_resolve_auth_identity_reused")
+            self._consumed_auth_request_ids.add(str(ident.request_id))
 
     def resolve_dlq(
         self,
@@ -2293,11 +2464,11 @@ class SqliteEventBus:
         limit: int = 100,
         resolution: str | None = None,
     ) -> dict[str, Any]:
-        """EDA-019/023/SEC-002: auditable DLQ resolve via trusted policy boundary.
+        """EDA-019/023/SEC-002/ARCH-006: auditable DLQ resolve via trusted policy.
 
-        Requires ``event_id``, typed resolution, reason, and auth bound to the
-        authenticated caller + operator allowlist (reject impersonation / revoked /
-        fabricated IDs). Compensated requires validated compensation evidence.
+        Requires ``event_id``, typed resolution, reason, and request-scoped
+        ``AuthIdentity`` bound to the authenticated caller + operator allowlist.
+        Compensated requires verifier-attested evidence bound to event+op+outcome.
         """
         # Reject legacy silent / incomplete resolve (EDA-023).
         if resolution is not None and resolution_type is None:
@@ -2328,12 +2499,6 @@ class SqliteEventBus:
         if src != str(policy.source or ""):
             raise ValueError("dlq_resolve_fabricated_auth_source")
         detail = dict(policy.detail or {})
-        caller = str(detail.get("authenticated_caller") or "").strip()
-        if not caller:
-            raise ValueError("dlq_resolve_requires_authenticated_caller")
-        if who != caller:
-            # Impersonation: allowlisted name that is not the authenticated caller.
-            raise ValueError("dlq_resolve_impersonation_rejected")
         allowed_ops = detail.get("authorized_operators")
         if not isinstance(allowed_ops, (list, tuple, set, frozenset)):
             raise ValueError("dlq_resolve_requires_authorized_operators")
@@ -2347,14 +2512,27 @@ class SqliteEventBus:
             revoked_set = set()
         if who in revoked_set:
             raise ValueError("dlq_resolve_operator_revoked")
+        # ARCH-006: validate identity (consume only after checks + evidence succeed).
+        pending_identity = self._validate_auth_identity(policy, authorized_by=who)
         evidence_json: str | None = None
         if rtype == "compensated":
-            evidence_json = self._validate_compensation_evidence(compensation_evidence)
+            verifier = self.compensation_verifier
+            if verifier is None:
+                raise ValueError("compensation_verifier_unavailable")
+            attested = verifier.verify(
+                compensation_evidence,
+                event_id=str(event_id),
+                operator=who,
+                outcome="compensated",
+            )
+            evidence_json = json.dumps(attested.as_dict(), sort_keys=True, default=str)
         dest = "pending" if rtype == "retry" else "dlq_resolved"
         try:
             assert_outbox_transition("dlq", dest)
         except InvalidBusTransition as exc:
             raise ValueError(f"invalid_dlq_resolution_status:{dest}") from exc
+        # Consume after validation — successful auth attempt cannot be replayed.
+        self._mark_auth_identity_consumed(pending_identity)
         lim = max(1, min(int(limit), 1000))
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
