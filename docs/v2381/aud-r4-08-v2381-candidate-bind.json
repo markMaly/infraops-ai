@@ -6,20 +6,27 @@
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
   "production_go": false,
-  "tip_sha": "3f6acc2401fe78074967f380b82571fab4d30558",
-  "build_003": "PR metadata + tip/digest bind; remount Id rebound only after tip remount green",
+  "tip_sha": null,
+  "build_003": "NOT IMPLEMENTED",
+  "build_003_note": "R12 NO-GO: prior tip_sha=3f6acc2 and image Id 8797ed4f are stale vs HEAD. Do not bind tip_sha+image until redesign remedia tip remount is green; then bind final HEAD only. PR metadata SHA alone is insufficient.",
   "image": {
-    "id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
+    "id": "pending-remount-of-final-remedia-tip",
     "tag": "infraops-ai:2.38.1-remount",
-    "note": "BUILD-003: tip_sha=3f6acc2 (R11: Net-SNMP apt harden + tip bind past foundations 555c618). Agent/executor digests match tip generator. Image Id 8797ed4f STALE \u2014 reject; also reject 6b934510 (f9329ad). Remount of THIS tip replaces Id. Exact untouched.",
-    "ci_run_id": "49613036927",
-    "ci_job_id": "152787297488",
+    "note": "BUILD-003 NOT IMPLEMENTED. Reject all listed stale Ids. Bind tip_sha+image only after remount of redesign remedia tip (not 3f3c6a45 once tip advances). Exact untouched.",
+    "ci_run_id": null,
+    "ci_job_id": null,
     "tested_image_bind": "docs/v2381/v2381-tested-image-bind.json",
     "trivy_candidate_summary": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
-    "remount_source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3",
+    "remount_source_commit": null,
     "rejected_stale_image_ids": [
       "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
-      "sha256:6b934510a7dbd8430726d7eb5cd0cf51c8332ca3743c754b3a0f0246ecfaa734"
+      "sha256:6b934510a7dbd8430726d7eb5cd0cf51c8332ca3743c754b3a0f0246ecfaa734",
+      "sha256:ab1afc7d"
+    ],
+    "rejected_stale_tip_shas": [
+      "3f6acc2401fe78074967f380b82571fab4d30558",
+      "3f3c6a456998c409f227672ce1b18ae7a26b04bc",
+      "f793aa3a022b0495cbd2fc31aa9560b2e85b74e3"
     ],
     "stale_until_tip_remount": true
   },

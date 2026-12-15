@@ -1,24 +1,26 @@
 {
   "kind": "trivy_candidate_summary",
-  "image_id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
-  "source_commit": "8a6916daf31dea27bb8cadbf95457ba3e9fe9d93",
+  "image_id": "pending-remount-of-final-remedia-tip",
+  "source_commit": null,
+  "build_003": "NOT IMPLEMENTED",
   "ci_job": "v2381-remount-image",
-  "ci_run_id": "49613036927",
-  "artifact": "trivy-v2381-remount-image.json",
-  "artifact_sha256": "89a939b704475e5834a823e6ce6b0c08a3cfd7f3cc04d1eb76684c7a5b210775",
-  "ran": true,
-  "returncode": 0,
+  "ci_run_id": null,
+  "artifact": null,
+  "artifact_sha256": null,
+  "ran": false,
+  "returncode": null,
   "severity_counts": {
-    "CRITICAL": 0,
-    "HIGH": 0,
+    "CRITICAL": null,
+    "HIGH": null,
     "MEDIUM": null,
     "LOW": null,
     "UNKNOWN": null
   },
-  "critical_high_count": 0,
-  "acceptance": "PASS",
+  "critical_high_count": null,
+  "acceptance": "HOLD",
   "not_exact_f98a2ed9": true,
   "not_trivy_production_image_29343e7c": true,
   "production_go": false,
-  "remount_source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3"
+  "remount_source_commit": null,
+  "note": "R12 NO-GO: reject stale remount Trivy on 8797ed4f… / 6b934510… / ab1afc7d…. Await redesign remedia tip remount + 0C/0H."
 }

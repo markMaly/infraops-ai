@@ -481,13 +481,28 @@ def _load_ci_candidate_bind(tip: str, *, agent_sha256: str | None = None) -> dic
     remount_source = str(
         image.get("remount_source_commit") or tested.get("remount_source_commit") or tip_sha
     )
-    if not image_id.startswith("sha256:") or "pending" in image_id:
+    # BUILD-003: unbound / stale remount evidence must not satisfy candidate smoke.
+    if cand.get("build_003") == "NOT IMPLEMENTED" or tested.get("build_003") == "NOT IMPLEMENTED":
+        return None
+    if image.get("stale_until_tip_remount") or tested.get("stale_until_tip_remount"):
+        return None
+    if not tip_sha or tip_sha in ("null", "None"):
+        return None
+    if not image_id.startswith("sha256:") or "pending" in image_id.lower():
         return None
     if image_id == EXACT_IMAGE_ID or tested_id == EXACT_IMAGE_ID:
         return None
     if tested_id and tested_id != image_id:
         return None
     if not _tip_matches_candidate_bind(tip, tip_sha):
+        return None
+    rejected = set(image.get("rejected_stale_image_ids") or [])
+    rejected.update(tested.get("rejected_stale_image_ids") or [])
+    if any(
+        image_id == bad or image_id.startswith(str(bad))
+        for bad in rejected
+        if bad
+    ):
         return None
     if any(image_id.startswith(bad) for bad in FORBIDDEN_NON_CANDIDATE_SCAN_IDS):
         return None
