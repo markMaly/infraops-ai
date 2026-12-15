@@ -96,6 +96,9 @@ class _Consumer:
     available: bool = True
     require_durable_ack: bool = False
     kind: ConsumerKind = "observational"
+    # EDA-031: mutates/simulation cannot replace mandatory ops with bare noop
+    # unless explicitly opted in (and never when require_durable_ack).
+    allow_noop: bool = False
 
 
 @dataclass
@@ -460,6 +463,9 @@ class SqliteEventBus:
         effect: Callable[[Any], Any],
         *,
         skip_receipt: bool = False,
+        allow_noop: bool = False,
+        require_durable_ack: bool = False,
+        mutates: bool = False,
     ) -> dict[str, Any]:
         """EDA-010: ownership + business + receipt/checkpoint in one SQLite txn."""
         if self._split_db:
@@ -469,6 +475,9 @@ class SqliteEventBus:
 
         allow_faults = self.allow_test_faults
         txn_nonce = uuid.uuid4().hex
+        uow_allow_noop = bool(allow_noop)
+        uow_require_durable_ack = bool(require_durable_ack)
+        uow_mutates = bool(mutates)
 
         class _Port:
             """ARCH-005: authorized write port only — no raw SQLite / no test faults."""
@@ -495,31 +504,64 @@ class SqliteEventBus:
                 *,
                 effect_overlay: Mapping[str, Any] | None = None,
             ) -> Mapping[str, Any]:
+                # EDA-030: bind projection write to this UoW's event + consumer.
+                proj = str(name or "").strip()
+                if not proj:
+                    raise LeaseCancelledError("effect_outcome_rejected:projection_unbound")
+                bound_event_id = str(port_self._ctx.event_id)
+                bound_consumer = str(port_self._ctx.consumer_id)
+                incoming_id = str(event.get("event_id") or "")
+                if not incoming_id or incoming_id != bound_event_id:
+                    raise LeaseCancelledError(
+                        "effect_outcome_rejected:event_projection_binding_mismatch"
+                    )
                 raw = port_self._store.apply_projection_event_on_connection(
-                    port_self._db, name, event, effect_overlay=effect_overlay
+                    port_self._db, proj, event, effect_overlay=effect_overlay
                 )
+                raw_event_id = str(raw.get("event_id") or "")
+                if raw_event_id != bound_event_id:
+                    raise LeaseCancelledError(
+                        "effect_outcome_rejected:event_projection_binding_mismatch"
+                    )
                 kind = str(raw.get("outcome_kind") or "")
+                # Bind op identity: projection + consumer + event (EDA-030).
+                operation = (
+                    f"apply_projection:{proj}:consumer:{bound_consumer}:event:{bound_event_id}"
+                )
                 if kind == "idempotent_duplicate":
                     return port_self._ledger.issue(
                         "idempotent_duplicate",
-                        operation=f"apply_projection:{name}",
+                        operation=operation,
                         detail=raw,
                     )
                 if kind == "verified_write":
                     return port_self._ledger.issue(
                         "verified_write",
-                        operation=f"apply_projection:{name}",
+                        operation=operation,
                         detail=raw,
                     )
                 # filter_miss is not an authorized no-op — require explicit noop_outcome.
                 raise LeaseCancelledError(f"effect_outcome_rejected:{kind or 'unbound'}")
 
             def noop_outcome(port_self, *, reason: str = "noop") -> Mapping[str, Any]:
+                # EDA-031: noop cannot replace mandatory mutating / durable-ack ops.
+                if uow_require_durable_ack:
+                    raise LeaseCancelledError(
+                        "effect_outcome_rejected:noop_forbidden_require_durable_ack"
+                    )
+                if uow_mutates and not uow_allow_noop:
+                    raise LeaseCancelledError(
+                        "effect_outcome_rejected:noop_forbidden_mandatory_ops"
+                    )
                 why = str(reason or "noop").strip() or "noop"
                 return port_self._ledger.issue(
                     "noop",
                     operation=f"noop:{why}",
-                    detail={"reason": why},
+                    detail={
+                        "reason": why,
+                        "consumer_id": str(port_self._ctx.consumer_id),
+                        "event_id": str(port_self._ctx.event_id),
+                    },
                 )
 
             def fail_outcome(
@@ -754,6 +796,7 @@ class SqliteEventBus:
         mutates: bool = False,
         require_durable_ack: bool = False,
         kind: str | None = None,
+        allow_noop: bool = False,
     ) -> dict[str, Any]:
         cid = str(consumer_id)
         grp = str(group or "default")
@@ -778,6 +821,7 @@ class SqliteEventBus:
                 available=True,
                 require_durable_ack=bool(require_durable_ack),
                 kind=consumer_kind,
+                allow_noop=bool(allow_noop),
             )
             self._reg_keys.add(key)
         now = time.time()
@@ -1794,6 +1838,9 @@ class SqliteEventBus:
                 delivery_holder[0],
                 effect,
                 skip_receipt=skip_receipt,
+                allow_noop=bool(consumer.allow_noop),
+                require_durable_ack=bool(consumer.require_durable_ack),
+                mutates=bool(consumer.mutates),
             )
 
         delivery_holder: list[ExecutionContext] = []

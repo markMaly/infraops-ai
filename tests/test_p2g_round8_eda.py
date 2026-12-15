@@ -407,6 +407,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 idempotency_key="reg-noop",
                 mutates=True,
                 kind="simulation",
+                allow_noop=True,  # EDA-031: intentional filter noop must opt in
             )
             bus2.publish(
                 infrastructure_event(

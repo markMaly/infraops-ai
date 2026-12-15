@@ -28,10 +28,18 @@ class ProtectedWritePort(Protocol):
         *,
         effect_overlay: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        """Persist a projection item without committing (UoW owns COMMIT)."""
+        """Persist a projection item without committing (UoW owns COMMIT).
+
+        EDA-030: ``event.event_id`` must match the delivery UoW event; evidence
+        binds projection name + consumer + event.
+        """
 
     def noop_outcome(self, *, reason: str = "noop") -> Mapping[str, Any]:
-        """Explicit authorized no-op evidence (EDA-028)."""
+        """Explicit authorized no-op evidence (EDA-028 / EDA-031).
+
+        Mutating consumers require ``allow_noop=True`` registration; consumers
+        with ``require_durable_ack`` cannot finalize via noop.
+        """
 
     def fail_outcome(self, *, status: str = "business_failed") -> Mapping[str, Any]:
         """Business failure evidence — must not finalize (EDA-028)."""

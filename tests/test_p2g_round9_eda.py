@@ -155,6 +155,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 idempotency_key="reg-pol",
                 mutates=True,
                 kind="simulation",
+                allow_noop=True,  # EDA-031: intentional filter noop must opt in
             )
             bus.publish(
                 infrastructure_event(
