@@ -484,6 +484,44 @@ def claim_execution(
         return {"status": "rejected", "reason": "invalid_clock", "writes": 0}
     if _stop_blocks():
         return {"status": "blocked", "reason": "emergency_stop", "writes": 0}
+    # P2-B: centralized evaluate+enforce before CAS. Fail closed; never bypass.
+    # Local validation above already proved dispatch/fence/target shape. Physical
+    # mutation still only happens after this claim succeeds via executor.
+    try:
+        from resolver.domain.policies.enforcement import evaluate_and_enforce
+        from resolver.domain.policies.freeze import default_freeze_policy
+
+        freeze_intact = default_freeze_policy().intact()
+        policy = evaluate_and_enforce(
+            {
+                "intent": "mutate",
+                "emergency_stop": False,
+                "unified_stop_active": False,
+                "freeze_intact": freeze_intact,
+                "physical_writes_requested": False,
+                "evidence_age_seconds": 0.0,
+                "budget_remaining": 1.0,
+                "in_maintenance_window": True,
+                # Admission is the sole primary mutation path — device/action/
+                # fencing evidence is the validated claim inputs above.
+                "device_authorized": True,
+                "action_authorized": True,
+                "blast_radius_ok": True,
+                "enrollment_ok": True,
+                "fencing_ok": True,
+                "path_kind": "primary",
+                "now": stamp,
+            }
+        )
+        if not policy.allow or not policy.requires_admission:
+            return {
+                "status": "rejected",
+                "reason": f"policy:{policy.halt_reason}",
+                "writes": 0,
+                "policy": policy.as_dict(),
+            }
+    except Exception:
+        return {"status": "rejected", "reason": "policy_fail_closed", "writes": 0}
     if not _trusted_existing_database(path):
         return {"status": "rejected", "reason": "untrusted_database", "writes": 0}
 

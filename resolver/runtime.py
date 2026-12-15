@@ -2199,7 +2199,15 @@ def resolver_management_path_verified():
 	fn=globals().get('management_path_verified')
 	if callable(fn):
 		return bool(fn())
-	# Inline fail-closed fencing when the helper was not flattened into globals.
+	# P2-D: prefer extracted evidence helper when package imports are available
+	# (dev/test). Flattened agents keep the inline fail-closed path below.
+	try:
+		from resolver.application.orchestration.evidence import (
+			management_path_verified_from_env,
+		)
+		return bool(management_path_verified_from_env())
+	except Exception:
+		pass
 	import os
 	if os.environ.get('INFRAOPS_MANAGEMENT_PATH_VERIFIED')!='1':
 		return False

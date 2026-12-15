@@ -741,11 +741,13 @@ def _intelligent_infrastructure_modules() -> str:
         "domain/contracts/jarvis_api",
         # JARVIS 3.0 P2-A: capability honesty stamps (features_extended ran-only).
         "domain/contracts/capability",
-        # JARVIS 3.0 P2-C: infrastructure event projections.
+        "domain/contracts/catalog",
+        # JARVIS 3.0 P2-C: infrastructure event projections + durable identity fields.
         "domain/contracts/events",
-        # JARVIS 3.0 P2-B: advisory policy façade (Mode/Stop/freeze).
+        # JARVIS 3.0 P2-B: advisory + centralized evaluate/enforce.
         "domain/policies/freeze",
         "domain/policies/advisory",
+        "domain/policies/enforcement",
         "operating_modes",
         "application/use_cases/jarvis_ai_bridge",
         "application/use_cases/infrastructure_events",

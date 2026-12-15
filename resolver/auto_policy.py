@@ -20,6 +20,34 @@ def authorize_auto_write(mode, operation, checks):
             return False, "Tested rollback required"
         if checks.get("rollback_ready") is not True:
             return False, "Rollback unavailable"
+    # P2-B: centralized enforcement must also pass (fail closed). Still not a
+    # physical write — executor must further pass execution_admission.
+    try:
+        from resolver.domain.policies.enforcement import evaluate_and_enforce
+
+        decision = evaluate_and_enforce(
+            {
+                "intent": "mutate",
+                "operating_mode": mode,
+                "emergency_stop": False,
+                "unified_stop_active": False,
+                "freeze_intact": True,
+                "physical_writes_requested": False,
+                "evidence_age_seconds": float(checks.get("evidence_age_seconds") or 0.0),
+                "budget_remaining": 1.0 if checks.get("attempt_budget_available") is True else 0.0,
+                "in_maintenance_window": True,
+                "device_authorized": checks.get("target_authorized") is True,
+                "action_authorized": checks.get("registered") is True,
+                "blast_radius_ok": checks.get("management_access_preserved") is True,
+                "enrollment_ok": checks.get("parameters_valid") is True,
+                "fencing_ok": checks.get("preconditions_passed") is True,
+                "path_kind": "primary",
+            }
+        )
+        if not decision.allow:
+            return False, "Enforcement denied: " + str(decision.halt_reason)
+    except Exception:
+        return False, "Enforcement unavailable (fail closed)"
     return True, "Automatic write authorized by " + mode + " policy"
 
 

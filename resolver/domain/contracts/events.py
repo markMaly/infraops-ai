@@ -31,6 +31,9 @@ _SECRET_VALUE = re.compile(
 )
 
 
+EVENT_SCHEMA_VERSION = "infra-event-v2"
+
+
 class InfrastructureEvent(TypedDict):
     type: str
     source: str
@@ -38,9 +41,16 @@ class InfrastructureEvent(TypedDict):
     observed_at: float
     evidence_class: EvidenceClass
     authority: EventAuthority
+    # P2-C durable identity / causality (optional for backward-compatible projections)
+    event_id: NotRequired[str]
+    causation_id: NotRequired[str]
     correlation_id: NotRequired[str]
+    idempotency_key: NotRequired[str]
+    schema_version: NotRequired[str]
+    provenance: NotRequired[Mapping[str, Any]]
     payload: NotRequired[Mapping[str, Any]]
     redacted: NotRequired[bool]
+    sequence: NotRequired[int]
 
 
 def _redact_mapping(data: Mapping[str, Any] | None) -> tuple[dict[str, Any], bool]:
@@ -73,11 +83,19 @@ def infrastructure_event(
     evidence_class: EvidenceClass = "unknown",
     authority: EventAuthority = "none",
     correlation_id: str | None = None,
+    causation_id: str | None = None,
+    event_id: str | None = None,
+    idempotency_key: str | None = None,
+    provenance: Mapping[str, Any] | None = None,
     payload: Mapping[str, Any] | None = None,
+    schema_version: str = EVENT_SCHEMA_VERSION,
 ) -> InfrastructureEvent:
     """Build a typed event. Authority never upgrades above admission."""
+    import uuid
+
     auth: EventAuthority = "admission" if authority == "admission" else "none"
     clean_payload, was_redacted = _redact_mapping(payload)
+    clean_prov, prov_redacted = _redact_mapping(provenance)
     event: InfrastructureEvent = {
         "type": str(type or "unknown").strip() or "unknown",
         "source": str(source or "unknown").strip() or "unknown",
@@ -85,12 +103,20 @@ def infrastructure_event(
         "observed_at": float(time.time() if observed_at is None else observed_at),
         "evidence_class": evidence_class,
         "authority": auth,
+        "event_id": str(event_id or uuid.uuid4().hex),
+        "schema_version": str(schema_version or EVENT_SCHEMA_VERSION),
     }
     if correlation_id:
         event["correlation_id"] = str(correlation_id)
+    if causation_id:
+        event["causation_id"] = str(causation_id)
+    if idempotency_key:
+        event["idempotency_key"] = str(idempotency_key)
+    if clean_prov:
+        event["provenance"] = clean_prov
     if clean_payload:
         event["payload"] = clean_payload
-    if was_redacted:
+    if was_redacted or prov_redacted:
         event["redacted"] = True
     return event
 
