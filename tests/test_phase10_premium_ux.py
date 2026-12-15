@@ -1,0 +1,339 @@
+"""JARVIS 3.0 Phase 10 — Premium UX READY honesty + acceptance harness.
+
+Honesty: PARTIAL / READY only. Never declares Final Acceptance or production GO.
+"""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from resolver.domain.contracts.premium_ux import (
+    ACCEPTANCE_CRITERION_IDS,
+    HONESTY_PANEL_IDS,
+    AcceptanceCriterion,
+    FeatureStatusRecord,
+    HonestyPanel,
+    ProductionGoNoGo,
+    default_no_go,
+    refuse_false_accepted,
+)
+from resolver.application.use_cases.premium_ux_acceptance import (
+    build_feature_status_surface,
+    build_honesty_panels,
+    compare_device_catalogs,
+    evaluate_acceptance_checklist,
+    extract_device_catalog_ids,
+    load_repo_catalog_authority,
+    premium_ux_acceptance_pack,
+    production_go_nogo_decision,
+)
+from resolver.presentation.api.premium_ux import (
+    default_pack_factory,
+    premium_ux_http_dispatch,
+)
+from resolver.http_security import api_rate_bucket_for_path
+
+ROOT = Path(__file__).resolve().parents[1]
+UI = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+OVERHAUL = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+
+
+class PremiumUxContractTests(unittest.TestCase):
+    def test_refuse_false_accepted(self):
+        self.assertEqual(
+            refuse_false_accepted(
+                slice_status="ACCEPTED",
+                honesty_status="PARTIAL",
+                operator_go=False,
+            ),
+            ["accepted_requires_operator_go", "accepted_requires_implemented_and_verified"],
+        )
+        with self.assertRaises(ValueError):
+            FeatureStatusRecord(
+                feature_id="x",
+                slice_status="ACCEPTED",
+                honesty_status="PARTIAL",
+                operator_go=False,
+            )
+        with self.assertRaises(ValueError):
+            FeatureStatusRecord(
+                feature_id="x",
+                slice_status="ACCEPTED",
+                honesty_status="IMPLEMENTED_AND_VERIFIED",
+                operator_go=False,
+            )
+
+    def test_honesty_panel_forbids_invention(self):
+        with self.assertRaises(ValueError):
+            HonestyPanel(
+                panel_id="homepage",
+                state="live",
+                title="Home",
+                summary="ok",
+                invents_inventory=True,
+            )
+        with self.assertRaises(ValueError):
+            HonestyPanel(
+                panel_id="incidents",
+                state="unavailable",
+                title="Incidents",
+                summary="down",
+                ran=True,
+            )
+        with self.assertRaises(ValueError):
+            HonestyPanel(
+                panel_id="network",
+                state="static_fallback",
+                title="Network",
+                summary="catalog",
+                device_count=12,
+            )
+
+    def test_default_no_go_never_final_acceptance(self):
+        go = default_no_go()
+        self.assertEqual(go.decision, "NO_GO")
+        self.assertFalse(go.production_go)
+        self.assertFalse(go.final_acceptance)
+        self.assertFalse(go.operator_authorized)
+        with self.assertRaises(ValueError):
+            ProductionGoNoGo(
+                decision="GO",
+                production_go=True,
+                final_acceptance=True,
+                operator_authorized=False,
+                reasons=("software_green",),
+            )
+        with self.assertRaises(ValueError):
+            ProductionGoNoGo(
+                decision="NO_GO",
+                production_go=False,
+                final_acceptance=True,
+                operator_authorized=False,
+                reasons=("oops",),
+            )
+
+
+class CatalogAuthorityTests(unittest.TestCase):
+    def test_repo_device_catalogs_identical(self):
+        report = load_repo_catalog_authority(ROOT)
+        self.assertTrue(report.identical, report.divergences)
+        self.assertGreaterEqual(len(report.index_ids), 15)
+        self.assertEqual(report.index_ids, report.overhaul_ids)
+
+    def test_drift_detected(self):
+        index = "const DEVICE_CATALOG=[{id:'a',name:'A'}];"
+        overhaul = "const DEVICE_CATALOG=[{id:'a',name:'A'},{id:'b',name:'B'}];"
+        report = compare_device_catalogs(index, overhaul)
+        self.assertFalse(report.identical)
+        self.assertTrue(any("only_in_overhaul" in d for d in report.divergences))
+
+    def test_extract_ids_from_ui_sources(self):
+        ids = extract_device_catalog_ids(UI)
+        self.assertIn("ccr2004", ids)
+        self.assertIn("fibaro", ids)
+
+
+class AcceptanceHarnessTests(unittest.TestCase):
+    def test_checklist_defaults_fail_closed(self):
+        rows = evaluate_acceptance_checklist()
+        self.assertEqual([r.id for r in rows], list(ACCEPTANCE_CRITERION_IDS))
+        self.assertTrue(all(not r.passed for r in rows))
+
+    def test_pack_never_declares_final_acceptance(self):
+        pack = premium_ux_acceptance_pack(
+            repo_root=ROOT,
+            playwright_evidence=True,
+            ci_extended_pass=True,
+            candidate_bound=True,
+            safety_ux_visible=True,
+            ji_consumed=True,
+            all_phases_pass=True,
+            operator_go=True,  # ignored by READY harness
+            tip_sha="a" * 40,
+            image_digest="sha256:" + "b" * 64,
+        )
+        self.assertEqual(pack["slice_status"], "READY")
+        self.assertEqual(pack["honesty_status"], "PARTIAL")
+        self.assertFalse(pack["production_go"])
+        self.assertFalse(pack["final_acceptance"])
+        self.assertFalse(pack["final_acceptance_declared"])
+        self.assertEqual(pack["go_nogo"]["decision"], "NO_GO")
+        self.assertIn("P10-A8", pack["criteria_failed"])
+        # Catalog should pass when index↔overhaul match.
+        self.assertIn("P10-A1", pack["criteria_passed"])
+        self.assertIn("P10-A2", pack["criteria_passed"])
+        features = {f["feature_id"]: f for f in pack["feature_status"]}
+        self.assertEqual(features["phase10-premium-ux"]["slice_status"], "READY")
+        self.assertNotEqual(features["phase10-premium-ux"]["slice_status"], "ACCEPTED")
+        self.assertEqual(features["phase10-final-acceptance"]["slice_status"], "DEPENDENCY_BLOCKED")
+
+    def test_honesty_panels_cover_mandated_ids(self):
+        panels = build_honesty_panels()
+        ids = {p.panel_id for p in panels}
+        self.assertTrue(set(HONESTY_PANEL_IDS).issubset(ids))
+        for panel in panels:
+            self.assertFalse(panel.invents_inventory)
+            self.assertFalse(panel.invents_healthy_empty)
+            self.assertFalse(panel.stamp_as_ran)
+        unavailable = [p for p in panels if p.panel_id == "homepage"][0]
+        self.assertEqual(unavailable.state, "unavailable")
+        self.assertFalse(unavailable.ran)
+
+    def test_feature_status_refuses_accepted(self):
+        rows = build_feature_status_surface(catalog_identical=True, operator_go=True)
+        for row in rows:
+            self.assertNotEqual(row.slice_status, "ACCEPTED")
+            self.assertFalse(row.operator_go)
+
+    def test_go_nogo_from_checklist(self):
+        checklist = [
+            AcceptanceCriterion(
+                id="P10-A1",
+                title="Single UX owner",
+                measure="drift",
+                passed=True,
+                evidence_class="hermetic",
+            )
+        ]
+        decision = production_go_nogo_decision(checklist=checklist, operator_go=False)
+        self.assertEqual(decision.decision, "NO_GO")
+        self.assertFalse(decision.final_acceptance)
+
+
+class PresentationApiTests(unittest.TestCase):
+    def test_status_and_go_nogo_routes(self):
+        factory = default_pack_factory(ROOT)
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/status", pack_factory=factory
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(body["production_go"])
+        self.assertFalse(body["final_acceptance"])
+        self.assertEqual(body["go_nogo"]["decision"], "NO_GO")
+
+        status, body = premium_ux_http_dispatch(
+            "/premium-ux/go-nogo", pack_factory=factory
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["go_nogo"]["decision"], "NO_GO")
+
+    def test_post_go_refused(self):
+        factory = default_pack_factory(ROOT)
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/go-nogo",
+            method="POST",
+            body={"decision": "GO", "production_go": True, "final_acceptance": True},
+            pack_factory=factory,
+            authorized=True,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(body["error"], "final_acceptance_refused")
+        self.assertFalse(body["production_go"])
+
+    def test_post_accepted_refused(self):
+        factory = default_pack_factory(ROOT)
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/feature-status",
+            method="POST",
+            body={"slice_status": "ACCEPTED"},
+            pack_factory=factory,
+            authorized=True,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(body["error"], "false_accepted_refused")
+
+    def test_feature_status_strips_false_accepted(self):
+        def evil_factory():
+            pack = premium_ux_acceptance_pack(repo_root=ROOT)
+            pack["feature_status"] = [
+                {
+                    "feature_id": "evil",
+                    "slice_status": "ACCEPTED",
+                    "honesty_status": "PARTIAL",
+                    "operator_go": False,
+                }
+            ]
+            pack["go_nogo"] = {
+                "decision": "GO",
+                "production_go": True,
+                "final_acceptance": True,
+                "operator_authorized": True,
+                "reasons": [],
+            }
+            return pack
+
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/feature-status", pack_factory=evil_factory
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["feature_status"][0]["slice_status"], "DEPENDENCY_BLOCKED")
+        self.assertFalse(body["production_go"])
+
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/go-nogo", pack_factory=evil_factory
+        )
+        self.assertEqual(body["go_nogo"]["decision"], "NO_GO")
+        self.assertFalse(body["go_nogo"]["production_go"])
+
+    def test_rate_bucket(self):
+        self.assertEqual(api_rate_bucket_for_path("/api/premium-ux/status"), "admin")
+        self.assertEqual(api_rate_bucket_for_path("/premium-ux/acceptance"), "admin")
+        # STACK-CONFLICT with #31: twin prefixes must remain in the same admin arm.
+        self.assertEqual(api_rate_bucket_for_path("/api/digital-twin/graph"), "admin")
+        self.assertEqual(api_rate_bucket_for_path("/digital-twin/health"), "admin")
+        from resolver.http_security import (
+            _ADMIN_PATH_PREFIXES,
+            _PREMIUM_UX_PATH_PREFIXES,
+            _TWIN_PATH_PREFIXES,
+        )
+
+        for prefix in _TWIN_PATH_PREFIXES + _PREMIUM_UX_PATH_PREFIXES:
+            self.assertIn(prefix, _ADMIN_PATH_PREFIXES)
+
+
+class UiHonestySurfaceTests(unittest.TestCase):
+    def test_premium_ux_page_present_in_both_owners(self):
+        for source, label in ((UI, "index.html"), (OVERHAUL, "ux-overhaul.js")):
+            self.assertIn("premiumUxHonestyPage", source, label)
+            self.assertIn("premium-ux-honesty", source, label)
+            self.assertIn("false_accepted_refused_in_ui", source, label)
+            self.assertIn("final_acceptance=false", source, label)
+            self.assertIn("production_go=false", source, label)
+            self.assertIn("P10-A1", source, label)
+            self.assertIn("/api/premium-ux/status", source, label)
+            self.assertIn("premiumux:premiumUxHonestyPage", source, label)
+            self.assertIn("['premiumux','Premium UX honesty']", source, label)
+
+    def test_upgrade_script_exists(self):
+        path = ROOT / "upgrades" / "upgrade-infraops-v239-phase10.py"
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("premium_ux_http_dispatch", text)
+        self.assertIn("production_go", text)
+        self.assertIn("final_acceptance", text)
+
+    def test_upgrade_script_applies(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "upgrade_phase10",
+            ROOT / "upgrades" / "upgrade-infraops-v239-phase10.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "runtime.py"
+            target.write_text(
+                "import os\nimport json\nclass H:\n    def do_GET(self):\n        if self.path=='/topology':\n            return None\n",
+                encoding="utf-8",
+            )
+            mod.apply(target)
+            out = target.read_text(encoding="utf-8")
+            self.assertIn("premium_ux_http_dispatch", out)
+            self.assertIn("/api/premium-ux", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

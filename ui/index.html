@@ -1503,7 +1503,8 @@ const SETTINGS_SECTIONS=[
  {id:'automatic',title:'Automatic resolving'},
  {id:'safety',title:'Safety'},
  {id:'backup',title:'Backup and rollback'},
- {id:'deployment',title:'Deployment'}
+ {id:'deployment',title:'Deployment'},
+ {id:'premium_ux',title:'Premium UX acceptance'}
 ];
 /* F10 Infrastructure Command Center — mobile-first section map */
 // Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
@@ -1518,7 +1519,7 @@ const PIC_MORE_LINKS=[
  ['network','Sieť'],['infrastructure','Služby / inventár'],['topology','Topology'],
  ['smarthome','Smart Home'],['monitoring','Monitoring'],['automations','Automatiky / Emergency Stop'],
  ['integrations','Integrácie'],['deployment','Deployment'],['settings','Nastavenia'],
- ['approvals','Schválenia'],['budget','Rozpočet AI']
+ ['approvals','Schválenia'],['budget','Rozpočet AI'],['premiumux','Premium UX honesty']
 ];
 // Static contract strings for tests/palette (not phantom routes): Overview, Incidents, AI Assistant, Infrastructure
 
@@ -2771,6 +2772,72 @@ integrationsPage=async function integrationsPage(root){
   body.replaceChildren(errorState('Integration settings unavailable: '+(e.message||e)));
  }
 };
+async function premiumUxHonestyPage(root){
+ /* Phase 10 READY — honesty panels + feature-status; never invent ACCEPTED / Final Acceptance. */
+ pageHeader(root,'Premium UX acceptance','READY honesty harness. Software green ≠ production GO. Final Acceptance is never declared here.');
+ const goCard=card('Production GO / NO-GO','Default NO-GO. Operator authorization required — this UI never flips GO.');
+ goCard.append(statusBadge('NO-GO','warning'),statusBadge('production_go=false','unknown'),statusBadge('final_acceptance=false','unknown'));
+ goCard.append(el('p','CI / Extended / candidate smoke do not authorize merge, deploy, NUC, Exact, or physical writes.','muted premium-ux-honesty'));
+ root.append(goCard);
+ const panelCard=card('Honesty panels','Unavailable / unknown are first-class. Healthy-empty inventory is refused.');
+ const featureCard=card('Feature status','Slice vocabulary refuses false ACCEPTED claims without operator GO + IMPLEMENTED_AND_VERIFIED.');
+ const checkCard=card('Acceptance checklist (as code)','P10-A1…P10-A8 — fail closed; skip-as-pass forbidden.');
+ root.append(panelCard,featureCard,checkCard);
+ const refuseAccepted=(row)=>{
+  if(!row||typeof row!=='object')return row;
+  if(row.slice_status==='ACCEPTED'&&!row.operator_go){
+   return {...row,slice_status:'DEPENDENCY_BLOCKED',honesty_status:'BLOCKED',detail:(row.detail||'')+' · false_accepted_refused_in_ui'};
+  }
+  return row;
+ };
+ try{
+  let pack=null;
+  try{pack=await request('/api/premium-ux/status');}catch(_e){pack=await request('/premium-ux/status');}
+  if(pack?.go_nogo?.decision==='GO'||pack?.production_go===true||pack?.final_acceptance===true){
+   goCard.append(el('p','Backend attempted GO/Final Acceptance — UI refuses and keeps NO-GO.','error premium-ux-honesty'));
+  }else{
+   goCard.append(el('p','Decision: '+(pack?.go_nogo?.decision||'NO_GO')+' · reasons: '+((pack?.go_nogo?.reasons||[]).join(', ')||'operator_go_not_granted'),'muted'));
+  }
+  let panels=[];
+  try{panels=(await request('/api/premium-ux/honesty-panels')).honesty_panels||[];}catch(_e){
+   try{panels=(await request('/premium-ux/honesty-panels')).honesty_panels||[];}catch(__e){panels=[];}
+  }
+  if(!panels.length){
+   panelCard.append(statusBadge('unavailable','warning'),emptyState('Honesty panels unavailable — not healthy-empty.'));
+  }else{
+   for(const p of panels){
+    const tone=p.state==='live'?'healthy':(p.state==='unavailable'||p.state==='unknown'?'warning':'unknown');
+    panelCard.append(el('p',(p.title||p.panel_id)+' · '+p.state+(p.ran?' · ran':' · ran:false')+' — '+(p.summary||''),tone==='healthy'?'':'muted'));
+   }
+  }
+  let features=[];
+  try{features=(await request('/api/premium-ux/feature-status')).feature_status||[];}catch(_e){
+   try{features=(await request('/premium-ux/feature-status')).feature_status||[];}catch(__e){features=[];}
+  }
+  features=features.map(refuseAccepted);
+  if(!features.length){
+   featureCard.append(statusBadge('unavailable','warning'),emptyState('Feature-status surface unavailable.'));
+  }else{
+   for(const f of features){
+    featureCard.append(el('p',(f.feature_id||'?')+' · '+f.slice_status+' / '+f.honesty_status+(f.operator_go?'':' · operator_go=false'),'muted'));
+   }
+  }
+  let checks=[];
+  try{checks=(await request('/api/premium-ux/acceptance')).acceptance_checklist||[];}catch(_e){
+   try{checks=(await request('/premium-ux/acceptance')).acceptance_checklist||[];}catch(__e){checks=[];}
+  }
+  if(!checks.length){
+   checkCard.append(statusBadge('unavailable','warning'),emptyState('Acceptance checklist unavailable — criteria not marked pass.'));
+  }else{
+   for(const c of checks){
+    checkCard.append(el('p',c.id+' · '+(c.passed?'PASS':'FAIL')+' — '+(c.title||'')+' · '+(c.detail||''),c.passed?'':'muted'));
+   }
+  }
+ }catch(e){
+  panelCard.append(statusBadge('unavailable','warning'),emptyState('Premium UX API unavailable: '+(e.message||e)+' — nothing invented as ACCEPTED.'));
+ }
+ root.append(el('p','Emergency Stop clear from UI remains forbidden without authority. Physical writes stay false.','muted premium-ux-honesty'));
+}
 async function deploymentPage(root){
  head(root,'Deployment Center','One authorized signed install path. Preflight stays inside deploy — no separate manual preflight.');
  const stages=['Validation','Backup','Installation','Migration','Startup','Health verification','Completed or rollback'];
@@ -2801,6 +2868,7 @@ async function deploymentPage(root){
  notes.append(el('p','Release notes and backup history live with the signed install on the host (`deploy/install.sh` → `scripts/deploy.py`). This console does not bypass signed release authorization.','muted'));
  notes.append(button('Production readiness registry',()=>navigate('readiness')));
  notes.append(button('Platform health',()=>navigate('plathealth')));
+ notes.append(button('Premium UX honesty',()=>navigate('premiumux')));
  root.append(notes);
  const action=card('Authorized deployment');
  const sha=el('input');sha.placeholder='Paste exact release SHA to acknowledge';sha.autocomplete='off';
@@ -2865,6 +2933,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
   if(id==='integrations'||id==='jira'){integrationsPage(pane);return;}
   if(id==='backup'){pane.append(card('Backup and rollback','Use signed host install/rollback scripts. This console never bypasses release authorization.'),button('Open deployment',()=>navigate('deployment'),'primary'));return;}
   if(id==='deployment'){deploymentPage(pane);return;}
+  if(id==='premium_ux'){premiumUxHonestyPage(pane);return;}
   if(id==='network'){pane.append(el('p','Network and device panels','muted'));const row=el('div',undefined,'chip-row');for(const [t,p,q] of [['Infrastructure','infrastructure',{}],['Internet','internet',{}],['DNS','dns',{}],['Topology','infrastructure',{view:'topology'}]])row.append(button(t,()=>navigate(p,q),'chip'));pane.append(row);return;}
   if(id==='notifications'){pane.append(card('Notifications','Alert routing remains server-enrolled. Use Integrations for Jira/notification credentials.'),button('Integrations',()=>navigate('integrations'),'primary'));return;}
   if(id==='security'||id==='administrator'||id==='authentication'){const c=card('Administrator account');
@@ -2991,7 +3060,8 @@ Object.assign(PAGES,{
  dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',
  opmemory:'Operational Memory',offline:'Offline Emergency Mode',watchdog:'Control Plane Watchdog',
  recpackage:'Emergency Recovery Package',automation:'Automations',profiles:'Infrastructure Profiles',
- maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness'
+ maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness',
+ premiumux:'Premium UX honesty'
 });
 Object.assign(renderers,{
  home:homePage,overview:homePage,dashboard:homePage,
@@ -3005,6 +3075,7 @@ Object.assign(renderers,{
  network:networkCommandPage,
  integrations:integrationsPage,
  deployment:deploymentPage,
+ premiumux:premiumUxHonestyPage,
  settings:resolverSettingsPage,
  more:morePage
 });
