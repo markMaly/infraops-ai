@@ -24,43 +24,6 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
-def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
-    row = _call(
-        "resolver.domain.contracts.capability",
-        "feature_run_record",
-        feature_id,
-        ran=ran,
-        unavailable=not ran,
-        authority="none",
-        evidence_class="observed" if ran else "unavailable",
-        detail=detail,
-    )
-    if isinstance(row, dict):
-        return row
-    return {
-        "id": feature_id,
-        "ran": bool(ran),
-        "unavailable": not bool(ran),
-        "authority": "none",
-        "evidence_class": "observed" if ran else "unavailable",
-        **({"detail": detail} if detail else {}),
-    }
-
-
-def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
-    stamped = _call(
-        "resolver.domain.contracts.capability",
-        "apply_capability_stamp",
-        payload,
-        runs,
-    )
-    if isinstance(stamped, dict):
-        return stamped
-    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
-    payload["feature_runs"] = runs
-    return payload
-
-
 def _provider_down(health: dict[str, Any] | None, backend: str) -> bool:
     """True only on explicit down/unavailable — unknown is not fabricated healthy or down."""
     if not isinstance(health, dict):
@@ -295,13 +258,16 @@ def hybrid_ai_optimization(
         "parallel_authorities": False,
         "observed_at": now,
     }
-    return _apply_stamp(
-        payload,
-        [
-            _feature_run(
-                "JI-03",
-                ran=False,
-                detail="continuous_learning.feedback_* not invoked on JI-12",
-            )
-        ],
-    )
+    _cap = "resolver.domain.contracts.capability"
+    runs = [
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-03",
+            ran=False,
+            detail="continuous_learning.feedback_* not invoked on JI-12",
+        )
+    ]
+    runs = [r for r in runs if isinstance(r, dict)]
+    stamped = _call(_cap, "capability_apply_stamp", payload, runs)
+    return stamped if isinstance(stamped, dict) else payload

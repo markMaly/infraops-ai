@@ -25,43 +25,6 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
-def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
-    row = _call(
-        "resolver.domain.contracts.capability",
-        "feature_run_record",
-        feature_id,
-        ran=ran,
-        unavailable=not ran,
-        authority="none",
-        evidence_class="observed" if ran else "unavailable",
-        detail=detail,
-    )
-    if isinstance(row, dict):
-        return row
-    return {
-        "id": feature_id,
-        "ran": bool(ran),
-        "unavailable": not bool(ran),
-        "authority": "none",
-        "evidence_class": "observed" if ran else "unavailable",
-        **({"detail": detail} if detail else {}),
-    }
-
-
-def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
-    stamped = _call(
-        "resolver.domain.contracts.capability",
-        "apply_capability_stamp",
-        payload,
-        runs,
-    )
-    if isinstance(stamped, dict):
-        return stamped
-    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
-    payload["feature_runs"] = runs
-    return payload
-
-
 def cascade_protection_precheck(
     *,
     target: str | None = None,
@@ -423,18 +386,23 @@ def cascade_protection_precheck(
         "ji_contract": "ux19_ji_shared_v1",
         "observed_at": now,
     }
-    return _apply_stamp(
-        payload,
-        [
-            _feature_run(
-                "JI-11",
-                ran=ji11_ran,
-                detail="diagnostic_workflow_selection" if ji11_ran else "diagnostic enrollment+incident not supplied",
-            ),
-            _feature_run(
-                "JI-13",
-                ran=ji13_ran,
-                detail="verify_recovery_outcome" if ji13_ran else "verification probes not supplied",
-            ),
-        ],
-    )
+    _cap = "resolver.domain.contracts.capability"
+    runs = [
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-11",
+            ran=ji11_ran,
+            detail="diagnostic_workflow_selection" if ji11_ran else "diagnostic enrollment+incident not supplied",
+        ),
+        _call(
+            _cap,
+            "capability_feature_run",
+            "JI-13",
+            ran=ji13_ran,
+            detail="verify_recovery_outcome" if ji13_ran else "verification probes not supplied",
+        ),
+    ]
+    runs = [r for r in runs if isinstance(r, dict)]
+    stamped = _call(_cap, "capability_apply_stamp", payload, runs)
+    return stamped if isinstance(stamped, dict) else payload

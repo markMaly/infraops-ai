@@ -287,53 +287,6 @@ def _call_panel(module: str, name: str, *args, **kwargs):
         return None
 
 
-def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
-    row = _call_panel(
-        "resolver.domain.contracts.capability",
-        "feature_run_record",
-        feature_id,
-        ran=ran,
-        unavailable=not ran,
-        authority="none",
-        evidence_class="observed" if ran else "unavailable",
-        detail=detail,
-    )
-    if isinstance(row, dict):
-        return row
-    return {
-        "id": feature_id,
-        "ran": bool(ran),
-        "unavailable": not bool(ran),
-        "authority": "none",
-        "evidence_class": "observed" if ran else "unavailable",
-        **({"detail": detail} if detail else {}),
-    }
-
-
-def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
-    stamped = _call_panel(
-        "resolver.domain.contracts.capability",
-        "apply_capability_stamp",
-        payload,
-        runs,
-    )
-    if isinstance(stamped, dict):
-        return stamped
-    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
-    payload["feature_runs"] = runs
-    return payload
-
-
-def _panel_ran(panel: Any) -> bool:
-    result = _call_panel("resolver.domain.contracts.capability", "panel_ran", panel)
-    if isinstance(result, bool):
-        return result
-    if not isinstance(panel, dict):
-        return False
-    status = str(panel.get("status") or "").strip().lower()
-    return status not in {"unavailable", "missing", "not_run", "skipped"} and panel.get("unavailable") is not True
-
-
 def _load_security_posture(
     security_posture: dict | None = None,
     security_posture_path: str | None = None,
@@ -512,26 +465,32 @@ def _extend_briefing_panels(
     # JI-04 ran only when at least one RCA slim row was produced from packs.
     rca = structured.get("rca") if isinstance(structured.get("rca"), dict) else {}
     pack_rows = (packs.get("packs") if isinstance(packs, dict) else None) or []
+    _cap = "resolver.domain.contracts.capability"
     ji04_ran = int(rca.get("count") or 0) > 0 and len(pack_rows) > 0
-    ji05_ran = _panel_ran(structured.get("predictive"))
+    ji05_ran = _call_panel(_cap, "capability_panel_ran", structured.get("predictive")) is True
     ji06_ran = isinstance(wan_panel, dict) and wan_panel.get("feature") == "JI-06"
-    ji09_ran = _panel_ran(structured.get("recommendations"))
-    ji10_ran = _panel_ran(structured.get("twin"))
+    ji09_ran = _call_panel(_cap, "capability_panel_ran", structured.get("recommendations")) is True
+    ji10_ran = _call_panel(_cap, "capability_panel_ran", structured.get("twin")) is True
     sec = structured.get("security_posture") if isinstance(structured.get("security_posture"), dict) else {}
-    aud_ran = _panel_ran(sec) and str(sec.get("status") or "") == "present"
+    aud_ran = (
+        _call_panel(_cap, "capability_panel_ran", sec) is True
+        and str(sec.get("status") or "") == "present"
+    )
 
     brief["parallel_authorities"] = False
-    return _apply_stamp(
-        brief,
-        [
-            _feature_run("JI-04", ran=ji04_ran, detail="evidence_pack_for_rca_context"),
-            _feature_run("JI-05", ran=ji05_ran, detail="capacity_predictions_report"),
-            _feature_run("JI-06", ran=ji06_ran, detail="wan_policy_brief"),
-            _feature_run("JI-09", ran=ji09_ran, detail="personalized_awareness_snapshot"),
-            _feature_run("JI-10", ran=ji10_ran, detail="twin_brief"),
-            _feature_run("AUD-R3-08", ran=aud_ran, detail="continuous_security_feed"),
-        ],
-    )
+    runs = [
+        _call_panel(_cap, "capability_feature_run", "JI-04", ran=ji04_ran, detail="evidence_pack_for_rca_context"),
+        _call_panel(_cap, "capability_feature_run", "JI-05", ran=ji05_ran, detail="capacity_predictions_report"),
+        _call_panel(_cap, "capability_feature_run", "JI-06", ran=ji06_ran, detail="wan_policy_brief"),
+        _call_panel(
+            _cap, "capability_feature_run", "JI-09", ran=ji09_ran, detail="personalized_awareness_snapshot"
+        ),
+        _call_panel(_cap, "capability_feature_run", "JI-10", ran=ji10_ran, detail="twin_brief"),
+        _call_panel(_cap, "capability_feature_run", "AUD-R3-08", ran=aud_ran, detail="continuous_security_feed"),
+    ]
+    runs = [r for r in runs if isinstance(r, dict)]
+    stamped = _call_panel(_cap, "capability_apply_stamp", brief, runs)
+    return stamped if isinstance(stamped, dict) else brief
 
 
 def homepage_daily_brief(

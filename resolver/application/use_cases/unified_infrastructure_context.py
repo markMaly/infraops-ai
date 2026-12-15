@@ -28,53 +28,6 @@ def _call(module: str, name: str, *args, **kwargs):
         return None
 
 
-def _feature_run(feature_id: str, *, ran: bool, detail: str | None = None) -> dict[str, Any]:
-    row = _call(
-        "resolver.domain.contracts.capability",
-        "feature_run_record",
-        feature_id,
-        ran=ran,
-        unavailable=not ran,
-        authority="none",
-        evidence_class="observed" if ran else "unavailable",
-        detail=detail,
-    )
-    if isinstance(row, dict):
-        return row
-    return {
-        "id": feature_id,
-        "ran": bool(ran),
-        "unavailable": not bool(ran),
-        "authority": "none",
-        "evidence_class": "observed" if ran else "unavailable",
-        **({"detail": detail} if detail else {}),
-    }
-
-
-def _apply_stamp(payload: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
-    stamped = _call(
-        "resolver.domain.contracts.capability",
-        "apply_capability_stamp",
-        payload,
-        runs,
-    )
-    if isinstance(stamped, dict):
-        return stamped
-    payload["features_extended"] = [r["id"] for r in runs if r.get("ran") is True]
-    payload["feature_runs"] = runs
-    return payload
-
-
-def _panel_ran(panel: Any) -> bool:
-    result = _call("resolver.domain.contracts.capability", "panel_ran", panel)
-    if isinstance(result, bool):
-        return result
-    if not isinstance(panel, dict):
-        return False
-    status = str(panel.get("status") or "").strip().lower()
-    return status not in {"unavailable", "missing", "not_run", "skipped"} and panel.get("unavailable") is not True
-
-
 def _freshness(observed_at: float | None, *, now: float) -> dict[str, Any]:
     if type(observed_at) not in (int, float):
         return {"freshness": "unknown", "freshness_seconds": None, "stale": None}
@@ -324,29 +277,43 @@ def unified_infrastructure_context(
     intelligence = _attach_intelligence_panels(database=database, now=now, claims=claims)
 
     # P2-A honesty: features_extended lists only panels that actually ran.
+    # Helpers live once in domain.contracts.capability (flatten-safe names).
+    _cap = "resolver.domain.contracts.capability"
     runs = [
-        _feature_run(
+        _call(
+            _cap,
+            "capability_feature_run",
             "JI-02",
-            ran=_panel_ran(intelligence.get("memory")),
+            ran=_call(_cap, "capability_panel_ran", intelligence.get("memory")) is True,
             detail="operational_memory_advanced_snapshot",
         ),
-        _feature_run(
+        _call(
+            _cap,
+            "capability_feature_run",
             "JI-03",
             ran=False,
             detail="continuous_learning.feedback_* not invoked on this path",
         ),
-        _feature_run(
+        _call(
+            _cap,
+            "capability_feature_run",
             "JI-07",
-            ran=_panel_ran(intelligence.get("config_drift"))
-            and str((intelligence.get("config_drift") or {}).get("status") or "") != "unavailable",
+            ran=(
+                _call(_cap, "capability_panel_ran", intelligence.get("config_drift")) is True
+                and str((intelligence.get("config_drift") or {}).get("status") or "")
+                != "unavailable"
+            ),
             detail="config_drift_history",
         ),
-        _feature_run(
+        _call(
+            _cap,
+            "capability_feature_run",
             "JI-08",
-            ran=_panel_ran(intelligence.get("anomalies")),
+            ran=_call(_cap, "capability_panel_ran", intelligence.get("anomalies")) is True,
             detail="hidden_problem_snapshot",
         ),
     ]
+    runs = [r for r in runs if isinstance(r, dict)]
 
     payload = {
         "ok": True,
@@ -373,7 +340,8 @@ def unified_infrastructure_context(
         "ji_contract": JI_CONTRACT,
         "observed_at": now,
     }
-    return _apply_stamp(payload, runs)
+    stamped = _call(_cap, "capability_apply_stamp", payload, runs)
+    return stamped if isinstance(stamped, dict) else payload
 
 
 def _attach_intelligence_panels(

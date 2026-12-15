@@ -163,3 +163,29 @@ def forbid_id_without_run(payload: Mapping[str, Any]) -> list[str]:
         if sid not in ran_ids:
             violations.append(f"id_without_run:{sid}")
     return violations
+
+
+def capability_feature_run(
+    feature_id: str, *, ran: bool, detail: str | None = None
+) -> FeatureRunRecord:
+    """Flatten-safe façade helper — single definition for all use_cases."""
+    return feature_run_record(
+        feature_id,
+        ran=ran,
+        unavailable=not ran,
+        authority="none",
+        evidence_class="observed" if ran else "unavailable",
+        detail=detail,
+    )
+
+
+def capability_apply_stamp(
+    payload: MutableMapping[str, Any], runs: Iterable[Mapping[str, Any]] | None
+) -> MutableMapping[str, Any]:
+    """Flatten-safe apply — single definition for all use_cases."""
+    return apply_capability_stamp(payload, runs)
+
+
+def capability_panel_ran(panel: Any) -> bool:
+    """Flatten-safe panel probe — single definition for all use_cases."""
+    return panel_ran(panel)
