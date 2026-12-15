@@ -640,7 +640,10 @@ def memory_feature_honesty() -> Mapping[str, str]:
         "capacity_impact_via_twin_graph": "DEPENDENCY_BLOCKED",
         "cross_site_blast_radius_forecast": "DEPENDENCY_BLOCKED",
         "phase4_overall": "PARTIAL",
-        "phase4_hermetic_ci_tip": "7386bb9e5b578d4c07eb287dacd9fe0f650f99d4 SUCCESS (24/24)",
+        "phase4_hermetic_ci_tip": (
+            "READY ACCEPTED on 7386bb9e5b578d4c07eb287dacd9fe0f650f99d4 SUCCESS (24/24); "
+            "adapter follow-up tip pending CI"
+        ),
         "phase2_final_pass": "GRANTED",
         "physical_execution": "DISABLED",
         "draft_pr": "KEEP DRAFT — no merge/deploy",
