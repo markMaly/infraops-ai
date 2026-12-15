@@ -3,14 +3,46 @@
 Handlers persist real projection effects via an injected ``apply_projection``
 callable (bootstrap supplies the store method). ARCH-003: application does not
 import infrastructure.
+
+EDA-010: when ``event["__delivery__"]`` is a ``DeliveryContext``, business
+effects run under ``run_effect`` so lease cancel stops commits, not only acks.
 """
 from __future__ import annotations
 
-import time
 from typing import Any, Callable, Mapping
+
+from resolver.domain.contracts.delivery_fence import DeliveryContext
+from resolver.domain.contracts.projection_effects import (
+    execution_project_effect,
+    policy_observe_effect,
+)
 
 ConsumerHandler = Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 ApplyProjection = Callable[..., Mapping[str, Any]]
+
+# Re-export for tests / callers that imported overlays from this module.
+__all__ = (
+    "make_infrastructure_projection_consumer",
+    "make_policy_observe_consumer",
+    "make_execution_projection_consumer",
+    "policy_observe_effect",
+    "execution_project_effect",
+)
+
+
+def _delivery_ctx(event: Mapping[str, Any]) -> DeliveryContext | None:
+    ctx = event.get("__delivery__")
+    return ctx if isinstance(ctx, DeliveryContext) else None
+
+
+def _fenced_apply(
+    event: Mapping[str, Any],
+    fn: Callable[[], Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    ctx = _delivery_ctx(event)
+    if ctx is None:
+        return fn()
+    return ctx.run_effect(fn)
 
 
 def make_infrastructure_projection_consumer(
@@ -23,7 +55,11 @@ def make_infrastructure_projection_consumer(
             raise RuntimeError("domain_consumer_requires_apply_projection")
         etype = str(event.get("type") or "")
         projection = "incident" if etype.startswith("incident.") else "infrastructure"
-        applied = apply_projection(projection, event)
+
+        def _apply() -> Mapping[str, Any]:
+            return apply_projection(projection, event)
+
+        applied = _fenced_apply(event, _apply)
         if not isinstance(applied, Mapping) or not applied.get("persisted"):
             raise RuntimeError("projection_persist_failed")
         return {
@@ -47,17 +83,12 @@ def make_policy_observe_consumer(apply_projection: ApplyProjection | None) -> Co
     def handler(event: Mapping[str, Any]) -> dict[str, Any]:
         if apply_projection is None:
             raise RuntimeError("domain_consumer_requires_apply_projection")
-        effect = {
-            "kind": "policy.observe",
-            "event_id": event.get("event_id"),
-            "type": event.get("type"),
-            "subject": event.get("subject"),
-            "observed_at": event.get("observed_at") or time.time(),
-            # SEC-001: do not copy operating_mode / fencing from event payload.
-            "physical_writes_requested": False,
-            "authority": "none",
-        }
-        applied = apply_projection("policy", event, effect_overlay=effect)
+        effect = policy_observe_effect(event)
+
+        def _apply() -> Mapping[str, Any]:
+            return apply_projection("policy", event, effect_overlay=effect)
+
+        applied = _fenced_apply(event, _apply)
         if not isinstance(applied, Mapping) or not applied.get("persisted"):
             raise RuntimeError("policy_observe_persist_failed")
         return {
@@ -83,26 +114,12 @@ def make_execution_projection_consumer(apply_projection: ApplyProjection | None)
     def handler(event: Mapping[str, Any]) -> dict[str, Any]:
         if apply_projection is None:
             raise RuntimeError("domain_consumer_requires_apply_projection")
-        etype = str(event.get("type") or "")
-        if not (etype.startswith("recovery.") or etype.startswith("execution.")):
-            # Still persist a filtered marker so ack is durable and non-placeholder.
-            effect = {
-                "kind": "execution.filter",
-                "event_id": event.get("event_id"),
-                "type": etype,
-                "matched": False,
-            }
-            applied = apply_projection("execution", event, effect_overlay=effect)
-        else:
-            effect = {
-                "kind": "execution.project",
-                "event_id": event.get("event_id"),
-                "type": etype,
-                "matched": True,
-                "physical_writes_requested": False,
-                "authority": "none",
-            }
-            applied = apply_projection("execution", event, effect_overlay=effect)
+        effect = execution_project_effect(event)
+
+        def _apply() -> Mapping[str, Any]:
+            return apply_projection("execution", event, effect_overlay=effect)
+
+        applied = _fenced_apply(event, _apply)
         if not isinstance(applied, Mapping) or not applied.get("persisted"):
             raise RuntimeError("execution_projection_persist_failed")
         return {
@@ -120,3 +137,4 @@ def make_execution_projection_consumer(apply_projection: ApplyProjection | None)
         }
 
     return handler
+

@@ -20,6 +20,10 @@ from resolver.domain.contracts.events import (
     clamp_event_authority,
     infrastructure_event,
 )
+from resolver.domain.contracts.projection_effects import (
+    execution_project_effect,
+    policy_observe_effect,
+)
 
 _PROJECTIONS = ("infrastructure", "incident", "policy", "execution")
 _LIST_SINCE_MAX = 1000
@@ -478,11 +482,21 @@ class SqliteEventStore:
                             json.dumps(item, sort_keys=True, default=str),
                         ),
                     )
-                count_row = db.execute(
-                    "SELECT COUNT(*) FROM infra_projection_items WHERE name=?",
-                    (name,),
-                ).fetchone()
-                count = int(count_row[0] if count_row else 0)
+                # PERF-002: transactional incremental counter — no full-table recount per event.
+                prev_count = 0
+                if existing is not None:
+                    snap_row = db.execute(
+                        "SELECT snapshot FROM infra_projections WHERE name=?",
+                        (name,),
+                    ).fetchone()
+                    if snap_row and snap_row[0]:
+                        try:
+                            prev_count = int(
+                                (json.loads(snap_row[0]) or {}).get("item_count") or 0
+                            )
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            prev_count = 0
+                count = prev_count + (1 if should_store else 0)
                 last_seq = max(int(existing[0]) if existing else 0, seq)
                 version = int(existing[1]) + 1 if existing is not None else 1
                 summary = {
@@ -552,6 +566,7 @@ class SqliteEventStore:
 
 
 def _project(name: str, events: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Build projection items. Policy/execution include effect overlays (EDA-018)."""
     items: list[dict[str, Any]] = []
     for event in events:
         etype = str(event.get("type") or "")
@@ -559,14 +574,16 @@ def _project(name: str, events: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             items.append(dict(event))
         elif name == "incident" and etype.startswith("incident."):
             items.append(dict(event))
-        elif name == "policy" and (
-            etype.startswith("policy.") or event.get("source") == "policy_enforcement"
-        ):
-            items.append(dict(event))
-        elif name == "execution" and (
-            etype.startswith("recovery.") or etype.startswith("execution.")
-        ):
-            items.append(dict(event))
+        elif name == "policy":
+            # ≡ incremental policy.observe consumer (stores every event + overlay).
+            item = dict(event)
+            item["effect"] = policy_observe_effect(event)
+            items.append(item)
+        elif name == "execution":
+            # ≡ incremental execution.project consumer (all events + overlay).
+            item = dict(event)
+            item["effect"] = execution_project_effect(event)
+            items.append(item)
     return {
         "projection": name,
         "items": items,

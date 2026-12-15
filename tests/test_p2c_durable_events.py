@@ -100,10 +100,19 @@ class DurableEventStoreTests(unittest.TestCase):
         pol = self.store.rebuild_projection("policy")
         exe = self.store.rebuild_projection("execution")
         inc = self.store.rebuild_projection("incident")
-        self.assertEqual(pol["count"], 1)
-        self.assertEqual(exe["count"], 1)
+        # EDA-018: policy/execution rebuild ≡ incremental consumers (all events + overlay).
+        self.assertEqual(pol["count"], 3)
+        self.assertEqual(exe["count"], 3)
         self.assertEqual(inc["count"], 1)
         self.assertEqual(inc["snapshot"]["items"][0]["authority"], "none")
+        self.assertTrue(
+            all("effect" in item for item in pol["snapshot"]["items"]),
+            msg="policy rebuild must include effect_overlay",
+        )
+        self.assertTrue(
+            all("effect" in item for item in exe["snapshot"]["items"]),
+            msg="execution rebuild must include effect_overlay",
+        )
 
     def test_crash_recovery_rebuild_from_log(self):
         self.store.append(
