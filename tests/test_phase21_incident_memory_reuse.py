@@ -15,10 +15,12 @@ from resolver.infrastructure_knowledge import infrastructure_knowledge
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 from resolver.runbook_learning import runbook_performance
+from tests.helpers.phase21_hermetic import hermetic_claim_env, install_hermetic_claim_env
 
 
 class Phase21IncidentMemoryReuseTests(unittest.TestCase):
     def setUp(self):
+        install_hermetic_claim_env(self)
         self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p21-mem-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
@@ -108,9 +110,9 @@ class Phase21IncidentMemoryReuseTests(unittest.TestCase):
             "ok": True,
             "source": "independent_observe",
         }
-        with patch.object(admission, "unified_executor_stop_active", return_value=False), patch.object(
-            admission, "trusted_agent_database", return_value=True
-        ):
+        with hermetic_claim_env(), patch.object(
+            admission, "unified_executor_stop_active", return_value=False
+        ), patch.object(admission, "trusted_agent_database", return_value=True):
             claim = admission.claim_execution(
                 self.db,
                 dispatch=dispatch,

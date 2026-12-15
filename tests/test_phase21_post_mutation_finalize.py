@@ -14,10 +14,12 @@ import resolver.execution_admission as admission
 import resolver.production_device_adapters as adapters
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
+from tests.helpers.phase21_hermetic import hermetic_claim_env, install_hermetic_claim_env
 
 
 class Phase21PostMutationFinalizeTests(unittest.TestCase):
     def setUp(self):
+        install_hermetic_claim_env(self)
         self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p21-finalize-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
@@ -87,9 +89,9 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
         admission.ensure_execution_schema(self.db)
 
     def test_mark_execution_verifying_cas_and_idempotent(self):
-        with patch.object(admission, "unified_executor_stop_active", return_value=False), patch.object(
-            admission, "trusted_agent_database", return_value=True
-        ):
+        with hermetic_claim_env(), patch.object(
+            admission, "unified_executor_stop_active", return_value=False
+        ), patch.object(admission, "trusted_agent_database", return_value=True):
             claim = admission.claim_execution(
                 self.db,
                 dispatch=self.dispatch,
@@ -142,9 +144,9 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
         self.assertEqual(case, "verifying")
 
     def test_verified_finalize_from_verifying_releases_fence(self):
-        with patch.object(admission, "unified_executor_stop_active", return_value=False), patch.object(
-            admission, "trusted_agent_database", return_value=True
-        ):
+        with hermetic_claim_env(), patch.object(
+            admission, "unified_executor_stop_active", return_value=False
+        ), patch.object(admission, "trusted_agent_database", return_value=True):
             claim = admission.claim_execution(
                 self.db,
                 dispatch=self.dispatch,
