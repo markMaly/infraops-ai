@@ -3,16 +3,16 @@
   "fix": "FIX-132",
   "phase2": "P2-H-candidate-bind",
   "generated_at_utc": "2026-12-15T18:19:36.399894+00:00",
-  "source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3",
+  "source_commit": "6fe30ab1803b279f0a3aea12ac9ccc3a56dc9c05",
   "ci_run_id": "49613036927",
   "ci_job_id": "152787297488",
   "image_tag": "infraops-ai:2.38.1-remount",
   "image_id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
-  "agent_sha256": "122e26bcc7c9e6d470204573e18632acb3a39c5be9314f0a3cca19b41f49b8e3",
+  "agent_sha256": "4f02e76c4c5a2886b715452455a5decfca6ac7fb49922cec52f01418997e380a",
   "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-  "release_content_sha256": "e3436496321356c3986d2323cdd38d462d08f2ab5ae5407df0fcc8a3a4508e47",
+  "release_content_sha256": "a46826dbf561d662547618e076d46d4040d28ea35c8fa6b4ffae2e5d6baaa14a",
   "sbom_trivy": {
     "path": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
     "source_artifact": "trivy-v2381-remount-image.json",
@@ -22,8 +22,9 @@
     "critical_high_count": 0,
     "ran": true,
     "returncode": 0,
-    "note": "Remount-job Trivy on candidate 8797ed4f… — NOT trivy-production-image 29343e7c…"
+    "note": "Remount-job Trivy on candidate 8797ed4f\u2026 \u2014 NOT trivy-production-image 29343e7c\u2026"
   },
   "production_go": false,
-  "operator_signoff_required": true
+  "operator_signoff_required": true,
+  "remount_source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3"
 }
