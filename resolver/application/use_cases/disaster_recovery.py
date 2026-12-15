@@ -16,12 +16,14 @@ from resolver.domain.contracts.disaster_recovery import (
     DR_EVENT_TYPES,
     DR_SCHEMA_VERSION,
     BackupArtifact,
+    DependencyBlockedContract,
     DrRunbookBinding,
     DrSliceStatus,
     FailoverPlan,
     HaHealthProjection,
     RestoreRehearsalReport,
     SiteAgentPosture,
+    dependency_blocked_contract,
     dependency_blocked_dr_statuses,
     new_backup_artifact,
     sha256_hex,
@@ -439,6 +441,51 @@ class DisasterRecoveryService:
     def blocked_surfaces(self, *, now: float | None = None) -> tuple[DrSliceStatus, ...]:
         return dependency_blocked_dr_statuses(now=now)
 
+    def refuse_twin_site_loss_sim(
+        self,
+        *,
+        scenario_id: str,
+        evidence_ids: Sequence[str] | None = None,
+        now: float | None = None,
+    ) -> DependencyBlockedContract:
+        """P7-A6 adapter — refuse until Phase 3 twin exit PASS; never invent sims."""
+        return dependency_blocked_contract(
+            surface="twin_site_loss_sim_library",
+            scenario_id=scenario_id,
+            evidence_ids=evidence_ids,
+            now=now,
+        )
+
+    def refuse_rehearsal_memory_retrieve(
+        self,
+        *,
+        scenario_id: str | None = None,
+        evidence_ids: Sequence[str] | None = None,
+        now: float | None = None,
+    ) -> DependencyBlockedContract:
+        """Rehearsal learning adapter — refuse until Phase 4 memory exit PASS."""
+        return dependency_blocked_contract(
+            surface="rehearsal_outcome_memory_retrieve",
+            scenario_id=scenario_id,
+            evidence_ids=evidence_ids,
+            now=now,
+        )
+
+    def refuse_post_restore_heal_verify(
+        self,
+        *,
+        scenario_id: str | None = None,
+        evidence_ids: Sequence[str] | None = None,
+        now: float | None = None,
+    ) -> DependencyBlockedContract:
+        """Post-restore heal verify adapter — refuse until Phase 6 exit PASS."""
+        return dependency_blocked_contract(
+            surface="post_restore_heal_verify_hooks",
+            scenario_id=scenario_id,
+            evidence_ids=evidence_ids,
+            now=now,
+        )
+
     def snapshot(self, *, now: float | None = None) -> DisasterRecoverySnapshot:
         backups = tuple(self._store.list_backups(limit=50))
         rehearsals = tuple(self._store.list_rehearsals(limit=50))
@@ -458,14 +505,15 @@ class DisasterRecoveryService:
 
 
 def disaster_recovery_feature_honesty() -> Mapping[str, str]:
-    """READY vs DEPENDENCY_BLOCKED vs BLOCKED honesty map for matrix sync."""
+    """VERIFIED (hermetic/CI) vs DEPENDENCY_BLOCKED vs BLOCKED honesty map."""
     return {
-        "backup_restore_contracts": "READY",
-        "failover_planner_planning_only": "READY",
-        "ha_health_projection": "READY",
-        "runbook_as_code_bind": "READY",
-        "site_agent_observe_posture": "READY",
-        "eda_event_envelopes_backup_restore_site": "READY",
+        # Hermetic CI green on tip ed7b9d9 — not live/NUC ACCEPTED.
+        "backup_restore_contracts": "VERIFIED",
+        "failover_planner_planning_only": "VERIFIED",
+        "ha_health_projection": "VERIFIED",
+        "runbook_as_code_bind": "VERIFIED",
+        "site_agent_observe_posture": "VERIFIED",
+        "eda_event_envelopes_backup_restore_site": "VERIFIED",
         "twin_site_loss_sim_library": "DEPENDENCY_BLOCKED",
         "rehearsal_outcome_memory_retrieve": "DEPENDENCY_BLOCKED",
         "post_restore_heal_verify_hooks": "DEPENDENCY_BLOCKED",
@@ -474,4 +522,5 @@ def disaster_recovery_feature_honesty() -> Mapping[str, str]:
         "site_agent_write_authority": "BLOCKED",
         "live_nuc_dr_readiness_claim": "BLOCKED",
         "phase7_overall": "PARTIAL",
+        "production_acceptance": "NO-GO",
     }

@@ -2,29 +2,35 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | **PARTIAL** — READY contracts + hermetic tests; not live/NUC accepted |
+| **Status** | **PARTIAL** — hermetic slices **VERIFIED** (CI); not live/NUC ACCEPTED |
+| **Tip** | `ed7b9d9…` CI green (24/24); follow-on tip binds DEPENDENCY_BLOCKED adapters |
 | **Base** | `main` |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
 | **When** | 2026-12-15 Europe/Bratislava |
 
-## READY (this draft)
+## Hermetic VERIFIED (CI)
 
 | Slice | Status |
 |-------|--------|
-| Backup / restore contracts (hashed artifact, tamper fail-closed, ledger events) | READY → hermetic IMPLEMENTED |
-| Failover planner (planning only; unavailable ≠ green) | READY → hermetic IMPLEMENTED |
-| HA health projection (`cluster_control_plane=not_configured` until multi-node) | READY → hermetic IMPLEMENTED |
-| Runbook-as-code tip SHA + artifact digest bind | READY → hermetic IMPLEMENTED |
-| Site-agent observe posture (`write_authority=false`) | READY → hermetic IMPLEMENTED |
-| EDA event envelopes `backup.*` / `restore_rehearsal.*` / `site.*` / `failover.*` / `ha.*` / `runbook.*` | READY → hermetic IMPLEMENTED |
+| Backup / restore contracts | **VERIFIED** (hermetic/CI) |
+| Failover planner (planning only) | **VERIFIED** (hermetic/CI) |
+| HA health projection | **VERIFIED** (hermetic/CI) |
+| Runbook-as-code tip SHA + artifact digest bind | **VERIFIED** (hermetic/CI) |
+| Site-agent observe posture | **VERIFIED** (hermetic/CI) |
+| EDA event envelopes | **VERIFIED** (hermetic/CI) |
 
-## BLOCKED / DEPENDENCY_BLOCKED
+## DEPENDENCY_BLOCKED (typed refuse adapters only)
+
+| Slice | Gate | Status |
+|-------|------|--------|
+| Twin site-loss sim library | Phase 3 | DEPENDENCY_BLOCKED — refuse-closed contract |
+| Rehearsal outcome memory retrieve | Phase 4 | DEPENDENCY_BLOCKED — refuse-closed contract |
+| Post-restore heal verify hooks | Phase 6 | DEPENDENCY_BLOCKED — refuse-closed contract |
+
+## BLOCKED
 
 | Slice | Status |
 |-------|--------|
-| Twin site-loss sim library | DEPENDENCY_BLOCKED (Phase 3) |
-| Rehearsal outcome memory retrieve | DEPENDENCY_BLOCKED (Phase 4) |
-| Post-restore heal verify hooks | DEPENDENCY_BLOCKED (Phase 6) |
 | Physical failover execution | BLOCKED |
 | Production restore authorization | BLOCKED |
 | Site-agent write authority / command receiver | BLOCKED |
@@ -32,4 +38,4 @@
 
 ## Honesty
 
-CI fixture backup / hermetic rehearsal ≠ NUC DR readiness. Cluster HA is never “complete” from a single-node watchdog alone.
+CI fixture backup / hermetic rehearsal ≠ NUC DR readiness. Cluster HA is never “complete” from a single-node watchdog alone. DEPENDENCY_BLOCKED adapters never execute twin sims, memory retrieves, or heal verifies.
