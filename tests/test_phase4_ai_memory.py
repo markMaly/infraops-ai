@@ -327,12 +327,43 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         self.assertIn("DEPENDENCY_BLOCKED", honesty["depends_on_phase3_twin_pr31"])
         self.assertEqual(honesty["physical_execution"], "DISABLED")
         self.assertEqual(honesty["phase4_overall"], "PARTIAL")
-        self.assertEqual(honesty["baseline_anomaly_observation"], "IMPLEMENTED BUT NOT VERIFIED")
-        self.assertEqual(honesty["phase2_catalog_bridge"], "IMPLEMENTED BUT NOT VERIFIED")
-        self.assertEqual(honesty["fingerprint_recurrence_observation"], "IMPLEMENTED BUT NOT VERIFIED")
-        self.assertEqual(honesty["ai_confidence_uncertainty"], "IMPLEMENTED BUT NOT VERIFIED")
-        self.assertEqual(honesty["capacity_forecast_from_samples"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertIn("ACCEPTED", honesty["baseline_anomaly_observation"])
+        self.assertIn("hermetic", honesty["phase2_catalog_bridge"])
+        self.assertIn("ACCEPTED", honesty["fingerprint_recurrence_observation"])
+        self.assertIn("ACCEPTED", honesty["ai_confidence_uncertainty"])
+        self.assertIn("ACCEPTED", honesty["capacity_forecast_from_samples"])
         self.assertEqual(honesty["live_twin_recurrence_prediction"], "DEPENDENCY_BLOCKED")
+        self.assertEqual(honesty["phase2_final_pass"], "GRANTED")
+        self.assertIn("KEEP DRAFT", honesty["draft_pr"])
+
+    def test_twin_predictive_adapters_refuse_fabricated_forecasts(self):
+        from resolver.application.use_cases.twin_predictive_adapters import (
+            TwinDependencyBlocked,
+            TwinPredictiveAdapter,
+            assert_no_fabricated_twin_forecast,
+        )
+
+        adapter = TwinPredictiveAdapter()
+        refusal = adapter.topology_cascade_forecast(now=42.0)
+        self.assertEqual(refusal.status, "DEPENDENCY_BLOCKED")
+        self.assertIsNone(refusal.forecast)
+        self.assertIsNone(refusal.confidence)
+        self.assertFalse(refusal.authorizes_physical_execution)
+        assert_no_fabricated_twin_forecast(refusal)
+
+        with self.assertRaises(TwinDependencyBlocked):
+            adapter.live_twin_recurrence_prediction(raise_on_block=True)
+
+        for surface in (
+            "capacity_impact_via_twin_graph",
+            "cross_site_blast_radius_forecast",
+        ):
+            row = adapter.invoke(surface, now=43.0)
+            self.assertEqual(row.status, "DEPENDENCY_BLOCKED")
+            self.assertIn("DEPENDENCY_BLOCKED", row.reason)
+
+        statuses = adapter.readiness(now=44.0)
+        self.assertTrue(all(s.readiness == "blocked" for s in statuses))
 
     def test_recurrence_confidence_capacity_and_history_recommendations(self):
         # Single incident → insufficient recurrence (no invented probability).
