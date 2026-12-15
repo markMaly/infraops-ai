@@ -86,13 +86,13 @@
       "version": "2.36"
     },
     "upgrades/upgrade-infraops-v237.py": {
-      "sha256": "584672fadcc69fc9928a5c35da4113d729e992ae456e02d1eecf5b7304c8e3d4",
-      "bytes": 28963,
+      "sha256": "3cb4569580fba1c228f28502f5b7c95973defa130d3f329a9a01077e52c8240e",
+      "bytes": 29345,
       "version": "2.37"
     },
     "upgrades/upgrade-infraops-v238.py": {
-      "sha256": "83c11ad5bf1df24495178ebd79c0da188d56845596c2233bb0afc18ded1bf7d7",
-      "bytes": 87405,
+      "sha256": "7f1b5f63c80e69d76eb7424eba1de6451ee98ca6892bde0c5f053fbcc31d5dd2",
+      "bytes": 87713,
       "version": "2.38"
     },
     "upgrades/upgrade-infraops-v2381.py": {
@@ -167,11 +167,11 @@
       },
       "upgrade-infraops-v237.py": {
         "version": 237,
-        "sha256": "584672fadcc69fc9928a5c35da4113d729e992ae456e02d1eecf5b7304c8e3d4"
+        "sha256": "3cb4569580fba1c228f28502f5b7c95973defa130d3f329a9a01077e52c8240e"
       },
       "upgrade-infraops-v238.py": {
         "version": 238,
-        "sha256": "83c11ad5bf1df24495178ebd79c0da188d56845596c2233bb0afc18ded1bf7d7"
+        "sha256": "7f1b5f63c80e69d76eb7424eba1de6451ee98ca6892bde0c5f053fbcc31d5dd2"
       },
       "upgrade-infraops-v2381.py": {
         "version": 2381,

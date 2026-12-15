@@ -25,10 +25,16 @@ def authorize_auto_write(mode, operation, checks):
     try:
         from resolver.domain.policies.enforcement import evaluate_and_enforce
 
+        # Map legacy auto_policy modes onto canonical operating modes.
+        # Never pass raw "safe"/"full" (unknown → Monitoring Only fail-closed).
+        canonical_mode = {
+            "safe": "automatic",
+            "full": "autonomous",
+        }.get(str(mode or "").strip().lower(), mode)
         decision = evaluate_and_enforce(
             {
                 "intent": "mutate",
-                "operating_mode": mode,
+                "operating_mode": canonical_mode,
                 "emergency_stop": False,
                 "unified_stop_active": False,
                 "freeze_intact": True,

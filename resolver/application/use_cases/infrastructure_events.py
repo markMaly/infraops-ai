@@ -1,10 +1,11 @@
 """Read-only InfrastructureEvent projections for JI / UX-19 consumers.
 
-Does not persist, does not open a bus, does not upgrade authority.
+Optional DI for durable store + event bus (P2-G). Authority stays none;
+execution_authorization stays false. Physical writes never authorized here.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 
 def _call(module: str, name: str, *args, **kwargs):
@@ -28,8 +29,15 @@ def project_infrastructure_events(
     recovery_outcomes: list | None = None,
     discovery_observations: list | None = None,
     now: float | None = None,
+    event_store: Any | None = None,
+    event_bus: Any | None = None,
+    publish: bool = True,
 ) -> dict[str, Any]:
-    """Compose typed events from existing pack/outcome/discovery rows."""
+    """Compose typed events from existing pack/outcome/discovery rows.
+
+    When ``event_bus`` is attached, projected events are published through the bus
+    and ``bus=True``. Persistence uses ``event_store`` when provided (or via bus).
+    """
     events: list[dict[str, Any]] = []
 
     packs: list = []
@@ -67,15 +75,31 @@ def project_infrastructure_events(
         if isinstance(event, dict):
             events.append(event)
 
+    published: list[dict[str, Any]] = []
+    persisted: list[dict[str, Any]] = []
+    bus_attached = event_bus is not None
+    if publish and bus_attached:
+        for event in events:
+            result = event_bus.publish(event)
+            if isinstance(result, Mapping):
+                published.append(dict(result))
+    elif publish and event_store is not None:
+        for event in events:
+            result = event_store.append(event)
+            if isinstance(result, Mapping):
+                persisted.append(dict(result))
+
     return {
         "ok": True,
-        "feature": "P2-C",
+        "feature": "P2-C" if not bus_attached else "P2-G",
         "events": events,
         "count": len(events),
         "authority": "none",
         "execution_authorization": False,
         "invented_data": False,
         "physical_writes": False,
-        "bus": False,
+        "bus": bool(bus_attached),
         "parallel_db": False,
+        "published": published,
+        "persisted": persisted,
     }

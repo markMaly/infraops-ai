@@ -273,6 +273,36 @@ def unified_infrastructure_context(
             ):
                 unknown_cap += 1
 
+    # P2-A: consume typed domain catalog contracts (Asset validation) when projecting devices.
+    domain_assets: list[dict[str, Any]] = []
+    _catalog = "resolver.domain.contracts.catalog"
+    for device in devices[:128]:
+        if not isinstance(device, dict):
+            continue
+        name = str(device.get("name") or device.get("id") or "").strip()
+        kind = str(device.get("kind") or device.get("type") or "device").strip() or "device"
+        if not name:
+            continue
+        asset = _call(
+            _catalog,
+            "new_asset",
+            kind=kind,
+            name=name,
+            site_id=device.get("site_id"),
+        )
+        if asset is not None and hasattr(asset, "id"):
+            domain_assets.append(
+                {
+                    "id": asset.id,
+                    "kind": asset.kind,
+                    "name": asset.name,
+                    "site_id": asset.site_id,
+                    "lifecycle": asset.lifecycle,
+                    "schema_version": asset.schema_version,
+                    "authority": "none",
+                }
+            )
+
     # JI-02/03/07/08 — extend this façade; never fork parallel memory/drift/anomaly stores.
     intelligence = _attach_intelligence_panels(database=database, now=now, claims=claims)
 
@@ -325,6 +355,7 @@ def unified_infrastructure_context(
         "device_count": len(devices),
         "stale_device_count": stale_count,
         "discovery_assets": assets[:256],
+        "domain_assets": domain_assets,
         "catalog": catalog,
         "malachov": malachov,
         "evidence_packs": evidence_packs if isinstance(evidence_packs, dict) else None,

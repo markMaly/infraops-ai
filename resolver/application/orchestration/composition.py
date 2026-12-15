@@ -23,6 +23,7 @@ class RuntimePorts:
 
     enforce: Callable[[EnforcementRequest | dict[str, Any]], EnforcementDecision]
     event_store_factory: Callable[[str | Path], Any] | None = None
+    event_bus_factory: Callable[[str | Path], Any] | None = None
     allow_physical_writes: bool = False
 
 
@@ -30,6 +31,7 @@ def build_runtime_ports(
     *,
     allow_physical_writes: bool = False,
     event_store_factory: Callable[[str | Path], Any] | None = None,
+    event_bus_factory: Callable[[str | Path], Any] | None = None,
 ) -> RuntimePorts:
     """Composition root. Physical writes stay denied unless explicitly staged."""
     if allow_physical_writes:
@@ -38,6 +40,7 @@ def build_runtime_ports(
     return RuntimePorts(
         enforce=evaluate_and_enforce,
         event_store_factory=event_store_factory,
+        event_bus_factory=event_bus_factory,
         allow_physical_writes=False,
     )
 
