@@ -454,20 +454,88 @@ def _tip_matches_candidate_bind(tip: str, tip_sha: str) -> bool:
         return False
 
 
+def _load_build003_external_evidence(tip: str, *, agent_sha256: str | None = None) -> dict | None:
+    """BUILD-003 R13: load signed external CI evidence (never in-repo tip_sha chore)."""
+    path = (os.environ.get("INFRAOPS_BUILD003_EVIDENCE_PATH") or "").strip()
+    if not path:
+        return None
+    evidence = Path(path)
+    if not evidence.is_file():
+        return None
+    try:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from build003_release_evidence import verify_document  # type: ignore
+    except Exception:
+        return None
+    try:
+        doc = json.loads(evidence.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    ok, _reason = verify_document(doc, expect_source_sha=tip if len(tip) == 40 else None)
+    if not ok:
+        # Allow short tip prefixes used in local smoke.
+        ok, _reason = verify_document(doc)
+        if not ok:
+            return None
+        if not _tip_matches_candidate_bind(tip, str(doc.get("source_sha") or "")):
+            return None
+    image_id = str(doc.get("image_id") or "")
+    bind_agent = str(doc.get("agent_sha256") or "")
+    trivy = doc.get("trivy") if isinstance(doc.get("trivy"), dict) else {}
+    crit = int(trivy.get("critical") or 0)
+    high = int(trivy.get("high") or 0)
+    wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+    return {
+        "image_id": image_id,
+        "image_tag": doc.get("image_tag") or "infraops-ai:2.38.1-remount",
+        "tip_sha": str(doc.get("source_sha") or ""),
+        "remount_source_commit": str(doc.get("source_sha") or ""),
+        "agent_sha256": bind_agent or agent_sha256,
+        "agent_sha_matches_tip": bool(bind_agent and agent_sha256 and bind_agent == agent_sha256),
+        "tested_bind": str(evidence),
+        "candidate_bind": "external:build003_release_evidence_v1",
+        "trivy_critical": crit,
+        "trivy_high": high,
+        "critical_high_count": crit + high,
+        "trivy_summary": "external:build-003-release-evidence",
+        "ci_run_id": wf.get("run_id"),
+        "overwrites_f98a2ed9": False,
+        "not_trivy_production_image_29343e7c": True,
+        "satisfied_by": "build003_external_ci_artifact",
+        "production_go": False,
+        "build_003_evidence": str(evidence),
+    }
+
+
 def _load_ci_candidate_bind(tip: str, *, agent_sha256: str | None = None) -> dict | None:
     """Load tip-bound remount candidate image Id (CI evidence, not Exact).
 
-    Returns None when bind is missing, pending, tip-mismatched, or Exact collision.
-    Separate ``trivy-production-image`` Ids (e.g. 29343e7c…) are rejected.
-    ``agent_sha256`` is recorded for honesty; remount image tip lag is noted when
-    bind remount_source_commit differs from tip_sha.
+    R13: prefer ``INFRAOPS_BUILD003_EVIDENCE_PATH`` signed external evidence.
+    In-repo tip_sha/image placeholders never satisfy acceptance.
     """
+    external = _load_build003_external_evidence(tip, agent_sha256=agent_sha256)
+    if external is not None:
+        return external
+
     if not CANDIDATE_BIND_PATH.is_file() or not TESTED_IMAGE_BIND_PATH.is_file():
         return None
     try:
         cand = json.loads(CANDIDATE_BIND_PATH.read_text(encoding="utf-8"))
         tested = json.loads(TESTED_IMAGE_BIND_PATH.read_text(encoding="utf-8"))
     except Exception:
+        return None
+    # BUILD-003: in-repo tip_sha chore / placeholders never clear acceptance.
+    if cand.get("build_003") in (
+        "NOT IMPLEMENTED",
+        "EXTERNAL_EVIDENCE",
+        "EXTERNAL_CI_ARTIFACT",
+    ) or tested.get("build_003") in (
+        "NOT IMPLEMENTED",
+        "EXTERNAL_EVIDENCE",
+        "EXTERNAL_CI_ARTIFACT",
+    ):
+        return None
+    if cand.get("tip_sha") in (None, "", "null") or cand.get("external_evidence"):
         return None
     image = cand.get("image") if isinstance(cand.get("image"), dict) else {}
     image_id = str(image.get("id") or "")
@@ -481,18 +549,17 @@ def _load_ci_candidate_bind(tip: str, *, agent_sha256: str | None = None) -> dic
     remount_source = str(
         image.get("remount_source_commit") or tested.get("remount_source_commit") or tip_sha
     )
-    # BUILD-003: unbound / stale remount evidence must not satisfy candidate smoke.
-    if cand.get("build_003") == "NOT IMPLEMENTED" or tested.get("build_003") == "NOT IMPLEMENTED":
-        return None
     if image.get("stale_until_tip_remount") or tested.get("stale_until_tip_remount"):
         return None
     if not tip_sha or tip_sha in ("null", "None"):
         return None
     if not image_id.startswith("sha256:") or "pending" in image_id.lower():
         return None
+    if "see-external" in image_id.lower():
+        return None
     if image_id == EXACT_IMAGE_ID or tested_id == EXACT_IMAGE_ID:
         return None
-    if tested_id and tested_id != image_id:
+    if tested_id and tested_id != image_id and not tested_id.startswith("see-external"):
         return None
     if not _tip_matches_candidate_bind(tip, tip_sha):
         return None

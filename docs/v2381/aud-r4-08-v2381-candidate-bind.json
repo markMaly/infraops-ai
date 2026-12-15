@@ -8,11 +8,25 @@
   "production_go": false,
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
-  "build_003_note": "R12 NO-GO: prior tip_sha=3f6acc2 and image Id 8797ed4f are stale vs HEAD. Do not bind tip_sha+image until redesign remedia tip remount is green; then bind final HEAD only. PR metadata SHA alone is insufficient.",
+  "build_003_path": "EXTERNAL_CI_ARTIFACT",
+  "build_003_note": "R13 NO-GO: tip_sha+image must not be committed into git (self-invalidating). Authoritative bind = signed CI artifact build-003-release-evidence.json for frozen remedia tip. Hold remount bind until remedia tip freeze.",
+  "external_evidence": {
+    "schema": "build003_release_evidence_v1",
+    "assembler": "scripts/build003_release_evidence.py",
+    "evidence_filename": "build-003-release-evidence.json",
+    "artifact_names": [
+      "build-003-release-evidence",
+      "v2381-tested-docker-archive",
+      "v2381-remount-image-evidence"
+    ],
+    "forbid_tip_sha_chore_commits": true,
+    "env_override": "INFRAOPS_BUILD003_EVIDENCE_PATH",
+    "reject": "stale/mismatched/unsigned/incomplete evidence"
+  },
   "image": {
-    "id": "pending-remount-of-final-remedia-tip",
+    "id": "see-external-build-003-release-evidence",
     "tag": "infraops-ai:2.38.1-remount",
-    "note": "BUILD-003 NOT IMPLEMENTED. Reject all listed stale Ids. Bind tip_sha+image only after remount of redesign remedia tip (not 3f3c6a45 once tip advances). Exact untouched.",
+    "note": "Placeholder only. Reject stale Ids. Bind via external artifact after remedia tip freeze.",
     "ci_run_id": null,
     "ci_job_id": null,
     "tested_image_bind": "docs/v2381/v2381-tested-image-bind.json",
@@ -26,7 +40,9 @@
     "rejected_stale_tip_shas": [
       "3f6acc2401fe78074967f380b82571fab4d30558",
       "3f3c6a456998c409f227672ce1b18ae7a26b04bc",
-      "f793aa3a022b0495cbd2fc31aa9560b2e85b74e3"
+      "f793aa3a022b0495cbd2fc31aa9560b2e85b74e3",
+      "0866ab7af918b393ca41843db588e085f31b2bf2",
+      "3ddb3e686e298247e7100f39bb3ecc11f2ddba03"
     ],
     "stale_until_tip_remount": true
   },

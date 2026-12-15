@@ -1,26 +1,14 @@
 {
   "kind": "trivy_candidate_summary",
-  "image_id": "pending-remount-of-final-remedia-tip",
+  "image_id": "see-external-build-003-release-evidence",
   "source_commit": null,
   "build_003": "NOT IMPLEMENTED",
+  "build_003_path": "EXTERNAL_CI_ARTIFACT",
   "ci_job": "v2381-remount-image",
-  "ci_run_id": null,
-  "artifact": null,
-  "artifact_sha256": null,
   "ran": false,
-  "returncode": null,
-  "severity_counts": {
-    "CRITICAL": null,
-    "HIGH": null,
-    "MEDIUM": null,
-    "LOW": null,
-    "UNKNOWN": null
-  },
-  "critical_high_count": null,
   "acceptance": "HOLD",
   "not_exact_f98a2ed9": true,
   "not_trivy_production_image_29343e7c": true,
   "production_go": false,
-  "remount_source_commit": null,
-  "note": "R12 NO-GO: reject stale remount Trivy on 8797ed4f… / 6b934510… / ab1afc7d…. Await redesign remedia tip remount + 0C/0H."
+  "note": "R13: Crit/High counts bind via CI artifact build-003-release-evidence.json for the frozen source_sha. Reject stale 8797ed4f / 6b934510 / ab1afc7d."
 }

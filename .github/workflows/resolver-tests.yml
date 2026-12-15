@@ -598,6 +598,31 @@ jobs:
           assert Path('docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz').is_file()
           print('v2381_prod_container_e2e_ok', r.get('image_id','')[:19])
           PY
+      - name: BUILD-003 external release evidence (no tip_sha chore)
+        env:
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          # Content-addressed attestation binds source SHA + image digest in the
+          # CI artifact only — never commit tip_sha/image into git to "catch up".
+          PYTHONPATH=tests:. python3 -B scripts/build003_release_evidence.py assemble \
+            --evidence-dir docs/v2381/evidence
+          test -s docs/v2381/evidence/build-003-release-evidence.json
+          test -s docs/v2381/evidence/build-003-release-evidence.sha256
+          PYTHONPATH=tests:. python3 -B scripts/build003_release_evidence.py verify \
+            --evidence docs/v2381/evidence/build-003-release-evidence.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('docs/v2381/evidence/build-003-release-evidence.json'))
+          assert d['kind']=='build003_release_evidence_v1'
+          assert d['forbid_tip_sha_chore_commits'] is True
+          assert d['image_id'].startswith('sha256:')
+          assert d['trivy']['critical']==0 and d['trivy']['high']==0
+          assert d['gates']['remount_image']=='PASS'
+          assert d['gates']['container_e2e']=='PASS'
+          assert d['gates']['trivy_crit_high']=='PASS'
+          print('build003_external_evidence_ok', d['source_sha'][:12], d['image_id'][:19])
+          PY
       - name: Package-native process E2E + FIX-101 parity/security
         env:
           PYTHONPATH: 'tests:.'
@@ -655,6 +680,17 @@ jobs:
             docs/v2381/evidence/remount-manifest.json
             docs/v2381/evidence/v2381-prod-container-e2e-evidence.json
             docs/v2381/evidence/v2381-prod-container-e2e-evidence.sha256
+            docs/v2381/evidence/build-003-release-evidence.json
+            docs/v2381/evidence/build-003-release-evidence.sha256
+          if-no-files-found: error
+          retention-days: 90
+      - if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: build-003-release-evidence
+          path: |
+            docs/v2381/evidence/build-003-release-evidence.json
+            docs/v2381/evidence/build-003-release-evidence.sha256
           if-no-files-found: error
           retention-days: 90
 
