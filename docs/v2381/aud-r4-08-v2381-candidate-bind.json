@@ -6,10 +6,15 @@
   "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
   "overwrites_f98a2ed9": false,
   "production_go": false,
+  "tip_sha": "c49ecb5098a16a5c5c9bf387395783ca743b55b3",
   "image": {
-    "id": "sha256:v2381-hotfix-candidate-pending-ci-build",
-    "tag": "infraops-ai-agent:aud-r4-08-v2381-hotfix",
-    "note": "Managed Chainguard rebuild Id is tip-rebind until operator freezes a promote digest. Payload SHAs below are authoritative."
+    "id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
+    "tag": "infraops-ai:2.38.1-remount",
+    "note": "CI remount candidate from v2381-remount-image @ tip c49ecb5 (run 49613036927). ≠ Exact f98a2ed9. ≠ trivy-production-image 29343e7c. Tip push invalidates — rebind after remount.",
+    "ci_run_id": "49613036927",
+    "ci_job_id": "152787297488",
+    "tested_image_bind": "docs/v2381/v2381-tested-image-bind.json",
+    "trivy_candidate_summary": "docs/v2381/trivy-v2381-remount-candidate-summary.json"
   },
   "build_inputs": {
     "dockerfile": "scripts.runtime_dependencies.MANAGED_DOCKERFILE",

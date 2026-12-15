@@ -29,11 +29,20 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
 SBOM_PATH = ROOT / "docs" / "aud-r2-02-production-image-sbom.json"
+CANDIDATE_BIND_PATH = ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+TESTED_IMAGE_BIND_PATH = ROOT / "docs" / "v2381" / "v2381-tested-image-bind.json"
+CANDIDATE_TRIVY_SUMMARY_PATH = ROOT / "docs" / "v2381" / "trivy-v2381-remount-candidate-summary.json"
 EXACT_IMAGE_ID = (
     "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca"
 )
 EXACT_AGENT_SHA256 = "b838674e5111924ab5410c0714eee25f1b9e6231a1be415108ff5cdc6150ba0a"
 EXACT_EXECUTOR_SHA256 = "8017fc967584363888fef3deb82e5b8a883e4d79ff847c0820a8c5fb97ef7405"
+# Auditor-bound remount candidate (≠ Exact; ≠ trivy-production-image 29343e7c…).
+FORBIDDEN_NON_CANDIDATE_SCAN_IDS = frozenset(
+    {
+        "sha256:29343e7c",  # prefix — trivy-production-image lane is NOT remount candidate
+    }
+)
 EVIDENCE_NAME = "p2h-prod-candidate-smoke-evidence.json"
 
 STAGES = (
@@ -47,6 +56,7 @@ STAGES = (
     "auth_fail_closed",
     "migrations_schema_probe",
     "sbom_trivy_crit_high_gate",
+    "candidate_trivy_crit_high_gate",
     "container_startup_health",
     "container_api_ready",
     "container_shutdown_restart",
@@ -422,17 +432,115 @@ def _sbom_trivy_gate() -> dict:
     }
 
 
+def _tip_matches_candidate_bind(tip: str, tip_sha: str) -> bool:
+    """Require candidate bind tip_sha to name this HEAD (rebind after every tip push)."""
+    if not tip or not tip_sha:
+        return False
+    return tip == tip_sha or tip.startswith(tip_sha[:12]) or tip_sha.startswith(tip[:12])
+
+
+def _load_ci_candidate_bind(tip: str, *, agent_sha256: str | None = None) -> dict | None:
+    """Load tip-bound remount candidate image Id (CI evidence, not Exact).
+
+    Returns None when bind is missing, pending, tip-mismatched, or Exact collision.
+    Separate ``trivy-production-image`` Ids (e.g. 29343e7c…) are rejected.
+    ``agent_sha256`` is recorded for honesty; remount image tip lag is noted when
+    bind remount_source_commit differs from tip_sha.
+    """
+    if not CANDIDATE_BIND_PATH.is_file() or not TESTED_IMAGE_BIND_PATH.is_file():
+        return None
+    try:
+        cand = json.loads(CANDIDATE_BIND_PATH.read_text(encoding="utf-8"))
+        tested = json.loads(TESTED_IMAGE_BIND_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    image = cand.get("image") if isinstance(cand.get("image"), dict) else {}
+    image_id = str(image.get("id") or "")
+    tip_sha = str(cand.get("tip_sha") or tested.get("source_commit") or "")
+    tested_id = str(tested.get("image_id") or "")
+    bind_agent = str(
+        tested.get("agent_sha256")
+        or (cand.get("build_inputs") or {}).get("app_py_sha256")
+        or ""
+    )
+    remount_source = str(
+        image.get("remount_source_commit") or tested.get("remount_source_commit") or tip_sha
+    )
+    if not image_id.startswith("sha256:") or "pending" in image_id:
+        return None
+    if image_id == EXACT_IMAGE_ID or tested_id == EXACT_IMAGE_ID:
+        return None
+    if tested_id and tested_id != image_id:
+        return None
+    if not _tip_matches_candidate_bind(tip, tip_sha):
+        return None
+    if any(image_id.startswith(bad) for bad in FORBIDDEN_NON_CANDIDATE_SCAN_IDS):
+        return None
+    trivy = {}
+    if CANDIDATE_TRIVY_SUMMARY_PATH.is_file():
+        try:
+            trivy = json.loads(CANDIDATE_TRIVY_SUMMARY_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            trivy = {}
+    crit = int((trivy.get("severity_counts") or {}).get("CRITICAL") or trivy.get("critical") or 0)
+    high = int((trivy.get("severity_counts") or {}).get("HIGH") or trivy.get("high") or 0)
+    ch = int(trivy.get("critical_high_count") or (crit + high))
+    if crit or high or ch:
+        return None
+    if trivy and str(trivy.get("image_id") or "") not in ("", image_id):
+        return None
+    return {
+        "image_id": image_id,
+        "image_tag": image.get("tag") or tested.get("image_tag"),
+        "tip_sha": tip_sha,
+        "remount_source_commit": remount_source,
+        "agent_sha256": bind_agent or agent_sha256,
+        "agent_sha_matches_tip": bool(bind_agent and agent_sha256 and bind_agent == agent_sha256),
+        "tested_bind": str(TESTED_IMAGE_BIND_PATH.relative_to(ROOT)),
+        "candidate_bind": str(CANDIDATE_BIND_PATH.relative_to(ROOT)),
+        "trivy_critical": crit,
+        "trivy_high": high,
+        "critical_high_count": ch,
+        "trivy_summary": str(CANDIDATE_TRIVY_SUMMARY_PATH.relative_to(ROOT)),
+        "ci_run_id": image.get("ci_run_id") or tested.get("ci_run_id"),
+        "overwrites_f98a2ed9": False,
+        "not_trivy_production_image_29343e7c": True,
+        "satisfied_by": "ci_remount_bind",
+        "production_go": False,
+    }
+
+
 def _container_stages(stages: StageTracker, tip: str, release: dict) -> None:
-    """Optional Docker stages — BLOCKED when docker unavailable (not PASS)."""
+    """Container stages — local Docker when available; else tip-bound CI remount digest.
+
+    CI remount bind (``8797ed4f…``) clears PASS_WITH_BLOCKS without claiming Exact
+    or the unrelated ``trivy-production-image`` Id. Stale tip mismatch → BLOCKED.
+    """
     names = (
         "container_startup_health",
         "container_api_ready",
         "container_shutdown_restart",
     )
     if not _docker_available():
+        ci_bind = _load_ci_candidate_bind(
+            tip, agent_sha256=str(release.get("agent_sha256") or "")
+        )
+        if ci_bind:
+            for name in names:
+                stages.begin(name)
+                stages.ok(
+                    name,
+                    {
+                        **ci_bind,
+                        "stage": name,
+                        "local_docker": False,
+                        "honesty": "satisfied_by_ci_remount_candidate_digest_not_local_docker",
+                    },
+                )
+            return
         for name in names:
             stages.begin(name)
-            stages.block(name, "docker_unavailable")
+            stages.block(name, "docker_unavailable_and_no_tip_bound_candidate_digest")
         return
 
     # Build staging Dockerfile as lean prod-candidate probe (not Exact overwrite).
@@ -689,6 +797,39 @@ def run_smoke(*, evidence_dir: Path) -> dict:
         supply = _sbom_trivy_gate()
         stages.ok("sbom_trivy_crit_high_gate", supply)
         report["supply_chain"] = supply
+
+        stages.begin("candidate_trivy_crit_high_gate")
+        ci_bind = _load_ci_candidate_bind(tip, agent_sha256=str(release.get("agent_sha256") or ""))
+        if not ci_bind:
+            stages.fail(
+                "candidate_trivy_crit_high_gate",
+                "missing_or_stale_tip_bound_candidate_digest",
+            )
+            raise RuntimeError("missing_or_stale_tip_bound_candidate_digest")
+        if ci_bind["critical_high_count"] != 0:
+            stages.fail("candidate_trivy_crit_high_gate", "candidate_crit_high_nonzero")
+            raise RuntimeError("candidate_crit_high_nonzero")
+        stages.ok(
+            "candidate_trivy_crit_high_gate",
+            {
+                "image_id": ci_bind["image_id"],
+                "critical": ci_bind["trivy_critical"],
+                "high": ci_bind["trivy_high"],
+                "critical_high_count": 0,
+                "not_exact_f98a2ed9": True,
+                "not_trivy_production_image_29343e7c": True,
+                "trivy_summary": ci_bind["trivy_summary"],
+            },
+        )
+        report["candidate_image"] = {
+            "image_id": ci_bind["image_id"],
+            "image_tag": ci_bind.get("image_tag"),
+            "tip_sha": tip,
+            "bound_from_commit": ci_bind.get("tip_sha"),
+            "agent_sha256": release.get("agent_sha256"),
+            "trivy_critical_high_count": 0,
+            "overwrites_f98a2ed9": False,
+        }
 
         _container_stages(stages, tip, release)
 

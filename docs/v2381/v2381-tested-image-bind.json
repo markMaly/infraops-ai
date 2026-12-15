@@ -1,0 +1,29 @@
+{
+  "kind": "v2381_tested_image_bind",
+  "fix": "FIX-132",
+  "phase2": "P2-H-candidate-bind",
+  "generated_at_utc": "2026-12-15T18:19:36.399894+00:00",
+  "source_commit": "c49ecb5098a16a5c5c9bf387395783ca743b55b3",
+  "ci_run_id": "49613036927",
+  "ci_job_id": "152787297488",
+  "image_tag": "infraops-ai:2.38.1-remount",
+  "image_id": "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
+  "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+  "overwrites_f98a2ed9": false,
+  "agent_sha256": "122e26bcc7c9e6d470204573e18632acb3a39c5be9314f0a3cca19b41f49b8e3",
+  "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
+  "release_content_sha256": "e3436496321356c3986d2323cdd38d462d08f2ab5ae5407df0fcc8a3a4508e47",
+  "sbom_trivy": {
+    "path": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
+    "source_artifact": "trivy-v2381-remount-image.json",
+    "sha256": "89a939b704475e5834a823e6ce6b0c08a3cfd7f3cc04d1eb76684c7a5b210775",
+    "critical": 0,
+    "high": 0,
+    "critical_high_count": 0,
+    "ran": true,
+    "returncode": 0,
+    "note": "Remount-job Trivy on candidate 8797ed4f… — NOT trivy-production-image 29343e7c…"
+  },
+  "production_go": false,
+  "operator_signoff_required": true
+}
