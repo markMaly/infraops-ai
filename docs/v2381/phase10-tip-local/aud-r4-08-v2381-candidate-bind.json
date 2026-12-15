@@ -1,0 +1,72 @@
+{
+  "audit": "AUD-R4-08",
+  "lane": "v2381-hotfix-candidate-phase10-tip-local",
+  "version": "2.38.1",
+  "timezone_note": "Europe/Bratislava",
+  "exact_image_frozen": "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+  "overwrites_f98a2ed9": false,
+  "production_go": false,
+  "tip_sha": null,
+  "build_003": "NOT IMPLEMENTED",
+  "build_003_path": "EXTERNAL_CI_ARTIFACT",
+  "build_003_note": "TIP-LOCAL ONLY for Phase 10 draft PR #37 AUD-R4-08. Does NOT supersede signed BUILD-003 PARTIAL on main tip 0e224e19 (agent 24a1031c…). Authoritative release bind remains docs/v2381/aud-r4-08-v2381-candidate-bind.json. tip_sha stays null; Exact untouched; production NO-GO; BUILD-003 still HOLD. Drift cause: Phase 10 premium_ux contracts/use-cases/presentation + http_security rate-bucket union flatten into generate_release_agent_v2381().",
+  "external_evidence": {
+    "schema": "build003_release_evidence_v1",
+    "assembler": "scripts/build003_release_evidence.py",
+    "evidence_filename": "build-003-release-evidence.json",
+    "artifact_names": [
+      "build-003-release-evidence",
+      "v2381-tested-docker-archive",
+      "v2381-remount-image-evidence"
+    ],
+    "forbid_tip_sha_chore_commits": true,
+    "env_override": "INFRAOPS_BUILD003_EVIDENCE_PATH",
+    "reject": "stale/mismatched/unsigned/incomplete evidence"
+  },
+  "image": {
+    "id": "see-external-build-003-release-evidence",
+    "tag": "infraops-ai:2.38.1-remount",
+    "note": "Placeholder only. Reject stale Ids. Bind via external artifact after remedia tip freeze.",
+    "ci_run_id": null,
+    "ci_job_id": null,
+    "tested_image_bind": "docs/v2381/v2381-tested-image-bind.json",
+    "trivy_candidate_summary": "docs/v2381/trivy-v2381-remount-candidate-summary.json",
+    "remount_source_commit": null,
+    "rejected_stale_image_ids": [
+      "sha256:8797ed4ffa51f222562e8bfa054fdc7bdb54d6137af00b9497cee6c5528b4d12",
+      "sha256:6b934510a7dbd8430726d7eb5cd0cf51c8332ca3743c754b3a0f0246ecfaa734",
+      "sha256:ab1afc7d"
+    ],
+    "rejected_stale_tip_shas": [
+      "3f6acc2401fe78074967f380b82571fab4d30558",
+      "3f3c6a456998c409f227672ce1b18ae7a26b04bc",
+      "f793aa3a022b0495cbd2fc31aa9560b2e85b74e3",
+      "0866ab7af918b393ca41843db588e085f31b2bf2",
+      "3ddb3e686e298247e7100f39bb3ecc11f2ddba03"
+    ],
+    "stale_until_tip_remount": true
+  },
+  "build_inputs": {
+    "dockerfile": "scripts.runtime_dependencies.MANAGED_DOCKERFILE",
+    "dockerfile_sha256": "068202fceb6fe565326366d2f965cf0e3a2aabad733c64e837f39ca11565680a",
+    "requirements": "requirements-integrations.lock.txt",
+    "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
+    "app_py": "generated_upgrade_chain_v2381",
+    "app_py_sha256": "3fc1fd0d7919c0eaa86d6ecd184d79f51acfb9bdb98a8b4efb264c664da4208b",
+    "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
+    "release_content_sha256": "68cf720949a395a7bac78ee68ab154503af57e38d544466c3e0e4c00f6426e02",
+    "provenance": {
+      "kind": "generated_upgrade_chain",
+      "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1",
+      "upgrade_script": "upgrades/upgrade-infraops-v2381.py",
+      "upgrade_script_sha256": "111cf4c22043bf525a009e77049c74ede5b28230bea438b6f755d8caef2fdafe",
+      "not_exact_f98a2ed9": true,
+      "not_source_app_py": true
+    }
+  },
+  "tip_local_only": true,
+  "authoritative_release_bind": "docs/v2381/aud-r4-08-v2381-candidate-bind.json",
+  "authoritative_build003_agent_sha256": "24a1031cb5a21c907ba6b6d0e4b3a99dc1dbbba43bbbb779079d78f8691576b8",
+  "authoritative_build003_release_content_sha256": "aa8ef34e965d7660ed3280815a45cc48892eecc0714e5a40b1d718c70e0251b5",
+  "authoritative_phase2_tip": "0e224e19bad1a21a1a5e14f600111b49942f835f"
+}
