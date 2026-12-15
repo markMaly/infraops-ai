@@ -46,6 +46,8 @@ def build_runtime_ports(
 
 
 # Seam map — preferred modules for future extracts (runtime.py remains source).
+# ARCH-001: New dependencies MUST go through RUNTIME_SEAMS / RuntimePorts —
+# do not add fresh globals()/importlib dual-fallback sites in resolver.runtime.
 RUNTIME_SEAMS: dict[str, tuple[str, ...]] = {
     "orchestration": ("resolver_tick", "resolver_service_tick", "resolver_move"),
     "discovery": (

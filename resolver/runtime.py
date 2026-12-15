@@ -2195,24 +2195,16 @@ def resolver_management_path_verified():
 
 	Prefer flattened globals (staged agent). Package imports are forbidden in
 	generated artifacts — never use package-relative resolver imports here.
+
+	ARCH-001: no importlib dual-fallback here — globals for flatten, then the
+	same pure env check as ``management_path_verified_from_env`` (evidence seam).
+	New deps must use RUNTIME_SEAMS / RuntimePorts, not new dual-fallbacks.
 	"""
 	fn=globals().get('management_path_verified')
 	if callable(fn):
 		return bool(fn())
-	# P2-D: prefer extracted evidence helper when available (dev/test).
-	# Use importlib string module path so flattened generated agents do not
-	# embed static package import statements.
-	try:
-		import importlib
-		_ev = getattr(
-			importlib.import_module('resolver.application.orchestration.evidence'),
-			'management_path_verified_from_env',
-			None,
-		)
-		if callable(_ev):
-			return bool(_ev())
-	except Exception:
-		pass
+	# Flatten-safe pure check (mirrors evidence.management_path_verified_from_env).
+	# Intentionally no importlib — package tests use the evidence module directly.
 	import os
 	if os.environ.get('INFRAOPS_MANAGEMENT_PATH_VERIFIED')!='1':
 		return False
