@@ -2199,13 +2199,18 @@ def resolver_management_path_verified():
 	fn=globals().get('management_path_verified')
 	if callable(fn):
 		return bool(fn())
-	# P2-D: prefer extracted evidence helper when package imports are available
-	# (dev/test). Flattened agents keep the inline fail-closed path below.
+	# P2-D: prefer extracted evidence helper when available (dev/test).
+	# Use importlib string module path so flattened generated agents do not
+	# embed static package import statements.
 	try:
-		from resolver.application.orchestration.evidence import (
-			management_path_verified_from_env,
+		import importlib
+		_ev = getattr(
+			importlib.import_module('resolver.application.orchestration.evidence'),
+			'management_path_verified_from_env',
+			None,
 		)
-		return bool(management_path_verified_from_env())
+		if callable(_ev):
+			return bool(_ev())
 	except Exception:
 		pass
 	import os

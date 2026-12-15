@@ -52,15 +52,25 @@ class AdvisoryPolicyTests(unittest.TestCase):
         self.assertEqual(d.halt_reason, "freeze_compromised")
 
     def test_enrollment_fencing_fail_closed(self):
+        # Mode must allow mutations so enrollment/fencing gates are reachable
+        # (unset/None resolves to Monitoring Only → shadow_blocks_physical first).
         self.assertEqual(
             evaluate_advisory(
-                DecisionContext(enrollment_ok=False, recommend_recovery=True)
+                DecisionContext(
+                    operating_mode="autonomous",
+                    enrollment_ok=False,
+                    recommend_recovery=True,
+                )
             ).halt_reason,
             "enrollment_denied",
         )
         self.assertEqual(
             evaluate_advisory(
-                DecisionContext(fencing_ok=False, recommend_recovery=True)
+                DecisionContext(
+                    operating_mode="autonomous",
+                    fencing_ok=False,
+                    recommend_recovery=True,
+                )
             ).halt_reason,
             "fencing_denied",
         )

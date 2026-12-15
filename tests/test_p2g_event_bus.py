@@ -265,6 +265,15 @@ class EventBusTests(unittest.TestCase):
         self.assertEqual(b["status"], "duplicate_registration")
 
     def test_unavailable_consumer_leaves_pending(self):
+        """Unavailable consumers stay pending and are immediately retryable.
+
+        Regression for rejected side-branch fix 34ebe28: do not schedule
+        available_at into the future (base_backoff) or resume drains stall.
+        """
+        import sqlite3
+        from contextlib import closing
+        import time
+
         self.bus.register_consumer(
             consumer_id="unavail",
             handler=self._handler,
@@ -279,9 +288,20 @@ class EventBusTests(unittest.TestCase):
                 idempotency_key="u-1",
             )
         )
+        before = time.time()
         out = self.bus.drain_outbox()
         self.assertGreaterEqual(out["unavailable"], 1)
         self.assertEqual(len(self.seen), 0)
+        with closing(sqlite3.connect(self.bus.bus_path)) as db:
+            row = db.execute(
+                "SELECT status, available_at, last_error FROM bus_outbox LIMIT 1"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "pending")
+        self.assertEqual(row[2], "consumer_unavailable")
+        # Immediately retryable: available_at must not be deferred into the future
+        # beyond a tiny clock skew (side-branch used time.time() not +backoff).
+        self.assertLessEqual(float(row[1]), before + 1.0)
         self.bus.set_consumer_available("unavail", True)
         out2 = self.bus.drain_outbox()
         self.assertEqual(out2["delivered"], 1)

@@ -22,8 +22,19 @@ def authorize_auto_write(mode, operation, checks):
             return False, "Rollback unavailable"
     # P2-B: centralized enforcement must also pass (fail closed). Still not a
     # physical write — executor must further pass execution_admission.
+    # Resolve via globals / importlib string path (no static package imports).
     try:
-        from resolver.domain.policies.enforcement import evaluate_and_enforce
+        evaluate_and_enforce = globals().get("evaluate_and_enforce")
+        if not callable(evaluate_and_enforce):
+            import importlib
+
+            evaluate_and_enforce = getattr(
+                importlib.import_module("resolver.domain.policies.enforcement"),
+                "evaluate_and_enforce",
+                None,
+            )
+        if not callable(evaluate_and_enforce):
+            return False, "Enforcement unavailable (fail closed)"
 
         # Map legacy auto_policy modes onto canonical operating modes.
         # Never pass raw "safe"/"full" (unknown → Monitoring Only fail-closed).

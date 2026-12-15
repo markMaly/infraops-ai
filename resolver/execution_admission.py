@@ -456,31 +456,36 @@ def _claim_operating_mode():
 def _resolve_claim_policy_symbols():
     """Flatten-safe lookup for evaluate_and_enforce / default_freeze_policy.
 
-    Generated executors strip ``from resolver...`` imports to ``pass``. Prefer
-    symbols already embedded as module globals; fall back to package imports
-    when running from the development tree.
+    Prefer symbols already embedded as module globals. Fall back via
+    ``importlib.import_module`` (string module path) — avoid static package
+    import statements so upgrade flatten cannot create divergent duplicate
+    bodies (namespace gate).
     """
     enforce = globals().get("evaluate_and_enforce")
     freeze_fn = globals().get("default_freeze_policy")
-    if not callable(enforce):
-        try:
-            from resolver.domain.policies.enforcement import (
-                evaluate_and_enforce as _enforce,
-            )
+    if callable(enforce) and callable(freeze_fn):
+        return enforce, freeze_fn
+    try:
+        import importlib
 
-            enforce = _enforce
-        except Exception:
-            enforce = None
-    if not callable(freeze_fn):
-        try:
-            from resolver.domain.policies.freeze import (
-                default_freeze_policy as _freeze,
+        if not callable(enforce):
+            enforce = getattr(
+                importlib.import_module("resolver.domain.policies.enforcement"),
+                "evaluate_and_enforce",
+                None,
             )
-
-            freeze_fn = _freeze
-        except Exception:
-            freeze_fn = None
-    return enforce, freeze_fn
+        if not callable(freeze_fn):
+            freeze_fn = getattr(
+                importlib.import_module("resolver.domain.policies.freeze"),
+                "default_freeze_policy",
+                None,
+            )
+    except Exception:
+        pass
+    return (
+        enforce if callable(enforce) else None,
+        freeze_fn if callable(freeze_fn) else None,
+    )
 
 
 def _inline_claim_mutate_allow(
