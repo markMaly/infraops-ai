@@ -50,6 +50,7 @@ from resolver.domain.contracts.compensation_evidence import (
     CompensationVerifier,
     HermeticCompensationVerifier,
 )
+from resolver.domain.contracts.projection_effects import validate_effect_overlay
 from resolver.domain.contracts.persistence_outcome import (
     UowEvidenceLedger,
     effect_outcome_allows_finalize,
@@ -268,10 +269,15 @@ class SqliteEventBus:
         self._shutdown = threading.Event()
         # EDA-009: outbox_id → fencing_token for claims with an in-flight handler.
         self._active_handler_claims: dict[int, int] = {}
-        # ARCH-006 test hook: runs inside DLQ write txn after BEGIN, before persist.
+        # ARCH-006 test hooks (allow_test_faults only): pre-write and pre-commit.
         self._dlq_resolve_pre_write_hook: Callable[[], None] | None = None
+        self._dlq_resolve_pre_commit_hook: Callable[[], None] | None = None
         self._metrics = _Metrics()
         self.ensure_schema()
+        # ARCH-006: sync durable policy generation across workers sharing the DB.
+        self._policy_generation = self._load_or_init_durable_policy_generation(
+            self._policy_generation
+        )
         if auto_recover_on_start:
             self.recover_inflight(only_expired=True)
 
@@ -282,7 +288,7 @@ class SqliteEventBus:
         # ARCH-006: policy change bumps generation and clears consumed request ids.
         from dataclasses import replace as _dc_replace
 
-        new_gen = self._policy_generation + 1
+        new_gen = self._bump_durable_policy_generation()
         caller = ""
         if isinstance(context.auth_identity, AuthIdentity):
             caller = str(context.auth_identity.caller)
@@ -298,6 +304,68 @@ class SqliteEventBus:
         self._consumed_auth_request_ids.clear()
         self.policy_context = updated
         self._trace("policy_context_set", source=context.source, policy_generation=new_gen)
+
+    def _load_or_init_durable_policy_generation(self, seed: int) -> int:
+        """ARCH-006: durable policy generation shared by all workers on this DB."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
+                ).fetchone()
+                if row is None:
+                    gen = max(0, int(seed or 0))
+                    db.execute(
+                        """
+                        INSERT INTO bus_runtime_policy(key, value, updated_at)
+                        VALUES('policy_generation', ?, ?)
+                        """,
+                        (str(gen), time.time()),
+                    )
+                else:
+                    gen = int(row[0] or 0)
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return int(gen)
+
+    def _read_durable_policy_generation(self, db: sqlite3.Connection | None = None) -> int:
+        own = db is None
+        conn = db if db is not None else self._connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
+            ).fetchone()
+            return int(row[0] or 0) if row is not None else int(self._policy_generation)
+        finally:
+            if own:
+                conn.close()
+
+    def _bump_durable_policy_generation(self) -> int:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
+                ).fetchone()
+                current = int(row[0] or 0) if row is not None else int(self._policy_generation)
+                new_gen = current + 1
+                db.execute(
+                    """
+                    INSERT INTO bus_runtime_policy(key, value, updated_at)
+                    VALUES('policy_generation', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value=excluded.value,
+                        updated_at=excluded.updated_at
+                    """,
+                    (str(new_gen), time.time()),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return int(new_gen)
 
     def set_compensation_verifier(self, verifier: CompensationVerifier | None) -> None:
         """SEC-002: install/remove trusted compensation evidence verifier."""
@@ -398,6 +466,11 @@ class SqliteEventBus:
                     policy_generation INTEGER NOT NULL,
                     worker_id TEXT NOT NULL,
                     consumed_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS bus_runtime_policy (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL
                 );
                 """
             )
@@ -601,12 +674,21 @@ class SqliteEventBus:
                     raise LeaseCancelledError(
                         "effect_outcome_rejected:event_content_binding_mismatch"
                     )
+                # EDA-032: authorize/normalize overlay before persist.
+                try:
+                    authorized_overlay = validate_effect_overlay(
+                        proj, auth_event, effect_overlay
+                    )
+                except ValueError as exc:
+                    raise LeaseCancelledError(
+                        f"effect_outcome_rejected:{exc}"
+                    ) from exc
                 # Persist authoritative delivery content only (reject mutated body).
                 raw = port_self._store.apply_projection_event_on_connection(
                     port_self._db,
                     proj,
                     auth_event,
-                    effect_overlay=effect_overlay,
+                    effect_overlay=authorized_overlay,
                 )
                 raw_event_id = str(raw.get("event_id") or "")
                 if raw_event_id != bound_event_id:
@@ -2610,6 +2692,7 @@ class SqliteEventBus:
         src: str,
         expected_generation: int,
         pending_identity: AuthIdentity,
+        db: sqlite3.Connection | None = None,
     ) -> None:
         """ARCH-006: re-validate E-Stop / revoke / policy-gen inside write txn."""
         policy = self.policy_context
@@ -2630,6 +2713,10 @@ class SqliteEventBus:
             raise ValueError("dlq_resolve_policy_changed")
         if int(pending_identity.policy_generation) != int(expected_generation):
             raise ValueError("dlq_resolve_stale_auth_identity")
+        # Durable generation must match across workers sharing this DB.
+        durable_gen = self._read_durable_policy_generation(db)
+        if int(durable_gen) != int(expected_generation):
+            raise ValueError("dlq_resolve_policy_changed")
         detail = dict(policy.detail or {})
         allowed_ops = detail.get("authorized_operators")
         if not isinstance(allowed_ops, (list, tuple, set, frozenset)):
@@ -2737,11 +2824,14 @@ class SqliteEventBus:
             verifier = self.compensation_verifier
             if verifier is None:
                 raise ValueError("compensation_verifier_unavailable")
-            # SEC-002: hermetic issue() is not actual compensation proof.
-            if isinstance(verifier, HermeticCompensationVerifier) and not bool(
-                getattr(verifier, "accept_as_actual_proof", False)
-            ):
-                raise ValueError("compensation_hermetic_not_actual_proof")
+            # SEC-002: hermetic cannot enable prod compensation.
+            if isinstance(verifier, HermeticCompensationVerifier):
+                if not self.allow_test_faults:
+                    raise ValueError(
+                        "compensation_hermetic_forbidden_outside_test_faults"
+                    )
+                if not bool(getattr(verifier, "accept_as_actual_proof", False)):
+                    raise ValueError("compensation_hermetic_not_actual_proof")
             attested = verifier.verify(
                 compensation_evidence,
                 event_id=str(event_id),
@@ -2764,14 +2854,20 @@ class SqliteEventBus:
                     src=src,
                     expected_generation=expected_generation,
                     pending_identity=pending_identity,
+                    db=db,
                 )
                 if self.allow_test_faults and callable(self._dlq_resolve_pre_write_hook):
-                    self._dlq_resolve_pre_write_hook()
+                    hook = self._dlq_resolve_pre_write_hook
+                    try:
+                        hook(db)  # type: ignore[misc]
+                    except TypeError:
+                        hook()
                     self._assert_dlq_policy_still_allows(
                         who=who,
                         src=src,
                         expected_generation=expected_generation,
                         pending_identity=pending_identity,
+                        db=db,
                     )
                 self._consume_auth_identity_on_conn(db, pending_identity)
                 now = time.time()
@@ -2826,6 +2922,20 @@ class SqliteEventBus:
                             ),
                         )
                         n += changed
+                # ARCH-006 linearization: final auth check at commit boundary.
+                if self.allow_test_faults and callable(self._dlq_resolve_pre_commit_hook):
+                    hook = self._dlq_resolve_pre_commit_hook
+                    try:
+                        hook(db)  # type: ignore[misc]
+                    except TypeError:
+                        hook()
+                self._assert_dlq_policy_still_allows(
+                    who=who,
+                    src=src,
+                    expected_generation=expected_generation,
+                    pending_identity=pending_identity,
+                    db=db,
+                )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")

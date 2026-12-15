@@ -60,9 +60,12 @@ class CompensationVerifier(Protocol):
 class HermeticCompensationVerifier:
     """In-process verifier for hermetic tests / single-node bootstrap.
 
-    SEC-002: ``issue()`` alone is not proof of actual compensation. Production
-    / default installs reject hermetic unless ``accept_as_actual_proof=True``
-    (test-only opt-in). Prefer fail-closed over speculative production verifiers.
+    SEC-002: ``issue()`` alone is not proof of actual compensation.
+    ``accept_as_actual_proof=True`` is a **test-only** opt-in and is hard-gated
+    behind ``SqliteEventBus.allow_test_faults`` — it cannot enable production
+    compensation. Trusted production compensation verifier is **unavailable**;
+    compensated DLQ resolve remains fail-closed on the production path.
+    Prefer fail-closed over speculative production verifiers.
     """
 
     def __init__(

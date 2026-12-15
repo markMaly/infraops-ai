@@ -150,8 +150,12 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
             )
             eid = self._to_dlq(bus, "r12-arch-estop")
 
-            def hold():
-                bus.set_policy_context(trusted(emergency_stop=True))
+            def hold(db=None):
+                from dataclasses import replace
+
+                bus.policy_context = replace(
+                    bus.policy_context, emergency_stop=True
+                )
 
             bus._dlq_resolve_pre_write_hook = hold
             with self.assertRaises(ValueError) as ctx:
@@ -190,15 +194,16 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
             )
             eid = self._to_dlq(bus, "r12-arch-revoke")
 
-            def hold():
-                bus.set_policy_context(
-                    trusted(
-                        detail={
-                            "authorized_operators": ["tester"],
-                            "authenticated_caller": "tester",
-                            "revoked_operators": ["tester"],
-                        }
-                    )
+            def hold(db=None):
+                from dataclasses import replace
+
+                bus.policy_context = replace(
+                    bus.policy_context,
+                    detail={
+                        "authorized_operators": ["tester"],
+                        "authenticated_caller": "tester",
+                        "revoked_operators": ["tester"],
+                    },
                 )
 
             bus._dlq_resolve_pre_write_hook = hold
@@ -211,7 +216,6 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
                     auth_source="hermetic_test",
                 )
             msg = str(ctx.exception)
-            # set_policy_context bumps generation and installs revoke — either abort is valid.
             self.assertTrue(
                 "revoked" in msg or "policy_changed" in msg or "stale" in msg,
                 msg=msg,
@@ -236,8 +240,22 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
             )
             eid = self._to_dlq(bus, "r12-arch-gen")
 
-            def hold():
-                bus.set_policy_context(trusted())
+            def hold(db=None):
+                import time
+
+                row = db.execute(
+                    "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
+                ).fetchone()
+                current = int(row[0] or 0) if row else 0
+                db.execute(
+                    """
+                    UPDATE bus_runtime_policy
+                    SET value=?, updated_at=?
+                    WHERE key='policy_generation'
+                    """,
+                    (str(current + 1), time.time()),
+                )
+                bus._policy_generation = current + 1
 
             bus._dlq_resolve_pre_write_hook = hold
             with self.assertRaises(ValueError) as ctx:

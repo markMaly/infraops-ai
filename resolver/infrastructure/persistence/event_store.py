@@ -21,8 +21,10 @@ from resolver.domain.contracts.events import (
     infrastructure_event,
 )
 from resolver.domain.contracts.projection_effects import (
+    authorized_effect_for_projection,
     execution_project_effect,
     policy_observe_effect,
+    validate_effect_overlay,
 )
 
 _PROJECTIONS = ("infrastructure", "incident", "policy", "execution")
@@ -444,9 +446,22 @@ class SqliteEventStore:
         seq = int(row.get("sequence") or 0)
         now = time.time()
         item = dict(row)
-        if effect_overlay:
-            item["effect"] = dict(effect_overlay)
-        should_store = self._event_matches_projection(name, item) or effect_overlay is not None
+        # EDA-032: only authorized, deterministically derived overlays may persist.
+        try:
+            authorized_overlay = validate_effect_overlay(name, row, effect_overlay)
+        except ValueError as exc:
+            raise ValueError(f"effect_outcome_rejected:{exc}") from exc
+        if authorized_overlay is not None:
+            item["effect"] = dict(authorized_overlay)
+        matches = self._event_matches_projection(name, item)
+        # Overlay may force-store only for projections that authorize overlays
+        # (policy/execution rebuild ≡ incremental); never for infrastructure/incident.
+        if matches:
+            should_store = True
+        elif authorized_overlay is not None and name in {"policy", "execution"}:
+            should_store = True
+        else:
+            should_store = False
         existing = db.execute(
             "SELECT last_sequence, projection_version FROM infra_projections WHERE name=?",
             (name,),

@@ -269,6 +269,7 @@ class Sec002TrustedDlqResolveTests(unittest.TestCase):
             self.db,
             worker_id="w",
             auto_recover_on_start=False,
+            allow_test_faults=True,
             max_attempts=1,
             base_backoff_seconds=0.001,
             policy_context=trusted(),
