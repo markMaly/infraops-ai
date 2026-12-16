@@ -43,6 +43,35 @@ class AuthorizationLedger:
             """)
             db.commit()
 
+    def check_available(self) -> bool:
+        """Check the existing schema without consuming or creating approval."""
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro",
+                                         uri=True, timeout=5)) as db:
+                if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    return False
+                columns = db.execute(
+                    "PRAGMA table_info(authorization_consumption)"
+                ).fetchall()
+                if [(row[1], row[2], row[3], row[5]) for row in columns] != [
+                    ("approval_id", "TEXT", 1, 1),
+                    ("evidence_id", "TEXT", 1, 0),
+                    ("consumed_at", "INTEGER", 1, 0),
+                ]:
+                    return False
+                indexes = db.execute(
+                    "PRAGMA index_list(authorization_consumption)"
+                ).fetchall()
+                return any(
+                    row[2] == 1 and row[3] == "u" and row[4] == 0
+                    and [entry[2] for entry in db.execute(
+                        "SELECT * FROM pragma_index_info(?)", (row[1],)
+                    )] == ["evidence_id"]
+                    for row in indexes
+                )
+        except (sqlite3.Error, OSError):
+            return False
+
     def consume(self, *, approval_id: str, provenance_sha256: str,
                 acceptance_sha256: str) -> tuple[bool, str]:
         """Atomically consume both approval and evidence pair, once only."""
@@ -53,6 +82,8 @@ class AuthorizationLedger:
         evidence_id = hashlib.sha256(
             (provenance_sha256 + ":" + acceptance_sha256).encode("ascii")
         ).hexdigest()
+        if not self.check_available():
+            return False, "authorization_ledger_unavailable"
         try:
             # mode=rw is essential: deletion must not silently reset history.
             uri = self.path.as_uri() + "?mode=rw"
