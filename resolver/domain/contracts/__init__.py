@@ -1,8 +1,9 @@
 """Domain contracts — pure data/protocols without infrastructure imports.
 
-Additive union (P2 catalog/events/recovery + Phase 4 memory + Phase 6 healing):
-- Always export P2 capability/catalog/events/recovery + Phase 6 self-healing.
-- Memory + memory_catalog_bridge (Phase 4 PR #30) soft-loaded when present.
+Additive union (P2 catalog/events/recovery + Phase 4 memory + Phase 6 healing + INT-001):
+- Always export P2 capability/catalog/events/recovery + Phase 6 self-healing + incidents/smarthome.
+- Hard: twin_predictive + twin_memory_evidence (INT-001 paired fold).
+- Soft: memory + memory_catalog_bridge (Phase 4) via importlib when present.
 """
 from __future__ import annotations
 
@@ -69,6 +70,18 @@ from .smarthome import (
     SmartHomeFamilyHonesty,
     family_honesty_matrix,
 )
+from .twin_memory_evidence import (
+    CapacityHistoryEvidence,
+    HistoricalCorrelationEvidence,
+    RecurrenceEvidence,
+    TwinMemoryEvidenceBundle,
+)
+from .twin_predictive import (
+    TWIN_PREDICTIVE_SURFACES,
+    TwinPredictiveResult,
+    available_result,
+    unavailable_result,
+)
 from .recovery import (
     AdmissionDecision,
     FenceToken,
@@ -92,11 +105,16 @@ from .self_healing import (
 from .self_healing_events import HEAL_EVENT_TYPES
 
 __all__ = [
+    "ACTUATION_BLOCKED_FAMILIES",
     "AdapterDryRunResult",
     "AdmissionDecision",
     "Asset",
+    "CORRELATION_OWNER",
     "CapabilityStamp",
     "CascadePrecheckEvidence",
+    "CapacityHistoryEvidence",
+    "CausalRCARead",
+    "CorrelationClusterView",
     "DependencyEdge",
     "DomainFailure",
     "DryRunHealPlan",
@@ -104,33 +122,50 @@ __all__ = [
     "ExecutionResult",
     "FenceToken",
     "FeatureRunRecord",
+    "GrafanaIncidentHonesty",
     "HEAL_EVENT_TYPES",
     "HealBudgetState",
     "HealDiagnosis",
     "HealObservation",
     "HealSignal",
     "HealVerifyResult",
+    "HistoricalCorrelationEvidence",
+    "INCIDENT_OPS_SCHEMA_VERSION",
+    "IncidentOpsFailure",
     "IncidentRecord",
     "IndependentEvidence",
     "InfrastructureEvent",
     "KnowledgeRecord",
+    "LIVE_OBSERVE_FAMILIES",
     "MutationOutcome",
     "OperatorApproval",
     "PolicyDecisionRecord",
     "PredictionRecord",
     "RCAResult",
+    "RecurrenceEvidence",
     "RecoveryAction",
     "RecoveryDispatch",
     "RecoveryPlan",
     "ReservationState",
+    "SCAFFOLD_FAMILIES",
     "SCHEMA_VERSION",
+    "SMARTHOME_SCHEMA_VERSION",
     "SimulatedHealAttempt",
+    "SmartHomeDependencySignal",
+    "SmartHomeDeviceSnapshot",
+    "SmartHomeFailure",
+    "SmartHomeFamilyHonesty",
+    "TWIN_PREDICTIVE_SURFACES",
     "TelemetryObservation",
+    "TwinMemoryEvidenceBundle",
+    "TwinPredictiveResult",
     "TwinScenarioStatus",
     "VerificationEvidenceRecord",
     "apply_capability_stamp",
+    "available_result",
     "capability_stamp",
     "clamp_event_authority",
+    "family_honesty_matrix",
     "feature_run_record",
     "features_extended_from_runs",
     "forbid_id_without_run",
@@ -138,29 +173,15 @@ __all__ = [
     "panel_ran",
     "project_discovery_observation",
     "project_grafana_pack",
-    "project_many",
-    "project_recovery_outcome",
-
-    "ACTUATION_BLOCKED_FAMILIES",
-    "CORRELATION_OWNER",
-    "CausalRCARead",
-    "CorrelationClusterView",
-    "GrafanaIncidentHonesty",
-    "INCIDENT_OPS_SCHEMA_VERSION",
-    "IncidentOpsFailure",
-    "LIVE_OBSERVE_FAMILIES",
-    "SCAFFOLD_FAMILIES",
-    "SMARTHOME_SCHEMA_VERSION",
-    "SmartHomeDependencySignal",
-    "SmartHomeDeviceSnapshot",
-    "SmartHomeFailure",
-    "SmartHomeFamilyHonesty",
-    "family_honesty_matrix",
     "project_incident_correlated",
     "project_incident_rca_assessed",
+    "project_many",
+    "project_recovery_outcome",
     "project_smarthome_battery",
     "project_smarthome_dependency",
-    "project_smarthome_health",]
+    "project_smarthome_health",
+    "unavailable_result",
+]
 
 # Optional Phase 4 memory contracts — present on PR #30 tip, absent on main today.
 try:

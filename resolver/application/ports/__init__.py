@@ -2,7 +2,7 @@
 
 Integration-candidate additive union (Phases 2/3/4/6/8/9):
 - Hard: recovery (P2), security_center (P8), self_healing (P6), incidents+smarthome (P9).
-- Soft: memory (P4), twin (P3) via importlib when present.
+- Soft: memory (P4), twin (P3), twin_predictive_memory (INT-001) via importlib when present.
 """
 from __future__ import annotations
 
@@ -103,6 +103,7 @@ _export_optional(
         "CorrelationMemoryPort",
         "IncidentMemoryPort",
         "LearningFeedbackPort",
+        "MemoryEvidencePort",
         "MemoryStorePort",
         "RCAKnowledgePort",
         "RecommendationPort",
@@ -118,6 +119,17 @@ _export_optional(
         "TwinEventSourcePort",
         "TwinStateStorePort",
         "TwinTopologyPort",
+    ),
+)
+
+_export_optional(
+    "twin_predictive_memory",
+    (
+        "TwinCapacityMemoryPort",
+        "TwinCorrelationMemoryPort",
+        "TwinIncidentMemoryPort",
+        "TwinPredictiveIntelligencePort",
+        "TwinPredictiveMemoryPort",
     ),
 )
 

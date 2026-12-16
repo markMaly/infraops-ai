@@ -718,3 +718,28 @@ def assert_no_fabricated_twin_forecast(payload: Mapping[str, Any] | TwinPredicti
             raise ValueError("unavailable_must_omit_forecast")
         return
     raise ValueError("twin_forecast_payload_invalid")
+
+# ---------------------------------------------------------------------------
+# Phase 4 Memory wiring (INT-001) — keep on fold conflict with #31 body.
+# ---------------------------------------------------------------------------
+
+def wire_twin_predictive_adapter(
+    *,
+    twin: Any | None = None,
+    store: TwinPredictiveMemoryPort | None = None,
+    intelligence: TwinPredictiveIntelligencePort | None = None,
+) -> TwinPredictiveAdapter:
+    """DI helper: bind SqliteMemoryStore + MemoryIntelligenceService into Twin adapter.
+
+    ``store`` is typically ``SqliteMemoryStore`` (satisfies TwinPredictiveMemoryPort).
+    When ``intelligence`` is omitted and ``store`` is set, builds ``MemoryIntelligenceService``.
+    """
+    intel = intelligence
+    if intel is None and store is not None:
+        from resolver.application.use_cases.memory_intelligence import (
+            MemoryIntelligenceService,
+        )
+
+        intel = MemoryIntelligenceService(store)  # type: ignore[arg-type]
+    return TwinPredictiveAdapter(twin=twin, memory=store, intelligence=intel)
+
