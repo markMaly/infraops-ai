@@ -56,6 +56,7 @@ def authorize(
     trusted_workflow_sha: str | None = None,
     gh_binary: Path | None = None,
     ledger_path: Path | None = None,
+    staging_root: Path | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Return (authorized, reason, evidence). Fail closed on any doubt."""
     evidence: dict[str, Any] = {
@@ -205,22 +206,32 @@ def authorize(
     approval_id = reason
     hashes = provenance.get("artifact_sha256")
     archive_digest = hashes.get("infraops-ai-2.38.1-remount.docker.tar.gz") if isinstance(hashes, dict) else None
-    ok, reason = verify_archive_attestation(
-        archive_path, expected_sha256=archive_digest, source_sha=expect_source_sha,
-        trusted_workflow_sha=trusted_workflow_sha, gh_binary=gh_binary,
-    )
-    evidence["attestation_verified"] = ok
-    if not ok:
-        evidence["reason"] = reason
-        return False, reason, evidence
-    ok, reason = validate_archive(
-        archive_path, expected_sha256=archive_digest,
-        expected_image_id=expect_image_id,
-    )
-    evidence["archive_contract_verified"] = ok
-    if not ok:
-        evidence["reason"] = reason
-        return False, reason, evidence
+    from protected_archive_staging import stage_archive
+    if staging_root is None:
+        evidence["reason"] = "protected_staging_required"
+        return False, evidence["reason"], evidence
+    try:
+        with stage_archive(archive_path, staging_root=staging_root,
+                           expected_sha256=archive_digest) as snapshot:
+            ok, reason = verify_archive_attestation(
+                snapshot, expected_sha256=archive_digest, source_sha=expect_source_sha,
+                trusted_workflow_sha=trusted_workflow_sha, gh_binary=gh_binary,
+            )
+            evidence["attestation_verified"] = ok
+            if not ok:
+                evidence["reason"] = reason
+                return False, reason, evidence
+            ok, reason = validate_archive(
+                snapshot, expected_sha256=archive_digest,
+                expected_image_id=expect_image_id,
+            )
+            evidence["archive_contract_verified"] = ok
+            if not ok:
+                evidence["reason"] = reason
+                return False, reason, evidence
+    except (ValueError, OSError):
+        evidence["reason"] = "protected_staging_failed"
+        return False, evidence["reason"], evidence
     try:
         ledger = AuthorizationLedger(ledger_path)
         if not ledger.check_available():
@@ -274,6 +285,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         trusted_workflow_sha=args.trusted_workflow_sha,
         gh_binary=args.gh_binary,
         ledger_path=args.ledger,
+        staging_root=args.staging_root,
     )
     out = {
         "authorized": authorized,
@@ -318,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trusted-workflow-sha")
     p.add_argument("--gh-binary", type=Path)
     p.add_argument("--ledger", type=Path)
+    p.add_argument("--staging-root", type=Path)
     p.add_argument("--out", help="Write JSON evidence path")
     p.set_defaults(func=cmd_check)
     args = parser.parse_args(argv)
