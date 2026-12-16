@@ -213,8 +213,21 @@ if "infraops-device-write" in command:
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
-    state_path.write_text(json.dumps(state))
-    counter_path.write_text(str(int(counter_path.read_text() or "0") + 1))
+    # Atomic + fsync so the next systemctl show (independent verify) cannot
+    # race a partial/unflushed write and leave the claim stuck verifying.
+    tmp = state_path.with_suffix(state_path.suffix + ".tmp")
+    payload = json.dumps(state)
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, state_path)
+    # Read counter before truncating for write (recurrence episodes).
+    next_count = str(int(counter_path.read_text(encoding="utf-8") or "0") + 1)
+    with counter_path.open("w", encoding="utf-8") as fh:
+        fh.write(next_count)
+        fh.flush()
+        os.fsync(fh.fileno())
     # Signal parent harness to restore IsolatedDnsResponder (real UDP service).
     if control:
         Path(control).write_text("restore", encoding="utf-8")
@@ -1091,8 +1104,18 @@ if "infraops-device-write" in command:
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
-    state_path.write_text(json.dumps(state))
-    counter_path.write_text(str(int(counter_path.read_text() or "0") + 1))
+    tmp = state_path.with_suffix(state_path.suffix + ".tmp")
+    payload = json.dumps(state)
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, state_path)
+    next_count = str(int(counter_path.read_text(encoding="utf-8") or "0") + 1)
+    with counter_path.open("w", encoding="utf-8") as fh:
+        fh.write(next_count)
+        fh.flush()
+        os.fsync(fh.fileno())
     if control:
         Path(control).write_text("restore", encoding="utf-8")
     print("applied", end="")
@@ -1125,17 +1148,28 @@ raise SystemExit(1)
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
         # Stabilize: only kill once persisted into dispatching (recon escalates that set).
-        # CI under load can exceed 50s before phase lands — wait longer before failing.
-        deadline = time.time() + 90
+        # Full-suite CI load can exceed 90s before phase lands (dedicated job is faster).
+        # Track phase trail so failures show progress instead of opaque None.
+        deadline = time.time() + 180
         saw = None
+        last_phase = None
+        phase_trail: list[str] = []
         while time.time() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
                 row = conn.execute("SELECT phase FROM resolver_cases WHERE id='INC-S3'").fetchone()
-            if row and row[0] == "dispatching":
-                saw = row[0]
+            phase = row[0] if row else None
+            if phase and phase != last_phase:
+                phase_trail.append(str(phase))
+                last_phase = phase
+            if phase == "dispatching":
+                saw = phase
                 break
             time.sleep(0.1)
-        self.assertEqual(saw, "dispatching", "did not reach dispatching before interrupt")
+        self.assertEqual(
+            saw,
+            "dispatching",
+            f"did not reach dispatching before interrupt; last={last_phase!r} trail={phase_trail!r}",
+        )
         app = rt["app_proc"]
         exe = rt["exe_proc"]
         self._stop(app)

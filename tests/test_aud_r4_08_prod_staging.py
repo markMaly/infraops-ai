@@ -91,6 +91,55 @@ class AudR408ProdStagingTests(unittest.TestCase):
         inputs = bind.get("build_inputs") or {}
         self.assertNotEqual(inputs.get("app_py_sha256"), exact_agent)
         self.assertNotEqual((bind.get("image") or {}).get("id"), exact_id)
+        # Authoritative BUILD-003 PARTIAL bind on main tip remains 24a1031c….
+        self.assertTrue(str(inputs.get("app_py_sha256") or "").startswith("24a1031c"))
+
+    def test_tip_local_bind_override_does_not_rewrite_authoritative(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        auth_path = ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+        auth = json.loads(auth_path.read_text(encoding="utf-8"))
+        tip_path = (
+            ROOT / "docs" / "v2381" / "phase3-tip-local" / "aud-r4-08-v2381-candidate-bind.json"
+        )
+        self.assertTrue(tip_path.is_file())
+        tip = json.loads(tip_path.read_text(encoding="utf-8"))
+        self.assertTrue(tip.get("tip_local_only"))
+        self.assertEqual(
+            tip.get("authoritative_release_bind"),
+            "docs/v2381/aud-r4-08-v2381-candidate-bind.json",
+        )
+        auth_agent = (auth.get("build_inputs") or {}).get("app_py_sha256")
+        tip_agent = (tip.get("build_inputs") or {}).get("app_py_sha256")
+        self.assertTrue(str(auth_agent or "").startswith("24a1031c"))
+        self.assertNotEqual(auth_agent, tip_agent)
+        self.assertFalse(tip.get("overwrites_f98a2ed9"))
+        self.assertEqual(tip.get("exact_image_frozen"), auth.get("exact_image_frozen"))
+
+        # Default discovery prefers the tip-local matching the tip generator
+        # (Integration stack may have several). Auth file on disk stays BUILD-003.
+        default_bind = accept._load_v2381_bind()
+        default_agent = (default_bind.get("build_inputs") or {}).get("app_py_sha256")
+        self.assertNotEqual(default_agent, auth_agent)
+        self.assertTrue(default_bind.get("tip_local_only") is True)
+        self.assertIn("-tip-local", default_bind.get("_bind_path", ""))
+        auth_on_disk = json.loads(auth_path.read_text(encoding="utf-8"))
+        self.assertTrue(
+            str((auth_on_disk.get("build_inputs") or {}).get("app_py_sha256") or "").startswith(
+                "24a1031c"
+            ),
+            msg="authoritative release bind must stay BUILD-003 agent 24a1031c…",
+        )
+
+        with mock.patch.dict(
+            "os.environ",
+            {accept.V2381_BIND_ENV: str(tip_path.relative_to(ROOT))},
+        ):
+            overridden = accept._load_v2381_bind()
+        self.assertEqual(
+            (overridden.get("build_inputs") or {}).get("app_py_sha256"), tip_agent
+        )
+        self.assertIn("phase3-tip-local", overridden.get("_bind_path", ""))
 
     def test_digest_bind_matches_expected_payload(self):
         exact_id, exact_agent, exact_executor = _exact_from_bind()
@@ -129,6 +178,10 @@ class AudR408ProdStagingTests(unittest.TestCase):
         self.assertIn("Ensure accept diagnostics present", text)
         self.assertIn("--lane exact-freeze", text)
         self.assertIn("--lane v2381-hotfix", text)
+        self.assertIn("INFRAOPS_V2381_CANDIDATE_BIND_PATH", text)
+        # Stacked tips: glob tip-locals; defer multi-tip selection to harness.
+        self.assertIn("*-tip-local/aud-r4-08-v2381-candidate-bind.json", text)
+        self.assertIn("deferring selection to aud_r4_08 harness", text)
         self.assertIn("install_trivy_pinned.py", text)
         self.assertNotIn("evidence_json_missing_after_accept_ci_fallback", text)
         # Debian staging compose job remains (separate from prod-equivalent).

@@ -64,6 +64,11 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         # AUD-R3-07: never soft-accept on report existence alone.
         self.assertNotIn("still accept if reports land", text)
         self.assertIn("execution_ok", text)
+        # PR #35: GHCR mid-layer reset flake — pre-pull with retry + --pull never.
+        self.assertIn("_docker_pull_with_retry", text)
+        self.assertIn("_is_transient_docker_pull_error", text)
+        self.assertIn("connection reset by peer", text)
+        self.assertIn('"--pull", "never"', text)
 
     def test_plan_is_active_fail_closed(self):
         plan = (ROOT / "deploy" / "zap" / "authenticated-dast.yaml").read_text(encoding="utf-8")
@@ -223,12 +228,81 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
                 stdout = "Automation plan succeeded!\n"
                 stderr = ""
 
-            with mock.patch.object(harness.subprocess, "run", return_value=_Result()):
+            with mock.patch.object(
+                harness,
+                "_docker_pull_with_retry",
+                return_value={"ok": True, "attempts": 1, "transient": False, "detail": "pulled"},
+            ), mock.patch.object(harness.subprocess, "run", return_value=_Result()):
                 meta = harness.run_zap(out, session="sess", csrf="csrf")
         self.assertTrue(meta["reports_ok"])
         self.assertFalse(meta["execution_ok"])
         self.assertFalse(meta["findings_ok"])
         self.assertFalse(meta["ok"])
+        self.assertTrue((meta.get("docker_pull") or {}).get("ok"))
+
+    def test_transient_docker_pull_error_detection(self):
+        harness = self._load_harness()
+        self.assertTrue(
+            harness._is_transient_docker_pull_error(
+                "docker: failed to copy: read tcp 10.0.0.1:1->185.199.108.154:443: "
+                "read: connection reset by peer"
+            )
+        )
+        self.assertFalse(
+            harness._is_transient_docker_pull_error("manifest unknown: not found")
+        )
+
+    def test_docker_pull_retries_transient_then_succeeds(self):
+        harness = self._load_harness()
+        sleeps: list[float] = []
+        calls = {"n": 0}
+
+        class _PullResult:
+            def __init__(self, code: int, stderr: str = "", stdout: str = ""):
+                self.returncode = code
+                self.stderr = stderr
+                self.stdout = stdout
+
+        def _runner(cmd, **kwargs):
+            calls["n"] += 1
+            self.assertEqual(cmd[:2], ["docker", "pull"])
+            if calls["n"] < 3:
+                return _PullResult(
+                    1,
+                    stderr="failed to copy: connection reset by peer",
+                )
+            return _PullResult(0, stdout="Digest: sha256:abc\nStatus: Downloaded")
+
+        meta = harness._docker_pull_with_retry(
+            "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:deadbeef",
+            attempts=4,
+            base_delay_seconds=0.01,
+            sleeper=sleeps.append,
+            runner=_runner,
+        )
+        self.assertTrue(meta["ok"])
+        self.assertEqual(meta["attempts"], 3)
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(len(sleeps), 2)
+
+    def test_docker_pull_fail_closed_on_non_transient(self):
+        harness = self._load_harness()
+
+        class _PullResult:
+            returncode = 1
+            stderr = "Error response from daemon: manifest unknown"
+            stdout = ""
+
+        meta = harness._docker_pull_with_retry(
+            "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:deadbeef",
+            attempts=4,
+            base_delay_seconds=0.01,
+            sleeper=lambda _d: None,
+            runner=lambda *a, **k: _PullResult(),
+        )
+        self.assertFalse(meta["ok"])
+        self.assertEqual(meta["attempts"], 1)
+        self.assertFalse(meta["transient"])
 
 
 if __name__ == "__main__":

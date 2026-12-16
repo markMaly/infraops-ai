@@ -1196,6 +1196,93 @@ def _docker_available() -> bool:
         return False
 
 
+_TRANSIENT_DOCKER_PULL_MARKERS = (
+    "connection reset by peer",
+    "tls handshake timeout",
+    "i/o timeout",
+    "temporary failure",
+    "unexpected eof",
+    "eof",
+    "network is unreachable",
+    "server misbehaving",
+    "429 too many requests",
+    "503 service unavailable",
+    "502 bad gateway",
+    "failed to copy",
+    "dial tcp",
+)
+
+
+def _is_transient_docker_pull_error(text: str) -> bool:
+    """True when docker pull failed due to transient registry/network errors."""
+    low = (text or "").lower()
+    return any(marker in low for marker in _TRANSIENT_DOCKER_PULL_MARKERS)
+
+
+def _docker_pull_with_retry(
+    image: str,
+    *,
+    attempts: int = 4,
+    base_delay_seconds: float = 4.0,
+    sleeper=time.sleep,
+    runner=subprocess.run,
+) -> dict[str, Any]:
+    """Pre-pull pinned ZAP image with retries (GHCR mid-layer resets are flaky).
+
+    ``docker run`` alone fails closed on first pull reset; an explicit pull with
+    bounded backoff absorbs transient GHCR/TCP failures without weakening the
+    Crit/High gate once the scan actually runs.
+    """
+    if attempts < 1:
+        raise ValueError("docker_pull_attempts_invalid")
+    last_detail = ""
+    for attempt in range(1, attempts + 1):
+        try:
+            result = runner(
+                ["docker", "pull", image],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+        except subprocess.TimeoutExpired as exc:
+            last_detail = f"timeout:{exc}"
+            if attempt >= attempts:
+                return {
+                    "ok": False,
+                    "attempts": attempt,
+                    "transient": True,
+                    "detail": last_detail,
+                }
+            sleeper(base_delay_seconds * (2 ** (attempt - 1)))
+            continue
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        detail = (stderr or stdout)[-2000:]
+        if result.returncode == 0:
+            return {
+                "ok": True,
+                "attempts": attempt,
+                "transient": False,
+                "detail": detail[-400:],
+            }
+        last_detail = detail
+        transient = _is_transient_docker_pull_error(detail)
+        if not transient or attempt >= attempts:
+            return {
+                "ok": False,
+                "attempts": attempt,
+                "transient": transient,
+                "detail": last_detail,
+            }
+        sleeper(base_delay_seconds * (2 ** (attempt - 1)))
+    return {
+        "ok": False,
+        "attempts": attempts,
+        "transient": True,
+        "detail": last_detail,
+    }
+
+
 def _session_authenticated(base: str, session: str, csrf: str) -> tuple[bool, str]:
     """Return whether the admin session is still valid (auth-throughout check)."""
     code, _, body = _http(
@@ -1422,6 +1509,39 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
     # An unknown UID has no /etc/passwd entry → Java user.home becomes "?" and
     # ZAP fails with: Unable to create home directory: /zap/?/.ZAP/
     zap_image = _zap_image()
+    # PR #35 tip e2fd9e6 flake: GHCR mid-layer "connection reset by peer" during
+    # implicit pull inside `docker run`. Pre-pull with bounded retry first.
+    pull_meta = _docker_pull_with_retry(zap_image)
+    if not pull_meta.get("ok"):
+        return {
+            "exit_code": 1,
+            "stdout_tail": "",
+            "stderr_tail": str(pull_meta.get("detail") or "docker_pull_failed")[-4000:],
+            "report_html": None,
+            "report_json": None,
+            "plan_failures": False,
+            "plan_warnings": False,
+            "plan_succeeded": False,
+            "reports_ok": False,
+            "execution_ok": False,
+            "findings_ok": False,
+            "alert_summary": {
+                "counts": {},
+                "unresolved_crit_high": [],
+                "alert_total": 0,
+                "parse_error": None,
+            },
+            "coverage": {
+                "required_auth_zap_routes": list(REQUIRED_AUTH_ZAP_ROUTES),
+                "active_scan": True,
+                "fail_on_error": True,
+                "budget_authenticated_requestor": True,
+            },
+            "active_scan": True,
+            "ok": False,
+            "docker_pull": pull_meta,
+            "reason": "docker_pull_failed",
+        }
     workdir = str(out.resolve())
     cmd = [
         "docker",
@@ -1443,7 +1563,13 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         "/zap/wrk/plan.yaml",
     ]
     # Active scan budget: plan maxScanDurationInMins=8 + spider/passive overhead.
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    # Prefer local image after successful pre-pull (avoid a second flaky GHCR fetch).
+    result = subprocess.run(
+        cmd[:2] + ["--pull", "never"] + cmd[2:],
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
     report_html = out / "zap-authenticated-dast.html"
     report_json = out / "zap-authenticated-dast.json"
     for candidate in (
@@ -1516,6 +1642,7 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         "alert_summary": alert_summary,
         "coverage": coverage,
         "active_scan": True,
+        "docker_pull": pull_meta,
         "ok": execution_ok and findings_ok,
     }
 

@@ -994,7 +994,79 @@ function render(){
  simulate.addEventListener('click',async()=>{simulate.disabled=true;try{const result=await request('/topology-simulate',{target:select.value,scope:scope.value},token);detail.replaceChildren(el('h3','Simulated impact: '+result.risk),jsonDetails('Potentially affected devices (not authorization)',result));}catch(e){detail.textContent='Simulation unavailable';}finally{simulate.disabled=false;}});
  controls.append(filter,kind,legend,canvas,el('h3','What-if simulation'),select,scope,simulate,detail);root.append(controls);render();
 }
-async function topologySettings(root){const c=card('Infrastructure topology & digital twin','Observed links and administrator-enrolled dependencies remain separate. Simulations do not change devices.');root.append(c);const b=el('button','Load / refresh topology');b.type='button';c.append(b);const result=el('div');c.append(result);b.addEventListener('click',async()=>{b.disabled=true;try{const graph=await request('/topology',undefined,token);result.replaceChildren(el('p',graph.nodes.length+' observed identities · '+graph.edges.length+' links · dependencies: '+graph.dependency_status+(graph.truncated?' · truncated':'')));topologyMap(graph,result,token);result.append(el('h3','Configuration drift'));for(const change of graph.configuration_changes||[]){result.append(el('p',change.device+' · +'+change.added+' / −'+change.removed+' lines · observed '+new Date(change.first_observed*1000).toLocaleString()));}result.append(el('h3','Recent topology changes'));for(const change of graph.changes||[]){result.append(el('p',new Date(change.observed*1000).toLocaleString()+' · '+change.device+' · '+change.kind+' · '+change.change_type),jsonDetails('Evidence',change));}}catch(error){result.textContent='Topology unavailable';}finally{b.disabled=false;}});}
+function twinInteractiveMap(graph,root,token){
+/* Phase 3 interactive topology — confidence + plane filters; simulation never writes. */
+const ns='http://www.w3.org/2000/svg',controls=el('div',undefined,'stack'),filter=el('input'),plane=el('select'),conf=el('select'),select=el('select'),scope=el('select'),simulate=el('button','Simulate blast radius (read-only)'),rcaBtn=el('button','Dependency RCA (advisory)'),detail=el('div'),canvas=el('div');
+filter.placeholder='Filter asset name / adapter';
+for(const [v,t] of [['all','All planes'],['physical','Physical'],['logical','Logical']])plane.append(new Option(t,v));
+for(const [v,t] of [['all','All confidence'],['observed','Observed'],['inferred','Inferred'],['stale','Stale'],['unknown','Unknown']])conf.append(new Option(t,v));
+for(const v of ['service','connectivity','configuration'])scope.append(new Option(v,v));
+const nodes=(graph.nodes||[]).map(n=>typeof n==='string'?{id:n,name:n,confidence:'unknown',health:'unknown'}:n);
+const edges=graph.edges||[];
+const byId=Object.fromEntries(nodes.map(n=>[n.id||n.name,n]));
+for(const n of nodes)select.append(new Option((n.name||n.id)+' ['+(n.confidence||'?')+']',n.id||n.name));
+simulate.type='button';rcaBtn.type='button';simulate.disabled=!select.options.length;rcaBtn.disabled=!select.options.length;
+canvas.className='topology-canvas';
+const legend=el('p','Confidence: observed / inferred / stale / unknown. Physical links never claim attachment verified. Blast radius & RCA are advisory — physical_writes=false.','muted');
+function svgNode(tag,attrs){const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs||{}))n.setAttribute(k,String(v));return n;}
+function healthStroke(h){return h==='healthy'?'#27966b':h==='degraded'?'#d8a13b':h==='unhealthy'?'#e05d5d':h==='stale'?'#9ca3af':'#64748b';}
+function render(){
+ const q=filter.value.trim().toLowerCase();
+ const visibleNodes=nodes.filter(n=>{
+  const name=(n.name||n.id||'').toLowerCase();
+  if(q&&!name.includes(q)&&(n.adapter_id||'').toLowerCase().indexOf(q)<0)return false;
+  if(conf.value!=='all'&&(n.confidence||'unknown')!==conf.value)return false;
+  return true;
+ }).slice(0,120);
+ const visible=new Set(visibleNodes.map(n=>n.id||n.name));
+ const w=820,h=Math.max(240,Math.ceil(visibleNodes.length/4)*88);
+ const svg=svgNode('svg',{viewBox:'0 0 '+w+' '+h,width:w,height:h,role:'img','aria-label':'Digital twin topology'});
+ const positions=new Map(visibleNodes.map((n,i)=>[n.id||n.name,{x:100+(i%4)*190,y:48+Math.floor(i/4)*88}]));
+ for(const e of edges){
+  const s=e.source,t=e.target;if(!visible.has(s)||!visible.has(t))continue;
+  if(plane.value!=='all'&&(e.plane||'logical')!==plane.value)continue;
+  if(conf.value!=='all'&&(e.confidence||'unknown')!==conf.value)continue;
+  const a=positions.get(s),b=positions.get(t);if(!a||!b)continue;
+  const phys=e.plane==='physical';
+  const color=phys?'#27966b':e.confidence==='inferred'?'#d8a13b':e.confidence==='stale'?'#9ca3af':'#5689e0';
+  const line=svgNode('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,stroke:color,'stroke-width':2,'stroke-dasharray':phys?'none':'6 4'});
+  const title=svgNode('title',{});title.textContent=`${s} → ${t} · ${e.plane||'?'} · ${e.confidence||'?'} · verified=${!!e.physical_attachment_verified}`;
+  line.append(title);svg.append(line);
+ }
+ for(const n of visibleNodes){
+  const id=n.id||n.name,p=positions.get(id);
+  const g=svgNode('g',{tabindex:0,role:'button','aria-label':n.name||id});
+  const box=svgNode('rect',{x:p.x-82,y:p.y-22,width:164,height:44,rx:7,fill:'#202b3a',stroke:healthStroke(n.health),'stroke-width':n.drift_detected?3:1.5});
+  const label=svgNode('text',{x:p.x,y:p.y-2,'text-anchor':'middle',fill:'#ffffff','font-size':11});
+  const nm=n.name||id;label.textContent=nm.length>22?nm.slice(0,20)+'…':nm;
+  const sub=svgNode('text',{x:p.x,y:p.y+12,'text-anchor':'middle',fill:'#94a3b8','font-size':9});
+  sub.textContent=(n.confidence||'unknown')+' · '+(n.health||'unknown');
+  g.append(box,label,sub);
+  const inspect=()=>{select.value=id;detail.replaceChildren(el('h3',nm),el('p','health='+(n.health||'?')+' · confidence='+(n.confidence||'?')+(n.drift_detected?' · DRIFT':'')),jsonDetails('Asset',n),jsonDetails('Links',edges.filter(e=>e.source===id||e.target===id)));};
+  g.addEventListener('click',inspect);g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inspect();}});
+  svg.append(g);
+ }
+ canvas.replaceChildren(svg);
+ if(!visibleNodes.length)canvas.append(el('p','No matching twin assets.'));
+ if((graph.fidelity_score!=null))canvas.append(el('p','Fidelity score: '+graph.fidelity_score+' · authority=none · physical_writes=false','muted'));
+}
+filter.addEventListener('input',render);plane.addEventListener('change',render);conf.addEventListener('change',render);
+const scenariosBtn=el('button','Run sandbox scenarios'),fidelityBtn=el('button','Fidelity / divergence'),historyBtn=el('button','Historical states'),defectsBtn=el('button','Defect registry'),policyBtn=el('button','Policy gate probe'),changesBtn=el('button','Topology changes');
+for(const btn of [scenariosBtn,fidelityBtn,historyBtn,defectsBtn,policyBtn,changesBtn])btn.type='button';
+simulate.addEventListener('click',async()=>{simulate.disabled=true;try{const result=await request('/api/digital-twin/blast-radius?target='+encodeURIComponent(select.value)+'&scope='+encodeURIComponent(scope.value),undefined,token);detail.replaceChildren(el('h3','Blast radius: '+(result.risk||'?')),jsonDetails('Advisory impact (not authorization)',result));}catch(e){try{const result=await request('/topology-simulate',{target:select.value,scope:scope.value},token);detail.replaceChildren(el('h3','Simulated impact: '+result.risk),jsonDetails('Potentially affected devices (not authorization)',result));}catch(e2){detail.textContent='Simulation unavailable';}}finally{simulate.disabled=false;}});
+rcaBtn.addEventListener('click',async()=>{rcaBtn.disabled=true;try{const result=await request('/api/digital-twin/rca',{incident_id:'ui-rca',symptoms:[select.value]},token);detail.replaceChildren(el('h3','Dependency-aware RCA'),jsonDetails('Hypotheses (advisory)',result));}catch(e){detail.textContent='RCA unavailable';}finally{rcaBtn.disabled=false;}});
+scenariosBtn.addEventListener('click',async()=>{scenariosBtn.disabled=true;try{const result=await request('/api/digital-twin/scenarios',{},token);detail.replaceChildren(el('h3','Sandbox scenarios (simulation_only)'),el('p','physical_writes='+String(!!result.physical_writes)+' · admission_auto_granted='+String(!!result.admission_auto_granted),'muted'),jsonDetails('Scenario results',result));}catch(e){detail.textContent='Scenarios unavailable';}finally{scenariosBtn.disabled=false;}});
+fidelityBtn.addEventListener('click',async()=>{fidelityBtn.disabled=true;try{const result=await request('/api/digital-twin/fidelity',undefined,token);detail.replaceChildren(el('h3','Fidelity / divergence'),el('p','Never invents enrollment green. authority='+(result.authority||'none'),'muted'),jsonDetails('Metrics',result));}catch(e){detail.textContent='Fidelity unavailable';}finally{fidelityBtn.disabled=false;}});
+historyBtn.addEventListener('click',async()=>{historyBtn.disabled=true;try{const result=await request('/api/digital-twin/history?limit=20',undefined,token);detail.replaceChildren(el('h3','Historical twin states'),jsonDetails('Snapshots',result));}catch(e){detail.textContent='History unavailable';}finally{historyBtn.disabled=false;}});
+defectsBtn.addEventListener('click',async()=>{defectsBtn.disabled=true;try{const result=await request('/api/digital-twin/defects',undefined,token);detail.replaceChildren(el('h3','Twin defect registry'),jsonDetails('TWIN defects',result));}catch(e){detail.textContent='Defects unavailable';}finally{defectsBtn.disabled=false;}});
+policyBtn.addEventListener('click',async()=>{policyBtn.disabled=true;try{const result=await request('/api/digital-twin/policy-gate',{physical_writes_requested:true},token);detail.replaceChildren(el('h3','Policy gate (twin cannot unlock physical)'),el('p','allow_physical='+String(!!result.allow_physical)+' · twin_blocked_physical='+String(!!result.twin_blocked_physical),'muted'),jsonDetails('Decision',result));}catch(e){detail.textContent='Policy gate unavailable';}finally{policyBtn.disabled=false;}});
+changesBtn.addEventListener('click',async()=>{changesBtn.disabled=true;try{const result=await request('/api/digital-twin/topology-changes?limit=50',undefined,token);detail.replaceChildren(el('h3','Topology change events'),jsonDetails('Changes',result));}catch(e){detail.textContent='Topology changes unavailable';}finally{changesBtn.disabled=false;}});
+controls.append(filter,plane,conf,legend,canvas,el('h3','What-if / RCA'),select,scope,simulate,rcaBtn,el('h3','READY twin surfaces'),scenariosBtn,fidelityBtn,historyBtn,defectsBtn,policyBtn,changesBtn,detail);root.append(controls);render();
+}
+async function topologySettings(root){const c=card('Infrastructure topology & digital twin','Phase 3 twin: observed/inferred/stale/unknown confidence. Physical + logical planes. Simulations and RCA never change devices.');root.append(c);const toolbar=el('div',undefined,'topology-toolbar');const b=el('button','Load / refresh topology');const twinBtn=el('button','Load Phase 3 twin graph');b.type='button';twinBtn.type='button';toolbar.append(b,twinBtn);c.append(toolbar);const result=el('div');c.append(result);
+b.addEventListener('click',async()=>{b.disabled=true;try{const graph=await request('/topology',undefined,token);result.replaceChildren(el('p',(graph.nodes||[]).length+' observed identities · '+(graph.edges||[]).length+' links · dependencies: '+(graph.dependency_status||'n/a')+(graph.truncated?' · truncated':'')));topologyMap(graph,result,token);result.append(el('h3','Configuration drift'));for(const change of graph.configuration_changes||[]){result.append(el('p',change.device+' · +'+change.added+' / −'+change.removed+' lines · observed '+new Date(change.first_observed*1000).toLocaleString()));}result.append(el('h3','Recent topology changes'));for(const change of graph.changes||[]){result.append(el('p',new Date(change.observed*1000).toLocaleString()+' · '+change.device+' · '+change.kind+' · '+change.change_type),jsonDetails('Evidence',change));}}catch(error){result.textContent='Topology unavailable';}finally{b.disabled=false;}});
+twinBtn.addEventListener('click',async()=>{twinBtn.disabled=true;try{let graph;try{graph=await request('/api/digital-twin/reconcile',{},token);graph=await request('/api/digital-twin/graph',undefined,token);}catch(e){graph=await request('/digital-twin/graph',undefined,token);}result.replaceChildren(el('p',(graph.nodes||[]).length+' twin assets · '+(graph.edges||[]).length+' links · fidelity '+(graph.fidelity_score??'n/a')+' · authority='+(graph.authority||'none')));twinInteractiveMap(graph,result,token);const drift=await request('/api/digital-twin/drift',undefined,token).catch(()=>({drifted:[]}));result.append(el('h3','Config drift'));if(!(drift.drifted||[]).length)result.append(el('p','No drifted assets in twin projection.'));for(const d of drift.drifted||[])result.append(el('p',(d.name||d.id)+' · fingerprint '+(d.config_fingerprint||'n/a')));}catch(error){result.textContent='Phase 3 twin unavailable';}finally{twinBtn.disabled=false;}});
+}
 async function capacitySettings(root){
 const c=card('Predictive capacity planning','Read-only forecasts from enrolled Prometheus metrics. Projected threshold is not a guaranteed outage time.'),load=el('button','Load capacity forecasts'),result=el('div');load.type='button';c.append(load,result);root.append(c);load.addEventListener('click',async()=>{load.disabled=true;try{const rows=await request('/capacity',undefined,token);result.replaceChildren();if(!rows.length)result.append(el('p','No enrolled capacity forecasts available.'));for(const row of rows){const f=row.forecast,section=card(row.id,row.kind);section.append(badge(f.status),el('p',Number.isFinite(f.current)?'Current '+f.current+'% · threshold '+f.threshold+'%':'No fresh measurement'));if(Number.isFinite(f.eta_hours))section.append(el('p','Estimated threshold in '+f.eta_hours+' h · fit R² '+f.fit_r2));section.append(jsonDetails('Forecast evidence',row));result.append(section);}}catch(e){result.textContent='Capacity forecasts unavailable';}finally{load.disabled=false;}});
 }
@@ -1439,7 +1511,8 @@ const SETTINGS_SECTIONS=[
  {id:'automatic',title:'Automatic resolving'},
  {id:'safety',title:'Safety'},
  {id:'backup',title:'Backup and rollback'},
- {id:'deployment',title:'Deployment'}
+ {id:'deployment',title:'Deployment'},
+ {id:'premium_ux',title:'Premium UX acceptance'}
 ];
 /* F10 Infrastructure Command Center — mobile-first section map */
 // Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
@@ -1454,7 +1527,7 @@ const PIC_MORE_LINKS=[
  ['network','Sieť'],['infrastructure','Služby / inventár'],['topology','Topology'],
  ['smarthome','Smart Home'],['monitoring','Monitoring'],['automations','Automatiky / Emergency Stop'],
  ['integrations','Integrácie'],['deployment','Deployment'],['settings','Nastavenia'],
- ['approvals','Schválenia'],['budget','Rozpočet AI']
+ ['approvals','Schválenia'],['budget','Rozpočet AI'],['premiumux','Premium UX honesty']
 ];
 // Static contract strings for tests/palette (not phantom routes): Overview, Incidents, AI Assistant, Infrastructure
 
@@ -2707,6 +2780,72 @@ integrationsPage=async function integrationsPage(root){
   body.replaceChildren(errorState('Integration settings unavailable: '+(e.message||e)));
  }
 };
+async function premiumUxHonestyPage(root){
+ /* Phase 10 READY — honesty panels + feature-status; never invent ACCEPTED / Final Acceptance. */
+ pageHeader(root,'Premium UX acceptance','READY honesty harness. Software green ≠ production GO. Final Acceptance is never declared here.');
+ const goCard=card('Production GO / NO-GO','Default NO-GO. Operator authorization required — this UI never flips GO.');
+ goCard.append(statusBadge('NO-GO','warning'),statusBadge('production_go=false','unknown'),statusBadge('final_acceptance=false','unknown'));
+ goCard.append(el('p','CI / Extended / candidate smoke do not authorize merge, deploy, NUC, Exact, or physical writes.','muted premium-ux-honesty'));
+ root.append(goCard);
+ const panelCard=card('Honesty panels','Unavailable / unknown are first-class. Healthy-empty inventory is refused.');
+ const featureCard=card('Feature status','Slice vocabulary refuses false ACCEPTED claims without operator GO + IMPLEMENTED_AND_VERIFIED.');
+ const checkCard=card('Acceptance checklist (as code)','P10-A1…P10-A8 — fail closed; skip-as-pass forbidden.');
+ root.append(panelCard,featureCard,checkCard);
+ const refuseAccepted=(row)=>{
+  if(!row||typeof row!=='object')return row;
+  if(row.slice_status==='ACCEPTED'&&!row.operator_go){
+   return {...row,slice_status:'DEPENDENCY_BLOCKED',honesty_status:'BLOCKED',detail:(row.detail||'')+' · false_accepted_refused_in_ui'};
+  }
+  return row;
+ };
+ try{
+  let pack=null;
+  try{pack=await request('/api/premium-ux/status');}catch(_e){pack=await request('/premium-ux/status');}
+  if(pack?.go_nogo?.decision==='GO'||pack?.production_go===true||pack?.final_acceptance===true){
+   goCard.append(el('p','Backend attempted GO/Final Acceptance — UI refuses and keeps NO-GO.','error premium-ux-honesty'));
+  }else{
+   goCard.append(el('p','Decision: '+(pack?.go_nogo?.decision||'NO_GO')+' · reasons: '+((pack?.go_nogo?.reasons||[]).join(', ')||'operator_go_not_granted'),'muted'));
+  }
+  let panels=[];
+  try{panels=(await request('/api/premium-ux/honesty-panels')).honesty_panels||[];}catch(_e){
+   try{panels=(await request('/premium-ux/honesty-panels')).honesty_panels||[];}catch(__e){panels=[];}
+  }
+  if(!panels.length){
+   panelCard.append(statusBadge('unavailable','warning'),emptyState('Honesty panels unavailable — not healthy-empty.'));
+  }else{
+   for(const p of panels){
+    const tone=p.state==='live'?'healthy':(p.state==='unavailable'||p.state==='unknown'?'warning':'unknown');
+    panelCard.append(el('p',(p.title||p.panel_id)+' · '+p.state+(p.ran?' · ran':' · ran:false')+' — '+(p.summary||''),tone==='healthy'?'':'muted'));
+  }
+  }
+  let features=[];
+  try{features=(await request('/api/premium-ux/feature-status')).feature_status||[];}catch(_e){
+   try{features=(await request('/premium-ux/feature-status')).feature_status||[];}catch(__e){features=[];}
+  }
+  features=features.map(refuseAccepted);
+  if(!features.length){
+   featureCard.append(statusBadge('unavailable','warning'),emptyState('Feature-status surface unavailable.'));
+  }else{
+   for(const f of features){
+    featureCard.append(el('p',(f.feature_id||'?')+' · '+f.slice_status+' / '+f.honesty_status+(f.operator_go?'':' · operator_go=false'),'muted'));
+   }
+  }
+  let checks=[];
+  try{checks=(await request('/api/premium-ux/acceptance')).acceptance_checklist||[];}catch(_e){
+   try{checks=(await request('/premium-ux/acceptance')).acceptance_checklist||[];}catch(__e){checks=[];}
+  }
+  if(!checks.length){
+   checkCard.append(statusBadge('unavailable','warning'),emptyState('Acceptance checklist unavailable — criteria not marked pass.'));
+  }else{
+   for(const c of checks){
+    checkCard.append(el('p',c.id+' · '+(c.passed?'PASS':'FAIL')+' — '+(c.title||'')+' · '+(c.detail||''),c.passed?'':'muted'));
+   }
+  }
+ }catch(e){
+  panelCard.append(statusBadge('unavailable','warning'),emptyState('Premium UX API unavailable: '+(e.message||e)+' — nothing invented as ACCEPTED.'));
+ }
+ root.append(el('p','Emergency Stop clear from UI remains forbidden without authority. Physical writes stay false.','muted premium-ux-honesty'));
+}
 async function deploymentPage(root){
  head(root,'Deployment Center','One authorized signed install path. Preflight stays inside deploy — no separate manual preflight.');
  const stages=['Validation','Backup','Installation','Migration','Startup','Health verification','Completed or rollback'];
@@ -2737,6 +2876,7 @@ async function deploymentPage(root){
  notes.append(el('p','Release notes and backup history live with the signed install on the host (`deploy/install.sh` → `scripts/deploy.py`). This console does not bypass signed release authorization.','muted'));
  notes.append(button('Production readiness registry',()=>navigate('readiness')));
  notes.append(button('Platform health',()=>navigate('plathealth')));
+ notes.append(button('Premium UX honesty',()=>navigate('premiumux')));
  root.append(notes);
  const action=card('Authorized deployment');
  const sha=el('input');sha.placeholder='Paste exact release SHA to acknowledge';sha.autocomplete='off';
@@ -2801,6 +2941,7 @@ resolverSettingsPage=async function resolverSettingsPage(root){
   if(id==='integrations'||id==='jira'){integrationsPage(pane);return;}
   if(id==='backup'){pane.append(card('Backup and rollback','Use signed host install/rollback scripts. This console never bypasses release authorization.'),button('Open deployment',()=>navigate('deployment'),'primary'));return;}
   if(id==='deployment'){deploymentPage(pane);return;}
+  if(id==='premium_ux'){premiumUxHonestyPage(pane);return;}
   if(id==='network'){pane.append(el('p','Network and device panels','muted'));const row=el('div',undefined,'chip-row');for(const [t,p,q] of [['Infrastructure','infrastructure',{}],['Internet','internet',{}],['DNS','dns',{}],['Topology','infrastructure',{view:'topology'}]])row.append(button(t,()=>navigate(p,q),'chip'));pane.append(row);return;}
   if(id==='notifications'){pane.append(card('Notifications','Alert routing remains server-enrolled. Use Integrations for Jira/notification credentials.'),button('Integrations',()=>navigate('integrations'),'primary'));return;}
   if(id==='security'||id==='administrator'||id==='authentication'){const c=card('Administrator account');
@@ -2927,7 +3068,8 @@ Object.assign(PAGES,{
  dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',
  opmemory:'Operational Memory',offline:'Offline Emergency Mode',watchdog:'Control Plane Watchdog',
  recpackage:'Emergency Recovery Package',automation:'Automations',profiles:'Infrastructure Profiles',
- maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness'
+ maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness',
+ premiumux:'Premium UX honesty'
 });
 Object.assign(renderers,{
  home:homePage,overview:homePage,dashboard:homePage,
@@ -2941,6 +3083,7 @@ Object.assign(renderers,{
  network:networkCommandPage,
  integrations:integrationsPage,
  deployment:deploymentPage,
+ premiumux:premiumUxHonestyPage,
  settings:resolverSettingsPage,
  more:morePage
 });

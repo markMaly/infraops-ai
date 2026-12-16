@@ -27,6 +27,62 @@ class Phase23CoverageTests(unittest.TestCase):
                 port=53,
             )
 
+    def test_isolated_dns_bind_retries_under_port_contention(self):
+        """AUD-007 flake: UDP ephemeral then TCP same-port can race EADDRINUSE."""
+        import errno
+        import socket
+
+        holders: list[socket.socket] = []
+        try:
+            # Occupy a batch of TCP ports that ephemeral UDP is likely to hit.
+            for _ in range(64):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s.bind(("127.0.0.1", 0))
+                except OSError:
+                    s.close()
+                    continue
+                s.listen(1)
+                holders.append(s)
+            responders = []
+            try:
+                for i in range(8):
+                    r = dns_tx.IsolatedDnsResponder(
+                        name=f"contend{i}.phase23.test.", answer=f"10.23.0.{i + 1}"
+                    )
+                    r.start()
+                    responders.append(r)
+                    self.assertIsNotNone(r.port)
+                    self.assertTrue(
+                        dns_tx.dns_direct_query_port(
+                            address=r.host,
+                            name=f"contend{i}.phase23.test.",
+                            expected_a=f"10.23.0.{i + 1}",
+                            transport="udp",
+                            port=int(r.port),
+                        )
+                    )
+                    self.assertTrue(
+                        dns_tx.dns_direct_query_port(
+                            address=r.host,
+                            name=f"contend{i}.phase23.test.",
+                            expected_a=f"10.23.0.{i + 1}",
+                            transport="tcp",
+                            port=int(r.port),
+                        )
+                    )
+            finally:
+                for r in responders:
+                    r.stop()
+        finally:
+            for s in holders:
+                try:
+                    s.close()
+                except OSError as exc:
+                    if exc.errno not in (errno.EBADF,):
+                        pass
+
     def test_dns_nxdomain_and_non_a_queries(self):
         import dns.message
         import dns.query
