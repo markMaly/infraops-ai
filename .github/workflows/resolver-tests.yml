@@ -12,6 +12,11 @@ on:
       - 'gp*/**'
 permissions:
   contents: read
+# Branch-scoped concurrency: one in-flight run per ref; cancel superseded PR pushes
+# only (never cancel main mid-flight). Safe for stacked PR tips.
+concurrency:
+  group: resolver-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   INFRAOPS_DEPLOYMENT: test
 
@@ -627,6 +632,56 @@ jobs:
           assert d['gates']['trivy_crit_high']=='PASS'
           print('build003_external_evidence_ok', d['source_sha'][:12], d['image_id'][:19])
           PY
+      - name: Trusted artifact provenance (Ed25519; unkeyed SHA-256 insufficient)
+        env:
+          PYTHONPATH: 'tests:.'
+        run: |
+          set -euo pipefail
+          # Authentic BUILD-003 provenance: Ed25519 + workflow identity + source/tree
+          # bind + immutable digest + CycloneDX SBOM + cross-artifact consistency +
+          # independent acceptance. Content-addressed SHA-256 alone is NOT enough.
+          pip install -q 'cryptography==51.0.1'
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
+            --evidence-dir docs/v2381/evidence \
+            --acceptance-verdict HOLD \
+            --require-ci-identity
+          test -s docs/v2381/evidence/trusted-release-provenance.json
+          test -s docs/v2381/evidence/independent-acceptance-evidence.json
+          # Bind tree to provenance source_sha (PR head), not merge-ref HEAD —
+          # pull_request merge commits can differ in tree from the PR tip.
+          SOURCE="$(python3 -c 'import json;print(json.load(open("docs/v2381/evidence/trusted-release-provenance.json"))["source_sha"])')"
+          TREE="$(git rev-parse "${SOURCE}^{tree}")"
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity
+          # Fail-closed deploy authorization must DENY without operator GO.
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/deploy_authorization.py check \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --out docs/v2381/evidence/deploy-authorization.json
+          deny=$?
+          set -e
+          test "${deny}" -ne 0
+          python3 - <<'PY'
+          import json
+          p=json.load(open('docs/v2381/evidence/trusted-release-provenance.json'))
+          a=json.load(open('docs/v2381/evidence/independent-acceptance-evidence.json'))
+          d=json.load(open('docs/v2381/evidence/deploy-authorization.json'))
+          assert p['algorithm']=='ed25519'
+          assert p['unkeyed_sha256_insufficient'] is True
+          assert p['build_003_trust']=='CRYPTOGRAPHIC_ED25519'
+          assert p['sbom']['validated'] is True
+          assert p['cross_artifact']['consistent'] is True
+          assert a['independent_of_build_evidence'] is True
+          assert a['public_key_ed25519'] != p['public_key_ed25519']
+          assert d['authorized'] is False
+          assert d['fail_closed'] is True
+          print('trusted_provenance_ok', p['source_sha'][:12], p['git_tree_sha'][:12], p['image_id'][:19])
+          PY
       - name: Package-native process E2E + FIX-101 parity/security
         env:
           PYTHONPATH: 'tests:.'
@@ -686,6 +741,9 @@ jobs:
             docs/v2381/evidence/v2381-prod-container-e2e-evidence.sha256
             docs/v2381/evidence/build-003-release-evidence.json
             docs/v2381/evidence/build-003-release-evidence.sha256
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/deploy-authorization.json
           if-no-files-found: error
           retention-days: 90
       - if: success()
@@ -695,6 +753,19 @@ jobs:
           path: |
             docs/v2381/evidence/build-003-release-evidence.json
             docs/v2381/evidence/build-003-release-evidence.sha256
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/deploy-authorization.json
+          if-no-files-found: error
+          retention-days: 90
+      - if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: trusted-release-provenance
+          path: |
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/deploy-authorization.json
           if-no-files-found: error
           retention-days: 90
 
