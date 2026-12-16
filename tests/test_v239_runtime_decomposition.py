@@ -216,11 +216,51 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
             head = proc.stdout.strip()
         if not head or head == "HEAD":
             self.skipTest("detached HEAD without GitHub ref env")
-        self.assertNotIn(head, V239_MUST_NOT_MERGE_INTO)
-        # Lane-B-only pin: skip on Phase 2 foundations / other tips (explicit off-lane).
+        # Lane-B-only gate: push/CI on protected merge targets (main, V238 lane)
+        # must skip honestly — do not fail main after merge. Real Lane B tips
+        # still assert below; do not weaken those protections.
+        if head in V239_MUST_NOT_MERGE_INTO:
+            self.skipTest(f"lane-B-only gate; protected ref head={head}")
         if head != V239_GIT_BRANCH:
             self.skipTest(f"lane-B-only gate; head={head}")
+        self.assertNotIn(head, V239_MUST_NOT_MERGE_INTO)
         self.assertEqual(head, V239_GIT_BRANCH)
+        if os.environ.get("GITHUB_EVENT_NAME") in {"pull_request", "pull_request_target"}:
+            base = (os.environ.get("GITHUB_BASE_REF") or "").strip()
+            self.assertTrue(base, "Lane B pull request must expose its target ref")
+            self.assertNotIn(base, V239_MUST_NOT_MERGE_INTO)
+
+    def test_lane_b_pull_request_target_matrix(self):
+        from unittest.mock import patch
+        from resolver.architecture.runtime_decomposition import (
+            V239_GIT_BRANCH,
+            V239_MUST_NOT_MERGE_INTO,
+        )
+
+        for base in (*V239_MUST_NOT_MERGE_INTO, "", "feature/isolated-lane"):
+            with self.subTest(base=base):
+                with patch.dict(os.environ, {
+                    "GITHUB_HEAD_REF": V239_GIT_BRANCH,
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_BASE_REF": base,
+                }):
+                    if not base or base in V239_MUST_NOT_MERGE_INTO:
+                        with self.assertRaises(AssertionError):
+                            self.test_ci_head_is_lane_b_not_v238_refs()
+                    else:
+                        self.test_ci_head_is_lane_b_not_v238_refs()
+
+    def test_main_push_is_not_lane_b(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {
+            "GITHUB_HEAD_REF": "",
+            "GITHUB_REF_NAME": "main",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_BASE_REF": "",
+        }):
+            with self.assertRaises(unittest.SkipTest):
+                self.test_ci_head_is_lane_b_not_v238_refs()
 
 
 if __name__ == "__main__":

@@ -1084,10 +1084,13 @@ if "systemctl show" in command:
     )
     raise SystemExit(0)
 if "infraops-device-write" in command:
-    # Stay in dispatching until the harness removes the latch (or timeout).
-    deadline = time.time() + 60
-    while latch.exists() and time.time() < deadline:
+    # A timed-out hold must never authorize the simulated mutation.
+    deadline = time.monotonic() + 60
+    while latch.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
+    if latch.exists():
+        print("dispatch hold timed out", file=sys.stderr)
+        raise SystemExit(1)
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
@@ -1125,17 +1128,35 @@ raise SystemExit(1)
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
         # Stabilize: only kill once persisted into dispatching (recon escalates that set).
-        # CI under load can exceed 50s before phase lands — wait longer before failing.
-        deadline = time.time() + 90
+        # Full-suite CI load can exceed 90s before phase lands (dedicated job is faster).
+        # Track phase trail so failures show progress instead of opaque None.
+        # Evidence: tip 46d0512 tests job failed at 90s while sibling
+        # grafana-webhook-generated-runtime-e2e succeeded on the same SHA.
+        deadline = time.monotonic() + 180
         saw = None
-        while time.time() < deadline:
+        last_phase = None
+        phase_trail: list[str] = []
+        while time.monotonic() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
                 row = conn.execute("SELECT phase FROM resolver_cases WHERE id='INC-S3'").fetchone()
-            if row and row[0] == "dispatching":
-                saw = row[0]
+            phase = row[0] if row else None
+            if phase and phase != last_phase:
+                phase_trail.append(str(phase))
+                last_phase = phase
+            if phase == "dispatching":
+                saw = phase
                 break
+            if phase in {"resolved", "escalated", "quarantined", "awaiting_approval"}:
+                self.fail(f"recovery terminated before interrupt: {phase}; trail={phase_trail!r}")
+            for proc in (rt["app_proc"], rt["exe_proc"]):
+                if proc.poll() is not None:
+                    self.fail(f"runtime exited before interrupt: {proc.returncode}; trail={phase_trail!r}")
             time.sleep(0.1)
-        self.assertEqual(saw, "dispatching", "did not reach dispatching before interrupt")
+        self.assertEqual(
+            saw,
+            "dispatching",
+            f"did not reach dispatching before interrupt; last={last_phase!r} trail={phase_trail!r}",
+        )
         app = rt["app_proc"]
         exe = rt["exe_proc"]
         self._stop(app)
