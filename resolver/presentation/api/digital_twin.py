@@ -34,11 +34,14 @@ def digital_twin_http_dispatch(
     query: Mapping[str, str] | None = None,
     body: Mapping[str, Any] | None = None,
     platform_factory: Callable[[], Any] | None = None,
+    memory_factory: Callable[[], Any] | None = None,
+    predictive_adapter_factory: Callable[[], Any] | None = None,
     authorized: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Dispatch /api/digital-twin/* and /digital-twin/* routes.
 
     Caller must enforce admin auth before setting authorized=True.
+    INT-001 predictive routes use TwinPredictiveAdapter (honest unavailable).
     """
     if method.upper() not in ("GET", "POST"):
         return _fail_closed("method_not_allowed", 405)
@@ -70,6 +73,8 @@ def digital_twin_http_dispatch(
         "/digital-twin/defects": "/api/digital-twin/defects",
         "/digital-twin/policy-gate": "/api/digital-twin/policy-gate",
         "/digital-twin/topology-changes": "/api/digital-twin/topology-changes",
+        "/digital-twin/predictive": "/api/digital-twin/predictive",
+        "/digital-twin/predictive/readiness": "/api/digital-twin/predictive/readiness",
     }
     route = aliases.get(route, route)
 
@@ -166,6 +171,63 @@ def digital_twin_http_dispatch(
         if route == "/api/digital-twin/topology-changes":
             limit = int(qs.get("limit") or 50)
             return _ok(platform.topology_changes(limit=limit))
+
+        if route in (
+            "/api/digital-twin/predictive",
+            "/api/digital-twin/predictive/readiness",
+        ):
+            from resolver.application.use_cases.twin_predictive_adapters import (
+                TwinPredictiveAdapter,
+            )
+
+            if predictive_adapter_factory is not None:
+                adapter = predictive_adapter_factory()
+            else:
+                memory = None
+                if memory_factory is not None:
+                    try:
+                        memory = memory_factory()
+                    except Exception:  # noqa: BLE001 — honest unavailable
+                        memory = None
+                adapter = TwinPredictiveAdapter(twin=platform, memory=memory)
+
+            if route.endswith("/readiness") or method.upper() == "GET" and not (
+                (body or {}).get("surface") or qs.get("surface")
+            ):
+                return _ok(
+                    {
+                        "surfaces": list(adapter.readiness()),
+                        "authority": "none",
+                        "physical_writes": False,
+                    }
+                )
+
+            payload = body or {}
+            surface = str(payload.get("surface") or qs.get("surface") or "").strip()
+            if not surface:
+                return _fail_closed("surface_required", 400)
+            kwargs = {k: v for k, v in payload.items() if k != "surface"}
+            for key in (
+                "target",
+                "fingerprint",
+                "asset_id",
+                "metric",
+                "key",
+                "scope",
+                "origin_assets",
+            ):
+                if key in qs and key not in kwargs:
+                    kwargs[key] = qs[key]
+            result = adapter.invoke(surface, **kwargs)
+            body_out = result.as_dict() if hasattr(result, "as_dict") else dict(result)
+            status_code = 200 if body_out.get("status") == "available" else 200
+            # Always 200 with honest status — unavailable is not an HTTP error.
+            return status_code, {
+                **body_out,
+                "ok": body_out.get("status") == "available",
+                "authority": "none",
+                "physical_writes": False,
+            }
 
         return _fail_closed("not_found", 404)
     except ValueError as exc:
