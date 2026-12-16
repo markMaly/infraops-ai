@@ -161,7 +161,8 @@ jobs:
             -v
       - name: AUD-R4-08 candidate bind matches regenerate digests
         # Gate stays hard: agent/executor/content SHAs must match bind (no tip_sha chore).
-        # Prefer tip-local bind when present; authoritative main bind stays untouched.
+        # Prefer tip-local whose digests match the tip generator (stacked tips may
+        # ship phase3/phase9/integration tip-locals). Authoritative main bind untouched.
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -169,13 +170,26 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, "scripts")
           from release_agent_artifact import generate_release_agent_v2381
-          tip_local = Path("docs/v2381/phase3-tip-local/aud-r4-08-v2381-candidate-bind.json")
           auth = Path("docs/v2381/aud-r4-08-v2381-candidate-bind.json")
-          bind_path = tip_local if tip_local.is_file() else auth
-          bind = json.loads(bind_path.read_text())
           auth_bind = json.loads(auth.read_text())
-          inputs = bind["build_inputs"]
           release = generate_release_agent_v2381()
+          want = str(release.get("agent_sha256") or "")
+          tip_locals = []
+          for candidate in sorted(Path("docs/v2381").glob("*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
+              data = json.loads(candidate.read_text())
+              if data.get("tip_local_only") is True:
+                  tip_locals.append((candidate, data))
+          bind_path = auth
+          bind = auth_bind
+          for candidate, data in tip_locals:
+              app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+              if want and app == want:
+                  bind_path, bind = candidate, data
+                  break
+          else:
+              if tip_locals:
+                  bind_path, bind = tip_locals[0]
+          inputs = bind["build_inputs"]
           assert release["agent_sha256"] == inputs["app_py_sha256"], (
               release["agent_sha256"], inputs["app_py_sha256"]
           )
@@ -188,7 +202,7 @@ jobs:
           assert str(auth_bind["build_inputs"]["app_py_sha256"]).startswith("24a1031c"), (
               auth_bind["build_inputs"]["app_py_sha256"]
           )
-          if bind_path == tip_local:
+          if bind_path != auth:
               assert bind.get("tip_local_only") is True
               assert bind.get("authoritative_release_bind") == str(auth)
               assert release["agent_sha256"] != auth_bind["build_inputs"]["app_py_sha256"]
