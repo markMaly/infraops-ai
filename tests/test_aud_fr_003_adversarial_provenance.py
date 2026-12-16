@@ -433,6 +433,82 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertEqual(reason, "disjoint_acceptance_trust_root_required")
 
+    def test_composed_gate_denies_failed_attestation_and_does_not_consume(self):
+        import time
+        from unittest.mock import patch
+        from authorization_ledger import AuthorizationLedger
+
+        build = self.Ed25519PrivateKey.generate()
+        auditor = self.Ed25519PrivateKey.generate()
+        operator = self.Ed25519PrivateKey.generate()
+        provenance = self.trp.sign_document(
+            self._provenance_body(artifact_sha256={
+                "infraops-ai-2.38.1-remount.docker.tar.gz": "d" * 64
+            }), build, key_source="secret_pem",
+        )
+        acceptance = self.trp.assemble_independent_acceptance(
+            provenance=provenance, private_key=auditor,
+            key_source="secret_pem", verdict="PASS",
+        )
+        now = int(time.time())
+        body = {
+            "kind": "operator_release_approval_v1",
+            "scope": "software_install_only", "target": "nuc",
+            "source_sha": provenance["source_sha"],
+            "git_tree_sha": provenance["git_tree_sha"],
+            "image_id": provenance["image_id"],
+            "provenance_sha256": provenance["content_sha256"],
+            "acceptance_sha256": acceptance["content_sha256"],
+            "nonce": "e" * 64, "issued_at": now - 1, "expires_at": now + 300,
+        }
+        approval = self.trp.sign_document(body, operator, key_source="operator")
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger.db"
+            AuthorizationLedger.initialize(ledger)
+            args = dict(
+                provenance=provenance, acceptance=acceptance,
+                expect_source_sha=provenance["source_sha"],
+                expect_git_tree_sha=provenance["git_tree_sha"],
+                expect_image_id=provenance["image_id"],
+                operator_go=True, allow_production=True,
+                trusted_pubkeys={provenance["public_key_ed25519"]},
+                trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+                trusted_operator_pubkeys={approval["public_key_ed25519"]},
+                operator_approval=approval, target="nuc",
+                archive_path=Path(td) / "release.tar.gz",
+                trusted_workflow_sha="f" * 40,
+                gh_binary=Path(td) / "gh", ledger_path=ledger,
+            )
+            with patch("github_attestation_verifier.verify_archive_attestation",
+                       return_value=(False, "github_attestation_denied")):
+                ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                self.assertFalse(ok)
+                self.assertEqual(reason, "github_attestation_denied")
+                self.assertFalse(evidence["deploy_authorized"])
+            expired = self.trp.sign_document(
+                body | {"issued_at": now - 300, "expires_at": now - 1},
+                operator, key_source="operator",
+            )
+            with patch("github_attestation_verifier.verify_archive_attestation") as verify:
+                ok, reason, _ = self.deploy_authorization.authorize(
+                    **(args | {"operator_approval": expired})
+                )
+                self.assertFalse(ok)
+                self.assertEqual(reason, "operator_approval_denied:approval_expired_or_invalid")
+                verify.assert_not_called()
+            with patch("github_attestation_verifier.verify_archive_attestation",
+                       return_value=(True, "github_attestation_verified")):
+                ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                self.assertFalse(ok)
+                self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
+                self.assertFalse(evidence["production_go"])
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(ledger)) as db:
+                self.assertEqual(db.execute(
+                    "SELECT COUNT(*) FROM authorization_consumption"
+                ).fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
