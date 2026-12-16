@@ -513,10 +513,19 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                 verify.assert_not_called()
             with patch("github_attestation_verifier.verify_archive_attestation",
                        return_value=(True, "github_attestation_verified")):
-                ok, reason, evidence = self.deploy_authorization.authorize(**args)
-                self.assertFalse(ok)
-                self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
-                self.assertFalse(evidence["production_go"])
+                with patch("attested_archive_contract.validate_archive",
+                           return_value=(False, "archive_runtime_command_mismatch")):
+                    ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                    self.assertFalse(ok)
+                    self.assertEqual(reason, "archive_runtime_command_mismatch")
+                    self.assertFalse(evidence["archive_contract_verified"])
+                with patch("attested_archive_contract.validate_archive",
+                           return_value=(True, "archive_contract_verified")):
+                    ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                    self.assertFalse(ok)
+                    self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
+                    self.assertTrue(evidence["archive_contract_verified"])
+                    self.assertFalse(evidence["production_go"])
             import sqlite3
             from contextlib import closing
             with closing(sqlite3.connect(ledger)) as db:
