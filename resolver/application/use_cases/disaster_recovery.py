@@ -1,14 +1,19 @@
 """Phase 7 Disaster Recovery & HA use cases — advisory orchestration.
 
-Preserves EDA event envelopes via ``infrastructure_event`` (no second bus).
+INT-005: DR state mutations and event publication share a transactional outbox
+(no volatile in-memory queues). Events may later drain onto the sole EDA bus.
 Physical failover, production restore, and site-agent writes stay blocked.
 """
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from resolver.application.ports.disaster_recovery import DisasterRecoveryStorePort
@@ -52,22 +57,47 @@ class DisasterRecoverySnapshot:
     authorizes_physical_execution: bool = False
     physical_failover_blocked: bool = True
     schema_version: str = DR_SCHEMA_VERSION
+    transactional_outbox: bool = True
+
+
+@dataclass(frozen=True)
+class IsolatedRehearsalResult:
+    """Outcome of an isolated backup verify + private restore rehearsal."""
+
+    report: RestoreRehearsalReport
+    verified_content_sha256: str
+    staged_bytes: int
+    staging_removed: bool
+    production_paths_touched: bool
+    services_started: bool
+    production_authorized: bool
 
 
 class DisasterRecoveryService:
-    """Application service for Phase 7 READY DR/HA paths."""
+    """Application service for Phase 7 DR/HA with durable transactional outbox."""
 
-    def __init__(self, store: DisasterRecoveryStorePort):
+    def __init__(
+        self,
+        store: DisasterRecoveryStorePort,
+        *,
+        fail_after_state: bool = False,
+    ):
         self._store = store
-        self._pending_events: list[InfrastructureEvent] = []
+        # Test hook: simulate process crash after state SQL, before outbox insert.
+        self._fail_after_state = bool(fail_after_state)
 
     def drain_pending_events(self) -> tuple[InfrastructureEvent, ...]:
-        """Return and clear event envelopes for outbox/UoW publishers."""
-        events = tuple(self._pending_events)
-        self._pending_events.clear()
-        return events
+        """Return durable pending outbox events (survives process restart)."""
+        return tuple(self._store.list_pending_outbox(limit=500))
 
-    def _emit(
+    def outbox_status_counts(self) -> Mapping[str, int]:
+        return self._store.outbox_status_counts()
+
+    def publish_pending_to_bus(self, bus: Any, *, max_batch: int = 100) -> Mapping[str, Any]:
+        """Drain local outbox onto the sole EDA bus — never creates a second bus."""
+        return self._store.publish_pending_to_bus(bus, max_batch=max_batch)
+
+    def _event(
         self,
         *,
         type: str,
@@ -78,7 +108,7 @@ class DisasterRecoveryService:
     ) -> InfrastructureEvent:
         if type not in DR_EVENT_TYPES:
             raise ValueError("dr_event_type_invalid")
-        event = infrastructure_event(
+        return infrastructure_event(
             type=type,
             source="phase7.disaster_recovery",
             subject=subject,
@@ -86,10 +116,12 @@ class DisasterRecoveryService:
             evidence_class=evidence_class,  # type: ignore[arg-type]
             authority="none",
             payload=dict(payload or {}),
-            provenance={"schema": DR_SCHEMA_VERSION, "physical_failover_blocked": True},
+            provenance={
+                "schema": DR_SCHEMA_VERSION,
+                "physical_failover_blocked": True,
+                "transactional_outbox": True,
+            },
         )
-        self._pending_events.append(event)
-        return event
 
     # --- backup integrity (P7-A1) -----------------------------------------
 
@@ -102,6 +134,7 @@ class DisasterRecoveryService:
         manifest: bytes,
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> BackupArtifact:
         artifact = new_backup_artifact(
             artifact_id=artifact_id,
@@ -111,25 +144,29 @@ class DisasterRecoveryService:
             evidence_ids=evidence_ids,
             now=now,
         )
-        stored = self._store.record_backup(artifact)
-        self._emit(
-            type="backup.ledger_recorded",
-            subject=artifact.artifact_id,
-            payload={
-                "content_sha256": artifact.content_sha256,
-                "manifest_sha256": artifact.manifest_sha256,
-                "status": artifact.status,
-                "claims_dr_ready": False,
-            },
-            now=now,
+        events = (
+            self._event(
+                type="backup.ledger_recorded",
+                subject=artifact.artifact_id,
+                payload={
+                    "content_sha256": artifact.content_sha256,
+                    "manifest_sha256": artifact.manifest_sha256,
+                    "status": artifact.status,
+                    "claims_dr_ready": False,
+                },
+                now=now,
+            ),
+            self._event(
+                type="backup.artifact_verified",
+                subject=artifact.artifact_id,
+                payload={"content_sha256": artifact.content_sha256},
+                now=now,
+            ),
         )
-        self._emit(
-            type="backup.artifact_verified",
-            subject=artifact.artifact_id,
-            payload={"content_sha256": artifact.content_sha256},
-            now=now,
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        return self._store.record_backup_with_outbox(
+            artifact, events, _fail_after_state=crash
         )
-        return stored
 
     def verify_backup_integrity(
         self,
@@ -138,6 +175,7 @@ class DisasterRecoveryService:
         content: bytes,
         expected_manifest_sha256: str,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> BackupArtifact:
         existing = self._store.get_backup(artifact_id)
         if existing is None:
@@ -147,25 +185,29 @@ class DisasterRecoveryService:
             content=content,
             expected_manifest_sha256=expected_manifest_sha256,
         )
-        stored = self._store.record_backup(checked)
         event_type = (
             "backup.artifact_tampered"
             if checked.status == "tampered"
             else "backup.artifact_verified"
         )
-        self._emit(
-            type=event_type,
-            subject=artifact_id,
-            payload={
-                "status": checked.status,
-                "content_sha256": checked.content_sha256,
-                "manifest_sha256": checked.manifest_sha256,
-            },
-            now=now,
+        events = (
+            self._event(
+                type=event_type,
+                subject=artifact_id,
+                payload={
+                    "status": checked.status,
+                    "content_sha256": checked.content_sha256,
+                    "manifest_sha256": checked.manifest_sha256,
+                },
+                now=now,
+            ),
         )
-        return stored
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        return self._store.record_backup_with_outbox(
+            checked, events, _fail_after_state=crash
+        )
 
-    # --- restore rehearsal (P7-A2) ----------------------------------------
+    # --- restore rehearsal (P7-A2) + isolated staging ---------------------
 
     def emit_restore_rehearsal_report(
         self,
@@ -175,25 +217,27 @@ class DisasterRecoveryService:
         mode: str = "report_only",
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> RestoreRehearsalReport:
         if mode not in ("report_only", "stage_private"):
             raise ValueError("rehearsal_mode_invalid")
-        # Fail closed if caller tries to smuggle production authorization.
         if report_body.get("production_authorized") is True:
-            self._emit(
+            blocked = self._event(
                 type="restore_rehearsal.prod_restore_blocked",
                 subject=artifact_id,
                 payload={"reason": "production_authorized_flag"},
                 now=now,
             )
+            self._store.enqueue_outbox_only((blocked,))
             raise ValueError("rehearsal_production_authorization_forbidden")
         if report_body.get("services_started") is True:
-            self._emit(
+            blocked = self._event(
                 type="restore_rehearsal.prod_restore_blocked",
                 subject=artifact_id,
                 payload={"reason": "services_started"},
                 now=now,
             )
+            self._store.enqueue_outbox_only((blocked,))
             raise ValueError("rehearsal_must_not_start_services")
         body = dict(report_body)
         body.setdefault("automatic_replay", False)
@@ -212,19 +256,106 @@ class DisasterRecoveryService:
             observed_at=time.time() if now is None else float(now),
             evidence_ids=tuple(evidence_ids or ()),
         )
-        stored = self._store.record_rehearsal(report)
-        self._emit(
-            type="restore_rehearsal.report_emitted",
-            subject=report.rehearsal_id,
-            payload={
+        events = (
+            self._event(
+                type="restore_rehearsal.report_emitted",
+                subject=report.rehearsal_id,
+                payload={
+                    "artifact_id": artifact_id,
+                    "report_sha256": report.report_sha256,
+                    "production_authorized": False,
+                    "services_started": False,
+                },
+                now=now,
+            ),
+        )
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        return self._store.record_rehearsal_with_outbox(
+            report, events, _fail_after_state=crash
+        )
+
+    def run_isolated_restore_rehearsal(
+        self,
+        *,
+        artifact_id: str,
+        content: bytes,
+        expected_content_sha256: str,
+        evidence_ids: Sequence[str] | None = None,
+        now: float | None = None,
+        _fail_after_state: bool | None = None,
+    ) -> IsolatedRehearsalResult:
+        """Verify a backup in a private temp tree, stage a recovery copy, report only.
+
+        Never restores production paths or starts services. Staging artifacts are
+        removed before return; only the durable report + outbox events remain.
+        """
+        if not isinstance(content, (bytes, bytearray)) or not content:
+            raise ValueError("content_required")
+        expected = str(expected_content_sha256 or "").strip().lower()
+        actual = sha256_hex(bytes(content))
+        if actual != expected:
+            # Tamper path: record verified-fail via ledger update if artifact exists.
+            existing = self._store.get_backup(artifact_id)
+            if existing is not None:
+                self.verify_backup_integrity(
+                    artifact_id=artifact_id,
+                    content=bytes(content),
+                    expected_manifest_sha256=existing.manifest_sha256,
+                    now=now,
+                    _fail_after_state=_fail_after_state,
+                )
+            raise ValueError("backup_checksum_mismatch")
+
+        staging_root = Path(
+            tempfile.mkdtemp(prefix="infraops-dr-rehearsal-", dir=None)
+        )
+        try:
+            os.chmod(staging_root, 0o700)
+            backup_path = staging_root / "backup.bin"
+            staged_path = staging_root / "staged-recovery.bin"
+            backup_path.write_bytes(bytes(content))
+            os.chmod(backup_path, 0o600)
+            if sha256_hex(backup_path.read_bytes()) != expected:
+                raise ValueError("backup_checksum_mismatch")
+            # Actual private stage: byte-identical recovery candidate, then delete.
+            shutil.copyfile(backup_path, staged_path)
+            os.chmod(staged_path, 0o600)
+            staged_bytes = staged_path.stat().st_size
+            if sha256_hex(staged_path.read_bytes()) != expected:
+                raise ValueError("staged_recovery_checksum_mismatch")
+            staged_path.unlink()
+            backup_path.unlink()
+            report_body = {
+                "schema": 1,
                 "artifact_id": artifact_id,
-                "report_sha256": report.report_sha256,
+                "verified_content_sha256": expected,
+                "staged_bytes": staged_bytes,
+                "staging_removed": True,
+                "automatic_replay": False,
+                "requires_operator_review": True,
                 "production_authorized": False,
                 "services_started": False,
-            },
-            now=now,
-        )
-        return stored
+                "production_paths_touched": False,
+            }
+            report = self.emit_restore_rehearsal_report(
+                artifact_id=artifact_id,
+                report_body=report_body,
+                mode="stage_private",
+                evidence_ids=evidence_ids,
+                now=now,
+                _fail_after_state=_fail_after_state,
+            )
+            return IsolatedRehearsalResult(
+                report=report,
+                verified_content_sha256=expected,
+                staged_bytes=staged_bytes,
+                staging_removed=True,
+                production_paths_touched=False,
+                services_started=False,
+                production_authorized=False,
+            )
+        finally:
+            shutil.rmtree(staging_root, ignore_errors=True)
 
     # --- failover planner (P7-A3) + physical block -------------------------
 
@@ -241,16 +372,19 @@ class DisasterRecoveryService:
         rto_advisory_seconds: int | None = None,
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> FailoverPlan:
-        # Never invent green DR when remote site is unavailable.
+        events: list[InfrastructureEvent] = []
         if connectivity == "unavailable":
             ready = False
-            self._emit(
-                type="site.connectivity_unavailable",
-                subject=secondary_site,
-                payload={"plan_id": plan_id, "fabricated_dr_green": False},
-                evidence_class="unavailable",
-                now=now,
+            events.append(
+                self._event(
+                    type="site.connectivity_unavailable",
+                    subject=secondary_site,
+                    payload={"plan_id": plan_id, "fabricated_dr_green": False},
+                    evidence_class="unavailable",
+                    now=now,
+                )
             )
         else:
             ready = bool(
@@ -258,11 +392,13 @@ class DisasterRecoveryService:
                 and connectivity in ("available", "degraded")
                 and not missing_capabilities
             )
-            self._emit(
-                type="site.connectivity_observed",
-                subject=secondary_site,
-                payload={"plan_id": plan_id, "connectivity": connectivity},
-                now=now,
+            events.append(
+                self._event(
+                    type="site.connectivity_observed",
+                    subject=secondary_site,
+                    payload={"plan_id": plan_id, "connectivity": connectivity},
+                    now=now,
+                )
             )
 
         plan = FailoverPlan(
@@ -283,34 +419,41 @@ class DisasterRecoveryService:
             evidence_ids=tuple(evidence_ids or ()),
             physical_failover_blocked=True,
         )
-        stored = self._store.record_plan(plan)
-        self._emit(
-            type="failover.plan_emitted",
-            subject=plan_id,
-            payload={
-                "ready_for_failover": plan.ready_for_failover,
-                "failover_enabled": False,
-                "physical_failover_blocked": True,
-                "restoration_planning_only": True,
-            },
-            now=now,
+        events.extend(
+            [
+                self._event(
+                    type="failover.plan_emitted",
+                    subject=plan_id,
+                    payload={
+                        "ready_for_failover": plan.ready_for_failover,
+                        "failover_enabled": False,
+                        "physical_failover_blocked": True,
+                        "restoration_planning_only": True,
+                    },
+                    now=now,
+                ),
+                self._event(
+                    type="failover.physical_blocked",
+                    subject=plan_id,
+                    payload={"reason": "phase7_draft_blocks_physical_failover"},
+                    now=now,
+                ),
+            ]
         )
-        self._emit(
-            type="failover.physical_blocked",
-            subject=plan_id,
-            payload={"reason": "phase7_draft_blocks_physical_failover"},
-            now=now,
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        return self._store.record_plan_with_outbox(
+            plan, events, _fail_after_state=crash
         )
-        return stored
 
     def attempt_physical_failover(self, *, plan_id: str, now: float | None = None) -> None:
         """Hard block — physical failover is never executable from this service."""
-        self._emit(
+        blocked = self._event(
             type="failover.physical_blocked",
             subject=plan_id,
             payload={"reason": "attempt_physical_failover_rejected"},
             now=now,
         )
+        self._store.enqueue_outbox_only((blocked,))
         raise PermissionError("physical_failover_blocked")
 
     # --- HA health projection (P7-A5) -------------------------------------
@@ -324,8 +467,8 @@ class DisasterRecoveryService:
         multi_node_evidence: bool = False,
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> HaHealthProjection:
-        # Honesty: single-node watchdog alone → cluster stays not_configured.
         if multi_node_evidence and node_count_observed >= 2:
             cluster_status = "multi_node_observed"
         else:
@@ -343,19 +486,23 @@ class DisasterRecoveryService:
             observed_at=time.time() if now is None else float(now),
             evidence_ids=tuple(evidence_ids or ()),
         )
-        stored = self._store.record_projection(projection)
-        self._emit(
-            type="ha.cluster_projection",
-            subject=control_plane_id,
-            payload={
-                "cluster_control_plane": projection.cluster_control_plane,
-                "node_count_observed": projection.node_count_observed,
-                "ha_complete": False,
-                "watchdog_alone_insufficient": True,
-            },
-            now=now,
+        events = (
+            self._event(
+                type="ha.cluster_projection",
+                subject=control_plane_id,
+                payload={
+                    "cluster_control_plane": projection.cluster_control_plane,
+                    "node_count_observed": projection.node_count_observed,
+                    "ha_complete": False,
+                    "watchdog_alone_insufficient": True,
+                },
+                now=now,
+            ),
         )
-        return stored
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        return self._store.record_projection_with_outbox(
+            projection, events, _fail_after_state=crash
+        )
 
     # --- site-agent posture (P7-A4) ---------------------------------------
 
@@ -371,6 +518,7 @@ class DisasterRecoveryService:
         write_authority: bool = False,
         command_receiver_enabled: bool = False,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> SiteAgentPosture:
         if write_authority or command_receiver_enabled:
             raise ValueError("site_agent_write_authority_forbidden")
@@ -386,7 +534,10 @@ class DisasterRecoveryService:
             command_receiver_enabled=False,
             observed_at=time.time() if now is None else float(now),
         )
-        return self._store.record_posture(posture)
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        return self._store.record_posture_with_outbox(
+            posture, (), _fail_after_state=crash
+        )
 
     # --- runbook-as-code bind (P7-A7) -------------------------------------
 
@@ -400,6 +551,7 @@ class DisasterRecoveryService:
         expected_artifact_digest: str,
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
+        _fail_after_state: bool | None = None,
     ) -> DrRunbookBinding:
         tip_ok = tip_sha.lower() == expected_tip_sha.lower()
         digest_ok = artifact_digest.lower() == expected_artifact_digest.lower()
@@ -420,17 +572,22 @@ class DisasterRecoveryService:
             observed_at=time.time() if now is None else float(now),
             evidence_ids=tuple(evidence_ids or ()),
         )
-        stored = self._store.record_binding(binding)
-        self._emit(
-            type=event_type,
-            subject=runbook_id,
-            payload={
-                "status": status,
-                "tip_sha": tip_sha.lower(),
-                "artifact_digest": artifact_digest.lower(),
-                "fail_closed": status != "bound",
-            },
-            now=now,
+        events = (
+            self._event(
+                type=event_type,
+                subject=runbook_id,
+                payload={
+                    "status": status,
+                    "tip_sha": tip_sha.lower(),
+                    "artifact_digest": artifact_digest.lower(),
+                    "fail_closed": status != "bound",
+                },
+                now=now,
+            ),
+        )
+        crash = self._fail_after_state if _fail_after_state is None else bool(_fail_after_state)
+        stored = self._store.record_binding_with_outbox(
+            binding, events, _fail_after_state=crash
         )
         if status == "mismatch":
             raise ValueError("runbook_bind_mismatch")
@@ -448,7 +605,6 @@ class DisasterRecoveryService:
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
     ) -> DependencyBlockedContract:
-        """P7-A6 adapter — refuse until Phase 3 twin exit PASS; never invent sims."""
         return dependency_blocked_contract(
             surface="twin_site_loss_sim_library",
             scenario_id=scenario_id,
@@ -463,7 +619,6 @@ class DisasterRecoveryService:
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
     ) -> DependencyBlockedContract:
-        """Rehearsal learning adapter — refuse until Phase 4 memory exit PASS."""
         return dependency_blocked_contract(
             surface="rehearsal_outcome_memory_retrieve",
             scenario_id=scenario_id,
@@ -478,7 +633,6 @@ class DisasterRecoveryService:
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
     ) -> DependencyBlockedContract:
-        """Post-restore heal verify adapter — refuse until Phase 6 exit PASS."""
         return dependency_blocked_contract(
             surface="post_restore_heal_verify_hooks",
             scenario_id=scenario_id,
@@ -489,7 +643,6 @@ class DisasterRecoveryService:
     def snapshot(self, *, now: float | None = None) -> DisasterRecoverySnapshot:
         backups = tuple(self._store.list_backups(limit=50))
         rehearsals = tuple(self._store.list_rehearsals(limit=50))
-        # Collect known plans from backups' related context — expose via ha + empty plans list.
         ha = self._store.latest_projection()
         pending = self.drain_pending_events()
         return DisasterRecoverySnapshot(
@@ -501,14 +654,15 @@ class DisasterRecoveryService:
             site_postures=(),
             blocked_surfaces=self.blocked_surfaces(now=now),
             pending_events=pending,
+            transactional_outbox=True,
         )
 
 
 def disaster_recovery_feature_honesty() -> Mapping[str, str]:
     """Hermetic ACCEPTED vs DEPENDENCY_BLOCKED vs BLOCKED honesty map.
 
-    Phase 2 Final PASS + CI 24/24 on tip ``e54637e`` warrant hermetic slice
-    ACCEPTED. That is **not** live/NUC/production acceptance (still NO-GO).
+    Phase 2 Final PASS + CI warrant hermetic slice ACCEPTED. INT-005 adds
+    durable transactional outbox; production/Exact/physical remain NO-GO.
     """
     return {
         "backup_restore_contracts": "ACCEPTED",
@@ -517,6 +671,8 @@ def disaster_recovery_feature_honesty() -> Mapping[str, str]:
         "runbook_as_code_bind": "ACCEPTED",
         "site_agent_observe_posture": "ACCEPTED",
         "eda_event_envelopes_backup_restore_site": "ACCEPTED",
+        "transactional_dr_outbox": "IMPLEMENTED",
+        "isolated_restore_rehearsal": "IMPLEMENTED",
         "twin_site_loss_sim_library": "DEPENDENCY_BLOCKED",
         "rehearsal_outcome_memory_retrieve": "DEPENDENCY_BLOCKED",
         "post_restore_heal_verify_hooks": "DEPENDENCY_BLOCKED",

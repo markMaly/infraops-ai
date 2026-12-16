@@ -446,6 +446,8 @@ class Phase7DrServiceTests(unittest.TestCase):
         self.assertEqual(honesty["physical_failover_execution"], "BLOCKED")
         self.assertEqual(honesty["phase7_overall"], "PARTIAL")
         self.assertEqual(honesty["production_acceptance"], "NO-GO")
+        self.assertEqual(honesty["transactional_dr_outbox"], "IMPLEMENTED")
+        self.assertEqual(honesty["isolated_restore_rehearsal"], "IMPLEMENTED")
 
     def test_dependency_blocked_adapters_refuse(self):
         twin = self.svc.refuse_twin_site_loss_sim(
@@ -500,6 +502,136 @@ class Phase7DrServiceTests(unittest.TestCase):
             )
             db.commit()
         self.assertIsNone(self.store.get_backup("art_corrupt"))
+
+
+class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
+    """INT-005: durable outbox, crash between mutation and publish, isolated rehearsal."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p7-int005-")
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "dr.sqlite"
+        self.db.touch()
+        os.chmod(self.db, 0o600)
+        self.store = SqliteDisasterRecoveryStore(self.db)
+        self.store.ensure_schema()
+        self.svc = DisasterRecoveryService(self.store)
+
+    def test_crash_after_state_rolls_back_state_and_outbox(self):
+        content = b"crash-backup"
+        manifest = b'{"m":1}'
+        with self.assertRaisesRegex(RuntimeError, "injected_crash_after_state_before_outbox"):
+            self.svc.record_hashed_backup(
+                artifact_id="art_crash",
+                source_label="agent.sqlite",
+                content=content,
+                manifest=manifest,
+                now=1_700_001_000.0,
+                _fail_after_state=True,
+            )
+        self.assertIsNone(self.store.get_backup("art_crash"))
+        self.assertEqual(self.store.outbox_status_counts(), {})
+        self.assertEqual(self.svc.drain_pending_events(), ())
+
+    def test_outbox_survives_process_restart(self):
+        content = b"durable-backup"
+        manifest = b'{"m":2}'
+        artifact = self.svc.record_hashed_backup(
+            artifact_id="art_restart",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=manifest,
+            now=1_700_001_100.0,
+        )
+        self.assertEqual(artifact.status, "verified")
+        # Simulate process crash/restart: new service instance, same durable DB.
+        restarted = DisasterRecoveryService(SqliteDisasterRecoveryStore(self.db))
+        pending = restarted.drain_pending_events()
+        types = [e["type"] for e in pending]
+        self.assertIn("backup.ledger_recorded", types)
+        self.assertIn("backup.artifact_verified", types)
+        self.assertEqual(restarted.outbox_status_counts().get("pending"), 2)
+        loaded = restarted._store.get_backup("art_restart")
+        self.assertIsNotNone(loaded)
+
+    def test_publish_pending_to_bus_marks_published(self):
+        class _FakeBus:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event)
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_bus",
+            source_label="agent.sqlite",
+            content=b"bus-backup",
+            manifest=b"{}",
+            now=1_700_001_200.0,
+        )
+        bus = _FakeBus()
+        result = self.svc.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["published"], 2)
+        self.assertFalse(result["second_bus"])
+        self.assertEqual(len(bus.published), 2)
+        self.assertEqual(self.store.outbox_status_counts().get("published"), 2)
+        self.assertNotIn("pending", self.store.outbox_status_counts())
+
+    def test_isolated_restore_rehearsal_stages_and_removes(self):
+        content = b"sqlite-fixture-bytes"
+        digest = sha256_hex(content)
+        self.svc.record_hashed_backup(
+            artifact_id="art_reh_iso",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=b'{"schema":1}',
+            now=1_700_001_300.0,
+        )
+        result = self.svc.run_isolated_restore_rehearsal(
+            artifact_id="art_reh_iso",
+            content=content,
+            expected_content_sha256=digest,
+            evidence_ids=("ev_iso_1",),
+            now=1_700_001_310.0,
+        )
+        self.assertEqual(result.verified_content_sha256, digest)
+        self.assertEqual(result.staged_bytes, len(content))
+        self.assertTrue(result.staging_removed)
+        self.assertFalse(result.production_paths_touched)
+        self.assertFalse(result.services_started)
+        self.assertFalse(result.production_authorized)
+        self.assertEqual(result.report.mode, "stage_private")
+        self.assertTrue(result.report.staged_privately)
+        events = self.svc.drain_pending_events()
+        self.assertTrue(
+            any(e["type"] == "restore_rehearsal.report_emitted" for e in events)
+        )
+
+    def test_isolated_rehearsal_rejects_tampered_content(self):
+        content = b"good"
+        digest = sha256_hex(content)
+        self.svc.record_hashed_backup(
+            artifact_id="art_reh_bad",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=b"{}",
+            now=1_700_001_400.0,
+        )
+        with self.assertRaisesRegex(ValueError, "backup_checksum_mismatch"):
+            self.svc.run_isolated_restore_rehearsal(
+                artifact_id="art_reh_bad",
+                content=b"tampered",
+                expected_content_sha256=digest,
+                now=1_700_001_410.0,
+            )
+
+    def test_physical_failover_still_blocked_with_durable_event(self):
+        with self.assertRaises(PermissionError):
+            self.svc.attempt_physical_failover(plan_id="plan_blocked", now=1_700_001_500.0)
+        events = self.svc.drain_pending_events()
+        self.assertTrue(any(e["type"] == "failover.physical_blocked" for e in events))
 
 
 if __name__ == "__main__":
