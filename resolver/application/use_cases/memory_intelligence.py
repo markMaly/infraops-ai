@@ -610,30 +610,43 @@ class MemoryIntelligenceService:
         )
 
 
+# Hermetic CI green on tip + unittest coverage → draft ACCEPTED. Live/NUC still NO-GO.
+_HERMETIC_ACCEPTED = (
+    "IMPLEMENTED AND VERIFIED (hermetic); ACCEPTED (draft); live NO-GO"
+)
+
+
 def memory_feature_honesty() -> Mapping[str, str]:
     """Phase 4 honesty matrix fragment for docs/audits."""
     return {
-        "persistent_incident_memory": "IMPLEMENTED BUT NOT VERIFIED",
-        "historical_correlation_store": "IMPLEMENTED BUT NOT VERIFIED",
-        "rca_knowledge_base": "IMPLEMENTED BUT NOT VERIFIED",
-        "remediation_outcome_memory": "IMPLEMENTED BUT NOT VERIFIED",
-        "behavior_baselines_capture": "IMPLEMENTED BUT NOT VERIFIED",
-        "baseline_anomaly_observation": "IMPLEMENTED BUT NOT VERIFIED",
-        "fingerprint_recurrence_observation": "IMPLEMENTED BUT NOT VERIFIED",
-        "ai_confidence_uncertainty": "IMPLEMENTED BUT NOT VERIFIED",
-        "capacity_forecast_from_samples": "IMPLEMENTED BUT NOT VERIFIED",
-        "remediation_history_recommendations": "IMPLEMENTED BUT NOT VERIFIED",
-        "evidence_based_recommendations": "IMPLEMENTED BUT NOT VERIFIED",
-        "feedback_learning_hooks": "IMPLEMENTED BUT NOT VERIFIED",
-        "knowledge_retrieval": "IMPLEMENTED BUT NOT VERIFIED",
-        "phase2_catalog_bridge": "IMPLEMENTED BUT NOT VERIFIED",
-        "eda_memory_dual_write": "IMPLEMENTED BUT NOT VERIFIED",
+        "persistent_incident_memory": _HERMETIC_ACCEPTED,
+        "historical_correlation_store": _HERMETIC_ACCEPTED,
+        "rca_knowledge_base": _HERMETIC_ACCEPTED,
+        "remediation_outcome_memory": _HERMETIC_ACCEPTED,
+        "behavior_baselines_capture": _HERMETIC_ACCEPTED,
+        "baseline_anomaly_observation": _HERMETIC_ACCEPTED,
+        "fingerprint_recurrence_observation": _HERMETIC_ACCEPTED,
+        "ai_confidence_uncertainty": _HERMETIC_ACCEPTED,
+        "capacity_forecast_from_samples": _HERMETIC_ACCEPTED,
+        "remediation_history_recommendations": _HERMETIC_ACCEPTED,
+        "evidence_based_recommendations": _HERMETIC_ACCEPTED,
+        "feedback_learning_hooks": _HERMETIC_ACCEPTED,
+        "knowledge_retrieval": _HERMETIC_ACCEPTED,
+        "phase2_catalog_bridge": _HERMETIC_ACCEPTED,
+        "eda_memory_dual_write": _HERMETIC_ACCEPTED,
+        "twin_predictive_adapters": "DEPENDENCY_BLOCKED (fail-closed refusals only)",
         "topology_cascade_forecast": "DEPENDENCY_BLOCKED",
         "live_twin_recurrence_prediction": "DEPENDENCY_BLOCKED",
         "capacity_impact_via_twin_graph": "DEPENDENCY_BLOCKED",
         "cross_site_blast_radius_forecast": "DEPENDENCY_BLOCKED",
         "phase4_overall": "PARTIAL",
+        "phase4_hermetic_ci_tip": (
+            "READY ACCEPTED on 7386bb9e5b578d4c07eb287dacd9fe0f650f99d4 SUCCESS (24/24); "
+            "adapter follow-up tip pending CI"
+        ),
+        "phase2_final_pass": "GRANTED",
         "physical_execution": "DISABLED",
+        "draft_pr": "KEEP DRAFT — no merge/deploy",
         "depends_on_phase2_pr28": "SATISFIED (merged main b7e39a5 / tip 0e224e19)",
         "depends_on_phase3_twin_pr31": "DEPENDENCY_BLOCKED (draft #31 not on main)",
     }
