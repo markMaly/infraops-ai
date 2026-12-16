@@ -10,6 +10,8 @@ Inputs:
   - independent_acceptance_evidence_v1 (Ed25519, separate key)
   - optional operator GO token (env INFRAOPS_OPERATOR_PRODUCTION_GO=1 alone is
     insufficient without matching signed provenance + acceptance PASS)
+  - optional INFRAOPS_PROVENANCE_TRUSTED_PUBKEYS (comma/newline base64 raw
+    Ed25519 pubs) — required for allow_production path
 
 Exit codes:
   0 = authorized (software gate only; still no auto-deploy)
@@ -28,8 +30,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from trusted_release_provenance import (  # type: ignore  # noqa: E402
+    trusted_pubkey_allowlist,
     verify_acceptance_document,
     verify_document,
+    verify_signer_trust_root,
 )
 
 
@@ -39,8 +43,11 @@ def authorize(
     acceptance: dict[str, Any],
     expect_source_sha: str | None = None,
     expect_git_tree_sha: str | None = None,
+    expect_image_id: str | None = None,
     operator_go: bool = False,
     allow_production: bool = False,
+    trusted_pubkeys: set[str] | None = None,
+    prior_authorization: dict[str, Any] | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Return (authorized, reason, evidence). Fail closed on any doubt."""
     evidence: dict[str, Any] = {
@@ -51,10 +58,19 @@ def authorize(
         "reason": None,
     }
 
+    # Replay of a previous authorization artifact is never accepted as GO.
+    if isinstance(prior_authorization, dict) and (
+        prior_authorization.get("authorized") is True
+        or (prior_authorization.get("evidence") or {}).get("deploy_authorized") is True
+    ):
+        evidence["reason"] = "replayed_authorization_rejected"
+        return False, evidence["reason"], evidence
+
     ok_p, reason_p = verify_document(
         provenance,
         expect_source_sha=expect_source_sha,
         expect_git_tree_sha=expect_git_tree_sha,
+        expect_image_id=expect_image_id,
         require_ci_identity=True,
         require_complete_gates=True,
     )
@@ -64,15 +80,54 @@ def authorize(
         evidence["reason"] = f"provenance_denied:{reason_p}"
         return False, evidence["reason"], evidence
 
+    allowlist = trusted_pubkeys if trusted_pubkeys is not None else trusted_pubkey_allowlist()
+    # Production path: ephemeral keys are never a trust root; allowlist required.
+    ok_s, reason_s = verify_signer_trust_root(
+        provenance,
+        trusted_pubkeys=allowlist if allow_production else (allowlist or None),
+        allow_ephemeral=not allow_production,
+    )
+    evidence["provenance_signer_ok"] = ok_s
+    evidence["provenance_signer_reason"] = reason_s
+    if not ok_s:
+        evidence["reason"] = f"signer_denied:{reason_s}"
+        return False, evidence["reason"], evidence
+    if allow_production and not allowlist:
+        evidence["reason"] = "trusted_pubkey_allowlist_required"
+        return False, evidence["reason"], evidence
+
     ok_a, reason_a = verify_acceptance_document(
         acceptance,
         expect_source_sha=expect_source_sha or provenance.get("source_sha"),
         expect_provenance_content_sha256=provenance.get("content_sha256"),
+        expect_provenance_public_key=provenance.get("public_key_ed25519"),
     )
     evidence["acceptance_ok"] = ok_a
     evidence["acceptance_reason"] = reason_a
     if not ok_a:
         evidence["reason"] = f"acceptance_denied:{reason_a}"
+        return False, evidence["reason"], evidence
+
+    ok_as, reason_as = verify_signer_trust_root(
+        acceptance,
+        trusted_pubkeys=allowlist if allow_production else (allowlist or None),
+        allow_ephemeral=not allow_production,
+    )
+    evidence["acceptance_signer_ok"] = ok_as
+    evidence["acceptance_signer_reason"] = reason_as
+    if not ok_as:
+        evidence["reason"] = f"acceptance_signer_denied:{reason_as}"
+        return False, evidence["reason"], evidence
+
+    # Independent keys required (defense in depth beyond acceptance verifier).
+    if acceptance.get("public_key_ed25519") == provenance.get("public_key_ed25519"):
+        evidence["reason"] = "acceptance_key_equals_provenance_key"
+        return False, evidence["reason"], evidence
+
+    # Workflow identity must remain bound for deploy.
+    identity = provenance.get("workflow_identity") or {}
+    if not identity.get("run_id"):
+        evidence["reason"] = "workflow_run_id_missing_for_deploy"
         return False, evidence["reason"], evidence
 
     if acceptance.get("verdict") != "PASS":
@@ -83,8 +138,8 @@ def authorize(
         evidence["reason"] = "embedded_production_go_forbidden"
         return False, evidence["reason"], evidence
 
-    if acceptance.get("deploy_authorized") is True and not operator_go:
-        # Documents must not self-authorize deploy.
+    if acceptance.get("deploy_authorized") is True:
+        # Documents must not self-authorize deploy — even with operator_go.
         evidence["reason"] = "self_authorized_deploy_forbidden"
         return False, evidence["reason"], evidence
 
@@ -93,9 +148,6 @@ def authorize(
         return False, evidence["reason"], evidence
 
     if not allow_production:
-        # Even with operator GO, this gate stays software-only unless an
-        # additional explicit allow_production flag is passed by a human-run
-        # tool invocation — never by CI defaults.
         evidence["reason"] = "production_not_allowed_by_policy"
         evidence["note"] = (
             "Operator GO seen, but allow_production=false (default). "
@@ -103,7 +155,7 @@ def authorize(
         )
         return False, evidence["reason"], evidence
 
-    # Reachable only with explicit dual GO — still does not execute deploy.
+    # Reachable only with explicit dual GO + trusted keys — still no auto-deploy.
     evidence["deploy_authorized"] = True
     evidence["production_go"] = True
     evidence["reason"] = "authorized_software_gate_only_no_auto_deploy"
@@ -111,16 +163,22 @@ def authorize(
         "Software authorization PASS. This script does not merge, deploy, "
         "overwrite Exact, or perform physical writes."
     )
+    evidence["signer_public_key_ed25519"] = provenance.get("public_key_ed25519")
+    evidence["acceptance_public_key_ed25519"] = acceptance.get("public_key_ed25519")
+    evidence["workflow_run_id"] = identity.get("run_id")
     return True, evidence["reason"], evidence
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     provenance = json.loads(Path(args.provenance).read_text(encoding="utf-8"))
     acceptance = json.loads(Path(args.acceptance).read_text(encoding="utf-8"))
+    prior = None
+    if args.prior_authorization:
+        prior = json.loads(Path(args.prior_authorization).read_text(encoding="utf-8"))
     operator_go = bool(args.operator_go) or os.environ.get("INFRAOPS_OPERATOR_PRODUCTION_GO") == "1"
     allow_production = bool(args.allow_production)
     # CI must never flip allow_production via ambient env alone.
-    if os.environ.get("GITHUB_ACTIONS") == "true" and allow_production and not args.allow_production:
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not args.allow_production:
         allow_production = False
 
     authorized, reason, evidence = authorize(
@@ -128,8 +186,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         acceptance=acceptance,
         expect_source_sha=args.expect_source_sha,
         expect_git_tree_sha=args.expect_git_tree_sha,
+        expect_image_id=args.expect_image_id,
         operator_go=operator_go,
         allow_production=allow_production,
+        prior_authorization=prior,
     )
     out = {
         "authorized": authorized,
@@ -153,6 +213,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--acceptance", required=True)
     p.add_argument("--expect-source-sha")
     p.add_argument("--expect-git-tree-sha")
+    p.add_argument("--expect-image-id")
+    p.add_argument(
+        "--prior-authorization",
+        help="Previous deploy-authorization.json — replays are rejected",
+    )
     p.add_argument(
         "--operator-go",
         action="store_true",
@@ -161,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--allow-production",
         action="store_true",
-        help="Second explicit flag; never set by CI defaults",
+        help="Second explicit flag; never set by CI defaults; requires trusted pubkeys",
     )
     p.add_argument("--out", help="Write JSON evidence path")
     p.set_defaults(func=cmd_check)

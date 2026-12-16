@@ -13,6 +13,8 @@ BUILD-003 v1 (`build003_release_evidence_v1`) uses `sha256-content-addressed` â€
 | Capability | Implementation |
 |------------|----------------|
 | Trusted artifact signing | `scripts/trusted_release_provenance.py` Ed25519 |
+| Cryptographic trust roots | Ed25519 only; unkeyed SHA-256 rejected; deploy requires `INFRAOPS_PROVENANCE_TRUSTED_PUBKEYS` |
+| Signer identity | `public_key_ed25519` + `key_source`; ephemeral blocked for production deploy |
 | Provenance verification | `verify` subcommand; rejects unkeyed algorithm |
 | GitHub workflow identity | repository allowlist + workflow name + run_id (+ workflow_sha) |
 | Exact source SHA + git tree | `source_sha` + `git_tree_sha` (`git rev-parse HEAD^{tree}`) |
@@ -21,8 +23,13 @@ BUILD-003 v1 (`build003_release_evidence_v1`) uses `sha256-content-addressed` â€
 | Real SBOM validation | CycloneDX structure; Trivy vuln JSON â‰  SBOM |
 | Cross-artifact digest consistency | remount / tested / E2E / archive agreement |
 | Independent acceptance evidence | separate Ed25519 key + `independent_acceptance_evidence_v1` |
-| Fail-closed deploy authorization | `scripts/deploy_authorization.py` default DENY |
+| Fail-closed deploy authorization | `scripts/deploy_authorization.py` default DENY; replay rejected |
+| Adversarial coverage (AUD-FR-003) | `tests/test_aud_fr_003_adversarial_provenance.py` |
 | Safe branch-scoped CI concurrency | `concurrency:` on Resolver / Staging / M6.9 / Release security |
+
+### Adversarial tests (must fail closed)
+
+Forged evidence (unkeyed rehash / tamper / swapped sig), substituted digests, incorrect workflow identity, unauthorized / ephemeral keys, replayed authorization artifacts, self-authorized acceptance flags.
 
 ## Branch protection honesty
 

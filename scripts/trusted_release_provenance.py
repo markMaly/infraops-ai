@@ -566,6 +566,7 @@ def verify_acceptance_document(
     *,
     expect_source_sha: str | None = None,
     expect_provenance_content_sha256: str | None = None,
+    expect_provenance_public_key: str | None = None,
 ) -> tuple[bool, str]:
     if doc.get("kind") != ACCEPT_KIND:
         return False, "acceptance_kind_mismatch"
@@ -585,10 +586,61 @@ def verify_acceptance_document(
         return False, "acceptance_provenance_ref_invalid"
     if expect_provenance_content_sha256 and ref != expect_provenance_content_sha256:
         return False, "acceptance_provenance_ref_mismatch"
+    # Signer independence: acceptance key must not equal provenance key.
+    accept_pub = str(doc.get("public_key_ed25519") or "")
+    prov_pub = str(doc.get("provenance_public_key_ed25519") or "")
+    if not accept_pub or not prov_pub:
+        return False, "acceptance_signer_identity_missing"
+    if accept_pub == prov_pub:
+        return False, "acceptance_signer_not_independent"
+    if expect_provenance_public_key and prov_pub != expect_provenance_public_key:
+        return False, "acceptance_provenance_pubkey_mismatch"
     if doc.get("verdict") not in ("PASS", "FAIL", "HOLD"):
         return False, "acceptance_verdict_invalid"
     if doc.get("production_go") is True:
         return False, "acceptance_production_go_forbidden"
+    return True, "ok"
+
+
+def trusted_pubkey_allowlist(
+    *,
+    env_var: str = "INFRAOPS_PROVENANCE_TRUSTED_PUBKEYS",
+    explicit: list[str] | None = None,
+) -> set[str]:
+    """Return allowlisted Ed25519 public keys (raw base64). Empty = unset."""
+    keys: set[str] = set()
+    if explicit:
+        keys.update(k.strip() for k in explicit if k and k.strip())
+    raw = (os.environ.get(env_var) or "").strip()
+    if raw:
+        for part in raw.replace("\n", ",").split(","):
+            part = part.strip()
+            if part:
+                keys.add(part)
+    return keys
+
+
+def verify_signer_trust_root(
+    doc: dict[str, Any],
+    *,
+    trusted_pubkeys: set[str] | None = None,
+    allow_ephemeral: bool = True,
+) -> tuple[bool, str]:
+    """Cryptographic trust-root / signer-identity gate.
+
+    Ephemeral CI keys are honest for assemble/verify of CI artifacts, but must
+    not authorize production deploy. When ``trusted_pubkeys`` is non-empty, the
+    document public key must be a member — unauthorized keys fail closed.
+    """
+    pub = str(doc.get("public_key_ed25519") or "")
+    if not pub:
+        return False, "signer_public_key_missing"
+    key_source = str(doc.get("key_source") or "")
+    if not allow_ephemeral and key_source.startswith("ephemeral"):
+        return False, "ephemeral_signer_untrusted_for_deploy"
+    if trusted_pubkeys:
+        if pub not in trusted_pubkeys:
+            return False, "unauthorized_signing_key"
     return True, "ok"
 
 

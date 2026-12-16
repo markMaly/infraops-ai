@@ -1,0 +1,415 @@
+"""AUD-FR-003 — adversarial provenance / deploy-authorization tests.
+
+Covers forged evidence, substituted artifacts, incorrect workflow identity,
+unauthorized keys, and replayed authorization. No temporary trust bypasses.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class AudFr003AdversarialProvenanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        import deploy_authorization as deploy_authorization  # type: ignore
+        import trusted_release_provenance as trp  # type: ignore
+
+        cls.trp = trp
+        cls.deploy_authorization = deploy_authorization
+        cls.Ed25519PrivateKey = Ed25519PrivateKey
+
+    def _provenance_body(self, **overrides):
+        doc = {
+            "kind": self.trp.KIND,
+            "build_003_trust": "CRYPTOGRAPHIC_ED25519",
+            "unkeyed_sha256_insufficient": True,
+            "forbid_tip_sha_chore_commits": True,
+            "source_sha": "a" * 40,
+            "git_tree_sha": "b" * 40,
+            "image_id": "sha256:" + ("11" * 32),
+            "exact_image_frozen": self.trp.EXACT_FROZEN,
+            "overwrites_f98a2ed9": False,
+            "production_go": False,
+            "workflow_identity": {
+                "repository": "markMaly/infraops-ai",
+                "workflow": "Resolver tests",
+                "run_id": "42",
+                "workflow_sha": "c" * 40,
+            },
+            "sbom": {"validated": True, "sha256": "d" * 64},
+            "cross_artifact": {"consistent": True, "image_id": "sha256:" + ("11" * 32)},
+            "gates": {
+                "remount_image": "PASS",
+                "container_digest": "PASS",
+                "sbom_cyclonedx": "PASS",
+                "cross_artifact": "PASS",
+                "workflow_identity": "PASS",
+                "independent_acceptance": "PASS",
+                "trusted_ci_security": "PASS",
+            },
+        }
+        doc.update(overrides)
+        return doc
+
+    def _sign_pair(self, *, key_source: str = "secret_pem", verdict: str = "PASS"):
+        key = self.Ed25519PrivateKey.generate()
+        accept_key = self.Ed25519PrivateKey.generate()
+        provenance = self.trp.sign_document(
+            self._provenance_body(), key, key_source=key_source
+        )
+        acceptance = self.trp.assemble_independent_acceptance(
+            provenance=provenance,
+            private_key=accept_key,
+            key_source=key_source if key_source != "ephemeral_ci" else "ephemeral_ci_independent",
+            verdict=verdict,
+        )
+        return provenance, acceptance, key, accept_key
+
+    # --- forged evidence ---
+
+    def test_forged_unkeyed_sha256_rehash_rejected(self):
+        """Attacker rewrites payload and recomputes content-addressed hash — not Ed25519."""
+        doc = self._provenance_body()
+        doc["algorithm"] = "sha256-content-addressed"
+        body = {k: v for k, v in doc.items() if k not in self.trp._SIG_DROP}
+        payload = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        doc["signature_sha256"] = hashlib.sha256(payload).hexdigest()
+        doc["content_sha256"] = doc["signature_sha256"]
+        ok, reason = self.trp.verify_document(doc)
+        self.assertFalse(ok)
+        self.assertIn(reason, {"algorithm_not_ed25519", "missing_ed25519_material"})
+
+    def test_forged_evidence_tamper_after_sign_rejected(self):
+        key = self.Ed25519PrivateKey.generate()
+        doc = self.trp.sign_document(self._provenance_body(), key, key_source="attacker")
+        ok, _ = self.trp.verify_document(doc)
+        self.assertTrue(ok)
+        forged = copy.deepcopy(doc)
+        forged["source_sha"] = "f" * 40
+        ok, reason = self.trp.verify_document(forged)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "ed25519_signature_invalid")
+
+    def test_forged_signature_bytes_rejected(self):
+        key = self.Ed25519PrivateKey.generate()
+        other = self.Ed25519PrivateKey.generate()
+        doc = self.trp.sign_document(self._provenance_body(), key, key_source="test")
+        # Swap signature from a different document / key.
+        other_doc = self.trp.sign_document(
+            self._provenance_body(image_id="sha256:" + ("22" * 32)),
+            other,
+            key_source="other",
+        )
+        doc["signature_ed25519"] = other_doc["signature_ed25519"]
+        ok, reason = self.trp.verify_document(doc)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "ed25519_signature_invalid")
+
+    # --- substituted artifacts ---
+
+    def test_substituted_image_digest_breaks_signature(self):
+        key = self.Ed25519PrivateKey.generate()
+        doc = self.trp.sign_document(self._provenance_body(), key, key_source="test")
+        doc["image_id"] = "sha256:" + ("99" * 32)
+        ok, reason = self.trp.verify_document(doc)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "ed25519_signature_invalid")
+
+    def test_substituted_artifacts_cross_digest_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            evidence = Path(td)
+            image = "sha256:" + ("11" * 32)
+            (evidence / "v2381-tested-image-bind.json").write_text(
+                json.dumps(
+                    {
+                        "image_id": image,
+                        "agent_sha256": "aa" * 32,
+                        "executor_sha256": "bb" * 32,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (evidence / "v2381-remount-image-evidence.json").write_text(
+                json.dumps({"docker": {"built": True, "image_id": image}}),
+                encoding="utf-8",
+            )
+            # Substituted E2E artifact points at a different digest.
+            (evidence / "v2381-prod-container-e2e-evidence.json").write_text(
+                json.dumps({"image_id": "sha256:" + ("ee" * 32)}),
+                encoding="utf-8",
+            )
+            ok, reason, _ = self.trp.cross_artifact_digest_consistency(
+                evidence,
+                image_id=image,
+                agent_sha256="aa" * 32,
+                executor_sha256="bb" * 32,
+            )
+            self.assertFalse(ok)
+            self.assertTrue(reason.startswith("image_id_inconsistent"), reason)
+
+    def test_substituted_expect_image_id_rejected_by_deploy(self):
+        provenance, acceptance, key, _ = self._sign_pair(key_source="secret_pem")
+        allow = {provenance["public_key_ed25519"], acceptance["public_key_ed25519"]}
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            expect_image_id="sha256:" + ("99" * 32),
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys=allow,
+        )
+        self.assertFalse(authorized)
+        self.assertIn("image_id_mismatch", reason)
+
+    # --- incorrect workflow identity ---
+
+    def test_incorrect_workflow_repository_rejected(self):
+        key = self.Ed25519PrivateKey.generate()
+        doc = self.trp.sign_document(
+            self._provenance_body(
+                workflow_identity={
+                    "repository": "evil/forge",
+                    "workflow": "Resolver tests",
+                    "run_id": "42",
+                    "workflow_sha": "c" * 40,
+                }
+            ),
+            key,
+            key_source="attacker",
+        )
+        ok, reason = self.trp.verify_document(doc, require_ci_identity=True)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "workflow_repository_untrusted")
+
+    def test_incorrect_workflow_name_rejected(self):
+        key = self.Ed25519PrivateKey.generate()
+        doc = self.trp.sign_document(
+            self._provenance_body(
+                workflow_identity={
+                    "repository": "markMaly/infraops-ai",
+                    "workflow": "Totally Legit Release",
+                    "run_id": "42",
+                    "workflow_sha": "c" * 40,
+                }
+            ),
+            key,
+            key_source="attacker",
+        )
+        ok, reason = self.trp.verify_document(doc, require_ci_identity=True)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "workflow_name_untrusted")
+
+    def test_missing_workflow_run_id_blocks_deploy(self):
+        key = self.Ed25519PrivateKey.generate()
+        accept_key = self.Ed25519PrivateKey.generate()
+        body = self._provenance_body(
+            workflow_identity={
+                "repository": "markMaly/infraops-ai",
+                "workflow": "Resolver tests",
+                # run_id intentionally omitted for require_ci path after re-sign
+            }
+        )
+        # Strip run_id but keep gates complete so we hit deploy-specific check.
+        provenance = self.trp.sign_document(body, key, key_source="secret_pem")
+        # Force identity without run_id while keeping a valid signature.
+        body2 = {k: v for k, v in provenance.items() if k not in self.trp._SIG_DROP}
+        body2["workflow_identity"] = {
+            "repository": "markMaly/infraops-ai",
+            "workflow": "Resolver tests",
+            "workflow_sha": "c" * 40,
+        }
+        provenance = self.trp.sign_document(body2, key, key_source="secret_pem")
+        acceptance = self.trp.assemble_independent_acceptance(
+            provenance=provenance,
+            private_key=accept_key,
+            key_source="secret_pem",
+            verdict="PASS",
+        )
+        # require_ci_identity=True fails first on missing run_id.
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            operator_go=True,
+            allow_production=False,
+        )
+        self.assertFalse(authorized)
+        self.assertTrue(
+            "workflow_run_id_missing" in reason or "provenance_denied" in reason,
+            reason,
+        )
+
+    # --- unauthorized keys ---
+
+    def test_unauthorized_ephemeral_key_blocked_for_production(self):
+        provenance, acceptance, _, _ = self._sign_pair(key_source="ephemeral_ci")
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys={provenance["public_key_ed25519"], acceptance["public_key_ed25519"]},
+        )
+        # Ephemeral still denied even if somehow listed — allow_ephemeral=False.
+        self.assertFalse(authorized)
+        self.assertIn("ephemeral_signer_untrusted_for_deploy", reason)
+
+    def test_unauthorized_key_not_on_allowlist_rejected(self):
+        provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
+        attacker_pub = self.trp.public_key_raw_b64(self.Ed25519PrivateKey.generate())
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys={attacker_pub},  # wrong allowlist
+        )
+        self.assertFalse(authorized)
+        self.assertIn("unauthorized_signing_key", reason)
+
+    def test_production_requires_trusted_pubkey_allowlist(self):
+        provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys=set(),  # empty allowlist
+        )
+        self.assertFalse(authorized)
+        self.assertEqual(reason, "trusted_pubkey_allowlist_required")
+
+    def test_acceptance_signed_by_same_key_as_provenance_rejected(self):
+        key = self.Ed25519PrivateKey.generate()
+        provenance = self.trp.sign_document(
+            self._provenance_body(), key, key_source="secret_pem"
+        )
+        # Same key signs "independent" acceptance — must fail.
+        acceptance = self.trp.assemble_independent_acceptance(
+            provenance=provenance,
+            private_key=key,
+            key_source="secret_pem",
+            verdict="PASS",
+        )
+        ok, reason = self.trp.verify_acceptance_document(
+            acceptance,
+            expect_source_sha="a" * 40,
+            expect_provenance_content_sha256=provenance["content_sha256"],
+            expect_provenance_public_key=provenance["public_key_ed25519"],
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "acceptance_signer_not_independent")
+
+    # --- replayed authorization ---
+
+    def test_replayed_prior_authorization_artifact_rejected(self):
+        provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
+        allow = {provenance["public_key_ed25519"], acceptance["public_key_ed25519"]}
+        prior = {
+            "authorized": True,
+            "reason": "authorized_software_gate_only_no_auto_deploy",
+            "evidence": {"deploy_authorized": True, "production_go": True},
+        }
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys=allow,
+            prior_authorization=prior,
+        )
+        self.assertFalse(authorized)
+        self.assertEqual(reason, "replayed_authorization_rejected")
+
+    def test_replay_acceptance_against_different_source_sha_rejected(self):
+        provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="e" * 40,  # different freeze tip
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=False,
+        )
+        self.assertFalse(authorized)
+        self.assertIn("source_sha_mismatch", reason)
+
+    def test_replay_acceptance_bound_to_old_provenance_content_rejected(self):
+        provenance, acceptance, key, accept_key = self._sign_pair(key_source="secret_pem")
+        # New provenance (different content hash) with old acceptance.
+        body = {k: v for k, v in provenance.items() if k not in self.trp._SIG_DROP}
+        body["image_tag"] = "infraops-ai:2.38.1-remount-replay"
+        new_prov = self.trp.sign_document(body, key, key_source="secret_pem")
+        self.assertNotEqual(new_prov["content_sha256"], provenance["content_sha256"])
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=new_prov,
+            acceptance=acceptance,  # still points at old content hash
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=False,
+        )
+        self.assertFalse(authorized)
+        self.assertIn("acceptance_provenance_ref_mismatch", reason)
+
+    def test_self_authorized_acceptance_flag_rejected(self):
+        provenance, acceptance, key, accept_key = self._sign_pair(key_source="secret_pem")
+        body = {k: v for k, v in acceptance.items() if k not in self.trp._SIG_DROP}
+        body["deploy_authorized"] = True
+        forged = self.trp.sign_document(body, accept_key, key_source="secret_pem")
+        allow = {provenance["public_key_ed25519"], forged["public_key_ed25519"]}
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=forged,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys=allow,
+        )
+        self.assertFalse(authorized)
+        self.assertEqual(reason, "self_authorized_deploy_forbidden")
+
+    def test_happy_path_software_auth_with_trusted_keys(self):
+        """Dual GO + allowlist can authorize software gate only — still no deploy action."""
+        provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
+        allow = {provenance["public_key_ed25519"], acceptance["public_key_ed25519"]}
+        authorized, reason, evidence = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys=allow,
+        )
+        self.assertTrue(authorized, reason)
+        self.assertEqual(reason, "authorized_software_gate_only_no_auto_deploy")
+        self.assertTrue(evidence["deploy_authorized"])
+        self.assertFalse(evidence["physical_writes"])
+        self.assertFalse(evidence["exact_overwrite"])
+
+
+if __name__ == "__main__":
+    unittest.main()
