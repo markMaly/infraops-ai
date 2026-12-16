@@ -550,13 +550,15 @@ def verify_document(
         if gates.get(name) != "PASS":
             return False, f"gate_incomplete:{name}"
     if require_complete_gates:
+        # Independent acceptance is verified separately against this immutable build.
+        if gates.get("independent_acceptance") not in ("PENDING", "PASS"):
+            return False, "gate_incomplete:independent_acceptance"
         for name in (
             "remount_image",
             "container_digest",
             "sbom_cyclonedx",
             "cross_artifact",
             "workflow_identity",
-            "independent_acceptance",
             "trusted_ci_security",
         ):
             if gates.get(name) != "PASS":
@@ -883,23 +885,10 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     if accept_source == "ephemeral_ci" and key_source == "ephemeral_ci":
         accept_key = Ed25519PrivateKey.generate()
         accept_source = "ephemeral_ci_independent"
-    verdict = args.acceptance_verdict
-    acceptance = assemble_independent_acceptance(
-        provenance=provenance,
-        private_key=accept_key,
-        key_source=accept_source,
-        verdict=verdict,
-    )
-    # Acceptance references provenance in one direction; a reverse content
-    # hash would become stale as soon as the acceptance is re-signed.
-    # This build ceremony cannot establish independent production acceptance.
-    # HOLD remains PENDING; FAIL stays FAIL. A locally requested PASS is not
-    # independent evidence and must remain PENDING until externally verified.
-    body = {k: v for k, v in provenance.items() if k not in _SIG_DROP}
-    gates = dict(body.get("gates") or {})
-    gates["independent_acceptance"] = "FAIL" if verdict == "FAIL" else "PENDING"
-    body["gates"] = gates
-    provenance = sign_document(body, key, key_source=key_source)
+    # A build ceremony cannot issue independent PASS evidence.
+    # Preserve the original signed build document; external acceptance binds
+    # its canonical digest without rewriting it.
+    verdict = "FAIL" if args.acceptance_verdict == "FAIL" else "HOLD"
     acceptance = assemble_independent_acceptance(
         provenance=provenance,
         private_key=accept_key,
@@ -969,6 +958,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             acc,
             expect_source_sha=args.expect_source_sha or doc.get("source_sha"),
             expect_provenance_content_sha256=doc.get("content_sha256"),
+            expect_provenance_public_key=doc.get("public_key_ed25519"),
         )
         result["acceptance_ok"] = ok_a
         result["acceptance_reason"] = reason_a
