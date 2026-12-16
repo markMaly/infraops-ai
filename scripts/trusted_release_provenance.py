@@ -342,33 +342,35 @@ def validate_cyclonedx_sbom(path: Path) -> tuple[bool, str, dict[str, Any]]:
         return False, "sbom_not_object", {}
     bom_format = str(data.get("bomFormat") or "")
     spec = str(data.get("specVersion") or "")
-    # Accept CycloneDX JSON (bomFormat) or Trivy-wrapped CycloneDX.
-    is_cdx = bom_format == "CycloneDX" or (
-        "CycloneDX" in json.dumps(data.get("metadata") or {}) and spec.startswith("1.")
-    )
-    # Trivy image JSON is a vuln report, not an SBOM — reject as SBOM.
     if "Results" in data and "bomFormat" not in data:
         return False, "sbom_is_trivy_vuln_report_not_cyclonedx", {}
-    if not is_cdx and bom_format != "CycloneDX":
-        # Allow minimal fixture SBOMs used in unit tests with explicit marker.
-        if data.get("sbom_format") == "CycloneDX" and isinstance(data.get("components"), list):
-            pass
-        else:
-            return False, "sbom_not_cyclonedx", {}
+    if bom_format != "CycloneDX":
+        return False, "sbom_not_cyclonedx", {}
+    if spec not in {"1.4", "1.5", "1.6", "1.7"}:
+        return False, "sbom_spec_version_unsupported", {}
+    if type(data.get("version")) is not int or data["version"] < 1:
+        return False, "sbom_version_invalid", {}
     components = data.get("components")
     if components is None:
         # Some CycloneDX docs omit empty components; require key or metadata.component.
-        meta_comp = (data.get("metadata") or {}).get("component")
+        metadata = data.get("metadata")
+        meta_comp = metadata.get("component") if isinstance(metadata, dict) else None
         if not isinstance(meta_comp, dict):
             return False, "sbom_components_missing", {}
         components = []
     if not isinstance(components, list):
         return False, "sbom_components_not_list", {}
+    for component in components:
+        if not isinstance(component, dict) or not all(
+            isinstance(component.get(field), str) and component[field].strip()
+            for field in ("type", "name")
+        ):
+            return False, "sbom_component_invalid", {}
     digest = _sha256_file(path)
     meta = {
         "path": str(path),
         "sha256": digest,
-        "bom_format": bom_format or data.get("sbom_format"),
+        "bom_format": bom_format,
         "spec_version": spec or None,
         "component_count": len(components),
     }
