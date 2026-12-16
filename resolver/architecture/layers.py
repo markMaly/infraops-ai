@@ -91,6 +91,7 @@ DOMAIN_APPLICATION_MODULES = frozenset(
         "resolver.domain.contracts.events",
         "resolver.domain.contracts.event_store",
         "resolver.domain.contracts.event_bus",
+        "resolver.domain.contracts.premium_ux",
         "resolver.domain.policies.freeze",
         "resolver.domain.policies.advisory",
         "resolver.domain.policies.enforcement",
