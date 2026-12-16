@@ -1,0 +1,65 @@
+"""Hermetic replay ledger regression tests."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from authorization_ledger import AuthorizationLedger
+
+
+class AuthorizationLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "authorization.db"
+        AuthorizationLedger.initialize(self.path)
+
+    def consume(self, approval="a" * 64, provenance="b" * 64, acceptance="c" * 64):
+        return AuthorizationLedger(self.path).consume(
+            approval_id=approval, provenance_sha256=provenance,
+            acceptance_sha256=acceptance,
+        )
+
+    def test_restart_and_replay(self):
+        self.assertEqual(self.consume(), (True, "authorization_consumed"))
+        self.assertEqual(self.consume(), (False, "authorization_already_consumed"))
+        self.assertFalse(self.consume(approval="d" * 64)[0])
+        self.assertFalse(self.consume(provenance="e" * 64)[0])
+        with self.assertRaises(FileExistsError):
+            AuthorizationLedger.initialize(self.path)
+
+    def test_concurrent_consumption(self):
+        barrier = threading.Barrier(8)
+        def attempt(_):
+            barrier.wait(timeout=10)
+            return self.consume()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(attempt, range(8)))
+        self.assertEqual(outcomes.count((True, "authorization_consumed")), 1)
+        self.assertEqual(outcomes.count((False, "authorization_already_consumed")), 7)
+
+    def test_missing_database_does_not_recreate(self):
+        ledger = AuthorizationLedger(self.path)
+        self.path.unlink()
+        self.assertEqual(ledger.consume(
+            approval_id="a" * 64, provenance_sha256="b" * 64,
+            acceptance_sha256="c" * 64,
+        ), (False, "authorization_ledger_unavailable"))
+        self.assertFalse(self.path.exists())
+
+    def test_invalid_identity_does_not_consume(self):
+        self.assertFalse(self.consume(approval="invalid")[0])
+        self.assertTrue(self.consume()[0])
+
+    def test_distinct_approval_and_evidence(self):
+        self.assertTrue(self.consume()[0])
+        self.assertTrue(self.consume(approval="d" * 64, acceptance="e" * 64)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
