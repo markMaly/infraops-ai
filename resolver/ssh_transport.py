@@ -372,20 +372,74 @@ class ParamikoSSHTransport:
                 pass
 
 
-def __getattr__(name: str):
-    """Lazy re-export of test-only HermeticStubTransport (moved under resolver.testing)."""
-    if name == "HermeticStubTransport":
-        from resolver.testing.hermetic_ssh import HermeticStubTransport
+class HermeticStubTransport:
+    """CI-only stub invoking INFRAOPS_SSH_BIN with OpenSSH-compatible argv.
 
-        return HermeticStubTransport
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    Speaks OpenSSH-compatible argv to hermetic fakes — never the OpenSSH client.
+    """
+
+    def __init__(self, binary: str):
+        _forbid_openssh_bin(binary)
+        self._binary = binary
+
+    def run(
+        self,
+        target: SSHTarget,
+        command: str,
+        *,
+        timeout: float,
+        cancel_event: Optional[threading.Event] = None,
+        output_limit: Optional[int] = None,
+    ) -> SSHResult:
+        alias = target.alias or target.host
+        conf = str(target.config_path) if target.config_path else "/dev/null"
+        argv = [
+            self._binary,
+            "-F",
+            conf,
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "RequestTTY=no",
+            "--",
+            alias,
+            command,
+        ]
+        try:
+            completed = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+            stdout, stderr = completed.stdout, completed.stderr
+            if output_limit is not None:
+                stdout = stdout[:output_limit]
+                stderr = stderr[:output_limit]
+            return SSHResult(
+                exit_code=completed.returncode,
+                stdout=stdout,
+                stderr=stderr,
+                timed_out=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            out = exc.stdout or b""
+            err = exc.stderr or b""
+            if output_limit is not None:
+                out, err = out[:output_limit], err[:output_limit]
+            return SSHResult(exit_code=None, stdout=out, stderr=err, timed_out=True)
 
 
 def get_ssh_transport() -> SSHTransport:
     hermetic = hermetic_ssh_bin()
     if hermetic is not None:
-        from resolver.testing.hermetic_ssh import HermeticStubTransport
-
         return HermeticStubTransport(hermetic)
     return ParamikoSSHTransport()
 
@@ -428,8 +482,6 @@ def run_ssh_alias(
             config_path=Path(config_path),
             alias=alias,
         )
-        from resolver.testing.hermetic_ssh import HermeticStubTransport
-
         return HermeticStubTransport(hermetic).run(
             target,
             command,

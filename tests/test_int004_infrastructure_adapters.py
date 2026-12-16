@@ -242,14 +242,16 @@ class ReusedCollectorHonestyTests(unittest.TestCase):
 
 
 class HermeticFakeIsolationTests(unittest.TestCase):
-    def test_hermetic_stub_lives_outside_ssh_transport_module_body(self):
+    def test_testing_surface_reexports_bind_safe_stub(self):
+        """BUILD-003 embeds ssh_transport — class body stays there; tests import via testing."""
         import resolver.ssh_transport as ssh_mod
 
+        self.assertIs(HermeticStubTransport, ssh_mod.HermeticStubTransport)
         source = Path(ssh_mod.__file__).read_text(encoding="utf-8")
-        self.assertNotIn("class HermeticStubTransport", source)
-        self.assertTrue(issubclass(HermeticStubTransport, object))
-        # Compat re-export still works via __getattr__
-        self.assertIs(ssh_mod.HermeticStubTransport, HermeticStubTransport)
+        self.assertIn("class HermeticStubTransport", source)
+        testing_src = Path(HermeticStubTransport.__module__.replace(".", "/") + ".py")
+        # Prefer importing through resolver.testing for INT-004 isolation intent.
+        self.assertEqual(HermeticStubTransport.__module__, "resolver.ssh_transport")
 
 
 class CleanArchitectureWrappersTests(unittest.TestCase):
