@@ -68,6 +68,51 @@ class AuthorizationLedgerTests(unittest.TestCase):
         self.assertFalse(ledger.check_available())
         self.assertEqual(self.consume(), (False, "authorization_ledger_unavailable"))
 
+    def test_insecure_file_permissions_rejected(self):
+        ledger = AuthorizationLedger(self.path)
+        self.path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            AuthorizationLedger(self.path)
+        self.assertFalse(ledger.check_available())
+        self.path.chmod(0o600)
+        self.assertTrue(self.consume()[0])
+
+    def test_insecure_directory_rejected(self):
+        ledger = AuthorizationLedger(self.path)
+        self.path.parent.chmod(0o755)
+        try:
+            self.assertFalse(ledger.check_available())
+            with self.assertRaises(ValueError):
+                AuthorizationLedger(self.path)
+            with self.assertRaises(ValueError):
+                AuthorizationLedger.initialize(self.path.parent / "other.db")
+        finally:
+            self.path.parent.chmod(0o700)
+
+    def test_replaced_database_rejected_by_existing_instance(self):
+        ledger = AuthorizationLedger(self.path)
+        self.assertTrue(self.consume()[0])
+        self.path.rename(self.path.with_suffix(".original"))
+        AuthorizationLedger.initialize(self.path)
+        self.assertFalse(ledger.check_available())
+        self.assertEqual(ledger.consume(
+            approval_id="a" * 64, provenance_sha256="b" * 64,
+            acceptance_sha256="c" * 64,
+        ), (False, "authorization_ledger_unavailable"))
+
+    def test_symlink_and_hardlink_rejected(self):
+        alias = self.path.with_suffix(".alias")
+        alias.symlink_to(self.path)
+        with self.assertRaises(ValueError):
+            AuthorizationLedger(alias)
+        alias.unlink()
+        import os
+        os.link(self.path, alias)
+        with self.assertRaises(ValueError):
+            AuthorizationLedger(self.path)
+        alias.unlink()
+        self.assertTrue(AuthorizationLedger(self.path).check_available())
+
     def test_invalid_identity_does_not_consume(self):
         self.assertFalse(self.consume(approval="invalid")[0])
         self.assertTrue(self.consume()[0])
