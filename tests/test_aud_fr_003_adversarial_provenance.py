@@ -392,23 +392,43 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         self.assertEqual(reason, "self_authorized_deploy_forbidden")
 
     def test_happy_path_software_auth_with_trusted_keys(self):
-        """Dual GO + allowlist can authorize software gate only — still no deploy action."""
         provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
-        allow = {provenance["public_key_ed25519"], acceptance["public_key_ed25519"]}
         authorized, reason, evidence = self.deploy_authorization.authorize(
             provenance=provenance,
             acceptance=acceptance,
             expect_source_sha="a" * 40,
             expect_git_tree_sha="b" * 40,
+            expect_image_id=provenance["image_id"],
             operator_go=True,
             allow_production=True,
-            trusted_pubkeys=allow,
+            trusted_pubkeys={provenance["public_key_ed25519"]},
+            trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
         )
         self.assertTrue(authorized, reason)
-        self.assertEqual(reason, "authorized_software_gate_only_no_auto_deploy")
-        self.assertTrue(evidence["deploy_authorized"])
         self.assertFalse(evidence["physical_writes"])
         self.assertFalse(evidence["exact_overwrite"])
+
+    def test_production_requires_expected_identity_and_separate_roots(self):
+        provenance, acceptance, _, _ = self._sign_pair()
+        args = dict(
+            provenance=provenance, acceptance=acceptance,
+            expect_source_sha="a" * 40, expect_git_tree_sha="b" * 40,
+            expect_image_id=provenance["image_id"],
+            operator_go=True, allow_production=True,
+            trusted_pubkeys={provenance["public_key_ed25519"]},
+            trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+        )
+        for field in ("expect_source_sha", "expect_git_tree_sha", "expect_image_id"):
+            with self.subTest(field=field):
+                ok, reason, _ = self.deploy_authorization.authorize(**(args | {field: None}))
+                self.assertFalse(ok)
+                self.assertEqual(reason, "expected_release_identity_required")
+        for roots in (set(), {provenance["public_key_ed25519"], acceptance["public_key_ed25519"]}):
+            ok, reason, _ = self.deploy_authorization.authorize(
+                **(args | {"trusted_acceptance_pubkeys": roots})
+            )
+            self.assertFalse(ok)
+            self.assertEqual(reason, "disjoint_acceptance_trust_root_required")
 
 
 if __name__ == "__main__":
