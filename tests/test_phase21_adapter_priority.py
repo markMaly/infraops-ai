@@ -12,9 +12,19 @@ class Phase21AdapterPriorityTests(unittest.TestCase):
     def test_priority_order_and_existing_surfaces(self):
         # Phase XXIII extended the inventory; keep Phase XXI head order intact.
         self.assertEqual(
-            list(ADAPTER_PRIORITY)[:6],
-            ["systemd", "docker", "technitium", "grafana_prometheus", "cloudflare_tunnel", "mikrotik"],
+            list(ADAPTER_PRIORITY)[:7],
+            [
+                "systemd",
+                "docker",
+                "technitium",
+                "grafana_prometheus",
+                "loki",
+                "cloudflare_tunnel",
+                "mikrotik",
+            ],
         )
+        self.assertIn("ubuntu_nuc", ADAPTER_PRIORITY)
+        self.assertLess(ADAPTER_PRIORITY.index("ubuntu_nuc"), ADAPTER_PRIORITY.index("raspberry_pi"))
         rows = supported_adapter_inventory()
         self.assertEqual([r["id"] for r in rows], list(ADAPTER_PRIORITY))
         self.assertGreaterEqual(len(rows), 6)
