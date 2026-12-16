@@ -10,13 +10,13 @@ from typing import Any, Mapping, Sequence
 
 from resolver.application.ports.self_healing import (
     CascadePrecheckPort,
-    FakeHealOutcomeMemoryPort,
-    FakeTwinScenarioPort,
     HealDeviceAdapterRouter,
     HealEventOutboxPort,
     HealOutcomeMemoryPort,
     HealVerificationPort,
     TwinScenarioPort,
+    UnavailableHealOutcomeMemoryPort,
+    UnavailableTwinScenarioPort,
 )
 from resolver.domain.contracts.self_healing import AdapterDryRunResult
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
@@ -122,8 +122,8 @@ class SelfHealDryRunPlanner:
         self._policy = policy
         self._verification = verification
         self._outbox = outbox
-        self._twin = twin or FakeTwinScenarioPort()
-        self._memory = memory or FakeHealOutcomeMemoryPort()
+        self._twin = twin or UnavailableTwinScenarioPort()
+        self._memory = memory or UnavailableHealOutcomeMemoryPort()
         self._detector = detector or HealDetectionService()
         self._adapters = adapters or HealDeviceAdapterRouter()
 

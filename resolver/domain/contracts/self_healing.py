@@ -13,6 +13,20 @@ from typing import Any, Literal, Mapping
 
 SCHEMA_VERSION = "jarvis-self-heal-v1"
 
+# INT-003 sandbox lifecycle stages (ordered).
+SANDBOX_LIFECYCLE_STAGES: tuple[str, ...] = (
+    "detection",
+    "rca",
+    "dependency_analysis",
+    "recovery_plan",
+    "simulation",
+    "policy_admission",
+    "sandbox_execution",
+    "independent_verification",
+    "rollback",
+    "verified_outcome_memory",
+)
+
 HealSignalKind = Literal[
     "service_unhealthy",
     "dns_path_loss",

@@ -8,20 +8,15 @@ import unittest
 
 from resolver.application.ports.self_healing import (
     BlockedHealDeviceAdapter,
-    FakeHealOutcomeMemoryPort,
-    FakeTwinScenarioPort,
     HealDeviceAdapterRouter,
-    InMemoryHealBudgetPort,
-    InMemoryHealEventOutbox,
     ProbeHealVerificationPort,
-    StaticCascadePrecheckPort,
     StaticHealAdapterRegistry,
 )
-from resolver.domain.contracts.self_healing import AdapterDryRunResult
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
 from resolver.application.use_cases.self_healing_planner import SelfHealDryRunPlanner
 from resolver.application.use_cases.self_healing_policy import SelfHealPolicyGate
 from resolver.domain.contracts.self_healing import (
+    AdapterDryRunResult,
     CascadePrecheckEvidence,
     HealObservation,
     HealSignal,
@@ -29,6 +24,13 @@ from resolver.domain.contracts.self_healing import (
     SimulatedHealAttempt,
     new_heal_observation,
     new_heal_signal,
+)
+from tests.helpers.phase6_self_healing_fakes import (
+    FakeHealOutcomeMemoryPort,
+    FakeTwinScenarioPort,
+    InMemoryHealBudgetPort,
+    InMemoryHealEventOutbox,
+    StaticCascadePrecheckPort,
 )
 from resolver.domain.contracts.self_healing_events import (
     HEAL_EVENT_TYPES,

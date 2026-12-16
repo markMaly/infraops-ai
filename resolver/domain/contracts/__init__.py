@@ -54,6 +54,7 @@ from .recovery import (
     ReservationState,
 )
 from .self_healing import (
+    SANDBOX_LIFECYCLE_STAGES,
     AdapterDryRunResult,
     CascadePrecheckEvidence,
     DryRunHealPlan,
@@ -99,6 +100,7 @@ __all__ = [
     "RecoveryDispatch",
     "RecoveryPlan",
     "ReservationState",
+    "SANDBOX_LIFECYCLE_STAGES",
     "SCHEMA_VERSION",
     "SimulatedHealAttempt",
     "TelemetryObservation",

@@ -1,8 +1,7 @@
-"""Application ports for Phase 6 self-healing.
+"""Application ports for Phase 6 self-healing (+ INT-003 lifecycle).
 
-Twin scenario + Phase 4 memory ports are DEPENDENCY_BLOCKED until those phases
-exit PASS. Callers must use fakes that report honest blocked status — never
-fabricate cascade sim or memory writes.
+Production modules expose Protocols and fail-closed / unavailable adapters.
+Test-only fakes live in ``tests/helpers/phase6_self_healing_fakes.py``.
 """
 from __future__ import annotations
 
@@ -13,10 +12,8 @@ from resolver.domain.contracts.self_healing import (
     AdapterDryRunResult,
     CascadePrecheckEvidence,
     HealBudgetState,
-    HealObservation,
     HealSignal,
     HealVerifyResult,
-    SimulatedHealAttempt,
     TwinScenarioStatus,
 )
 
@@ -43,10 +40,7 @@ class HealBudgetPort(Protocol):
 
 
 class HealEventOutboxPort(Protocol):
-    """Publish heal lifecycle events onto the existing durable bus/outbox path.
-
-    Implementations must not create a second bus; tests may use an in-memory collector.
-    """
+    """Publish heal lifecycle events onto the existing durable bus/outbox path."""
 
     def append(self, event: InfrastructureEvent) -> None: ...
 
@@ -54,7 +48,7 @@ class HealEventOutboxPort(Protocol):
 
 
 class TwinScenarioPort(Protocol):
-    """Phase 3 twin cascade scenario runner — DEPENDENCY_BLOCKED until twin exit PASS."""
+    """Phase 3 twin cascade scenario runner."""
 
     def run_cascade_scenario(
         self,
@@ -66,7 +60,7 @@ class TwinScenarioPort(Protocol):
 
 
 class HealOutcomeMemoryPort(Protocol):
-    """Phase 4 memory write for verified heal outcomes — DEPENDENCY_BLOCKED until memory exit."""
+    """Phase 4 memory write for verified heal outcomes."""
 
     def record_verified_outcome(
         self,
@@ -101,10 +95,7 @@ class HealAdapterRegistryPort(Protocol):
 
 
 class HealDeviceAdapterPort(Protocol):
-    """Device recovery adapter — dry-run only until operator GO.
-
-    ``execute`` must always return DEPENDENCY_BLOCKED with physical_writes=false.
-    """
+    """Device recovery adapter — dry-run only until operator GO."""
 
     adapter_id: str
 
@@ -113,11 +104,44 @@ class HealDeviceAdapterPort(Protocol):
     def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult: ...
 
 
-# --- Test fakes (honest DEPENDENCY_BLOCKED / hermetic) ---
+class HealSandboxStorePort(Protocol):
+    """Durable sandbox lifecycle persistence (INT-003)."""
+
+    def ensure_schema(self) -> None: ...
+
+    def begin_run(self, *, run_id: str, subject: str, correlation_id: str) -> Mapping[str, object]: ...
+
+    def advance_stage(
+        self,
+        *,
+        run_id: str,
+        stage: str,
+        status: str,
+        detail: Mapping[str, object] | None = None,
+    ) -> Mapping[str, object]: ...
+
+    def get_run(self, run_id: str) -> Mapping[str, object] | None: ...
+
+    def list_stages(self, run_id: str) -> Sequence[Mapping[str, object]]: ...
+
+    def record_outcome(
+        self,
+        *,
+        run_id: str,
+        verified: bool,
+        rolled_back: bool,
+        memory_persisted: bool,
+        memory_status: str,
+        reason: str,
+        evidence: Mapping[str, object] | None = None,
+    ) -> Mapping[str, object]: ...
 
 
-class FakeTwinScenarioPort:
-    """Always reports DEPENDENCY_BLOCKED — never fabricates cascade sim."""
+# --- Production null / fail-closed adapters (honest unavailable; not test fakes) ---
+
+
+class UnavailableTwinScenarioPort:
+    """Honest unavailable twin — never fabricates cascade simulation evidence."""
 
     def run_cascade_scenario(
         self,
@@ -128,17 +152,14 @@ class FakeTwinScenarioPort:
     ) -> TwinScenarioStatus:
         return TwinScenarioStatus(
             status="DEPENDENCY_BLOCKED",
-            reason=f"phase3_twin_exit_required:{scenario}:{target}:{plan_id or '-'}",
+            reason=f"twin_unavailable:{scenario}:{target}:{plan_id or '-'}",
             physical_writes=False,
             admission_auto_granted=False,
         )
 
 
-class FakeHealOutcomeMemoryPort:
-    """Records calls but reports DEPENDENCY_BLOCKED — no Phase 4 store coupling."""
-
-    def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
+class UnavailableHealOutcomeMemoryPort:
+    """Honest unavailable memory — never claims persisted verified outcomes."""
 
     def record_verified_outcome(
         self,
@@ -148,113 +169,140 @@ class FakeHealOutcomeMemoryPort:
         reason: str,
         fingerprint: str | None = None,
     ) -> Mapping[str, object]:
-        row = {
-            "status": "DEPENDENCY_BLOCKED",
-            "reason": "phase4_memory_exit_required",
+        return {
+            "status": "unavailable",
+            "reason": "memory_port_unavailable",
             "plan_id": plan_id,
             "verified": verified,
             "outcome_reason": reason,
             "fingerprint": fingerprint,
             "physical_writes": False,
             "persisted": False,
+            "fabricated": False,
         }
-        self.calls.append(dict(row))
-        return row
 
 
-class InMemoryHealEventOutbox:
-    """Hermetic outbox collector — not a competing bus."""
-
-    def __init__(self) -> None:
-        self._events: list[InfrastructureEvent] = []
-
-    def append(self, event: InfrastructureEvent) -> None:
-        self._events.append(event)
-
-    def list_events(self) -> Sequence[InfrastructureEvent]:
-        return tuple(self._events)
+_ADAPTER_DRY_RUN_ACTIONS: dict[str, tuple[str, ...]] = {
+    "technitium": ("simulate_dns_recover", "verify_dns_probes"),
+    "mikrotik": ("simulate_forward_recover", "verify_link_probes"),
+    "ubuntu_host": ("simulate_unit_recover", "verify_systemd_probes"),
+    "watchdog": ("simulate_watchdog_restart", "verify_control_plane"),
+    "continuous": ("simulate_adapter_tick", "verify_adapter_health"),
+}
 
 
-class InMemoryHealBudgetPort:
-    """Hermetic budget/cooldown for control-plane heal loops."""
+class BlockedHealDeviceAdapter:
+    """Hermetic device adapter: dry-run OK, execute always DEPENDENCY_BLOCKED."""
 
-    def __init__(self, *, budget_per_hour: int = 3, cooldown_seconds: float = 60.0):
-        self.budget_per_hour = int(budget_per_hour)
-        self.cooldown_seconds = float(cooldown_seconds)
-        self._attempts: dict[str, list[float]] = {}
+    def __init__(self, adapter_id: str):
+        if not str(adapter_id or "").strip():
+            raise ValueError("adapter_id_required")
+        self.adapter_id = str(adapter_id).strip()
 
-    def budget_for(self, subject: str, *, now: float | None = None) -> HealBudgetState:
-        import time
-
-        now_ts = time.time() if now is None else float(now)
-        stamps = [t for t in self._attempts.get(subject, []) if now_ts - t < 3600.0]
-        self._attempts[subject] = stamps
-        remaining = max(0, self.budget_per_hour - len(stamps))
-        last = max(stamps) if stamps else None
-        cooldown_ok = last is None or (now_ts - last) >= self.cooldown_seconds
-        return HealBudgetState(
-            subject=subject,
-            budget_remaining=remaining,
-            cooldown_ok=cooldown_ok,
-            window_seconds=3600,
-            observed_at=now_ts,
+    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        actions = _ADAPTER_DRY_RUN_ACTIONS.get(
+            self.adapter_id, ("escalate_unsupported_adapter",)
+        )
+        if self.adapter_id not in _ADAPTER_DRY_RUN_ACTIONS:
+            return AdapterDryRunResult(
+                adapter_id=self.adapter_id,
+                mode="dry_run",
+                status="DEPENDENCY_BLOCKED",
+                reason=f"unsupported_adapter:{self.adapter_id}",
+                action_kinds=("escalate_unsupported_adapter",),
+            )
+        return AdapterDryRunResult(
+            adapter_id=self.adapter_id,
+            mode="dry_run",
+            status="IMPLEMENTED",
+            reason=f"dry_run_only:{self.adapter_id}:{plan_id or signal.id}",
+            action_kinds=actions,
         )
 
-    def record_attempt(self, subject: str, *, now: float | None = None) -> HealBudgetState:
-        import time
+    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        return AdapterDryRunResult(
+            adapter_id=self.adapter_id,
+            mode="execute",
+            status="DEPENDENCY_BLOCKED",
+            reason=(
+                f"physical_execute_blocked:{self.adapter_id}:"
+                f"{plan_id or signal.id}:operator_go_required"
+            ),
+            action_kinds=(),
+        )
 
-        now_ts = time.time() if now is None else float(now)
-        self._attempts.setdefault(subject, []).append(now_ts)
-        return self.budget_for(subject, now=now_ts)
+
+class StaticHealAdapterRegistry:
+    """Fail-closed adapter registry with empty production maps."""
+
+    def __init__(self, supported: set[str] | None = None):
+        self._supported = set(
+            supported
+            or {
+                "technitium",
+                "mikrotik",
+                "ubuntu_host",
+                "watchdog",
+                "continuous",
+            }
+        )
+
+    def is_supported(self, adapter_id: str | None) -> bool:
+        if not adapter_id:
+            return False
+        return adapter_id in self._supported
+
+    def production_maps_empty(self) -> bool:
+        return True
 
 
-class StaticCascadePrecheckPort:
-    """Deterministic cascade precheck for hermetic planner tests."""
+class HealDeviceAdapterRouter:
+    """Route by adapter_id; fail-closed; production maps always empty."""
 
     def __init__(
         self,
         *,
-        completed: bool = True,
-        allowed: bool = True,
-        reason: str = "cascade_ok",
-        blocks: tuple[str, ...] = (),
+        adapters: Mapping[str, HealDeviceAdapterPort] | None = None,
+        registry: HealAdapterRegistryPort | None = None,
     ):
-        self.completed = completed
-        self.allowed = allowed
-        self.reason = reason
-        self.blocks = blocks
+        default = {aid: BlockedHealDeviceAdapter(aid) for aid in _ADAPTER_DRY_RUN_ACTIONS}
+        self._adapters = dict(adapters or default)
+        self._registry = registry or StaticHealAdapterRegistry(set(self._adapters))
 
-    def precheck(
-        self,
-        *,
-        target: str,
-        signal: HealSignal,
-        emergency_stop: bool = False,
-        unified_stop_active: bool = False,
-    ) -> CascadePrecheckEvidence:
-        if emergency_stop or unified_stop_active:
-            return CascadePrecheckEvidence(
-                completed=True,
-                allowed=False,
-                reason="emergency_stop",
-                target=target,
-                blocks=("emergency_stop",),
+    def production_maps_empty(self) -> bool:
+        return self._registry.production_maps_empty()
+
+    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        if not self._registry.production_maps_empty():
+            return AdapterDryRunResult(
+                adapter_id=str(signal.adapter_id or "unknown"),
+                mode="dry_run",
+                status="DEPENDENCY_BLOCKED",
+                reason="production_adapter_maps_must_remain_empty",
+                action_kinds=("escalate",),
             )
-        if not self.completed:
-            return CascadePrecheckEvidence(
-                completed=False,
-                allowed=False,
-                reason="cascade_precheck_incomplete",
-                target=target,
-                blocks=("precheck_incomplete",),
+        aid = signal.adapter_id
+        if not aid or not self._registry.is_supported(aid) or aid not in self._adapters:
+            return AdapterDryRunResult(
+                adapter_id=str(aid or "unknown"),
+                mode="dry_run",
+                status="DEPENDENCY_BLOCKED",
+                reason=f"unsupported_adapter:{aid or 'missing'}",
+                action_kinds=("escalate_unsupported_adapter",),
             )
-        return CascadePrecheckEvidence(
-            completed=self.completed,
-            allowed=self.allowed,
-            reason=self.reason,
-            target=target,
-            blocks=self.blocks,
-        )
+        return self._adapters[aid].dry_run(signal=signal, plan_id=plan_id)
+
+    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        aid = str(signal.adapter_id or "unknown")
+        adapter = self._adapters.get(aid)
+        if adapter is None:
+            return AdapterDryRunResult(
+                adapter_id=aid,
+                mode="execute",
+                status="DEPENDENCY_BLOCKED",
+                reason=f"unsupported_adapter_execute:{aid}",
+            )
+        return adapter.execute(signal=signal, plan_id=plan_id)
 
 
 class ProbeHealVerificationPort:
@@ -295,7 +343,6 @@ class ProbeHealVerificationPort:
         ok_vals = (True, "ok", "pass", "healthy", "active")
         missing = [p for p in expected if observed_probes.get(p) not in ok_vals]
         independent = not missing
-        # HTTP 200 alone never verifies.
         if http_status_ok is True and not independent:
             return HealVerifyResult(
                 id=f"hver_{uuid.uuid4().hex}",
@@ -315,131 +362,45 @@ class ProbeHealVerificationPort:
         )
 
 
-class StaticHealAdapterRegistry:
-    """Fail-closed adapter registry with empty production maps."""
+class CascadeProtectionHealAdapter:
+    """Wraps JI-15 cascade_protection_precheck for heal planners."""
 
-    def __init__(self, supported: set[str] | None = None):
-        self._supported = set(
-            supported
-            or {
-                "technitium",
-                "mikrotik",
-                "ubuntu_host",
-                "watchdog",
-                "continuous",
-            }
-        )
-
-    def is_supported(self, adapter_id: str | None) -> bool:
-        if not adapter_id:
-            return False
-        return adapter_id in self._supported
-
-    def production_maps_empty(self) -> bool:
-        return True
-
-
-_ADAPTER_DRY_RUN_ACTIONS: dict[str, tuple[str, ...]] = {
-    "technitium": ("simulate_dns_recover", "verify_dns_probes"),
-    "mikrotik": ("simulate_forward_recover", "verify_link_probes"),
-    "ubuntu_host": ("simulate_unit_recover", "verify_systemd_probes"),
-    "watchdog": ("simulate_watchdog_restart", "verify_control_plane"),
-    "continuous": ("simulate_adapter_tick", "verify_adapter_health"),
-}
-
-
-class BlockedHealDeviceAdapter:
-    """Hermetic device adapter: dry-run OK, execute always DEPENDENCY_BLOCKED.
-
-    Never touches production maps, fencing green, or physical transports.
-    """
-
-    def __init__(self, adapter_id: str):
-        if not str(adapter_id or "").strip():
-            raise ValueError("adapter_id_required")
-        self.adapter_id = str(adapter_id).strip()
-
-    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
-        actions = _ADAPTER_DRY_RUN_ACTIONS.get(
-            self.adapter_id, ("escalate_unsupported_adapter",)
-        )
-        if self.adapter_id not in _ADAPTER_DRY_RUN_ACTIONS:
-            return AdapterDryRunResult(
-                adapter_id=self.adapter_id,
-                mode="dry_run",
-                status="DEPENDENCY_BLOCKED",
-                reason=f"unsupported_adapter:{self.adapter_id}",
-                action_kinds=("escalate_unsupported_adapter",),
-            )
-        return AdapterDryRunResult(
-            adapter_id=self.adapter_id,
-            mode="dry_run",
-            status="IMPLEMENTED",
-            reason=f"dry_run_only:{self.adapter_id}:{plan_id or signal.id}",
-            action_kinds=actions,
-        )
-
-    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
-        # Physical path stays blocked — operator GO + admission required later.
-        return AdapterDryRunResult(
-            adapter_id=self.adapter_id,
-            mode="execute",
-            status="DEPENDENCY_BLOCKED",
-            reason=(
-                f"physical_execute_blocked:{self.adapter_id}:"
-                f"{plan_id or signal.id}:operator_go_required"
-            ),
-            action_kinds=(),
-        )
-
-
-class HealDeviceAdapterRouter:
-    """Route by adapter_id; fail-closed; production maps always empty."""
-
-    def __init__(
+    def precheck(
         self,
         *,
-        adapters: Mapping[str, HealDeviceAdapterPort] | None = None,
-        registry: HealAdapterRegistryPort | None = None,
-    ):
-        default = {
-            aid: BlockedHealDeviceAdapter(aid) for aid in _ADAPTER_DRY_RUN_ACTIONS
-        }
-        self._adapters = dict(adapters or default)
-        self._registry = registry or StaticHealAdapterRegistry(set(self._adapters))
+        target: str,
+        signal: HealSignal,
+        emergency_stop: bool = False,
+        unified_stop_active: bool = False,
+    ) -> CascadePrecheckEvidence:
+        from resolver.application.use_cases.cascade_protection import cascade_protection_precheck
 
-    def production_maps_empty(self) -> bool:
-        return self._registry.production_maps_empty()
-
-    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
-        if not self._registry.production_maps_empty():
-            return AdapterDryRunResult(
-                adapter_id=str(signal.adapter_id or "unknown"),
-                mode="dry_run",
-                status="DEPENDENCY_BLOCKED",
-                reason="production_adapter_maps_must_remain_empty",
-                action_kinds=("escalate",),
+        raw = cascade_protection_precheck(
+            target=target,
+            emergency_stop=emergency_stop,
+            unified_stop_active=unified_stop_active,
+            plan_id=signal.id,
+        )
+        blocks = tuple(
+            str(b.get("code") or b.get("reason") or b)
+            for b in (raw.get("blocks") or [])
+            if b is not None
+        )
+        completed = bool(raw.get("ok") is not False and raw.get("completed", True))
+        allowed = bool(raw.get("allow") or raw.get("allowed")) and not blocks
+        if emergency_stop or unified_stop_active:
+            return CascadePrecheckEvidence(
+                completed=True,
+                allowed=False,
+                reason="emergency_stop",
+                target=target,
+                blocks=("emergency_stop",),
             )
-        aid = signal.adapter_id
-        if not aid or not self._registry.is_supported(aid) or aid not in self._adapters:
-            return AdapterDryRunResult(
-                adapter_id=str(aid or "unknown"),
-                mode="dry_run",
-                status="DEPENDENCY_BLOCKED",
-                reason=f"unsupported_adapter:{aid or 'missing'}",
-                action_kinds=("escalate_unsupported_adapter",),
-            )
-        return self._adapters[aid].dry_run(signal=signal, plan_id=plan_id)
-
-    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
-        # Never grant physical — even known adapters stay DEPENDENCY_BLOCKED.
-        aid = str(signal.adapter_id or "unknown")
-        adapter = self._adapters.get(aid)
-        if adapter is None:
-            return AdapterDryRunResult(
-                adapter_id=aid,
-                mode="execute",
-                status="DEPENDENCY_BLOCKED",
-                reason=f"unsupported_adapter_execute:{aid}",
-            )
-        return adapter.execute(signal=signal, plan_id=plan_id)
+        reason = str(raw.get("reason") or ("cascade_ok" if allowed else "cascade_blocked"))
+        return CascadePrecheckEvidence(
+            completed=completed,
+            allowed=allowed and completed,
+            reason=reason,
+            target=target,
+            blocks=blocks,
+        )
