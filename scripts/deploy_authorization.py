@@ -48,6 +48,7 @@ def authorize(
     allow_production: bool = False,
     trusted_pubkeys: set[str] | None = None,
     prior_authorization: dict[str, Any] | None = None,
+    trusted_acceptance_pubkeys: set[str] | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Return (authorized, reason, evidence). Fail closed on any doubt."""
     evidence: dict[str, Any] = {
@@ -108,9 +109,13 @@ def authorize(
         evidence["reason"] = f"acceptance_denied:{reason_a}"
         return False, evidence["reason"], evidence
 
+    acceptance_allowlist = (
+        trusted_acceptance_pubkeys if trusted_acceptance_pubkeys is not None
+        else trusted_pubkey_allowlist(env_var="INFRAOPS_ACCEPTANCE_TRUSTED_PUBKEYS")
+    )
     ok_as, reason_as = verify_signer_trust_root(
         acceptance,
-        trusted_pubkeys=allowlist if allow_production else (allowlist or None),
+        trusted_pubkeys=acceptance_allowlist if allow_production else (acceptance_allowlist or None),
         allow_ephemeral=not allow_production,
     )
     evidence["acceptance_signer_ok"] = ok_as
@@ -153,6 +158,18 @@ def authorize(
             "Operator GO seen, but allow_production=false (default). "
             "No NUC/Exact/physical authorization granted."
         )
+        return False, evidence["reason"], evidence
+
+    # Production authorization must bind to independently supplied expectations.
+    if not all((expect_source_sha, expect_git_tree_sha, expect_image_id)):
+        evidence["reason"] = "expected_release_identity_required"
+        return False, evidence["reason"], evidence
+    if not acceptance_allowlist or allowlist.intersection(acceptance_allowlist):
+        evidence["reason"] = "disjoint_acceptance_trust_root_required"
+        return False, evidence["reason"], evidence
+    if any(acceptance.get(field) != provenance.get(field)
+           for field in ("source_sha", "git_tree_sha", "image_id")):
+        evidence["reason"] = "acceptance_release_identity_mismatch"
         return False, evidence["reason"], evidence
 
     # Reachable only with explicit dual GO + trusted keys — still no auto-deploy.
