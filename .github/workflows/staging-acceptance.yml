@@ -145,17 +145,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p security-evidence
-          # Prefer tip-local bind when a feature PR ships one (BUILD-003 auth bind stays untouched).
-          # Supports phase3-tip-local / phase9-tip-local / any docs/v2381/*-tip-local/.
+          # Tip-local binds (phase3/phase9/…) must not rewrite the BUILD-003 auth
+          # bind. When exactly one tip-local file exists, pin it via env; when
+          # several are stacked (Integration candidate), leave unset so the
+          # Python harness picks the tip-local matching the tip generator.
           shopt -s nullglob
-          for tip_local in docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json; do
-            if [[ -f "${tip_local}" ]]; then
-              export INFRAOPS_V2381_CANDIDATE_BIND_PATH="${tip_local}"
-              echo "using tip-local v2381 candidate bind: ${tip_local}"
-              break
-            fi
-          done
+          tip_locals=(docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json)
           shopt -u nullglob
+          if [[ ${#tip_locals[@]} -eq 1 && -f "${tip_locals[0]}" ]]; then
+            export INFRAOPS_V2381_CANDIDATE_BIND_PATH="${tip_locals[0]}"
+            echo "using tip-local v2381 candidate bind: ${tip_locals[0]}"
+          elif [[ ${#tip_locals[@]} -gt 1 ]]; then
+            echo "multiple tip-local binds (${#tip_locals[@]}); deferring selection to aud_r4_08 harness"
+          fi
           set +e
           python3 -B scripts/aud_r4_08_prod_staging_accept.py \
             --evidence-dir security-evidence \

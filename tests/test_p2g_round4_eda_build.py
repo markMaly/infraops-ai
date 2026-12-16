@@ -413,18 +413,29 @@ class Build002BindDigestTests(unittest.TestCase):
         from release_agent_artifact import generate_release_agent_v2381
 
         auth_path = root / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
-        tip_locals = sorted(
+        tip_local_candidates = []
+        for candidate in sorted(
             root.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")
-        )
-        bind_path = auth_path
-        for candidate in tip_locals:
+        ):
             data = json.loads(candidate.read_text(encoding="utf-8"))
             if data.get("tip_local_only") is True:
-                bind_path = candidate
-                break
-        bind = json.loads(bind_path.read_text(encoding="utf-8"))
-        auth = json.loads(auth_path.read_text(encoding="utf-8"))
+                tip_local_candidates.append((candidate, data))
         generated = generate_release_agent_v2381()
+        want = str(generated.get("agent_sha256") or "")
+        bind_path = auth_path
+        bind = json.loads(auth_path.read_text(encoding="utf-8"))
+        # Stacked tips (Integration) may ship multiple tip-local binds; prefer
+        # the one that matches the current tip generator digest.
+        for candidate, data in tip_local_candidates:
+            app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+            if want and app == want:
+                bind_path = candidate
+                bind = data
+                break
+        else:
+            if tip_local_candidates:
+                bind_path, bind = tip_local_candidates[0]
+        auth = json.loads(auth_path.read_text(encoding="utf-8"))
         self.assertEqual(
             bind["build_inputs"]["app_py_sha256"],
             generated["agent_sha256"],

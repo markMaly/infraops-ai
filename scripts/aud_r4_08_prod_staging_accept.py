@@ -529,15 +529,36 @@ def _load_bind() -> dict:
 
 
 def _discover_tip_local_v2381_bind() -> Path | None:
-    """First tip-local bind under docs/v2381/*-tip-local/ declaring tip_local_only."""
+    """Pick a tip-local bind under docs/v2381/*-tip-local/ declaring tip_local_only.
+
+    When multiple feature tips are stacked (Integration candidate), prefer the
+    tip-local whose ``build_inputs.app_py_sha256`` matches the current tip
+    generator digest. Fall back to the first tip_local_only bind. Never rewrites
+    the authoritative release bind.
+    """
+    candidates: list[tuple[Path, dict]] = []
     for path in sorted(ROOT.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
         if data.get("tip_local_only") is True:
-            return path
-    return None
+            candidates.append((path, data))
+    if not candidates:
+        return None
+    try:
+        from release_agent_artifact import generate_release_agent_v2381
+
+        generated = generate_release_agent_v2381()
+        want = str(generated.get("agent_sha256") or "")
+    except Exception:
+        want = ""
+    if want:
+        for path, data in candidates:
+            app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+            if app == want:
+                return path
+    return candidates[0][0]
 
 
 def _resolve_v2381_bind_path() -> Path:
