@@ -22,7 +22,9 @@ from resolver.application.use_cases.integrated_e2e_runtime import (
     LabTopologyStub,
 )
 from resolver.application.use_cases.network_intelligence import NetworkIntelligenceService
-from resolver.application.use_cases.twin_predictive_adapters import TwinPredictiveAdapter
+from resolver.application.use_cases.twin_predictive_adapters import (
+    wire_twin_predictive_adapter,
+)
 from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory
 from resolver.domain.contracts.bus_policy import BusPolicyContext
 from resolver.infrastructure.twin.persistence import SqliteTwinStateStore
@@ -65,7 +67,8 @@ def build_integrated_e2e_runtime(*, root: Path | None = None) -> IntegratedE2ERu
         enrolled_dependencies=DEFAULT_ENROLLED_DEPS,
         critical_devices=["technitium_dns", "mikrotik_ccr2004"],
     )
-    predictive = TwinPredictiveAdapter()
+    # INT-001 paired fold: Twin body + Memory DI helper (memory optional until store wired).
+    predictive = wire_twin_predictive_adapter(twin=twin)
     network = NetworkIntelligenceService()
     sandbox = EventDrivenRecoverySandbox(event_store=store, event_bus=bus)
 

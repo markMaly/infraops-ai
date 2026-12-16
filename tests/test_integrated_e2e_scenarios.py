@@ -40,10 +40,10 @@ class IntegratedE2EScenarioTests(unittest.TestCase):
                 r.as_dict(),
             )
 
-        for sid in ("2", "3", "11", "12", "13"):
+        for sid in ("2", "3", "6", "11", "12", "13"):
             self.assertEqual(by_id[sid].status, "PASSED", by_id[sid].as_dict())
 
-        for sid in ("1", "5", "6", "7", "8", "9", "10", "14"):
+        for sid in ("1", "5", "7", "8", "9", "10", "14"):
             self.assertEqual(
                 by_id[sid].status,
                 "DEPENDENCY_BLOCKED",
@@ -57,10 +57,16 @@ class IntegratedE2EScenarioTests(unittest.TestCase):
         self.assertTrue(blast.get("simulation_only"))
         self.assertFalse(blast.get("physical_writes"))
 
-    def test_capacity_prediction_refuse_closed_until_int001(self) -> None:
+    def test_capacity_prediction_evidence_based_after_int001(self) -> None:
         result = self.rt.run_scenario("6")
-        self.assertEqual(result.status, "DEPENDENCY_BLOCKED")
-        self.assertIn("INT-001", result.detail)
+        self.assertEqual(result.status, "PASSED")
+        self.assertEqual(result.authority, "none")
+        self.assertFalse(result.invented_data)
+        self.assertFalse(result.physical_writes)
+        forecast = result.evidence.get("forecast") or {}
+        self.assertEqual(forecast.get("authority"), "none")
+        self.assertFalse(forecast.get("invented_data"))
+        self.assertFalse(forecast.get("authorizes_physical_execution"))
 
 
 if __name__ == "__main__":
