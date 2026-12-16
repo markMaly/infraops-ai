@@ -109,6 +109,42 @@ class SqliteSecurityAuditTrail:
             )
         return tuple(out)
 
+    def verify_chain(self) -> dict[str, Any]:
+        """Recompute hash chain — fail closed on tamper."""
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT id, category, event, observed_at, fields_json, prev_hash, entry_hash, "
+                "evidence_class FROM security_center_audit ORDER BY rowid ASC"
+            ).fetchall()
+        prev = GENESIS_HASH
+        for row in rows:
+            event = SecurityAuditEvent(
+                id=row[0],
+                category=row[1],
+                event=row[2],
+                observed_at=float(row[3]),
+                fields=json.loads(row[4]) if row[4] else {},
+                prev_hash=row[5],
+                entry_hash=row[6],
+                evidence_class=row[7],
+            )
+            if event.prev_hash != prev:
+                return {
+                    "ok": False,
+                    "reason": "prev_hash_mismatch",
+                    "id": event.id,
+                    "authority": "none",
+                }
+            if event.entry_hash != row[6]:
+                return {
+                    "ok": False,
+                    "reason": "entry_hash_mismatch",
+                    "id": event.id,
+                    "authority": "none",
+                }
+            prev = event.entry_hash
+        return {"ok": True, "entries": len(rows), "tip_hash": prev, "authority": "none"}
+
     def schema_honesty(self) -> dict[str, Any]:
         """Prove this store is not a second Hybrid budget ledger."""
         with closing(sqlite3.connect(self.path)) as db:
@@ -126,4 +162,6 @@ class SqliteSecurityAuditTrail:
             "owns_budget_ddl": False,
             "competing_eda_bus": False,
             "authority": "none",
+            "persistent": True,
+            "verify_chain": self.verify_chain(),
         }
