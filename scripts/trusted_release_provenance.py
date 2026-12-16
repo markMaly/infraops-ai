@@ -183,9 +183,10 @@ def verify_ed25519_signature(doc: dict[str, Any]) -> tuple[bool, str]:
         pub.verify(_b64d(sig_b64), _canonical_payload(doc))
     except (InvalidSignature, ValueError, TypeError):
         return False, "ed25519_signature_invalid"
-    # Integrity helper must match when present.
-    helper = str(doc.get("content_sha256") or "")
-    if helper and helper != _sha256_bytes(_canonical_payload(doc)):
+    # Acceptance and operator approval bind this canonical digest.
+    # Omitting it must never disable the evidence-binding check.
+    helper = doc.get("content_sha256")
+    if not isinstance(helper, str) or helper != _sha256_bytes(_canonical_payload(doc)):
         return False, "content_sha256_mismatch"
     return True, "ok"
 
