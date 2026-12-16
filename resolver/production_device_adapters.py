@@ -181,52 +181,106 @@ def _independent_verification_evidence(claim, *, observed_state, fence_token, no
     }
 
 
-def _evaluate_independent_verify(claim, *, verify, fence_token, applied):
-    """Run optional independent verify after a confirmed helper apply."""
+def _evaluate_independent_verify(claim, *, verify, fence_token, applied, attempts=5, delay_s=0.05):
+    """Run optional independent verify after a confirmed helper apply.
+
+    Retries briefly: post-write observe can lag the helper's applied ack
+    (hermetic state flush / remote systemd settle) and must not leave the
+    claim stuck in verifying when a later observe would pass.
+    """
     if applied is not True or not callable(verify):
         return False, None, None, None
-    try:
-        observed = verify()
-    except Exception as exc:
-        return False, {"ok": False, "reason": f"verify_error:{type(exc).__name__}", "observed": time.time(), "observed_state": {}}, None, None
-    if observed is True:
-        evidence = _independent_verification_evidence(
-            claim, observed_state={"verified": True}, fence_token=fence_token
-        )
-    elif isinstance(observed, dict) and observed.get("ok") is True and isinstance(observed.get("observed_state"), dict):
-        evidence = _independent_verification_evidence(
-            claim, observed_state=observed["observed_state"], fence_token=fence_token
-        )
-    elif isinstance(observed, dict) and (
-        observed.get("ActiveState") == "active"
-        or observed.get("State") == "running"
-        or observed.get("healthy") is True
-    ):
-        evidence = _independent_verification_evidence(
-            claim, observed_state=observed, fence_token=fence_token
-        )
-    else:
-        return False, {"ok": False, "reason": "independent_verify_failed", "observed": time.time(), "observed_state": observed if isinstance(observed, dict) else {}}, None, None
-    learning_event = {
-        "kind": "verified_automatic_repair",
-        "dispatch": claim.get("dispatch"),
-        "target": claim.get("target"),
-        "operation": claim.get("operation"),
-        "verification": evidence,
+    last_fail = {
+        "ok": False,
+        "reason": "independent_verify_failed",
+        "observed": time.time(),
+        "observed_state": {},
     }
-    jira_events = [
-        {
-            "action": "resolve",
-            "payload": {
-                "dispatch": claim.get("dispatch"),
-                "outcome": "verified_automatic_repair",
-                "verification": evidence,
-            },
-            "operation_id": f"{claim.get('dispatch')}:resolve",
-            "correlation_id": f"{claim.get('incident')}:{claim.get('generation')}:resolve",
+    retries = max(1, int(attempts))
+    for attempt in range(retries):
+        try:
+            observed = verify()
+        except Exception as exc:
+            last_fail = {
+                "ok": False,
+                "reason": f"verify_error:{type(exc).__name__}",
+                "observed": time.time(),
+                "observed_state": {},
+            }
+            if attempt + 1 < retries:
+                time.sleep(delay_s * (attempt + 1))
+            continue
+        if observed is True:
+            evidence = _independent_verification_evidence(
+                claim, observed_state={"verified": True}, fence_token=fence_token
+            )
+        elif (
+            isinstance(observed, dict)
+            and observed.get("ok") is True
+            and isinstance(observed.get("observed_state"), dict)
+        ):
+            evidence = _independent_verification_evidence(
+                claim, observed_state=observed["observed_state"], fence_token=fence_token
+            )
+        elif isinstance(observed, dict) and (
+            observed.get("ActiveState") == "active"
+            or observed.get("State") == "running"
+            or observed.get("healthy") is True
+        ):
+            evidence = _independent_verification_evidence(
+                claim, observed_state=observed, fence_token=fence_token
+            )
+        else:
+            last_fail = {
+                "ok": False,
+                "reason": "independent_verify_failed",
+                "observed": time.time(),
+                "observed_state": observed if isinstance(observed, dict) else {},
+            }
+            if attempt + 1 < retries:
+                time.sleep(delay_s * (attempt + 1))
+            continue
+        learning_event = {
+            "kind": "verified_automatic_repair",
+            "dispatch": claim.get("dispatch"),
+            "target": claim.get("target"),
+            "operation": claim.get("operation"),
+            "verification": evidence,
         }
-    ]
-    return True, evidence, learning_event, jira_events
+        jira_events = [
+            {
+                "action": "resolve",
+                "payload": {
+                    "dispatch": claim.get("dispatch"),
+                    "outcome": "verified_automatic_repair",
+                    "verification": evidence,
+                },
+                "operation_id": f"{claim.get('dispatch')}:resolve",
+                "correlation_id": f"{claim.get('incident')}:{claim.get('generation')}:resolve",
+            }
+        ]
+        return True, evidence, learning_event, jira_events
+    return False, last_fail, None, None
+
+
+def _finalize_production_write_retrying(claim, *, attempts=8, delay_s=0.05, **kwargs):
+    """Finalize after mutation; retry transient SQLite lock / finalize exceptions.
+
+    After mark_execution_verifying, a failed finalize leaves the claim stuck in
+    verifying while the case escalates as blocked/ambiguous (webhook E2E flake).
+    """
+    final = {"status": "rejected", "reason": "finalize_not_attempted"}
+    retries = max(1, int(attempts))
+    for attempt in range(retries):
+        final = _finalize_production_write(claim, **kwargs)
+        if isinstance(final, dict) and final.get("status") == "ok":
+            return final
+        reason = final.get("reason") if isinstance(final, dict) else None
+        if reason not in ("database_locked", "finalize_exception"):
+            return final
+        if attempt + 1 < retries:
+            time.sleep(delay_s * (attempt + 1))
+    return final
 
 
 def _finalize_production_write(
@@ -859,6 +913,7 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     applied=None
     dispatched=False
     helper_raw=None
+    after=None
     try:
         if executor_stop_active():
             applied=False
@@ -868,18 +923,41 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
             code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
             helper_raw=raw
             applied=(code==0 and raw=="applied")
+            if applied is True:
+                # Fresh post-write observe for mutation journal (never invent after-state).
+                try:
+                    show_code, show_out = ssh(
+                        config,
+                        "systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p InvocationID "
+                        + unit,
+                    )
+                    if show_code == 0 and isinstance(show_out, str):
+                        parsed = dict(
+                            line.split("=", 1) for line in show_out.splitlines() if "=" in line
+                        )
+                        if parsed.get("LoadState") == "loaded" and "InvocationID" in parsed:
+                            after = parsed
+                except Exception:
+                    after = None
     except Exception:
         mutation=_typed_from_helper(None, before=before, dispatched=True)
-        _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True, mutation=mutation)
+        _finalize_production_write_retrying(
+            claim, applied=None, fence_token=token, dispatched=True, mutation=mutation
+        )
         # Lost/uncertain external response must never report verified success.
         return False
-    mutation=_typed_from_helper(helper_raw if helper_raw is not None else applied, before=before, dispatched=dispatched)
+    mutation=_typed_from_helper(
+        helper_raw if helper_raw is not None else applied,
+        before=before,
+        after=after,
+        dispatched=dispatched,
+    )
     if applied is True and mutation.get("outcome") == "confirmed_applied":
         _mark_claim_verifying(claim, fence_token=token, mutation=mutation)
     independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
         claim, verify=verify, fence_token=token, applied=applied
     )
-    final=_finalize_production_write(
+    final=_finalize_production_write_retrying(
         claim,
         applied=applied,
         fence_token=token,
@@ -993,7 +1071,9 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None,o
                 after = None
     except Exception:
         mutation=_typed_from_helper(None, before=before_state, dispatched=True)
-        _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True, mutation=mutation)
+        _finalize_production_write_retrying(
+            claim, applied=None, fence_token=token, dispatched=True, mutation=mutation
+        )
         return False
     mutation=_typed_from_helper(
         helper_raw if helper_raw is not None else applied,
@@ -1026,7 +1106,7 @@ def production_docker_write(service,ident,dispatch,*,forward=False,config=None,o
             fence_token=token,
             applied=True,
         )
-    final=_finalize_production_write(
+    final=_finalize_production_write_retrying(
         claim,
         applied=applied,
         fence_token=token,
@@ -1103,7 +1183,9 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh,*,veri
             applied=(code==0 and raw=="applied")
     except Exception:
         applied=None
-        _finalize_production_write(claim, applied=None, fence_token=token, dispatched=True)
+        _finalize_production_write_retrying(
+            claim, applied=None, fence_token=token, dispatched=True
+        )
         return False
     mutation=_typed_from_helper(applied, before=before_state, dispatched=dispatched)
     if applied is True and mutation.get("outcome") == "confirmed_applied":
@@ -1113,7 +1195,7 @@ def production_maintenance_write(config,device,kind,resource,dispatch,ssh,*,veri
     independent_verified, verification, learning_event, jira_events = _evaluate_independent_verify(
         claim, verify=verify_cb if callable(verify_cb) else None, fence_token=token, applied=applied
     )
-    final=_finalize_production_write(
+    final=_finalize_production_write_retrying(
         claim,
         applied=applied,
         fence_token=token,
