@@ -513,6 +513,10 @@ jobs:
           retention-days: 30
 
   v2381-remount-image:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     # V2.38.1 package-native remount image — NEW tag; never overwrites Exact f98a2ed9.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -697,6 +701,29 @@ jobs:
           assert d['fail_closed'] is True
           print('trusted_provenance_ok', p['source_sha'][:12], p['git_tree_sha'][:12], p['image_id'][:19])
           PY
+      - name: Check tested archive binding before attestation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          root = Path("docs/v2381/evidence")
+          archive = root / "infraops-ai-2.38.1-remount.docker.tar.gz"
+          p = json.loads((root / "trusted-release-provenance.json").read_text())
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+          assert head == os.environ["GITHUB_SHA"] == p["source_sha"]
+          assert tree == p["git_tree_sha"]
+          with archive.open("rb") as f:
+              actual = hashlib.file_digest(f, "sha256").hexdigest()
+          assert actual == p["artifact_sha256"][archive.name]
+          PY
+      - name: Attest tested archive on landed main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz
       - name: Package-native process E2E + FIX-101 parity/security
         env:
           PYTHONPATH: 'tests:.'
