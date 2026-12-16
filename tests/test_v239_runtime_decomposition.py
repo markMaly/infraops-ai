@@ -230,6 +230,38 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
             self.assertTrue(base, "Lane B pull request must expose its target ref")
             self.assertNotIn(base, V239_MUST_NOT_MERGE_INTO)
 
+    def test_lane_b_pull_request_target_matrix(self):
+        from unittest.mock import patch
+        from resolver.architecture.runtime_decomposition import (
+            V239_GIT_BRANCH,
+            V239_MUST_NOT_MERGE_INTO,
+        )
+
+        for base in (*V239_MUST_NOT_MERGE_INTO, "", "feature/isolated-lane"):
+            with self.subTest(base=base):
+                with patch.dict(os.environ, {
+                    "GITHUB_HEAD_REF": V239_GIT_BRANCH,
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_BASE_REF": base,
+                }):
+                    if not base or base in V239_MUST_NOT_MERGE_INTO:
+                        with self.assertRaises(AssertionError):
+                            self.test_ci_head_is_lane_b_not_v238_refs()
+                    else:
+                        self.test_ci_head_is_lane_b_not_v238_refs()
+
+    def test_main_push_is_not_lane_b(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {
+            "GITHUB_HEAD_REF": "",
+            "GITHUB_REF_NAME": "main",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_BASE_REF": "",
+        }):
+            with self.assertRaises(unittest.SkipTest):
+                self.test_ci_head_is_lane_b_not_v238_refs()
+
 
 if __name__ == "__main__":
     unittest.main()
