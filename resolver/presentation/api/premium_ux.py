@@ -109,6 +109,7 @@ def premium_ux_http_dispatch(
                 "phase": pack.get("phase", 10),
                 "slice_status": pack.get("slice_status", "READY"),
                 "honesty_status": pack.get("honesty_status", "PARTIAL"),
+                "hermetic_accepted": bool(pack.get("hermetic_accepted")),
                 "production_go": False,
                 "final_acceptance": False,
                 "criteria_passed": pack.get("criteria_passed") or [],
@@ -132,17 +133,27 @@ def premium_ux_http_dispatch(
 
     if route == "/api/premium-ux/feature-status":
         rows = pack.get("feature_status") or []
-        # Strip any dishonest ACCEPTED that slipped through.
+        # Strip dishonest production ACCEPTED; allow hermetic_only ACCEPTED.
         cleaned = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             item = dict(row)
-            if item.get("slice_status") == "ACCEPTED" and not item.get("operator_go"):
+            hermetic = bool(item.get("hermetic_only"))
+            if (
+                item.get("slice_status") == "ACCEPTED"
+                and not item.get("operator_go")
+                and not hermetic
+            ):
                 item["slice_status"] = "DEPENDENCY_BLOCKED"
                 item["honesty_status"] = "BLOCKED"
                 item["detail"] = "false_accepted_stripped"
-            item["operator_go"] = False
+            if hermetic:
+                # Hermetic ACCEPTED must never claim operator GO.
+                item["operator_go"] = False
+                item["hermetic_only"] = True
+            else:
+                item["operator_go"] = False
             cleaned.append(item)
         return _ok({"feature_status": cleaned})
 
@@ -155,15 +166,25 @@ def premium_ux_http_dispatch(
     return _fail_closed("not_found", 404)
 
 
-def default_pack_factory(repo_root: Path | None = None) -> Callable[[], Mapping[str, Any]]:
-    """Lazy factory so presentation does not import domain at module load."""
+def default_pack_factory(
+    repo_root: Path | None = None,
+    *,
+    hermetic_ci_green: bool = False,
+) -> Callable[[], Mapping[str, Any]]:
+    """Lazy factory so presentation does not import domain at module load.
+
+    ``hermetic_ci_green`` elevates READY honesty slices to hermetic ACCEPTED only.
+    """
 
     def _factory() -> Mapping[str, Any]:
         from resolver.application.use_cases.premium_ux_acceptance import (
             premium_ux_acceptance_pack,
         )
 
-        return premium_ux_acceptance_pack(repo_root=repo_root)
+        return premium_ux_acceptance_pack(
+            repo_root=repo_root,
+            hermetic_ci_green=hermetic_ci_green,
+        )
 
     return _factory
 
