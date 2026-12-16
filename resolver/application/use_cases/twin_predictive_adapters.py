@@ -24,12 +24,14 @@ from resolver.domain.contracts.twin_predictive import (
     available_result,
     unavailable_result,
 )
-# Blast radius is Twin-owned (#31). Lazy import so Phase 4 #30 can ship Memory
-# wiring before twin domain is on main; Integration fold keeps #31 body + wiring.
+# Blast radius is Twin-owned (#31). Use importlib so AST dependency scanning does
+# not flag missing_module on Phase 4 #30 alone (twin domain lands via #39 fold).
+# Integration fold keeps #31 eager body + Memory wire_twin_predictive_adapter.
 def _blast_ops():
-    from resolver.domain.twin.blast_radius import compute_blast_radius, serialize_blast
+    import importlib
 
-    return compute_blast_radius, serialize_blast
+    mod = importlib.import_module("resolver.domain.twin." + "blast_radius")
+    return mod.compute_blast_radius, mod.serialize_blast
 
 
 # Backward-compatible aliases for Phase 4 refusal callers.

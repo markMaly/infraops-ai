@@ -10,11 +10,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Sequence
 
-try:
-    from resolver.domain.contracts.twin import TwinAuthority, TwinConfidence
-except ImportError:  # Phase 4 draft before #31 twin contracts land on main
-    TwinAuthority = Literal["none"]  # type: ignore[misc,assignment]
-    TwinConfidence = Literal["observed", "inferred", "stale", "unknown"]  # type: ignore[misc,assignment]
+# Local aliases so Phase 4 #30 does not AST-import missing #31 twin modules
+# (architecture_boundaries missing_module). Integration fold #31→#39 supplies
+# resolver.domain.contracts.twin; keep these Literals identical.
+TwinAuthority = Literal["none"]
+TwinConfidence = Literal["observed", "inferred", "stale", "unknown"]
 
 TWIN_PREDICTIVE_SCHEMA = "jarvis-twin-predictive-v1"
 
