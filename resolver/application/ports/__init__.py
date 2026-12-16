@@ -8,6 +8,13 @@ from .recovery import (
     ReservationPort,
     VerificationPort,
 )
+from .twin import (
+    TwinAdapterProbePort,
+    TwinDiscoveryPort,
+    TwinEventSourcePort,
+    TwinStateStorePort,
+    TwinTopologyPort,
+)
 
 __all__ = [
     "EmergencyStopPort",
@@ -15,4 +22,9 @@ __all__ = [
     "FencePort",
     "ReservationPort",
     "VerificationPort",
+    "TwinAdapterProbePort",
+    "TwinDiscoveryPort",
+    "TwinEventSourcePort",
+    "TwinStateStorePort",
+    "TwinTopologyPort",
 ]

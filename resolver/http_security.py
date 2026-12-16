@@ -34,6 +34,11 @@ _AI_PATHS = frozenset(
         "/intelligent-discovery",
     }
 )
+# Phase 3 Digital Twin REST surfaces — admin rate class (auth enforced by handler).
+_TWIN_PATH_PREFIXES = (
+    "/api/digital-twin",
+    "/digital-twin",
+)
 _AUTH_PATHS = frozenset({"/auth/login", "/auth/logout", "/auth/password", "/auth/session"})
 _WEBHOOK_PATHS = frozenset({"/grafana-webhook", "/grafana-alertmanager-webhook", "/remote-site-observations"})
 _PUBLIC_PATHS = frozenset(
@@ -142,6 +147,8 @@ def api_rate_bucket_for_path(path: str, method: str = "GET") -> str:
         return "ai"
     if path0 in _PUBLIC_PATHS or path0 == "/":
         return "public"
+    if any(path0 == p or path0.startswith(p + "/") for p in _TWIN_PATH_PREFIXES):
+        return "admin"
     # Authenticated application API (default-deny elsewhere).
     return "admin"
 

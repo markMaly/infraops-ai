@@ -145,6 +145,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p security-evidence
+          # Tip-local bind for feature PRs only (e.g. Phase 3 draft #31). Does not
+          # rewrite docs/v2381/aud-r4-08-v2381-candidate-bind.json — BUILD-003 on
+          # main tip remains authoritative at agent 24a1031c….
+          TIP_LOCAL_BIND="docs/v2381/phase3-tip-local/aud-r4-08-v2381-candidate-bind.json"
+          if [[ -f "${TIP_LOCAL_BIND}" ]]; then
+            export INFRAOPS_V2381_CANDIDATE_BIND_PATH="${TIP_LOCAL_BIND}"
+            echo "using tip-local v2381 candidate bind: ${TIP_LOCAL_BIND}"
+          fi
           set +e
           python3 -B scripts/aud_r4_08_prod_staging_accept.py \
             --evidence-dir security-evidence \

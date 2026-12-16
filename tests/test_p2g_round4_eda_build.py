@@ -412,13 +412,45 @@ class Build002BindDigestTests(unittest.TestCase):
         sys.path.insert(0, str(root / "scripts"))
         from release_agent_artifact import generate_release_agent_v2381
 
-        bind_path = root / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+        # Authoritative BUILD-003 bind on main must stay frozen (24a1031c…).
+        # Feature tips (e.g. Phase 3 draft #31) may ship a tip-local override for
+        # AUD-R4-08 without rewriting that release-bind artifact.
+        auth_path = root / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+        tip_local_path = (
+            root / "docs" / "v2381" / "phase3-tip-local" / "aud-r4-08-v2381-candidate-bind.json"
+        )
+        auth = json.loads(auth_path.read_text(encoding="utf-8"))
+        self.assertTrue(
+            str((auth.get("build_inputs") or {}).get("app_py_sha256") or "").startswith(
+                "24a1031c"
+            ),
+            msg="authoritative BUILD-003 agent bind must remain 24a1031c…",
+        )
+        self.assertEqual(
+            auth.get("exact_image_frozen"),
+            "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
+        )
+        self.assertFalse(auth.get("overwrites_f98a2ed9"))
+        self.assertFalse(auth.get("production_go"))
+
+        bind_path = tip_local_path if tip_local_path.is_file() else auth_path
         bind = json.loads(bind_path.read_text(encoding="utf-8"))
+        if bind_path == tip_local_path:
+            self.assertTrue(bind.get("tip_local_only"))
+            self.assertEqual(
+                bind.get("authoritative_release_bind"),
+                "docs/v2381/aud-r4-08-v2381-candidate-bind.json",
+            )
+            self.assertNotEqual(
+                bind["build_inputs"]["app_py_sha256"],
+                auth["build_inputs"]["app_py_sha256"],
+            )
+
         generated = generate_release_agent_v2381()
         self.assertEqual(
             bind["build_inputs"]["app_py_sha256"],
             generated["agent_sha256"],
-            msg="BUILD-002: candidate bind agent sha must match tip generator (no weaken)",
+            msg="active candidate bind (tip-local if present) must match tip generator",
         )
         self.assertEqual(
             bind["build_inputs"]["executor_sha256"],

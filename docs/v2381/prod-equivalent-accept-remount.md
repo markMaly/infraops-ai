@@ -9,7 +9,7 @@ Staging `prod-equivalent-accept` runs **two hard-fail lanes** (no continue-on-er
 | Lane | Purpose | Bind | Generator |
 |------|---------|------|-----------|
 | `exact-freeze` | Frozen V2.38 Exact validation | `docs/aud-r2-02-production-image-digest.json` (`f98a2ed9` / `b838674e…`) | Does **not** tip-regenerate into Exact |
-| `v2381-hotfix` | V2.38.1 hotfix candidate full accept | `docs/v2381/aud-r4-08-v2381-candidate-bind.json` | `generate_release_agent_v2381()` (independent of Exact) |
+| `v2381-hotfix` | V2.38.1 hotfix candidate full accept | `docs/v2381/aud-r4-08-v2381-candidate-bind.json` (authoritative); optional tip-local via `INFRAOPS_V2381_CANDIDATE_BIND_PATH` | `generate_release_agent_v2381()` (independent of Exact) |
 
 ### Exact freeze
 
@@ -17,7 +17,7 @@ Validates Exact bind + `docs/evidence/exact-f98a2ed9/` identity pack + SBOM pin.
 
 ### V2.38.1 hotfix candidate
 
-1. Load V2.38.1 candidate bind (agent/executor SHAs ≠ Exact).
+1. Load V2.38.1 candidate bind (agent/executor SHAs ≠ Exact). Feature tips may set `INFRAOPS_V2381_CANDIDATE_BIND_PATH` to a tip-local bind (see `docs/v2381/phase3-tip-local/`); that does **not** rewrite the authoritative release bind.
 2. Generate V2.38.1 twice → deterministic hash proof.
 3. Verify generated SHAs match candidate bind (SHA verification stays on).
 4. Build managed Chainguard image; tip-rebind of **image Id** allowed only when payload SHAs match.
@@ -26,6 +26,16 @@ Validates Exact bind + `docs/evidence/exact-f98a2ed9/` identity pack + SBOM pin.
 7. Evidence: `aud-r4-08-v2381-hotfix-evidence.json` (+ SBOM/Trivy/attestation). `skipped_count` must be `0` on PASS.
 
 Exact `f98a2ed9` is never overwritten. Production remains **NO-GO**; no NUC apply.
+
+### Phase 3 tip-local bind divergence (draft #31)
+
+| Digest | Authoritative (main / BUILD-003 Final PASS @ `0e224e19`) | Tip-local (`docs/v2381/phase3-tip-local/`, CPython 3.12.3) |
+|--------|------------------------------------------------------|-------------------------------------------|
+| `app_py_sha256` | `24a1031c…` | `f039bbec…` |
+| `executor_sha256` | `9664cf65…` | `9664cf65…` |
+| `release_content_sha256` | `aa8ef34e…` | `f7ae5034…` |
+
+BUILD-003 evidence on main tip stays authoritative. Tip-local bind is draft-PR CI only; do not merge tip-local digests over release-bind artifacts.
 
 ## Observed historical CI behaviour (pre dual-lane)
 
@@ -56,4 +66,5 @@ Mandatory `scripts/v2381_prod_container_e2e.py` now requires:
 
 - Store GO/NO-GO: Project `docs/v2381/production-go-nogo.md`
 - Remount evidence job: `v2381-remount-image` in `.github/workflows/resolver-tests.yml`
-- V2.38.1 candidate bind: `docs/v2381/aud-r4-08-v2381-candidate-bind.json`
+- V2.38.1 candidate bind: `docs/v2381/aud-r4-08-v2381-candidate-bind.json` (authoritative)
+- Phase 3 tip-local bind (draft #31 only): `docs/v2381/phase3-tip-local/`
