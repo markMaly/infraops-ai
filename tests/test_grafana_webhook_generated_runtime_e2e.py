@@ -1084,10 +1084,13 @@ if "systemctl show" in command:
     )
     raise SystemExit(0)
 if "infraops-device-write" in command:
-    # Stay in dispatching until the harness removes the latch (or timeout).
-    deadline = time.time() + 60
-    while latch.exists() and time.time() < deadline:
+    # A timed-out hold must never authorize the simulated mutation.
+    deadline = time.monotonic() + 60
+    while latch.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
+    if latch.exists():
+        print("dispatch hold timed out", file=sys.stderr)
+        raise SystemExit(1)
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
@@ -1129,11 +1132,11 @@ raise SystemExit(1)
         # Track phase trail so failures show progress instead of opaque None.
         # Evidence: tip 46d0512 tests job failed at 90s while sibling
         # grafana-webhook-generated-runtime-e2e succeeded on the same SHA.
-        deadline = time.time() + 180
+        deadline = time.monotonic() + 180
         saw = None
         last_phase = None
         phase_trail: list[str] = []
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
                 row = conn.execute("SELECT phase FROM resolver_cases WHERE id='INC-S3'").fetchone()
             phase = row[0] if row else None
@@ -1143,6 +1146,11 @@ raise SystemExit(1)
             if phase == "dispatching":
                 saw = phase
                 break
+            if phase in {"resolved", "escalated", "quarantined", "awaiting_approval"}:
+                self.fail(f"recovery terminated before interrupt: {phase}; trail={phase_trail!r}")
+            for proc in (rt["app_proc"], rt["exe_proc"]):
+                if proc.poll() is not None:
+                    self.fail(f"runtime exited before interrupt: {proc.returncode}; trail={phase_trail!r}")
             time.sleep(0.1)
         self.assertEqual(
             saw,
