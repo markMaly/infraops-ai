@@ -1,21 +1,19 @@
 """FIX-132 — Integrated E2E scenarios 1–14 on combined isolated runtime.
 
-Combined SqliteEventBus + Digital Twin + stacked Phase services. Never treat
-DEPENDENCY_BLOCKED as PASS. Physical writes must stay false.
+Composition via bootstrap; application use-case stays layer-clean.
+Never treat DEPENDENCY_BLOCKED as PASS. Physical writes must stay false.
 """
 from __future__ import annotations
 
 import unittest
 
-from resolver.application.use_cases.integrated_e2e_runtime import (
-    SCENARIO_CATALOG,
-    IntegratedE2ERuntime,
-)
+from resolver.application.use_cases.integrated_e2e_runtime import SCENARIO_CATALOG
+from resolver.bootstrap.integrated_e2e import build_integrated_e2e_runtime
 
 
 class IntegratedE2EScenarioTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.rt = IntegratedE2ERuntime()
+        self.rt = build_integrated_e2e_runtime()
 
     def tearDown(self) -> None:
         self.rt.close()
@@ -42,11 +40,9 @@ class IntegratedE2EScenarioTests(unittest.TestCase):
                 r.as_dict(),
             )
 
-        # Currently runnable on stacked #39 without INT tip folds:
         for sid in ("2", "3", "11", "12", "13"):
             self.assertEqual(by_id[sid].status, "PASSED", by_id[sid].as_dict())
 
-        # Honestly blocked until INT workers land evidence-based adapters:
         for sid in ("1", "5", "6", "7", "8", "9", "10", "14"):
             self.assertEqual(
                 by_id[sid].status,

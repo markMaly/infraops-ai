@@ -1,17 +1,15 @@
-"""Integrated E2E runtime — combined application scenarios 1–14 (FIX-132).
+"""Integrated E2E scenarios 1–14 (FIX-132) — application orchestration only.
 
-Uses the sole ADR-005 SqliteEventBus + event store, Digital Twin platform, and
-stacked Phase use-cases on the Integration candidate. Never fabricates success:
-missing INT-001…INT-005 / adapter contracts return DEPENDENCY_BLOCKED or
-unavailable with durable evidence of the refusal. Physical writes stay false.
+Composition (SqliteEventBus, twin store, HTTP dispatch) lives in
+``resolver.bootstrap.integrated_e2e``. This module never imports bootstrap,
+infrastructure, or presentation. Missing INT contracts stay DEPENDENCY_BLOCKED;
+physical writes stay false; never fabricate success.
 """
 from __future__ import annotations
 
-import tempfile
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from resolver.application.orchestration.runtime_integration import (
     emergency_stop_blocks_mutations,
@@ -25,14 +23,8 @@ from resolver.application.use_cases.twin_predictive_adapters import (
     TwinPredictiveAdapter,
     assert_no_fabricated_twin_forecast,
 )
-from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory
-from resolver.domain.contracts.bus_policy import BusPolicyContext
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.domain.contracts.twin import ADAPTER_FLEET
-from resolver.infrastructure.persistence.event_store import SqliteEventStore
-from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
-from resolver.infrastructure.twin.persistence import SqliteTwinStateStore
-from resolver.presentation.api.digital_twin import digital_twin_http_dispatch
 
 
 SCENARIO_CATALOG: tuple[dict[str, str], ...] = (
@@ -51,6 +43,13 @@ SCENARIO_CATALOG: tuple[dict[str, str], ...] = (
     {"id": "13", "name": "unauthorized_api_isolation", "int": "Phase8"},
     {"id": "14", "name": "ui_integrated_incident_evidence", "int": "INT-I"},
 )
+
+
+class EventBusPortLike(Protocol):
+    def publish(self, event: Mapping[str, Any], **kwargs: Any) -> Mapping[str, Any]: ...
+
+
+TwinHttpDispatch = Callable[..., tuple[int, Mapping[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -77,7 +76,9 @@ class ScenarioResult:
         }
 
 
-class _FleetDiscovery:
+class FleetDiscoveryStub:
+    """Hermetic discovery double — no infrastructure imports."""
+
     def discover(self, *, now: float | None = None) -> list[Mapping[str, Any]]:
         stamp = now or time.time()
         rows: list[Mapping[str, Any]] = []
@@ -96,7 +97,7 @@ class _FleetDiscovery:
         return rows
 
 
-class _FleetProbes:
+class FleetProbesStub:
     def probe_all(self, *, now: float | None = None) -> list[Mapping[str, Any]]:
         stamp = now or time.time()
         return [
@@ -116,7 +117,7 @@ class _FleetProbes:
         return self.probe_all(now=now)[0]
 
 
-class _LabTopology:
+class LabTopologyStub:
     def snapshot(self, *, now: float | None = None) -> Mapping[str, Any]:
         stamp = now or time.time()
         return {
@@ -149,64 +150,46 @@ class _LabTopology:
         }
 
 
-def _sandbox_policy() -> BusPolicyContext:
-    return BusPolicyContext(
-        operating_mode="autonomous",
-        emergency_stop=False,
-        unified_stop_active=False,
-        freeze_intact=True,
-        evidence_age_seconds=0.0,
-        budget_remaining=1.0,
-        in_maintenance_window=True,
-        device_authorized=True,
-        action_authorized=True,
-        blast_radius_ok=True,
-        enrollment_ok=True,
-        fencing_ok=True,
-        source="integrated_e2e",
-    )
+DEFAULT_ENROLLED_DEPS: dict[str, list[str]] = {
+    "technitium_dns": ["mikrotik_crs328"],
+    "zyxel_nwa210ax": ["mikrotik_crs328"],
+    "mikrotik_crs328": ["mikrotik_ccr2004"],
+    "plex": ["qnap_ts673a"],
+    "qnap_ts673a": ["mikrotik_crs328"],
+    "fibaro_hc3": ["mikrotik_crs328"],
+}
 
 
 class IntegratedE2ERuntime:
-    """Combined isolated runtime for mandatory scenarios 1–14."""
+    """Combined isolated runtime — deps injected by bootstrap composition root."""
 
-    def __init__(self, *, root: Path | None = None) -> None:
-        self._owns_tmp = root is None
-        self._tmp = tempfile.TemporaryDirectory(prefix="int-e2e-") if root is None else None
-        self.root = Path(root) if root is not None else Path(self._tmp.name)
-        self.db = self.root / "integrated.sqlite3"
-        self.store: SqliteEventStore = event_store_factory(self.db)
-        self.bus: SqliteEventBus = event_bus_factory(
-            self.db, event_store=self.store, policy_context=_sandbox_policy()
-        )
-        self.twin_store = SqliteTwinStateStore(str(self.db))
-        self.deps = {
-            "technitium_dns": ["mikrotik_crs328"],
-            "zyxel_nwa210ax": ["mikrotik_crs328"],
-            "mikrotik_crs328": ["mikrotik_ccr2004"],
-            "plex": ["qnap_ts673a"],
-            "qnap_ts673a": ["mikrotik_crs328"],
-            "fibaro_hc3": ["mikrotik_crs328"],
-        }
-        self.twin = DigitalTwinPlatform(
-            discovery=_FleetDiscovery(),
-            probes=_FleetProbes(),
-            events=None,
-            topology=_LabTopology(),
-            store=self.twin_store,
-            enrolled_dependencies=self.deps,
-            critical_devices=["technitium_dns", "mikrotik_ccr2004"],
-        )
-        self.predictive = TwinPredictiveAdapter()
-        self.network = NetworkIntelligenceService()
-        self.sandbox = EventDrivenRecoverySandbox(
-            event_store=self.store, event_bus=self.bus
-        )
+    def __init__(
+        self,
+        *,
+        event_bus: EventBusPortLike,
+        event_store: Any,
+        twin: DigitalTwinPlatform,
+        predictive: TwinPredictiveAdapter,
+        network: NetworkIntelligenceService,
+        sandbox: EventDrivenRecoverySandbox,
+        twin_http_dispatch: TwinHttpDispatch,
+        close_hook: Callable[[], None] | None = None,
+        bus_name: str = "SqliteEventBus",
+    ) -> None:
+        self.bus = event_bus
+        self.store = event_store
+        self.twin = twin
+        self.predictive = predictive
+        self.network = network
+        self.sandbox = sandbox
+        self._twin_http_dispatch = twin_http_dispatch
+        self._close_hook = close_hook
+        self._bus_name = bus_name
         self._reconciled = False
 
     def close(self) -> None:
-        if self._owns_tmp and self._tmp is not None:
-            self._tmp.cleanup()
+        if self._close_hook is not None:
+            self._close_hook()
 
     def __enter__(self) -> "IntegratedE2ERuntime":
         return self
@@ -227,7 +210,7 @@ class IntegratedE2ERuntime:
             name=name,
             status="DEPENDENCY_BLOCKED",
             detail=reason,
-            evidence={"awaiting": reason, "bus": "SqliteEventBus"},
+            evidence={"awaiting": reason, "bus": self._bus_name},
         )
 
     def run_scenario(self, scenario_id: str, *, now: float | None = None) -> ScenarioResult:
@@ -262,10 +245,7 @@ class IntegratedE2ERuntime:
         stamp = now or time.time()
         return [self.run_scenario(s["id"], now=stamp) for s in SCENARIO_CATALOG]
 
-    # --- scenario implementations ---
-
     def _sc1_wan_outage(self, now: float) -> ScenarioResult:
-        # Network twin/memory adapters still refuse until INT-002 lands.
         twin_ctx = self.network._twin.path_loss_context(wan_path="bernolakovo-wan", now=now)
         readiness = str(getattr(twin_ctx, "readiness", "") or "")
         if readiness in {"DEPENDENCY_BLOCKED", "blocked", "BLOCKED"}:
@@ -293,7 +273,6 @@ class IntegratedE2ERuntime:
 
     def _sc2_dns_recovery(self, now: float) -> ScenarioResult:
         self.ensure_reconciled(now=now)
-        # Publish DNS degraded on sole bus; twin impact stays simulation-only.
         deg = infrastructure_event(
             type="device.health",
             source="integrated_e2e",
@@ -314,7 +293,7 @@ class IntegratedE2ERuntime:
             evidence={
                 "publish": dict(pub) if isinstance(pub, Mapping) else {"raw": str(pub)},
                 "impact": impact,
-                "bus": type(self.bus).__name__,
+                "bus": self._bus_name,
             },
         )
 
@@ -341,12 +320,10 @@ class IntegratedE2ERuntime:
         impacted = set(impact.get("impacted_asset_ids") or [])
         blast = impact.get("blast") if isinstance(impact.get("blast"), Mapping) else {}
         blast_ids = blast.get("impacted_asset_ids") or []
-        # Graph may use asset ids or adapter ids depending on reconcile; require plex linkage.
         has_plex = any("plex" in str(x) for x in impacted) or any(
             "plex" in str(x) for x in blast_ids
         )
         if not has_plex:
-            # Honest: enrolled deps present but adapter collectors may still be INT-004.
             return self._blocked(
                 "4",
                 "qnap_to_plex",
@@ -413,9 +390,7 @@ class IntegratedE2ERuntime:
         )
 
     def _sc11_estop(self, now: float) -> ScenarioResult:
-        blocked = emergency_stop_blocks_mutations(
-            test_stop_probe=lambda: True,
-        )
+        blocked = emergency_stop_blocks_mutations(test_stop_probe=lambda: True)
         if not blocked:
             return ScenarioResult(
                 scenario_id="11",
@@ -423,7 +398,6 @@ class IntegratedE2ERuntime:
                 status="FAILED",
                 detail="estop_did_not_block_mutations",
             )
-        # Clear probe: mutations not blocked when stop inactive.
         clear = emergency_stop_blocks_mutations(test_stop_probe=lambda: False)
         return ScenarioResult(
             scenario_id="11",
@@ -450,18 +424,18 @@ class IntegratedE2ERuntime:
                 "injected": result.get("injected"),
                 "incidents": result.get("incidents"),
                 "recoveries": result.get("recoveries"),
-                "bus": type(self.bus).__name__,
+                "bus": self._bus_name,
             },
         )
 
     def _sc13_unauthorized_api(self, now: float) -> ScenarioResult:
         self.ensure_reconciled(now=now)
-        status, body = digital_twin_http_dispatch(
+        status, body = self._twin_http_dispatch(
             "/api/digital-twin/graph",
             authorized=False,
             platform_factory=lambda: self.twin,
         )
-        mut_status, mut_body = digital_twin_http_dispatch(
+        mut_status, mut_body = self._twin_http_dispatch(
             "/api/digital-twin/blast-radius",
             method="POST",
             body={"target": "mikrotik_crs328", "scope": "connectivity"},
