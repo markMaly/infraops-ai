@@ -172,18 +172,12 @@ def authorize(
         evidence["reason"] = "acceptance_release_identity_mismatch"
         return False, evidence["reason"], evidence
 
-    # Reachable only with explicit dual GO + trusted keys — still no auto-deploy.
-    evidence["deploy_authorized"] = True
-    evidence["production_go"] = True
-    evidence["reason"] = "authorized_software_gate_only_no_auto_deploy"
-    evidence["note"] = (
-        "Software authorization PASS. This script does not merge, deploy, "
-        "overwrite Exact, or perform physical writes."
-    )
-    evidence["signer_public_key_ed25519"] = provenance.get("public_key_ed25519")
-    evidence["acceptance_public_key_ed25519"] = acceptance.get("public_key_ed25519")
-    evidence["workflow_run_id"] = identity.get("run_id")
-    return True, evidence["reason"], evidence
+    # A caller-supplied previous JSON document is not a trusted replay ledger.
+    # Until a protected persistent authorization store and independently
+    # verified workflow attestation are wired, production must remain denied.
+    evidence["reason"] = "independent_workflow_and_replay_verification_required"
+    return False, evidence["reason"], evidence
+
 
 
 def cmd_check(args: argparse.Namespace) -> int:
