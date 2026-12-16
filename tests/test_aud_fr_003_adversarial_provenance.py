@@ -391,7 +391,7 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         self.assertFalse(authorized)
         self.assertEqual(reason, "self_authorized_deploy_forbidden")
 
-    def test_happy_path_software_auth_with_trusted_keys(self):
+    def test_valid_signatures_cannot_authorize_without_external_verifiers(self):
         provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
         authorized, reason, evidence = self.deploy_authorization.authorize(
             provenance=provenance,
@@ -404,7 +404,10 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             trusted_pubkeys={provenance["public_key_ed25519"]},
             trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
         )
-        self.assertTrue(authorized, reason)
+        self.assertFalse(authorized, reason)
+        self.assertEqual(reason, "independent_workflow_and_replay_verification_required")
+        self.assertFalse(evidence["deploy_authorized"])
+        self.assertFalse(evidence["production_go"])
         self.assertFalse(evidence["physical_writes"])
         self.assertFalse(evidence["exact_overwrite"])
 
