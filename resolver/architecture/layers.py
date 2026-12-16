@@ -101,6 +101,7 @@ DOMAIN_APPLICATION_MODULES = frozenset(
         "resolver.application.ports.smarthome",
         "resolver.application.use_cases.phase9_incident_intelligence",
         "resolver.application.use_cases.phase9_smarthome_observe",
+        "resolver.bootstrap.phase9_wiring",
         "resolver.application.orchestration.composition",
         "resolver.application.orchestration.event_bus_runtime",
         "resolver.application.orchestration.evidence",

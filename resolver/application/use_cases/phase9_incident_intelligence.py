@@ -1,11 +1,12 @@
-"""Phase 9 — incident intelligence façade (one correlator owner, causal RCA reads).
+"""Phase 9 / Workstream H — incident intelligence (Grafana feed + Jira observe).
 
 Wraps existing ``incident_correlation_facade`` + ``rca_engine``. Does not create
-a second correlator or parallel incident DB. Optional EDA publish is advisory.
+a second correlator or parallel incident DB. Jira integration is observe/probe
+only — no create/close/reopen. Optional EDA publish is advisory.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 from resolver.application.ports.incidents import (
     GrafanaProbePort,
@@ -30,8 +31,13 @@ from resolver.domain.incidents.grafana_honesty import grafana_honesty_from_probe
 from resolver.domain.incidents.rca import causal_reads_from_assessment
 
 
+class JiraObservePort(Protocol):
+    def observe(self, *, now: float | None = None) -> Mapping[str, Any]:
+        ...
+
+
 class Phase9IncidentIntelligence:
-    """Hermetic-friendly incident intelligence — authority=none, no physical writes."""
+    """Incident intelligence — authority=none, no physical writes / Jira mutations."""
 
     def __init__(
         self,
@@ -39,11 +45,12 @@ class Phase9IncidentIntelligence:
         grafana: GrafanaProbePort,
         *,
         publisher: IncidentEventPublishPort | None = None,
+        jira_observe: JiraObservePort | None = None,
     ) -> None:
         self._feed = feed
         self._grafana = grafana
         self._publisher = publisher
-
+        self._jira = jira_observe
     @property
     def correlation_owner(self) -> str:
         return CORRELATION_API_ENTRYPOINT
@@ -127,9 +134,32 @@ class Phase9IncidentIntelligence:
                 count = None
         return grafana_honesty_from_probe(probe, incident_count=count, now=now)
 
+    def jira_lifecycle(self, *, now: float | None = None) -> Mapping[str, Any]:
+        if self._jira is None:
+            return {
+                "ok": False,
+                "available": False,
+                "status": "unavailable",
+                "reason": "jira_observe_not_wired",
+                "lifecycle_writes": False,
+                "authority": "none",
+                "physical_writes": False,
+                "invented_data": False,
+            }
+        result = dict(self._jira.observe(now=now))
+        # Fail-closed: never claim write capability from this surface.
+        result["lifecycle_writes"] = False
+        result["create_incident"] = False
+        result["close_incident"] = False
+        result["reopen_incident"] = False
+        result["physical_writes"] = False
+        result["authority"] = "none"
+        return result
+
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         clusters = self.correlate(now=now)
         honesty = self.grafana_honesty(now=now)
+        jira = self.jira_lifecycle(now=now)
         return {
             "ok": True,
             "correlation_owner": CORRELATION_API_ENTRYPOINT,
@@ -151,6 +181,12 @@ class Phase9IncidentIntelligence:
                 "incident_count": honesty.incident_count,
                 "reason": honesty.reason,
                 "healthy_zeros_fabricated": False,
+            },
+            "jira": {
+                "available": bool(jira.get("available")),
+                "status": jira.get("status"),
+                "reason": jira.get("reason"),
+                "lifecycle_writes": False,
             },
             "authority": "none",
             "invented_data": False,

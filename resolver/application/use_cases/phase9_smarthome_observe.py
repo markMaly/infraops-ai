@@ -1,11 +1,12 @@
-"""Phase 9 — smart-home observe use case (ports + test doubles only).
+"""Phase 9 / Workstream H — smart-home observe use case (real RO ports).
 
-Never actuates. Non-Fibaro families stay scaffold/unavailable. Dependency
+Never actuates. Real adapters implement ports; test doubles stay in tests.
+Non-Fibaro families stay scaffold/unavailable without enrollment. Dependency
 correlation returns unknown without AP/network evidence.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from resolver.application.ports.smarthome import (
     NetworkObserveStubPort,
@@ -26,6 +27,8 @@ from resolver.domain.contracts.smarthome import (
 from resolver.domain.smarthome.dependency import correlate_or_unknown
 from resolver.intelligent_discovery import smart_home_actuation_blocked
 
+FibaroDiagnosticsFn = Callable[..., Mapping[str, Any]]
+
 
 class Phase9SmartHomeObserve:
     """Observe-only smart-home service — actuation_blocked always held."""
@@ -38,12 +41,16 @@ class Phase9SmartHomeObserve:
         publisher: SmartHomeEventPublishPort | None = None,
         integrations: Sequence[Mapping[str, Any]] | None = None,
         twin: Mapping[str, Any] | None = None,
+        fibaro_diagnostics: FibaroDiagnosticsFn | None = None,
     ) -> None:
         self._devices = devices
         self._network = network
         self._publisher = publisher
         self._integrations = list(integrations or ())
         self._twin = dict(twin or {})
+        self._fibaro_diagnostics = fibaro_diagnostics
+        if self._fibaro_diagnostics is None and hasattr(devices, "fibaro_resource_diagnostics"):
+            self._fibaro_diagnostics = devices.fibaro_resource_diagnostics  # type: ignore[assignment]
 
     def family_honesty(self) -> Sequence[SmartHomeFamilyHonesty]:
         return family_honesty_matrix()
@@ -117,9 +124,24 @@ class Phase9SmartHomeObserve:
                     self._publisher.publish(event)
         return signals
 
+    def diagnostics(self, *, now: float | None = None) -> Mapping[str, Any]:
+        """Z-Wave availability + automation (Quick App) failures from Fibaro RO."""
+        if self._fibaro_diagnostics is None:
+            return {
+                "zwave_issues": [],
+                "automation_failures": [],
+                "reason": "fibaro_diagnostics_unavailable",
+                "authority": "none",
+                "physical_writes": False,
+                "actuation_blocked": True,
+                "invented_data": False,
+            }
+        return dict(self._fibaro_diagnostics(now=now))
+
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         devices = self.observe_devices(now=now)
         honesty = self.family_honesty()
+        diag = self.diagnostics(now=now)
         return {
             "ok": True,
             "devices": [
@@ -148,6 +170,8 @@ class Phase9SmartHomeObserve:
                 }
                 for h in honesty
             ],
+            "zwave_issues": list(diag.get("zwave_issues") or []),
+            "automation_failures": list(diag.get("automation_failures") or []),
             "smart_home_actuation_blocked": True,
             "authority": "none",
             "invented_data": False,
