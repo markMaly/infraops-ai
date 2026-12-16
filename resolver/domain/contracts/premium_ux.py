@@ -141,17 +141,20 @@ class AcceptanceCriterion:
 
 @dataclass(frozen=True)
 class FeatureStatusRecord:
-    """Feature / slice status surface — refuses false ACCEPTED claims.
+    """Feature / slice status surface — refuses false production ACCEPTED claims.
 
-    ACCEPTED is allowed only when ``operator_go`` is True **and**
-    ``honesty_status`` is IMPLEMENTED_AND_VERIFIED. Hermetic READY or
-    IMPLEMENTED alone never elevates to ACCEPTED.
+    Two ACCEPTED paths:
+    - ``hermetic_only=True``: draft-tip hermetic acceptance (CI + tests). Never
+      sets operator_go; never claims production Final Acceptance.
+    - production path (default): requires ``operator_go`` **and**
+      ``honesty_status=IMPLEMENTED_AND_VERIFIED``.
     """
 
     feature_id: str
     slice_status: SliceStatus
     honesty_status: HonestyStatus
     operator_go: bool = False
+    hermetic_only: bool = False
     authority: AuthorityKind = "none"
     phase: int = 10
     detail: str = ""
@@ -168,16 +171,28 @@ class FeatureStatusRecord:
             raise ValueError("phase_out_of_range")
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError("premium_ux_schema_version_mismatch")
-        # Fail closed: ACCEPTED without operator GO + live verification is forbidden.
+        if self.hermetic_only and self.operator_go:
+            raise ValueError("hermetic_accepted_cannot_claim_operator_go")
         if self.slice_status == "ACCEPTED":
-            if not self.operator_go:
-                raise ValueError("accepted_requires_operator_go")
-            if self.honesty_status != "IMPLEMENTED_AND_VERIFIED":
-                raise ValueError("accepted_requires_implemented_and_verified")
-        if self.honesty_status == "IMPLEMENTED_AND_VERIFIED" and not self.operator_go:
-            # Live-verified claim without operator GO is still not ACCEPTED slice.
-            if self.slice_status == "ACCEPTED":
-                raise ValueError("accepted_requires_operator_go")
+            if self.hermetic_only:
+                # Hermetic ACCEPTED ≠ live / production GO.
+                if self.honesty_status not in (
+                    "PARTIAL",
+                    "IMPLEMENTED_BUT_NOT_VERIFIED",
+                ):
+                    raise ValueError("hermetic_accepted_honesty_invalid")
+            else:
+                if not self.operator_go:
+                    raise ValueError("accepted_requires_operator_go")
+                if self.honesty_status != "IMPLEMENTED_AND_VERIFIED":
+                    raise ValueError("accepted_requires_implemented_and_verified")
+        if (
+            self.honesty_status == "IMPLEMENTED_AND_VERIFIED"
+            and self.slice_status == "ACCEPTED"
+            and not self.operator_go
+            and not self.hermetic_only
+        ):
+            raise ValueError("accepted_requires_operator_go")
 
 
 @dataclass(frozen=True)
@@ -285,10 +300,20 @@ def refuse_false_accepted(
     slice_status: str,
     honesty_status: str,
     operator_go: bool = False,
+    hermetic_only: bool = False,
 ) -> list[str]:
-    """Return refusal reasons when ACCEPTED would be dishonest."""
+    """Return refusal reasons when production ACCEPTED would be dishonest.
+
+    Hermetic-only ACCEPTED is allowed separately and is not production GO.
+    """
     reasons: list[str] = []
     if slice_status != "ACCEPTED":
+        return reasons
+    if hermetic_only:
+        if operator_go:
+            reasons.append("hermetic_accepted_cannot_claim_operator_go")
+        if honesty_status not in ("PARTIAL", "IMPLEMENTED_BUT_NOT_VERIFIED"):
+            reasons.append("hermetic_accepted_honesty_invalid")
         return reasons
     if not operator_go:
         reasons.append("accepted_requires_operator_go")
@@ -329,6 +354,7 @@ def feature_status_to_dict(row: FeatureStatusRecord) -> dict[str, Any]:
         "slice_status": row.slice_status,
         "honesty_status": row.honesty_status,
         "operator_go": bool(row.operator_go),
+        "hermetic_only": bool(row.hermetic_only),
         "authority": row.authority,
         "phase": row.phase,
         "detail": row.detail,

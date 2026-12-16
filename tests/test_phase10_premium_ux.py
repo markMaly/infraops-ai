@@ -1,6 +1,6 @@
-"""JARVIS 3.0 Phase 10 — Premium UX READY honesty + acceptance harness.
+"""JARVIS 3.0 Phase 10 — Premium UX honesty + hermetic ACCEPTED harness.
 
-Honesty: PARTIAL / READY only. Never declares Final Acceptance or production GO.
+Hermetic ACCEPTED ≠ Final Acceptance / production GO. Exact/physical NO-GO.
 """
 from __future__ import annotations
 
@@ -49,6 +49,15 @@ class PremiumUxContractTests(unittest.TestCase):
             ),
             ["accepted_requires_operator_go", "accepted_requires_implemented_and_verified"],
         )
+        self.assertEqual(
+            refuse_false_accepted(
+                slice_status="ACCEPTED",
+                honesty_status="IMPLEMENTED_BUT_NOT_VERIFIED",
+                operator_go=False,
+                hermetic_only=True,
+            ),
+            [],
+        )
         with self.assertRaises(ValueError):
             FeatureStatusRecord(
                 feature_id="x",
@@ -62,6 +71,23 @@ class PremiumUxContractTests(unittest.TestCase):
                 slice_status="ACCEPTED",
                 honesty_status="IMPLEMENTED_AND_VERIFIED",
                 operator_go=False,
+            )
+        # Hermetic ACCEPTED is allowed without operator GO.
+        ok = FeatureStatusRecord(
+            feature_id="hermetic-ok",
+            slice_status="ACCEPTED",
+            honesty_status="IMPLEMENTED_BUT_NOT_VERIFIED",
+            operator_go=False,
+            hermetic_only=True,
+        )
+        self.assertTrue(ok.hermetic_only)
+        with self.assertRaises(ValueError):
+            FeatureStatusRecord(
+                feature_id="hermetic-go-forbidden",
+                slice_status="ACCEPTED",
+                honesty_status="IMPLEMENTED_BUT_NOT_VERIFIED",
+                operator_go=True,
+                hermetic_only=True,
             )
 
     def test_honesty_panel_forbids_invention(self):
@@ -149,12 +175,14 @@ class AcceptanceHarnessTests(unittest.TestCase):
             safety_ux_visible=True,
             ji_consumed=True,
             all_phases_pass=True,
-            operator_go=True,  # ignored by READY harness
+            hermetic_ci_green=True,
+            operator_go=True,  # ignored — production elevation refused
             tip_sha="a" * 40,
             image_digest="sha256:" + "b" * 64,
         )
-        self.assertEqual(pack["slice_status"], "READY")
-        self.assertEqual(pack["honesty_status"], "PARTIAL")
+        self.assertEqual(pack["slice_status"], "ACCEPTED")
+        self.assertTrue(pack["hermetic_accepted"])
+        self.assertEqual(pack["honesty_status"], "IMPLEMENTED_BUT_NOT_VERIFIED")
         self.assertFalse(pack["production_go"])
         self.assertFalse(pack["final_acceptance"])
         self.assertFalse(pack["final_acceptance_declared"])
@@ -164,9 +192,31 @@ class AcceptanceHarnessTests(unittest.TestCase):
         self.assertIn("P10-A1", pack["criteria_passed"])
         self.assertIn("P10-A2", pack["criteria_passed"])
         features = {f["feature_id"]: f for f in pack["feature_status"]}
+        self.assertEqual(features["phase10-premium-ux"]["slice_status"], "ACCEPTED")
+        self.assertTrue(features["phase10-premium-ux"]["hermetic_only"])
+        self.assertFalse(features["phase10-premium-ux"]["operator_go"])
+        self.assertEqual(features["phase10-final-acceptance"]["slice_status"], "DEPENDENCY_BLOCKED")
+        for slice_id in (
+            "P10-A1",
+            "P10-A2",
+            "P10-A3",
+            "P10-A7",
+            "feature-status-surface",
+            "acceptance-checklist-as-code",
+            "production-go-nogo-surface",
+        ):
+            self.assertEqual(features[slice_id]["slice_status"], "ACCEPTED", slice_id)
+            self.assertTrue(features[slice_id]["hermetic_only"], slice_id)
+        for slice_id in ("P10-A4", "P10-A5", "P10-A6", "P10-A8"):
+            self.assertEqual(features[slice_id]["slice_status"], "DEPENDENCY_BLOCKED", slice_id)
+
+    def test_pack_stays_ready_without_hermetic_ci(self):
+        pack = premium_ux_acceptance_pack(repo_root=ROOT, hermetic_ci_green=False)
+        self.assertEqual(pack["slice_status"], "READY")
+        self.assertFalse(pack["hermetic_accepted"])
+        features = {f["feature_id"]: f for f in pack["feature_status"]}
         self.assertEqual(features["phase10-premium-ux"]["slice_status"], "READY")
         self.assertNotEqual(features["phase10-premium-ux"]["slice_status"], "ACCEPTED")
-        self.assertEqual(features["phase10-final-acceptance"]["slice_status"], "DEPENDENCY_BLOCKED")
 
     def test_honesty_panels_cover_mandated_ids(self):
         panels = build_honesty_panels()
@@ -180,10 +230,24 @@ class AcceptanceHarnessTests(unittest.TestCase):
         self.assertEqual(unavailable.state, "unavailable")
         self.assertFalse(unavailable.ran)
 
-    def test_feature_status_refuses_accepted(self):
-        rows = build_feature_status_surface(catalog_identical=True, operator_go=True)
-        for row in rows:
-            self.assertNotEqual(row.slice_status, "ACCEPTED")
+    def test_feature_status_hermetic_accepted_when_ci_green(self):
+        rows = build_feature_status_surface(
+            catalog_identical=True,
+            hermetic_ci_green=True,
+            operator_go=True,
+        )
+        by_id = {r.feature_id: r for r in rows}
+        self.assertEqual(by_id["phase10-premium-ux"].slice_status, "ACCEPTED")
+        self.assertTrue(by_id["phase10-premium-ux"].hermetic_only)
+        self.assertFalse(by_id["phase10-premium-ux"].operator_go)
+        self.assertEqual(by_id["phase10-final-acceptance"].slice_status, "DEPENDENCY_BLOCKED")
+        # Without hermetic flag, stays READY / never production ACCEPTED.
+        rows_ready = build_feature_status_surface(catalog_identical=True, operator_go=True)
+        for row in rows_ready:
+            if row.feature_id.startswith("phase") and row.feature_id != "phase10-premium-ux":
+                continue
+            if row.feature_id == "phase10-premium-ux":
+                self.assertEqual(row.slice_status, "READY")
             self.assertFalse(row.operator_go)
 
     def test_go_nogo_from_checklist(self):
@@ -203,11 +267,13 @@ class AcceptanceHarnessTests(unittest.TestCase):
 
 class PresentationApiTests(unittest.TestCase):
     def test_status_and_go_nogo_routes(self):
-        factory = default_pack_factory(ROOT)
+        factory = default_pack_factory(ROOT, hermetic_ci_green=True)
         status, body = premium_ux_http_dispatch(
             "/api/premium-ux/status", pack_factory=factory
         )
         self.assertEqual(status, 200)
+        self.assertEqual(body["slice_status"], "ACCEPTED")
+        self.assertTrue(body["hermetic_accepted"])
         self.assertFalse(body["production_go"])
         self.assertFalse(body["final_acceptance"])
         self.assertEqual(body["go_nogo"]["decision"], "NO_GO")
@@ -275,6 +341,19 @@ class PresentationApiTests(unittest.TestCase):
         )
         self.assertEqual(body["go_nogo"]["decision"], "NO_GO")
         self.assertFalse(body["go_nogo"]["production_go"])
+
+    def test_feature_status_keeps_hermetic_accepted(self):
+        factory = default_pack_factory(ROOT, hermetic_ci_green=True)
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/feature-status", pack_factory=factory
+        )
+        self.assertEqual(status, 200)
+        by_id = {r["feature_id"]: r for r in body["feature_status"]}
+        self.assertEqual(by_id["phase10-premium-ux"]["slice_status"], "ACCEPTED")
+        self.assertTrue(by_id["phase10-premium-ux"]["hermetic_only"])
+        self.assertFalse(by_id["phase10-premium-ux"]["operator_go"])
+        self.assertFalse(body["production_go"])
+        self.assertFalse(body["final_acceptance"])
 
     def test_rate_bucket(self):
         self.assertEqual(api_rate_bucket_for_path("/api/premium-ux/status"), "admin")

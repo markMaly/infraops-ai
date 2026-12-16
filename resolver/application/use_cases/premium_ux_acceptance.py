@@ -198,53 +198,111 @@ def build_feature_status_surface(
     *,
     catalog_identical: bool,
     operator_go: bool = False,
+    hermetic_ci_green: bool = False,
     phase_exits: Mapping[int, str] | None = None,
 ) -> list[FeatureStatusRecord]:
     """Feature-status records for Phase 10 + dependent phases.
 
-    ``operator_go`` defaults False — this harness never elevates to ACCEPTED.
+    When ``hermetic_ci_green`` and catalog identical, READY honesty slices elevate
+    to hermetic-only ACCEPTED. Production Final Acceptance stays blocked.
     """
-    if operator_go:
-        # Even if a caller passes True, READY harness still refuses ACCEPTED elevation
-        # unless honesty is IMPLEMENTED_AND_VERIFIED — which Phase 10 is not.
-        pass
     exits = dict(phase_exits or {})
     rows: list[FeatureStatusRecord] = []
 
-    # Phase 10 itself — READY honesty harness, not accepted.
-    blockers: list[str] = []
-    if not catalog_identical:
-        blockers.append("P10-A1_catalog_drift")
-    blockers.append("phase9_exit_not_pass")
-    blockers.append("operator_go_not_granted")
-    blockers.append("final_acceptance_not_declared")
-    rows.append(
-        FeatureStatusRecord(
-            feature_id="phase10-premium-ux",
-            slice_status="READY",
-            honesty_status="PARTIAL",
-            operator_go=False,
-            detail="READY honesty panels + acceptance harness; not Final Acceptance",
-            blockers=tuple(blockers),
-            phase=10,
+    hermetic_ok = bool(catalog_identical and hermetic_ci_green)
+    if hermetic_ok:
+        rows.append(
+            FeatureStatusRecord(
+                feature_id="phase10-premium-ux",
+                slice_status="ACCEPTED",
+                honesty_status="IMPLEMENTED_BUT_NOT_VERIFIED",
+                operator_go=False,
+                hermetic_only=True,
+                detail=(
+                    "Hermetic ACCEPTED — tip CI green + honesty harness; "
+                    "not Final Acceptance / not production GO"
+                ),
+                blockers=(
+                    "live_ux_not_verified",
+                    "final_acceptance_not_declared",
+                    "production_go_not_granted",
+                ),
+                phase=10,
+            )
         )
-    )
+        for slice_id, detail in (
+            ("P10-A1", "Catalog authority / drift hermetic ACCEPTED"),
+            ("P10-A2", "Honest compose panels hermetic ACCEPTED"),
+            ("P10-A3", "JI consumption / feature-status surface hermetic ACCEPTED"),
+            ("P10-A7", "Safety UX scaffold hermetic ACCEPTED"),
+            ("feature-status-surface", "Refuse false production ACCEPTED — hermetic OK"),
+            ("acceptance-checklist-as-code", "P10-A1…A8 checklist harness hermetic ACCEPTED"),
+            ("production-go-nogo-surface", "GO/NO-GO surface always NO_GO — hermetic ACCEPTED"),
+        ):
+            rows.append(
+                FeatureStatusRecord(
+                    feature_id=slice_id,
+                    slice_status="ACCEPTED",
+                    honesty_status="IMPLEMENTED_BUT_NOT_VERIFIED",
+                    operator_go=False,
+                    hermetic_only=True,
+                    detail=detail,
+                    blockers=("live_not_verified", "production_go_not_granted"),
+                    phase=10,
+                )
+            )
+    else:
+        blockers: list[str] = []
+        if not catalog_identical:
+            blockers.append("P10-A1_catalog_drift")
+        if not hermetic_ci_green:
+            blockers.append("hermetic_ci_not_green")
+        blockers.append("final_acceptance_not_declared")
+        rows.append(
+            FeatureStatusRecord(
+                feature_id="phase10-premium-ux",
+                slice_status="READY",
+                honesty_status="PARTIAL",
+                operator_go=False,
+                detail="READY honesty panels + acceptance harness; not Final Acceptance",
+                blockers=tuple(blockers),
+                phase=10,
+            )
+        )
 
-    # Refuse any attempted ACCEPTED claim for Phase 10.
+    # Always keep production Final Acceptance blocked.
     refused = refuse_false_accepted(
         slice_status="ACCEPTED",
         honesty_status="PARTIAL",
         operator_go=operator_go,
+        hermetic_only=False,
     )
-    if refused:
+    rows.append(
+        FeatureStatusRecord(
+            feature_id="phase10-final-acceptance",
+            slice_status="DEPENDENCY_BLOCKED",
+            honesty_status="BLOCKED",
+            operator_go=False,
+            detail="Production Final Acceptance refused: " + ",".join(refused),
+            blockers=tuple(refused) + ("playwright_unverified", "candidate_unbound", "operator_go_not_granted"),
+            phase=10,
+        )
+    )
+    # Explicit DEPENDENCY_BLOCKED for live/evidence-gated criteria.
+    for slice_id, reason in (
+        ("P10-A4", "playwright_evidence_missing"),
+        ("P10-A5", "extended_ci_frozen_tip_unverified"),
+        ("P10-A6", "candidate_image_unbound"),
+        ("P10-A8", "release_stop_requires_operator_go"),
+    ):
         rows.append(
             FeatureStatusRecord(
-                feature_id="phase10-final-acceptance",
+                feature_id=slice_id,
                 slice_status="DEPENDENCY_BLOCKED",
                 honesty_status="BLOCKED",
                 operator_go=False,
-                detail="False ACCEPTED refused: " + ",".join(refused),
-                blockers=tuple(refused),
+                detail=reason,
+                blockers=(reason,),
                 phase=10,
             )
         )
@@ -262,9 +320,9 @@ def build_feature_status_surface(
         slice_status = "DEPENDENCY_BLOCKED"
         if honesty in ("IMPLEMENTED_BUT_NOT_VERIFIED", "PARTIAL"):
             slice_status = "IMPLEMENTED"
-        if honesty == "IMPLEMENTED_AND_VERIFIED" and operator_go:
-            # Still not ACCEPTED without explicit FeatureStatusRecord construction rules;
-            # keep VERIFIED max here — ACCEPTED only via refuse gate + operator path.
+        if honesty == "IMPLEMENTED_AND_VERIFIED":
+            # Upstream Final PASS may be ACCEPTED hermetically elsewhere; UX pack
+            # never elevates production ACCEPTED without operator GO.
             slice_status = "VERIFIED"
         rows.append(
             FeatureStatusRecord(
@@ -273,7 +331,7 @@ def build_feature_status_surface(
                 honesty_status=honesty,  # type: ignore[arg-type]
                 operator_go=False,
                 detail="Dependent phase status for UX compose honesty",
-                blockers=("phase10_does_not_declare_acceptance",),
+                blockers=("phase10_does_not_declare_production_acceptance",),
                 phase=phase,
             )
         )
@@ -375,13 +433,17 @@ def premium_ux_acceptance_pack(
     honest_compose: bool | None = None,
     operator_go: bool = False,
     all_phases_pass: bool = False,
+    hermetic_ci_green: bool = False,
     tip_sha: str | None = None,
     image_digest: str | None = None,
     phase_exits: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate Phase 10 READY acceptance pack — always production_go=false."""
+    """Aggregate Phase 10 acceptance pack — always production_go=false.
+
+    ``hermetic_ci_green`` elevates READY honesty slices to hermetic ACCEPTED only.
+    """
     if operator_go:
-        # Explicitly ignore elevation attempts inside this READY harness.
+        # Explicitly ignore production elevation attempts inside this harness.
         operator_go = False
     catalog = load_repo_catalog_authority(repo_root)
     # Honest compose defaults true when panels refuse invention (always in this builder).
@@ -396,6 +458,7 @@ def premium_ux_acceptance_pack(
     features = build_feature_status_surface(
         catalog_identical=catalog.identical,
         operator_go=False,
+        hermetic_ci_green=hermetic_ci_green,
         phase_exits=phase_exits,
     )
     checklist = evaluate_acceptance_checklist(
@@ -415,11 +478,22 @@ def premium_ux_acceptance_pack(
         tip_sha=tip_sha,
         image_digest=image_digest if candidate_bound else None,
     )
+    hermetic_phase = next(
+        (f for f in features if f.feature_id == "phase10-premium-ux"),
+        None,
+    )
+    slice_status = hermetic_phase.slice_status if hermetic_phase else "READY"
+    honesty_status = hermetic_phase.honesty_status if hermetic_phase else "PARTIAL"
     return {
         "ok": True,
         "phase": 10,
-        "slice_status": "READY",
-        "honesty_status": "PARTIAL",
+        "slice_status": slice_status,
+        "honesty_status": honesty_status,
+        "hermetic_accepted": bool(
+            hermetic_phase
+            and hermetic_phase.slice_status == "ACCEPTED"
+            and hermetic_phase.hermetic_only
+        ),
         "authority": "none",
         "physical_writes": False,
         "production_go": False,
