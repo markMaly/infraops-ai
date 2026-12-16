@@ -1,7 +1,7 @@
 """Application ports for Phase 5 Network Intelligence.
 
-Twin and memory ports are frozen contracts that return DEPENDENCY_BLOCKED
-until Phase 3 / Phase 4 exit PASS. Implementations must not invent results.
+INT-002: Twin and Memory ports return evidence-based results when contracts are
+satisfied; honest unavailable when missing. Never fabricate forecasts or mutate.
 """
 from __future__ import annotations
 
@@ -9,10 +9,15 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from resolver.domain.contracts.events import InfrastructureEvent
 from resolver.domain.contracts.network_intelligence import (
+    CrossDeviceCascadeResult,
     DependencySurfaceStatus,
     DriftPropertyAdvisory,
+    DriftRecurrenceResult,
     HiddenProblemSurface,
+    HistoricalWanIncidentsResult,
+    NetworkDependencyRcaResult,
     TopologyComposeResult,
+    WanPathLossResult,
     WanPolicyAdvisory,
 )
 
@@ -33,28 +38,82 @@ class NetworkEventStorePort(Protocol):
     def list_since(self, *, sequence: int = 0, limit: int = 100) -> Sequence[InfrastructureEvent]: ...
 
 
+class TwinCascadeGraphPort(Protocol):
+    """Minimal twin graph contract for network path-loss / cascade / RCA.
+
+    Structural Protocol — satisfied by Phase 3 TwinDependencyGraph wrappers or
+    hermetic fixtures without importing twin packages into application code.
+    """
+
+    def resolve_asset(self, token: str) -> str | None:
+        """Map wan path / adapter / name / asset id → asset id, or None."""
+
+    def has_node(self, asset_id: str) -> bool: ...
+
+    def descendants(self, root: str) -> set[str]: ...
+
+    def ancestors(self, leaf: str) -> set[str]: ...
+
+    def cascading_depth(self, root: str) -> int: ...
+
+    def node_ids(self) -> set[str]: ...
+
+
 class TwinNetworkContextPort(Protocol):
-    """Optional Phase 3 twin context for path-loss / cascade — blocked until twin PASS."""
+    """Optional Phase 3 twin context — evidence-based; never mutates network."""
 
     def path_loss_context(
         self, *, wan_path: str, now: float | None = None
-    ) -> DependencySurfaceStatus: ...
+    ) -> WanPathLossResult: ...
 
     def cascade_wan_context(
         self, *, origin: str, now: float | None = None
-    ) -> DependencySurfaceStatus: ...
+    ) -> CrossDeviceCascadeResult: ...
+
+    def network_dependency_rca(
+        self,
+        *,
+        incident_id: str,
+        symptom_asset_ids: Sequence[str],
+        unhealthy_asset_ids: Sequence[str] | None = None,
+        now: float | None = None,
+    ) -> NetworkDependencyRcaResult: ...
+
+    def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]: ...
+
+
+class NetworkMemoryFactsPort(Protocol):
+    """Minimal memory facts for WAN history / drift recurrence (Phase 4 shaped)."""
+
+    def list_incidents_by_fingerprint(
+        self, fingerprint: str, *, limit: int = 20
+    ) -> Sequence[Mapping[str, Any]]: ...
+
+    def list_correlations(
+        self, key: str, *, limit: int = 50
+    ) -> Sequence[Mapping[str, Any]]: ...
+
+    def list_rca(
+        self, incident_id: str, *, limit: int = 20
+    ) -> Sequence[Mapping[str, Any]]: ...
+
+    def list_drift_occurrences(
+        self, *, device: str, property_id: str, limit: int = 50
+    ) -> Sequence[Mapping[str, Any]]: ...
 
 
 class MemoryNetworkRetrievePort(Protocol):
-    """Optional Phase 4 memory retrieve for drift/WAN recurrence — blocked until memory PASS."""
+    """Optional Phase 4 memory retrieve — evidence-gated; never fabricates."""
 
     def drift_recurrence(
         self, *, device: str, property_id: str, now: float | None = None
-    ) -> DependencySurfaceStatus: ...
+    ) -> DriftRecurrenceResult: ...
 
     def wan_incident_history(
         self, *, fingerprint: str, now: float | None = None
-    ) -> DependencySurfaceStatus: ...
+    ) -> HistoricalWanIncidentsResult: ...
+
+    def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]: ...
 
 
 class MultiWanMutatePort(Protocol):

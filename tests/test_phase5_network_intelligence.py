@@ -4,16 +4,16 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Mapping
 
 from resolver.application.use_cases.network_intelligence import (
-    BlockedMemoryNetworkRetrieve,
-    BlockedTwinNetworkContext,
     NetworkIntelligenceService,
-    attach_hermetic_safety_probes,
     network_feature_honesty,
 )
 from resolver.domain.contracts.network_intelligence import (
+    INTEGRATION_SURFACES,
     NETWORK_SCHEMA_VERSION,
     DriftPropertyAdvisory,
     HiddenProblemSurface,
@@ -22,7 +22,57 @@ from resolver.domain.contracts.network_intelligence import (
     WanPolicyAdvisory,
     dependency_blocked_statuses,
 )
+from resolver.infrastructure.adapters.network_integration import (
+    EvidenceMemoryNetworkAdapter,
+    EvidenceTwinNetworkAdapter,
+    InMemoryNetworkMemoryFacts,
+    SimpleNetworkTwinGraph,
+    UnavailableMemoryNetworkAdapter,
+    UnavailableTwinNetworkAdapter,
+)
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
+
+
+@dataclass
+class _CountingMutateProbe:
+    calls: list[Mapping[str, Any]] = field(default_factory=list)
+
+    def mutate_v10(self, **kwargs: Any) -> Mapping[str, Any]:
+        self.calls.append(dict(kwargs))
+        raise RuntimeError("multiwan_v10_mutate_forbidden")
+
+
+@dataclass
+class _CountingRestoreProbe:
+    calls: list[Mapping[str, Any]] = field(default_factory=list)
+
+    def restore_full_config(self, **kwargs: Any) -> Mapping[str, Any]:
+        self.calls.append(dict(kwargs))
+        raise RuntimeError("full_config_restore_forbidden")
+
+
+def _attach_hermetic_safety_probes(service: NetworkIntelligenceService):
+    """Test-only probes — kept out of production application modules."""
+    mutate = _CountingMutateProbe()
+    restore = _CountingRestoreProbe()
+    service._multiwan = mutate
+    service._restore = restore
+    return mutate, restore
+
+
+def _sample_twin_graph() -> SimpleNetworkTwinGraph:
+    g = SimpleNetworkTwinGraph()
+    g.add_node("asset_starlink", aliases=("starlink", "starlink_primary"))
+    g.add_node("asset_ccr2004", aliases=("ccr2004",))
+    g.add_node("asset_crs310", aliases=("crs310",))
+    g.add_node("asset_dns", aliases=("technitium", "dns"))
+    g.add_node("asset_plex", aliases=("plex",))
+    # WAN → edge → DNS → plex (impact parent→child)
+    g.add_edge("asset_starlink", "asset_ccr2004")
+    g.add_edge("asset_ccr2004", "asset_crs310")
+    g.add_edge("asset_ccr2004", "asset_dns")
+    g.add_edge("asset_dns", "asset_plex")
+    return g
 
 
 def _sites_enrollment():
@@ -108,11 +158,11 @@ class Phase5ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             NetworkNode(identity="dev1", invented_data=True)
 
-    def test_dependency_surfaces_are_blocked(self):
+    def test_unwired_integration_surfaces_are_unavailable(self):
         statuses = dependency_blocked_statuses(now=100.0)
-        self.assertEqual(len(statuses), 4)
+        self.assertEqual(len(statuses), len(INTEGRATION_SURFACES))
         for row in statuses:
-            self.assertEqual(row.readiness, "blocked")
+            self.assertEqual(row.readiness, "unavailable")
             self.assertEqual(row.authority, "none")
 
 
@@ -125,7 +175,7 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         os.chmod(self.db, 0o600)
         self.store = SqliteEventStore(self.db)
         self.svc = NetworkIntelligenceService(event_store=self.store)
-        self.mutate, self.restore = attach_hermetic_safety_probes(self.svc)
+        self.mutate, self.restore = _attach_hermetic_safety_probes(self.svc)
 
     def test_wan_brief_no_v10_mutate(self):
         brief = self.svc.wan_brief(
@@ -337,27 +387,128 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertIs(snap.overwrites_multiwan_v10, False)
         self.assertIs(snap.physical_writes, False)
         self.assertGreaterEqual(snap.projected_event_count, 1)
-        self.assertTrue(all(s.readiness == "blocked" for s in snap.dependency_surfaces))
+        self.assertTrue(all(s.readiness == "unavailable" for s in snap.dependency_surfaces))
         self.svc.assert_no_multiwan_mutate()
         self.svc.assert_no_full_config_restore()
 
-    def test_blocked_twin_and_memory_ports(self):
-        twin = BlockedTwinNetworkContext()
-        memory = BlockedMemoryNetworkRetrieve()
-        self.assertEqual(twin.path_loss_context(wan_path="starlink").readiness, "blocked")
-        self.assertEqual(twin.cascade_wan_context(origin="x").readiness, "blocked")
+    def test_unwired_twin_memory_honest_unavailable(self):
+        twin = UnavailableTwinNetworkAdapter()
+        memory = UnavailableMemoryNetworkAdapter()
+        self.assertEqual(twin.path_loss_context(wan_path="starlink").readiness, "unavailable")
+        self.assertEqual(twin.cascade_wan_context(origin="x").readiness, "unavailable")
         self.assertEqual(
-            memory.drift_recurrence(device="d", property_id="dns").readiness, "blocked"
+            memory.drift_recurrence(device="ccr2004", property_id="dns").readiness,
+            "unavailable",
         )
-        self.assertEqual(memory.wan_incident_history(fingerprint="fp").readiness, "blocked")
+        self.assertEqual(
+            memory.wan_incident_history(fingerprint="fp").readiness, "unavailable"
+        )
+        unwired = NetworkIntelligenceService()
+        self.assertEqual(unwired.wan_path_loss(wan_path="starlink").readiness, "unavailable")
+        self.assertEqual(
+            unwired.historical_wan_incidents(fingerprint="fp").readiness, "unavailable"
+        )
 
     def test_honesty_matrix(self):
         honesty = network_feature_honesty()
         self.assertEqual(honesty["multiwan_v10_overwrite"], "FORBIDDEN")
-        self.assertEqual(honesty["twin_path_loss_sim"], "BLOCKED")
-        self.assertEqual(honesty["memory_drift_recurrence"], "BLOCKED")
+        self.assertEqual(honesty["network_mutations"], "DISABLED")
+        self.assertEqual(honesty["twin_path_loss_sim"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["memory_drift_recurrence"], "IMPLEMENTED BUT NOT VERIFIED")
+        self.assertEqual(honesty["int002_network_twin_memory"], "IMPLEMENTED BUT NOT VERIFIED")
         self.assertEqual(honesty["phase5_overall"], "PARTIAL")
         self.assertEqual(honesty["physical_execution"], "DISABLED")
+
+
+class Phase5Int002IntegrationTests(unittest.TestCase):
+    """INT-002 — real adapters when twin/memory contracts are satisfied."""
+
+    def setUp(self):
+        self.graph = _sample_twin_graph()
+        self.twin = EvidenceTwinNetworkAdapter(self.graph)
+        facts = InMemoryNetworkMemoryFacts()
+        facts.incidents_by_fp["fp-wan-down"] = [
+            {
+                "incident_id": "inc_wan_1",
+                "fingerprint": "fp-wan-down",
+                "status": "closed",
+                "summary": "starlink path loss",
+            }
+        ]
+        facts.rca_by_incident["inc_wan_1"] = [
+            {
+                "hypothesis": "upstream wan flap",
+                "evidence_ids": ["ev_1"],
+                "confidence": 0.7,
+            }
+        ]
+        facts.drift_by_key["ccr2004:dns_servers"] = [
+            {"observed_at": 1.0, "observed": "1.1.1.1", "approved": "8.8.8.8"},
+            {"observed_at": 2.0, "observed": "1.0.0.1", "approved": "8.8.8.8"},
+        ]
+        facts.correlations_by_key["ccr2004:dns_servers"] = [
+            {"relation": "recurs", "support_count": 2, "left_key": "inc_a", "right_key": "inc_b"}
+        ]
+        self.memory = EvidenceMemoryNetworkAdapter(facts)
+        self.svc = NetworkIntelligenceService(twin=self.twin, memory=self.memory)
+
+    def test_wan_path_loss_from_twin_graph(self):
+        result = self.svc.wan_path_loss(wan_path="starlink", now=10.0)
+        self.assertEqual(result.origin_asset_id, "asset_starlink")
+        self.assertIn("asset_plex", result.affected_asset_ids)
+        self.assertGreaterEqual(result.cascading_depth, 1)
+        self.assertIn(result.readiness, ("ready", "partial"))
+        self.assertTrue(result.simulation_only)
+        self.assertFalse(result.physical_writes)
+        self.assertFalse(result.execution_authorization)
+
+    def test_cross_device_cascade(self):
+        result = self.svc.cross_device_cascade(origin="ccr2004", now=11.0)
+        self.assertEqual(result.origin_asset_id, "asset_ccr2004")
+        self.assertIn("asset_dns", result.affected_asset_ids)
+        self.assertTrue(result.simulation_only)
+        self.assertEqual(result.authority, "none")
+
+    def test_historical_wan_incidents_from_memory(self):
+        result = self.svc.historical_wan_incidents(fingerprint="fp-wan-down", now=12.0)
+        self.assertEqual(result.readiness, "ready")
+        self.assertEqual(len(result.incidents), 1)
+        self.assertIn("rca", result.incidents[0])
+        self.assertFalse(result.invented_data)
+
+    def test_config_drift_recurrence_from_memory(self):
+        result = self.svc.config_drift_recurrence(
+            device="ccr2004", property_id="dns_servers", now=13.0
+        )
+        self.assertEqual(result.readiness, "ready")
+        self.assertGreaterEqual(result.support_count, 2)
+        self.assertFalse(result.invented_data)
+
+    def test_network_dependency_rca(self):
+        result = self.svc.network_dependency_rca(
+            incident_id="inc_net_1",
+            symptom_asset_ids=("asset_dns", "asset_plex"),
+            unhealthy_asset_ids=("asset_ccr2004",),
+            now=14.0,
+        )
+        self.assertIn(result.readiness, ("ready", "partial"))
+        self.assertGreaterEqual(len(result.hypotheses), 1)
+        roots = {h["root_asset_id"] for h in result.hypotheses}
+        self.assertTrue("asset_ccr2004" in roots or "asset_starlink" in roots)
+        self.assertFalse(result.physical_writes)
+
+    def test_dependency_surfaces_ready_when_wired(self):
+        surfaces = {s.surface: s.readiness for s in self.svc.dependency_surfaces(now=15.0)}
+        self.assertEqual(surfaces["twin_path_loss_sim"], "ready")
+        self.assertEqual(surfaces["twin_cascade_wan_context"], "ready")
+        self.assertEqual(surfaces["network_dependency_rca"], "ready")
+        self.assertEqual(surfaces["memory_drift_recurrence"], "ready")
+        self.assertEqual(surfaces["memory_wan_incident_retrieve"], "ready")
+
+    def test_missing_wan_path_stays_unavailable(self):
+        result = self.svc.wan_path_loss(wan_path="atlantis-wan", now=16.0)
+        self.assertEqual(result.readiness, "unavailable")
+        self.assertEqual(result.affected_asset_ids, ())
 
 
 class Phase5ComposeEdgeTests(unittest.TestCase):

@@ -2,12 +2,15 @@
 
 Reuses existing wan_policy_brief / config drift / hidden_problem / site substrates.
 Projects typed events onto the Phase 2 SqliteEventStore (no competing bus).
-Twin/memory dependent slices report DEPENDENCY_BLOCKED via frozen ports.
+
+INT-002: Twin/Memory adapters are DI-injected. When wired with satisfied contracts
+they return evidence-based path-loss / cascade / history / RCA. When absent,
+surfaces are honest unavailable — never fabricated, never mutating.
+Test-only mutate/restore probes live in tests, not this production module.
 """
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from resolver.application.ports.network_intelligence import (
@@ -20,80 +23,32 @@ from resolver.application.ports.network_intelligence import (
 from resolver.application.use_cases.wan_policy_brief import wan_policy_brief
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.domain.contracts.network_intelligence import (
-    DEPENDENCY_BLOCKED_SURFACES,
     DRIFT_PROPERTY_KINDS,
+    INTEGRATION_SURFACES,
     KNOWN_SITES,
     NETWORK_EVENT_TYPES,
     NETWORK_SCHEMA_VERSION,
+    CrossDeviceCascadeResult,
     DependencySurfaceStatus,
     DriftPropertyAdvisory,
+    DriftRecurrenceResult,
     HiddenProblemSurface,
+    HistoricalWanIncidentsResult,
+    NetworkDependencyRcaResult,
     NetworkIntelligenceSnapshot,
     NetworkLink,
     NetworkNode,
     TopologyComposeResult,
+    WanPathLossResult,
     WanPolicyAdvisory,
-    dependency_blocked_statuses,
+    unavailable_integration_statuses,
 )
 from resolver.mikrotik_config_drift_recovery import evaluate_config_drift
 from resolver.site_architecture import site_architecture_enrollment
 
 
-@dataclass
-class _CountingMutateProbe:
-    """Hermetic probe — records mutate attempts; never performs them."""
-
-    calls: list[Mapping[str, Any]]
-
-    def mutate_v10(self, **kwargs: Any) -> Mapping[str, Any]:
-        self.calls.append(dict(kwargs))
-        raise RuntimeError("multiwan_v10_mutate_forbidden")
-
-
-@dataclass
-class _CountingRestoreProbe:
-    """Hermetic probe — records full-config restore attempts; never performs them."""
-
-    calls: list[Mapping[str, Any]]
-
-    def restore_full_config(self, **kwargs: Any) -> Mapping[str, Any]:
-        self.calls.append(dict(kwargs))
-        raise RuntimeError("full_config_restore_forbidden")
-
-
-class BlockedTwinNetworkContext:
-    """Frozen Phase 3 twin port — always DEPENDENCY_BLOCKED."""
-
-    def path_loss_context(
-        self, *, wan_path: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        return dependency_blocked_statuses(now=now)[0]
-
-    def cascade_wan_context(
-        self, *, origin: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        statuses = dependency_blocked_statuses(now=now)
-        return next(s for s in statuses if s.surface == "twin_cascade_wan_context")
-
-
-class BlockedMemoryNetworkRetrieve:
-    """Frozen Phase 4 memory port — always DEPENDENCY_BLOCKED."""
-
-    def drift_recurrence(
-        self, *, device: str, property_id: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        statuses = dependency_blocked_statuses(now=now)
-        return next(s for s in statuses if s.surface == "memory_drift_recurrence")
-
-    def wan_incident_history(
-        self, *, fingerprint: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        statuses = dependency_blocked_statuses(now=now)
-        return next(s for s in statuses if s.surface == "memory_wan_incident_retrieve")
-
-
 class NetworkIntelligenceService:
-    """Application service for Phase 5 READY network slices."""
+    """Application service for Phase 5 network slices + INT-002 integration."""
 
     def __init__(
         self,
@@ -105,11 +60,13 @@ class NetworkIntelligenceService:
         full_config_restore: FullConfigRestorePort | None = None,
     ) -> None:
         self._store = event_store
-        self._twin = twin or BlockedTwinNetworkContext()
-        self._memory = memory or BlockedMemoryNetworkRetrieve()
+        self._twin = twin
+        self._memory = memory
         self._multiwan = multiwan_mutate
         self._restore = full_config_restore
         self._projected = 0
+        self._mutate_calls: list[Mapping[str, Any]] = []
+        self._restore_calls: list[Mapping[str, Any]] = []
 
     def compose_topology(
         self,
@@ -324,8 +281,13 @@ class NetworkIntelligenceService:
         return advisory
 
     def assert_no_multiwan_mutate(self) -> None:
-        """Hermetic helper — raise if a mutate probe was invoked."""
-        if isinstance(self._multiwan, _CountingMutateProbe) and self._multiwan.calls:
+        """Hermetic helper — raise if a mutate port was invoked."""
+        calls = list(self._mutate_calls)
+        if self._multiwan is not None:
+            recorded = getattr(self._multiwan, "calls", None)
+            if isinstance(recorded, list):
+                calls.extend(recorded)
+        if calls:
             raise AssertionError("multiwan_v10_mutate_invoked")
 
     def drift_advisories(
@@ -409,8 +371,122 @@ class NetworkIntelligenceService:
         return tuple(advisories)
 
     def assert_no_full_config_restore(self) -> None:
-        if isinstance(self._restore, _CountingRestoreProbe) and self._restore.calls:
+        calls = list(self._restore_calls)
+        if self._restore is not None:
+            recorded = getattr(self._restore, "calls", None)
+            if isinstance(recorded, list):
+                calls.extend(recorded)
+        if calls:
             raise AssertionError("full_config_restore_invoked")
+
+    # --- INT-002: Twin + Memory integration (mutations remain disabled) ---
+
+    def wan_path_loss(
+        self, *, wan_path: str, now: float | None = None
+    ) -> WanPathLossResult:
+        stamp = time.time() if now is None else float(now)
+        if self._twin is None:
+            return WanPathLossResult(
+                wan_path=wan_path,
+                origin_asset_id=None,
+                affected_asset_ids=(),
+                cascading_depth=0,
+                risk="unknown",
+                readiness="unavailable",
+                reason="twin_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._twin.path_loss_context(wan_path=wan_path, now=stamp)
+        if result.physical_writes or result.execution_authorization:
+            raise RuntimeError("path_loss_claimed_mutation")
+        return result
+
+    def cross_device_cascade(
+        self, *, origin: str, now: float | None = None
+    ) -> CrossDeviceCascadeResult:
+        stamp = time.time() if now is None else float(now)
+        if self._twin is None:
+            return CrossDeviceCascadeResult(
+                origin=origin,
+                origin_asset_id=None,
+                affected_asset_ids=(),
+                cascading_depth=0,
+                risk="unknown",
+                readiness="unavailable",
+                reason="twin_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._twin.cascade_wan_context(origin=origin, now=stamp)
+        if result.physical_writes or result.execution_authorization:
+            raise RuntimeError("cascade_claimed_mutation")
+        return result
+
+    def historical_wan_incidents(
+        self, *, fingerprint: str, now: float | None = None
+    ) -> HistoricalWanIncidentsResult:
+        stamp = time.time() if now is None else float(now)
+        if self._memory is None:
+            return HistoricalWanIncidentsResult(
+                fingerprint=fingerprint,
+                incidents=(),
+                readiness="unavailable",
+                reason="memory_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._memory.wan_incident_history(fingerprint=fingerprint, now=stamp)
+        if result.invented_data or result.execution_authorization:
+            raise RuntimeError("wan_history_claimed_invent_or_exec")
+        return result
+
+    def config_drift_recurrence(
+        self, *, device: str, property_id: str, now: float | None = None
+    ) -> DriftRecurrenceResult:
+        stamp = time.time() if now is None else float(now)
+        if self._memory is None:
+            return DriftRecurrenceResult(
+                device=device,
+                property_id=property_id,
+                occurrences=(),
+                support_count=0,
+                readiness="unavailable",
+                reason="memory_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._memory.drift_recurrence(
+            device=device, property_id=property_id, now=stamp
+        )
+        if result.invented_data or result.execution_authorization:
+            raise RuntimeError("drift_recurrence_claimed_invent_or_exec")
+        return result
+
+    def network_dependency_rca(
+        self,
+        *,
+        incident_id: str,
+        symptom_asset_ids: Sequence[str],
+        unhealthy_asset_ids: Sequence[str] | None = None,
+        now: float | None = None,
+    ) -> NetworkDependencyRcaResult:
+        stamp = time.time() if now is None else float(now)
+        symptoms = tuple(str(s) for s in symptom_asset_ids if str(s).strip())
+        if self._twin is None:
+            return NetworkDependencyRcaResult(
+                incident_id=incident_id,
+                symptom_asset_ids=symptoms,
+                hypotheses=(),
+                readiness="unavailable",
+                reason="twin_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._twin.network_dependency_rca(
+            incident_id=incident_id,
+            symptom_asset_ids=symptoms,
+            unhealthy_asset_ids=unhealthy_asset_ids,
+            now=stamp,
+        )
+        if result.physical_writes or result.execution_authorization or result.invented_data:
+            raise RuntimeError("network_rca_claimed_mutation_or_invent")
+        return result
 
     def hidden_problems(
         self,
@@ -492,24 +568,18 @@ class NetworkIntelligenceService:
         return surface
 
     def dependency_surfaces(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
-        """Honest BLOCKED markers + live twin/memory port probes."""
+        """Evidence-driven integration readiness (ready/partial/unavailable)."""
         stamp = time.time() if now is None else float(now)
-        base = list(dependency_blocked_statuses(now=stamp))
-        # Contract tests: ports must agree with DEPENDENCY_BLOCKED_SURFACES.
-        twin_path = self._twin.path_loss_context(wan_path="starlink", now=stamp)
-        twin_cascade = self._twin.cascade_wan_context(origin="ccr2004", now=stamp)
-        mem_drift = self._memory.drift_recurrence(device="ccr2004", property_id="dns", now=stamp)
-        mem_wan = self._memory.wan_incident_history(fingerprint="fp-wan", now=stamp)
-        probed = {
-            twin_path.surface: twin_path,
-            twin_cascade.surface: twin_cascade,
-            mem_drift.surface: mem_drift,
-            mem_wan.surface: mem_wan,
+        by_surface: dict[str, DependencySurfaceStatus] = {
+            row.surface: row for row in unavailable_integration_statuses(now=stamp)
         }
-        out: list[DependencySurfaceStatus] = []
-        for surface in DEPENDENCY_BLOCKED_SURFACES:
-            out.append(probed.get(surface) or next(s for s in base if s.surface == surface))
-        return tuple(out)
+        if self._twin is not None:
+            for row in self._twin.surface_status(now=stamp):
+                by_surface[row.surface] = row
+        if self._memory is not None:
+            for row in self._memory.surface_status(now=stamp):
+                by_surface[row.surface] = row
+        return tuple(by_surface[s] for s in INTEGRATION_SURFACES if s in by_surface)
 
     def project_and_rebuild(
         self,
@@ -641,17 +711,6 @@ class NetworkIntelligenceService:
         self._projected += 1
 
 
-def attach_hermetic_safety_probes(
-    service: NetworkIntelligenceService,
-) -> tuple[_CountingMutateProbe, _CountingRestoreProbe]:
-    """Wire counting probes for hermetic tests — never used in production wiring."""
-    mutate = _CountingMutateProbe(calls=[])
-    restore = _CountingRestoreProbe(calls=[])
-    service._multiwan = mutate
-    service._restore = restore
-    return mutate, restore
-
-
 def network_feature_honesty() -> Mapping[str, str]:
     """Phase 5 honesty matrix fragment for docs/audits."""
     return {
@@ -661,15 +720,18 @@ def network_feature_honesty() -> Mapping[str, str]:
         "topology_invent_refuse": "IMPLEMENTED BUT NOT VERIFIED",
         "eda_network_projection": "IMPLEMENTED BUT NOT VERIFIED",
         "authority_fail_closed": "IMPLEMENTED BUT NOT VERIFIED",
-        "twin_path_loss_sim": "BLOCKED",
-        "twin_cascade_wan_context": "BLOCKED",
-        "memory_drift_recurrence": "BLOCKED",
-        "memory_wan_incident_retrieve": "BLOCKED",
+        "twin_path_loss_sim": "IMPLEMENTED BUT NOT VERIFIED",
+        "twin_cascade_wan_context": "IMPLEMENTED BUT NOT VERIFIED",
+        "memory_drift_recurrence": "IMPLEMENTED BUT NOT VERIFIED",
+        "memory_wan_incident_retrieve": "IMPLEMENTED BUT NOT VERIFIED",
+        "network_dependency_rca": "IMPLEMENTED BUT NOT VERIFIED",
+        "int002_network_twin_memory": "IMPLEMENTED BUT NOT VERIFIED",
         "phase5_overall": "PARTIAL",
         "physical_execution": "DISABLED",
+        "network_mutations": "DISABLED",
         "multiwan_v10_overwrite": "FORBIDDEN",
         "full_config_overwrite": "FORBIDDEN",
-        "depends_on_phase3_twin": "PARTIAL (path-loss/cascade only)",
-        "depends_on_phase4_memory": "PARTIAL (recurrence retrieve only)",
+        "depends_on_phase3_twin": "YES (structural TwinCascadeGraphPort)",
+        "depends_on_phase4_memory": "YES (structural NetworkMemoryFactsPort)",
         "base_branch": "main@b7e39a5d",
     }
