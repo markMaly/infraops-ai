@@ -913,7 +913,6 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
     applied=None
     dispatched=False
     helper_raw=None
-    after=None
     try:
         if executor_stop_active():
             applied=False
@@ -923,22 +922,6 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
             code,raw=ssh(config,"sudo -n /usr/local/sbin/infraops-device-write systemd "+unit+" "+action+" "+str(token)+" "+dispatch+" "+state+":"+invocation)
             helper_raw=raw
             applied=(code==0 and raw=="applied")
-            if applied is True:
-                # Fresh post-write observe for mutation journal (never invent after-state).
-                try:
-                    show_code, show_out = ssh(
-                        config,
-                        "systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p InvocationID "
-                        + unit,
-                    )
-                    if show_code == 0 and isinstance(show_out, str):
-                        parsed = dict(
-                            line.split("=", 1) for line in show_out.splitlines() if "=" in line
-                        )
-                        if parsed.get("LoadState") == "loaded" and "InvocationID" in parsed:
-                            after = parsed
-                except Exception:
-                    after = None
     except Exception:
         mutation=_typed_from_helper(None, before=before, dispatched=True)
         _finalize_production_write_retrying(
@@ -946,10 +929,12 @@ def production_service_write(config,device,unit,action,dispatch,before,ssh,*,for
         )
         # Lost/uncertain external response must never report verified success.
         return False
+    # Do not issue a second observe SSH here — that doubles mutation accounting
+    # in hermetic tests and races independent verify. Journal uses before until
+    # independent_observe supplies after-state evidence.
     mutation=_typed_from_helper(
         helper_raw if helper_raw is not None else applied,
         before=before,
-        after=after,
         dispatched=dispatched,
     )
     if applied is True and mutation.get("outcome") == "confirmed_applied":

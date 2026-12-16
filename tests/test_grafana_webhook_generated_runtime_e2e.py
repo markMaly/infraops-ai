@@ -222,8 +222,10 @@ if "infraops-device-write" in command:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, state_path)
+    # Read counter before truncating for write (recurrence episodes).
+    next_count = str(int(counter_path.read_text(encoding="utf-8") or "0") + 1)
     with counter_path.open("w", encoding="utf-8") as fh:
-        fh.write(str(int(counter_path.read_text() or "0") + 1))
+        fh.write(next_count)
         fh.flush()
         os.fsync(fh.fileno())
     # Signal parent harness to restore IsolatedDnsResponder (real UDP service).
@@ -1109,8 +1111,9 @@ if "infraops-device-write" in command:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, state_path)
+    next_count = str(int(counter_path.read_text(encoding="utf-8") or "0") + 1)
     with counter_path.open("w", encoding="utf-8") as fh:
-        fh.write(str(int(counter_path.read_text() or "0") + 1))
+        fh.write(next_count)
         fh.flush()
         os.fsync(fh.fileno())
     if control:

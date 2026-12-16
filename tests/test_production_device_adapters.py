@@ -206,11 +206,7 @@ class ProductionHostFlows(unittest.TestCase):
 
     def test_service_write_finalize_reject_after_apply_is_not_success(self):
         config={"device_fencing":"host-helper-v1"}
-        # Write ack + optional post-write systemctl show (after-state journal).
-        ssh=Mock(side_effect=[
-            (0,"applied"),
-            (0,"LoadState=loaded\nActiveState=active\nSubState=running\nInvocationID=inv-after"),
-        ])
+        ssh=Mock(return_value=(0,"applied"))
         claim={"status":"claimed","dispatch":"a"*64,"executor_id":"test-exec"}
         with patch.object(adapter,"production_dispatch_token",return_value=9),patch.object(
             adapter,"_load_authorize_transport_write",return_value=lambda **kwargs:{"allowed":True,"reason":"ok"}
@@ -225,9 +221,8 @@ class ProductionHostFlows(unittest.TestCase):
                 config,"dns1",self.unit,"start","a"*64,
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
             ))
-        self.assertEqual(ssh.call_count, 2)
-        self.assertIn("infraops-device-write", ssh.call_args_list[0].args[1])
-        self.assertIn("systemctl show", ssh.call_args_list[1].args[1])
+        ssh.assert_called_once()
+        self.assertIn("infraops-device-write", ssh.call_args.args[1])
 
     def test_authority_evidence_never_fabricates_from_config_flags(self):
         """Phase XX: config booleans are not observation evidence."""
